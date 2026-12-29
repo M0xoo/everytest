@@ -22,7 +22,7 @@ pub use lock::Lock;
 use picture::Picture;
 pub use screen::{Area, Element, Point, Screen, find};
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
 /// How a platform does what every app needs.
 pub trait Driver: Send + Sync {
@@ -364,11 +364,11 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             };
             let after = |name: &str| Duration::from_millis(first[name].as_u64().unwrap_or_default());
             let finger = Finger { held: after("held"), ..Finger::tap(point) };
+            let mut next = Instant::now();
             // What is there may be something else after the first.
-            for time in 0..first["times"].as_u64().unwrap_or(1) {
-                if time > 0 {
-                    sleep(after("apart")).await;
-                }
+            for _ in 0..first["times"].as_u64().unwrap_or(1) {
+                sleep_until(next).await;
+                next = Instant::now() + after("apart");
                 driver.touch(&finger).await?;
             }
         }

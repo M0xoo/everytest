@@ -193,12 +193,16 @@ test('whoever follows a run gets its events as they come', async ({ server, pers
   const run = await begin(server, key, 'a1');
   await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a'), began('a')));
   const answer = await fetch(`${server.address}/v1/runs/${run}/events?from=1`, { headers: { authorization: `Bearer ${rosa.token}` } });
-  const reader = answer.body!.pipeThrough(new TextDecoderStream()).getReader();
-  expect((await reader.read()).value).toBe(lines(began('a')));
-  const next = reader.read();
+  const reader = answer.body!.getReader();
+  const read = async () => {
+    const { value, done } = await reader.read();
+    return done ? undefined : Buffer.from(value!).toString();
+  };
+  expect(await read()).toBe(lines(began('a')));
+  const next = read();
   await send(server, key, 'POST', `/runs/${run}/events?from=2`, lines(ended('a'), finished(true)));
-  expect((await next).value).toBe(lines(ended('a'), finished(true)));
-  expect((await reader.read()).done).toBe(true);
+  expect(await next).toBe(lines(ended('a'), finished(true)));
+  expect(await read()).toBeUndefined();
 });
 
 test('what is to fix comes from the newest run of a branch', async ({ server, person, request }) => {

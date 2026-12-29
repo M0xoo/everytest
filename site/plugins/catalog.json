@@ -39,7 +39,7 @@
       "about": "Uses your Mac app through what it tells assistive technology. The mouse, the keyboard and the front window stay yours.",
       "needs": "macOS",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ desktopOptions: { app: 'build/Notes.app' } });", "", "test('writes a note', async ({ desktop }) => {", "  await desktop.getByPlaceholder('Title').fill('Buy milk');", "  await desktop.getByRole('button', { name: 'Add' }).click();", "  await expect(desktop.getByText('Buy milk')).toBeVisible();", "});"],
-      "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"]] }
+      "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"], ["shown", "Opens the windows on the screen, which double clicks and drag and drop need"]] }
     },
     {
       "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "sql", "db", "storage"],

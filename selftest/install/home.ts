@@ -19,7 +19,10 @@ test('says hello', async ({ terminal }) => {
 /** A home folder and a project of a user who has nothing yet. */
 export const test = base.extend({
   home: async ({ terminal }, use) => {
-    base.skip(!existsSync(join(dist, 'npm')), `there is no packed release in ${dist}: see scripts/release/README.md`);
+    const isPacked = existsSync(join(dist, 'npm'));
+    const why = `there is no packed release in ${dist}: see scripts/release/README.md`;
+    if (!isPacked && process.env.SELFTEST_NAMED) throw new Error(why);
+    base.skip(!isPacked, why);
     const path = realpathSync(mkdtempSync(join(tmpdir(), 'everytest-home-')));
     const project = join(path, 'shop');
     mkdirSync(join(project, 'tests'), { recursive: true });

@@ -23,8 +23,8 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
-    config,
+    api::{ABOUT, About, CLOCK, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    config::{self, Clock},
     jobs::JOB,
     machines::Machines,
     projects::KEY,
@@ -111,12 +111,14 @@ pub async fn serve(config: &Path) -> Result<()> {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
     let machines = match config.machines {
-        Some(chosen) => Some(Machines::open(chosen, &config.directory).await?),
+        Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
         None => None,
     };
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines });
-    tokio::spawn(Arc::clone(&accounts).tend());
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
+    if config.clock == Clock::Own {
+        tokio::spawn(Arc::clone(&accounts).tend());
+    }
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -195,6 +197,10 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", CLOCK) if accounts.clock == Clock::Outside => {
+            accounts.tick(true).await?;
+            Ok(json(StatusCode::OK, &()))
+        }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;

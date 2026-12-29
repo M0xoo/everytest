@@ -450,6 +450,9 @@ impl Driver for Browser {
         }
         for letter in text.chars() {
             let key = if letter == '\n' { "Enter".to_owned() } else { letter.to_string() };
+            // As on a keyboard with American letters.
+            let is_shifted = letter.is_ascii_uppercase() || "~!@#$%^&*()_+{}|:\"<>?".contains(letter);
+            let key = if is_shifted { format!("Shift+{key}") } else { key };
             // Not every letter has a key.
             if letter.is_ascii() {
                 self.act("press", json!({ "key": key })).await?;
@@ -467,6 +470,13 @@ impl Driver for Browser {
             return self.press("Backspace").await;
         }
         self.act("insert_text", json!({ "text": text })).await.map(drop)
+    }
+
+    async fn erase(&self, count: usize) -> Result<bool> {
+        for _ in 0..count {
+            self.press("Backspace").await?;
+        }
+        Ok(true)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {

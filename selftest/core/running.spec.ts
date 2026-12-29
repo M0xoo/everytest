@@ -255,3 +255,30 @@ test('counts', () => expect(twice(2)).toBe(4));`,
     });
   }
 });
+
+const LIMIT = 'Test timeout of 500ms exceeded.';
+/** How each test ends whose time is up, and what it says first. Each as Playwright has it. */
+const LIMITS = [
+  ['a call', `await page.locator('#nowhere').click();`, 'timedOut', LIMIT],
+  ['a call that is caught', `await page.locator('#nowhere').click().catch(() => {});`, 'timedOut', LIMIT],
+  ['a call with a limit of its own', `await page.locator('#nowhere').click({ timeout: 50 });`, 'failed', 'TimeoutError: '],
+  ['a check', `await expect(page.locator('#nowhere')).toBeVisible();`, 'timedOut', LIMIT],
+  ['a check of values', `await expect.poll(() => 1).toBe(2);`, 'failed', 'expect(received)'],
+  ['nothing', `await new Promise(() => {});`, 'timedOut', LIMIT],
+  ['nothing, after a soft check', `expect.soft(1).toBe(2); await new Promise(() => {});`, 'failed', 'expect(received)'],
+  ['meant to fail', `test.fail(); await new Promise(() => {});`, 'timedOut', LIMIT],
+  ['late, without having waited', `const end = Date.now() + 600; while (Date.now() < end);`, 'passed', undefined],
+  ['late, then it throws', `const end = Date.now() + 600; while (Date.now() < end); throw new Error('mine');`, 'failed', 'mine'],
+] as const;
+for (const runtime of ['native', 'node']) {
+  test(`a test whose time is up: ${runtime}`, async ({ project }) => {
+    const tests = LIMITS.map(([title, body]) => `test('${title}', async ({ page }) => { test.setTimeout(500); ${body} });`);
+    project.write({ 'a.spec.ts': `import { test, expect } from '@playwright/test';\n${tests.join('\n')}` });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { stdout } = await project.check('--no-session', '--reporter=json');
+    const results = JSON.parse(stdout).suites[0].specs.map((spec) => [spec.title, spec.tests[0].status, spec.tests[0].results[0]]);
+    expect(results.map(([title, , { status }]) => [title, status])).toEqual(LIMITS.map(([title, , status]) => [title, status]));
+    results.forEach(([, , { errors }], at) => expect(errors[0]?.message.startsWith(LIMITS[at][3])).toBe(LIMITS[at][3] && true));
+    expect(results.filter(([, verdict]) => verdict === 'expected').map(([title]) => title)).toEqual(['late, without having waited']);
+  });
+}

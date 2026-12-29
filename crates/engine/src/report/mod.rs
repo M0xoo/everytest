@@ -65,6 +65,11 @@ struct Entry<'a> {
     left_out: Vec<usize>,
 }
 
+/// Whether a test's first error says that its time was up.
+pub fn is_out_of_time(message: &str) -> bool {
+    message.starts_with("Test timeout of ")
+}
+
 /// A test that ran once.
 pub struct Run {
     pub result: TestResult,
@@ -80,10 +85,10 @@ impl Run {
         match self.result.status {
             Status::Skipped => "skipped",
             Status::Interrupted => "interrupted",
+            Status::Failed if self.result.errors.first().is_some_and(|error| is_out_of_time(&error.message)) => "timedOut",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
-            Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
         }
     }

@@ -242,8 +242,16 @@ class RunningTest {
     this.deadline = limit ? this.startedAt + limit : Infinity;
     clearTimeout(this.#timer);
     if (!limit) return;
-    // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
+    // Calls into the engine give up at the deadline and say why, so let them speak too.
+    this.#timer = setTimeout(() => {
+      this.checkTime();
+      this.#timer = setTimeout(() => this.#expire(this.outOfTime), 100);
+    }, Math.max(0, this.deadline - now()));
+  }
+
+  /** Notices that the time ended while the test was waiting. One that is late without having waited is not out of time, as in Playwright. */
+  checkTime() {
+    if (now() >= this.deadline) this.outOfTime ??= new Error(`Test timeout of ${this.limit}ms exceeded.`);
   }
 
   /** Stops waiting for the test. */
@@ -255,6 +263,8 @@ class RunningTest {
     clearTimeout(this.#timer);
   }
 }
+
+const isOutOfTime = (error) => String(error?.message).startsWith('Test timeout of ');
 
 class TestRun {
   #chance = new Chance();
@@ -283,14 +293,19 @@ class TestRun {
   }
 
   async #attempt(run) {
+    const problems = [];
     try {
       await Promise.race([run(), this.running.expired]);
-      return true;
     } catch (error) {
-      if (error instanceof Skipped) this.skipped = true;
-      else this.errors.push(error);
-      return false;
+      problems.push(error);
     }
+    const { outOfTime, softErrors } = this.running;
+    this.running.outOfTime = undefined;
+    // After what went wrong before, as the first error says how the test ended.
+    if (outOfTime) (softErrors.length ? softErrors : this.errors).push(outOfTime);
+    if (problems[0] instanceof Skipped) this.skipped = true;
+    else this.errors.push(...problems.filter((problem) => !outOfTime || problem !== outOfTime));
+    return !problems.length && !outOfTime;
   }
 
   async #call(hook, layers = this.layers) {
@@ -443,9 +458,9 @@ class TestRun {
     const failed = errors.length > 0;
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
-      status = failed ? 'passed' : 'failed';
-      if (failed) errors.length = 0;
-      else errors.push(new Error('Expected to fail, but passed'));
+      status = failed && !isOutOfTime(errors[0]) ? 'passed' : 'failed';
+      if (status === 'passed') errors.length = 0;
+      else if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
   }

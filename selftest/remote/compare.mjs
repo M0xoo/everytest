@@ -194,16 +194,11 @@ for (const folder of folders) {
     ...differing(here.found, again.found, results).keys(),
     ...(isAny ? differing(mine, files(again.project, again.project), contents).keys() : []),
   ]);
-  // One try of a test says it one way and the next another, so this is about all its tries, as long as each ends the same.
-  const testOf = name => name.replace(/ › run \d+$/, '');
-  const shakyTests = new Set([...shaky].filter(name => here.found.has(name)).map(testOf));
-  const isShaky = name =>
-    shaky.has(name) || (shakyTests.has(testOf(name)) && here.found.get(name)?.status === there.found.get(name)?.status);
   let different = 0;
   for (const [kind, found] of Object.entries(kinds)) {
     for (const [name, how] of found) {
-      if (!isShaky(name)) different++;
-      console.log(`${isShaky(name) ? 'differs in two runs here as well, ' : ''}${kind}: ${name}\n${how}`);
+      if (!shaky.has(name)) different++;
+      console.log(`${shaky.has(name) ? 'differs in two runs here as well, ' : ''}${kind}: ${name}\n${how}`);
     }
   }
   if (!here.found.size || (here.code !== there.code && here.code === again.code)) different++;

@@ -34,7 +34,7 @@ use super::{
 use crate::{
     Event, Filter, event,
     plugins::Need,
-    worker,
+    report, worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
         SuitePlace, TestIndex, TestResult, ToWorker, Turn,
@@ -785,16 +785,24 @@ impl Attempt<'_> {
     async fn guard(&self, work: impl Future<Output = Flow<()>>) -> Flow<()> {
         tokio::select! {
             biased;
-            outcome = work => outcome,
+            outcome = self.running.watch(work) => outcome,
             reason = self.running.over() => Err(reason),
         }
     }
 
     /// Remembers how a part went, and answers whether the test can go on.
     fn note(&mut self, outcome: Flow<()>) -> bool {
+        let limit = self.running.take_out_of_time();
+        let is_in_time = limit.is_none();
+        if let Some(limit) = &limit {
+            // What went wrong before comes first, as the first error says how the test ended.
+            self.errors.extend(self.running.soft_errors.take());
+            self.errors.push(limit.clone());
+        }
         match outcome {
-            Ok(()) => return true,
+            Ok(()) => return is_in_time,
             Err(Stop::Skipped) => self.is_skipped = true,
+            Err(stop) if limit.is_some_and(|limit| limit.message() == stop.message()) => {}
             Err(stop) => self.errors.push(stop),
         }
         false
@@ -1200,11 +1208,11 @@ impl Attempt<'_> {
             Status::Passed
         };
         if self.running.should_fail.get() && self.status != Status::Skipped {
-            if has_failed {
-                self.status = Status::Passed;
-            } else {
+            if !has_failed {
                 self.errors.push(Stop::error("Expected to fail, but passed"));
                 self.status = Status::Failed;
+            } else if !report::is_out_of_time(&self.errors[0].message()) {
+                self.status = Status::Passed;
             }
         }
         *self.world().test.borrow_mut() = None;

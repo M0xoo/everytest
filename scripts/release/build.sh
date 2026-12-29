@@ -16,6 +16,8 @@ esac
 # Where it was built is nobody's business.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=everytest --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$HOME=home"
 export CFLAGS="${CFLAGS:-} -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=cargo -ffile-prefix-map=$PWD=everytest"
+# Such a build can get those for other systems from its release.
+export EVERYTEST_RELEASE=1
 # shellcheck disable=SC2046,SC2086 # one option per program
 cargo "$build" --release --locked --target "$triple" $(printf -- '-p %s ' $programs)
 

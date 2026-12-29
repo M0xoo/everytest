@@ -2,6 +2,8 @@
 
 use std::{
     cell::{Cell, RefCell},
+    future::poll_fn,
+    pin::pin,
     rc::Rc,
     time::Duration,
 };
@@ -373,6 +375,8 @@ pub struct RunningTest {
     apart: Cell<Duration>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
+    /// Says that the test's time ended while it was waiting for something.
+    out_of_time: RefCell<Option<Stop>>,
     /// The fixture that is being set up for it.
     pub setting_up: RefCell<Option<Name>>,
     pub soft_errors: RefCell<Vec<Stop>>,
@@ -403,6 +407,7 @@ impl RunningTest {
             apart: Cell::default(),
             changed: Notify::new(),
             given_up: RefCell::default(),
+            out_of_time: RefCell::default(),
             setting_up: RefCell::default(),
             soft_errors: RefCell::default(),
             should_fail: Cell::default(),
@@ -493,17 +498,44 @@ impl RunningTest {
                 Some(deadline) => tokio::select! {
                     () = changed => {}
                     () = sleep_until(deadline + GRACE) => {
-                        if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
-                            let limit = limit.as_millis();
-                            return Stop::error(format!("Fixture \"{name}\" timeout of {limit}ms exceeded during setup."));
-                        }
-                        let limit = self.limit.get().as_millis();
-                        let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
-                        return Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()));
+                        return self.time_is_up();
                     }
                 },
             }
         }
+    }
+
+    fn time_is_up(&self) -> Stop {
+        let mut out_of_time = self.out_of_time.borrow_mut();
+        let stop = out_of_time.get_or_insert_with(|| {
+            if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
+                return Stop::error(format!("Fixture \"{name}\" timeout of {}ms exceeded during setup.", limit.as_millis()));
+            }
+            let limit = self.limit.get().as_millis();
+            let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
+            Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()))
+        });
+        stop.clone()
+    }
+
+    /// Does `work`, and notices when the test's time ends while it waits. One that is late without having waited is not
+    /// out of time, as in Playwright, and neither is one that `is_looping`.
+    pub async fn watch<T>(&self, work: impl Future<Output = T>, is_looping: &Cell<bool>) -> T {
+        // One that was given up in a loop left it set.
+        is_looping.set(false);
+        let mut work = pin!(work);
+        poll_fn(|context| {
+            if !is_looping.get() && self.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+                self.time_is_up();
+            }
+            work.as_mut().poll(context)
+        })
+        .await
+    }
+
+    /// Why the test is out of time, if it is.
+    pub fn take_out_of_time(&self) -> Option<Stop> {
+        self.out_of_time.take()
     }
 
     /// What is left of the test's time.

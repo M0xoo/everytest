@@ -39,6 +39,11 @@
   proves: [launchApp.permissions]
   commands: [launchApp: {permissions: {all: deny, camera: allow}}]
 - name: allowed-at-start
+  platforms: [android]
+  reads: [permissions]
+  proves: [launchApp]
+  commands: [launchApp]
+- name: allowed-at-start
   platforms: [ios]
   reads: [answers, may be found]
   proves: [launchApp.permissions]

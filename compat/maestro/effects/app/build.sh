@@ -8,7 +8,9 @@ sdk=${ANDROID_HOME:?}
 tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)
 platform=$(find "$sdk/platforms" -name android.jar | sort -V | tail -1)
 work=$(mktemp -d)
-"$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml -o "$work/bare.apk"
+"$tools/aapt2" compile res/values/strings.xml -o "$work"
+# Maestro gives an app no permission when its table of resources is empty.
+"$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml -o "$work/bare.apk" "$work"/*.flat
 javac -nowarn --release 17 -cp "$platform" -d "$work/classes" Effects.java
 find "$work/classes" -name '*.class' -exec "$tools/d8" --lib "$platform" --min-api 26 --output "$work" {} +
 (cd "$work" && zip -q bare.apk classes.dex)

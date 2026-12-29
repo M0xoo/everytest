@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Result,
+    Error, Event, Result, event,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
@@ -77,6 +77,9 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+    /// Whether to tell everything that happens, with pictures.
+    #[serde(default)]
+    pub watch: bool,
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
@@ -157,6 +160,13 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
+        console.set_watched(options.watch);
+        if options.watch {
+            let directory = &self.crew.launcher.directory;
+            let config = options.config.as_ref().map(|config| directory.join(config));
+            let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
+            console.begin(event::run(root, &options.env).await);
+        }
         self.crew.launcher.plugins.drop_outdated();
         if let Some(kept) = self.kept.take() {
             if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
@@ -220,6 +230,7 @@ impl Engine {
 async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
+    console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
     crew.send(kept.worker, ToWorker::CarryOn {});
     let attempt =
         crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
@@ -235,6 +246,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
+            console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
                 console.line("  It passes from there on. To be sure, once more from the start:");
@@ -541,6 +553,9 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
+    console.happened(|| Event::Found {
+        tests: tests.iter().map(|test| event::listed(test, &config.projects[test.project].name)).collect(),
+    });
     if options.list {
         for test in &tests {
             let file = test.file.strip_prefix(&config.root).unwrap_or(&test.file);
@@ -746,6 +761,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
+                    if let Some(test) = assignment.test(tried.result.index, &known) {
+                        console.happened(|| tried.event(test));
+                    }
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
                     failures += 1;
                     if !is_retried {
@@ -762,10 +780,18 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 idle.push(worker);
             }
             FromWorker::Begin { index } => {
+                let runtime = crew.runtime(worker);
                 if let Some(assignment) = busy.get_mut(&worker) {
                     assignment.running = Some(index);
                     assignment.has_ended = false;
                     assignment.began = SystemTime::now();
+                    // Our own workers say so themselves, before the first step.
+                    if runtime == Some(Runtime::Node)
+                        && let Some(test) = assignment.test(index, &known)
+                    {
+                        let attempt = assignment.turn(index).map_or(0, |turn| turn.attempt);
+                        console.began(&test.id, attempt, false, crew.place(worker).1);
+                    }
                 }
             }
             FromWorker::End(result) => {
@@ -784,7 +810,16 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     .get(&(assignment.group.project, assignment.group.file.as_path(), result.index))
                     .map_or(0, |test| test.retries);
                 let is_over = assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
-                let tried = Tried { result: *result, place: crew.place(worker), began: assignment.began };
+                let mut result = *result;
+                // Node leaves it to us to tell what was on the page.
+                let seen = result.page.as_deref_mut().map(event::of_page).filter(|seen| !seen.areas.is_empty());
+                let tried = Tried { result, place: crew.place(worker), began: assignment.began };
+                if let Some(test) = assignment.test(tried.result.index, &known) {
+                    if let Some(view) = seen {
+                        console.happened(|| Event::Seen { test: test.id.clone(), view });
+                    }
+                    console.happened(|| tried.event(test));
+                }
                 report.record(assignment.group.project, &assignment.group.file, tried, is_over);
             }
             FromWorker::Done { remaining, failed, kept: is_kept } => {
@@ -847,6 +882,10 @@ struct Assignment {
 }
 
 impl Assignment {
+    fn test<'k>(&self, index: TestIndex, known: &'k Known) -> Option<&'k Test> {
+        known.get(&(self.group.project, self.group.file.as_path(), index)).copied()
+    }
+
     /// The tests that the worker says are over, without having said how they went.
     fn lost<'k>(&self, remaining: &[Turn], known: &'k Known) -> impl Iterator<Item = &'k Test> {
         let is_open = |turn: &&Turn| !self.ended.contains(&turn.index) && !remaining.iter().any(|left| left.index == turn.index);

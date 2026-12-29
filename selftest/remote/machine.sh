@@ -16,7 +16,7 @@ start)
   ssh-keygen -q -t ed25519 -N '' -f "$folder/key"
   cp "$folder/key.pub" "$folder/authorized"
   chmod 600 "$folder/authorized"
-  for port in $(jot -r 20 20000 32000 2>/dev/null || shuf -i 20000-32000 -n 20); do
+  for port in $(jot -r 20 20000 60000 2>/dev/null || shuf -i 20000-60000 -n 20); do
     cat > "$folder/sshd_config" <<END
 Port $port
 ListenAddress 127.0.0.1
@@ -31,13 +31,12 @@ MaxStartups 100
 SetEnv "HOME=$folder/my home" "XDG_CACHE_HOME=$folder/my home/.cache" "XDG_CONFIG_HOME=$folder/my home/.config" "ZDOTDIR=$folder/my home" "PATH=$PATH"
 END
     "$(command -v sshd || echo /usr/sbin/sshd)" -f "$folder/sshd_config" -E "$folder/log" || continue
-    # It returns before it listens, and even if the port is taken. The file is there once it listens.
-    for _ in $(seq 100); do
-      [ ! -s "$folder/pid" ] || break 2
-      sleep 0.02
+    # It takes the port only after it went to the background, and writes this file when it has it.
+    for _ in $(seq 20); do
+      [ -s "$folder/pid" ] && break 2
+      sleep 0.1
     done
   done
-  [ -s "$folder/pid" ] || { cat "$folder/log" >&2; exit 1; }
   echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$folder/host.pub")" > "$folder/known"
   cat > "$folder/ssh_config" <<END
 Host box

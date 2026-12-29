@@ -4295,6 +4295,132 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "android-android-settings-appium-first-1",
+      "platform": "android",
+      "suite": "Android settings",
+      "tool": "Appium",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "UiAutomator2 driver 10.13.0, no waiting for idle, Mocha, one session for all tests, its server kept running for later runs",
+      "count": 5,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "a0f4f33",
+      "machine": "android-34",
+      "date": "2026-12-29",
+      "run": 52514437882,
+      "same": [
+        5,
+        5
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 19.2808,
+          "low": 18.1064,
+          "high": 20.1919
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 10.5523,
+          "low": 9.7013,
+          "high": 10.921
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "android-android-settings-appium-next-1",
+      "platform": "android",
+      "suite": "Android settings",
+      "tool": "Appium",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "UiAutomator2 driver 10.13.0, no waiting for idle, Mocha, one session for all tests, its server kept running for later runs",
+      "count": 5,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "a0f4f33",
+      "machine": "android-34",
+      "date": "2026-12-29",
+      "run": 52514437882,
+      "same": [
+        5,
+        5
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 17.4186,
+          "low": 15.8563,
+          "high": 18.0425
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 10.1561,
+          "low": 9.7463,
+          "high": 10.6969
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "android-android-settings-appium-failure-1",
+      "platform": "android",
+      "suite": "Android settings",
+      "tool": "Appium",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "UiAutomator2 driver 10.13.0, no waiting for idle, Mocha, one session for all tests, its server kept running for later runs",
+      "count": 1,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "a0f4f33",
+      "machine": "android-34",
+      "date": "2026-12-29",
+      "run": 52514437882,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 9.1169,
+          "low": 8.4873,
+          "high": 9.4853
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 3.4101,
+          "low": 3.2321,
+          "high": 3.5309
+        }
+      },
+      "app": null
     }
   ],
   "noRival": [

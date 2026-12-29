@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
 use everytest_server as server;
 use flows::FlowArgs;
@@ -224,7 +224,7 @@ enum CarryOn {
 impl CarryOn {
     fn keep_after(self) -> Option<u32> {
         match self {
-            Self::Auto => Some(1000),
+            Self::Auto => Some(KEEP_AFTER),
             Self::Always => Some(0),
             Self::Never => None,
         }
@@ -270,6 +270,10 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+/// Why a run is on its own, and may find the ports of its servers taken.
+const BUSY: &str =
+    "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
+
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
     let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
@@ -298,6 +302,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
         // A run there can also leave a failed test there to carry on with.
         match session::run(&directory, &options, |output| output.print()).await {
             Ok(Some(outcome)) => return outcome,
+            Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
             Err(error) => eprintln!("  ! {error}"),
         }

@@ -104,6 +104,32 @@ for (const [name, input] of [['typed into', `fill('a')`], ['given a key', `press
   });
 }
 
+/** Begins an animation that takes 600 ms, and clicks what it changes. */
+const animated = (style: string, value: string) => `test('clicks', async ({ page }) => {
+  await page.goto('/plain');
+  await page.getByRole('button').evaluate((button) => {
+    button.style.transition = 'all 600ms linear';
+    getComputedStyle(button).${style};
+    button.style.${style} = '${value}';
+  });
+  await page.getByRole('button').click();
+});`;
+
+test('a button that slides for 600 ms is what the app does', async ({ project }) => {
+  const sums = spent(await run(project, animated('transform', 'translate(200px, 100px)')));
+  // The first look cannot tell yet whether it moves.
+  expect(sums.still, JSON.stringify(sums)).toBeGreaterThan(450);
+  expect(sums.still, JSON.stringify(sums)).toBeLessThan(700);
+});
+
+test('an animation that moves nothing is not the time of the app', async ({ project }) => {
+  const ran = await run(project, animated('borderRadius', '9px'));
+  const sums = spent(ran);
+  expect(sums.notice, JSON.stringify(sums)).toBeGreaterThan(450);
+  expect(sums.still ?? 0, JSON.stringify(sums)).toBe(0);
+  expect(phasesOf(ran).some(({ kind, detail }) => kind === 'notice' && detail?.startsWith('border'))).toBe(true);
+});
+
 test('a font that EveryTest waits for is its own time', async ({ project }) => {
   const body = `test('measures', async ({ page }) => {
     await page.goto('/fonts');

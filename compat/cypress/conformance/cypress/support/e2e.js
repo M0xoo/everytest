@@ -27,8 +27,13 @@ globalThis.failsWith = (...parts) => {
   });
 };
 
+/** Says something to the browser itself. */
+globalThis.toBrowser = (command, params = {}) => Cypress.automation('remote:debugger:protocol', { command, params });
+
 beforeEach(() => {
   facts = [];
+  // Now and then the window of Cypress loses the focus, and Cypress sends other events then: `focus.cy.js` compares both on purpose.
+  return toBrowser('Emulation.setFocusEmulationEnabled', { enabled: true });
 });
 afterEach(function () {
   cy.task('facts', { title: this.currentTest.fullTitle(), attempt: Cypress.currentRetry, facts }, { log: false });

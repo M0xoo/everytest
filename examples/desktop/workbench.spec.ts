@@ -35,6 +35,13 @@ test('sorts a table and chooses from it', async ({ desktop }) => {
   await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 150');
 });
 
+test('checks a box in one row of many', async ({ desktop }) => {
+  await desktop.getByRole('checkbox', { name: 'Pack Tool 3', exact: true }).click();
+  await expect(desktop.getByTestId('status')).toHaveText('Packed Tool 3');
+  await expect(desktop.getByRole('checkbox', { name: 'Pack Tool 3', exact: true })).toBeChecked();
+  await expect(desktop.getByRole('checkbox', { name: 'Pack Tool 2', exact: true })).not.toBeChecked();
+});
+
 test('opens a branch of a tree', async ({ desktop }) => {
   const tree = desktop.getByTestId('folders');
   await expect(tree.getByText('Nails')).toHaveCount(0);

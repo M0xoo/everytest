@@ -583,10 +583,10 @@ impl Session {
     /// Writes into a field without the keyboard, instead of what is there.
     pub async fn write(&mut self, id: &str, text: &str) -> Result<()> {
         // The app hears of both, as with Appium.
-        self.set(id, text, !text.is_empty()).await
+        self.enter(id, text, !text.is_empty()).await
     }
 
-    async fn set(&mut self, id: &str, text: &str, empties: bool) -> Result<()> {
+    async fn enter(&mut self, id: &str, text: &str, empties: bool) -> Result<()> {
         let (seen, node) = self.element(id).await?;
         let node = &seen.whole.nodes[node];
         // A line break only becomes part of the text; spelled out like this it stands for the key.
@@ -992,7 +992,7 @@ impl Session {
             "replaceElementValue" => {
                 let id = arguments["elementId"].as_str().or(arguments[ELEMENT].as_str());
                 let id = id.ok_or_else(|| Failure::argument("`elementId` is missing"))?;
-                self.set(id, text(arguments, "text")?, false).await?;
+                self.enter(id, text(arguments, "text")?, false).await?;
             }
             // Every look at the screen reads it anew, so what is left is the wait.
             "resetAccessibilityCache" => drop(self.settled().await?),

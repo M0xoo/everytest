@@ -313,7 +313,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(remote::check(&on, &directory, options, &|output| output.print()).await);
+        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();

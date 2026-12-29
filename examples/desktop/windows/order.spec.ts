@@ -20,12 +20,16 @@ test('has typed only once the busy app has taken it', async ({ desktop }) => {
   const customer = desktop.getByRole('textbox', { name: 'Customer' });
   await customer.fill('Ada');
   await customer.press('End');
-  await desktop.getByRole('button', { name: 'Check stock' }).click();
-  await desktop.type(' B');
-  expect(await customer.inputValue()).toBe('Ada B');
-  await desktop.getByRole('button', { name: 'Check stock' }).click();
-  await desktop.press('Backspace');
-  expect(await customer.inputValue()).toBe('Ada ');
+  const takes = async (act: () => Promise<void>) => {
+    await desktop.getByRole('button', { name: 'Check stock' }).click();
+    const began = Date.now();
+    await act();
+    return Date.now() - began;
+  };
+  expect(await takes(() => desktop.type(' B'))).toBeGreaterThan(1000);
+  await expect(customer).toHaveValue('Ada B');
+  expect(await takes(() => desktop.press('Backspace'))).toBeGreaterThan(1000);
+  await expect(customer).toHaveValue('Ada ');
 });
 
 test('answers a dialog of WPF', async ({ desktop }) => {

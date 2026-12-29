@@ -285,7 +285,9 @@ async fn work(
             message = mail.recv() => message,
         };
         match message {
-            Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
+            Some(ToWorker::Reply { id, result, error, phases }) => {
+                world.line.answer(id, error.map_or(Ok(result), Err), phases);
+            }
             Some(ToWorker::Event { session, event, data, .. }) => {
                 world.line.tell(&world, session, &event, data.as_ref());
                 if event == "url"

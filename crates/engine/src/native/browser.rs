@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, from_json, mask::HIDDEN};
+use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, from_json, mask::HIDDEN, phase};
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
@@ -37,7 +37,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, Typing, record, record_typing},
+    steps::{LastCall, Typing, record, record_typing, spend},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -135,7 +135,7 @@ impl Context {
         if world.modules.awaits_quiet.get() {
             config["settings"]["followsRequests"] = true.into();
         }
-        let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
+        let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
@@ -380,7 +380,7 @@ impl Context {
 
     /// Straight to the plugin, as no part of what the test does.
     pub async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
-        world.line.request(PLUGIN, Method::Call, Some(self.session), Some(action), params).await
+        world.line.request(world, PLUGIN, Method::Call, Some(self.session), Some(action), params).await
     }
 
     /// For requests that share the cookies of the pages.
@@ -687,7 +687,7 @@ impl Context {
         self.services.borrow_mut().clear();
         self.main.take();
         self.downloads.take().iter().for_each(|download| download.forget());
-        let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
+        let closed = world.line.request(world, PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
         if self.is_whole {
             self.browser.lose(world);
         }
@@ -1144,7 +1144,7 @@ pub async fn slow_down(world: &World, kind: &str, method: &str) {
         && let Some(pause) = world.option("launchOptions").field("slowMo").as_number().filter(|pause| *pause > 0.0)
     {
         let work = async {
-            sleep(milliseconds(pause)).await;
+            spend(world, phase::SLEEP, Some("slowMo"), sleep(milliseconds(pause))).await;
             Flow::Ok(())
         };
         let _ = perform(world, || "slowMo".into(), false, None, work).await;
@@ -1265,10 +1265,10 @@ impl Page {
             "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
             "domcontentloaded" | "load" => {
                 let this = Value::Host(Rc::clone(self) as _);
+                self.emit(world, event, this.clone());
                 if event == "load" {
                     self.context.tell(world, "pageload", &this);
                 }
-                self.emit(world, event, this);
             }
             "crash" => {
                 self.emit(world, event, Value::Host(Rc::clone(self) as _));
@@ -1349,8 +1349,8 @@ impl Page {
         if !self.is_closed.replace(true) {
             self.video().iter().for_each(|video| video.end());
             let this = Value::Host(Rc::clone(self) as _);
+            self.emit(world, "close", this.clone());
             self.context.tell(world, "pageclose", &this);
-            self.emit(world, "close", this);
             let stop = Stop::error("Target page, context or browser has been closed");
             self.listeners.end_waits("close", &stop);
             self.wires.end_waits(&stop);
@@ -1414,8 +1414,11 @@ impl Page {
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
-        let is_heard = self.listeners.emit(world, event, &value);
-        (SHARED.contains(&event) && self.context.listeners.emit(world, event, &value)) || is_heard
+        let tell_context = || SHARED.contains(&event) && self.context.listeners.emit(world, event, &value);
+        if event == "console" {
+            return self.listeners.emit(world, event, &value) | tell_context();
+        }
+        tell_context() | self.listeners.emit(world, event, &value)
     }
 
     /// Runs `function` where `origin` stores things, answering all requests with an empty document instead of the site.
@@ -1550,7 +1553,7 @@ impl Page {
             };
             self.ask(world, "press", params([("key", key.into())]), None).await?;
             if let Some(delay) = delay {
-                sleep(milliseconds(delay)).await;
+                spend(world, phase::SLEEP, Some("delay"), sleep(milliseconds(delay))).await;
             }
         }
         Ok(None)
@@ -1610,7 +1613,7 @@ impl Host for Page {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
                         let work = async {
-                            sleep(pause).await;
+                            spend(&world, phase::SLEEP, None, sleep(pause)).await;
                             Flow::Ok(())
                         };
                         perform(&world, || format!("wait {shown}"), false, None, work)
@@ -2316,7 +2319,7 @@ impl Keyboard {
         for name in &names {
             press("key_down", name).await?;
         }
-        sleep(milliseconds(delay)).await;
+        spend(world, phase::SLEEP, Some("delay"), sleep(milliseconds(delay))).await;
         for name in names.iter().rev() {
             press("key_up", name).await?;
         }
@@ -2412,7 +2415,7 @@ impl Host for Mouse {
                 for (action, asked) in calls {
                     self.0.ask(&world, action, asked, None).await.map_err(|error| failed(&title, &error))?;
                     if let Some(pause) = held.filter(|_| action == "mouse_down") {
-                        sleep(milliseconds(pause)).await;
+                        spend(&world, phase::SLEEP, Some("delay"), sleep(milliseconds(pause))).await;
                     }
                 }
                 Ok(Value::Undefined)

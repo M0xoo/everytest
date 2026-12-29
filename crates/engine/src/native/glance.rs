@@ -12,7 +12,7 @@ use tokio::time::{sleep, timeout};
 use super::{
     World,
     network::Request,
-    steps::{RunningTest, tenths},
+    steps::{self, RunningTest, tenths},
 };
 use crate::event::{Event, Shown};
 
@@ -25,7 +25,7 @@ pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<
     let watching = async {
         loop {
             sleep(OFTEN).await;
-            take(world, test).await;
+            steps::aside(take(world, test)).await;
         }
     };
     let (mut work, watching) = (pin!(work), pin!(watching));

@@ -2,7 +2,7 @@
 //! loaded, and which of the browser's processes shows it.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -10,6 +10,10 @@ use std::{
 };
 
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
+use everytest_web::{
+    BINDING, INJECTED, WORLD,
+    params::{LoadState, Topic},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -18,15 +22,13 @@ use tokio::{
 };
 
 use crate::{
-    cdp::{Cdp, Event, LET_GO, Line, Pending},
+    cdp::{Cdp, Event, Heard, LET_GO, Line, Pending},
     film::Film,
-    network::{Gate, Topic, refuse, translate},
+    network::{Gate, refuse, translate},
     order::Order,
     trace::{self, Trace},
 };
 
-const INJECTED: &str = include_str!("injected.js");
-const WORLD: &str = "everytest";
 /// The fonts that Chrome itself starts with. Without a window it knows none of them, and texts get other widths.
 static FONTS: LazyLock<Value> = LazyLock::new(|| {
     let all: Value = serde_json::from_str(include_str!("fonts.json")).unwrap_or_default();
@@ -36,22 +38,10 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
-/// What pages call to reach the test.
-pub const BINDING: &str = "__everytest_call";
 /// How long a document has to be without requests until its network counts as quiet, as in Playwright.
 const QUIET: Duration = Duration::from_millis(500);
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
 const FRAME_GONE: &str = "everytest.frameGone";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LoadState {
-    Commit,
-    DomContentLoaded,
-    #[default]
-    Load,
-    NetworkIdle,
-}
 
 /// Where scripts run: our isolated world, or the page's own.
 #[derive(Clone, Copy)]
@@ -546,11 +536,17 @@ impl Tab {
     /// Keeps the tab's [`State`] current from its event stream.
     async fn track(self: Arc<Self>, mut events: Line) {
         let mut order = Order::default();
+        // Nobody goes on before what happened earlier is known.
+        let mut answers = VecDeque::new();
         loop {
             let deadline = order.deadline();
             let next = tokio::select! {
-                event = events.recv() => match event {
-                    Some(event) => order.hear(event),
+                heard = events.next() => match heard {
+                    Some(Heard::Event(event)) => order.hear(event),
+                    Some(Heard::Reply(answer)) => {
+                        answers.push_back((Instant::now(), answer));
+                        Vec::new()
+                    }
                     None => break,
                 },
                 () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => order.overdue(Instant::now()),
@@ -558,7 +554,11 @@ impl Tab {
             for event in next {
                 self.notice(&event);
             }
+            while let Some((_, answer)) = answers.pop_front_if(|(then, _)| order.is_told(*then)) {
+                answer.tell();
+            }
         }
+        answers.into_iter().for_each(|(_, answer)| answer.tell());
         self.state.send_modify(|state| state.closed = true);
         self.report("page_gone", &());
     }

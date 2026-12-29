@@ -2,7 +2,14 @@
 
 The front page and the guides of Studio, the profiler and Teams show these. They are taken on GitHub's machines, of a made-up shop, and never drawn.
 
-`<name>-light.webp` and `<name>-dark.webp` are 2560 × 1600 pixels, `<name>-phone-light.webp` and `<name>-phone-dark.webp` 780 × 1400. Each picture needs all four.
+`<name>-light.webp` and `<name>-dark.webp` are 2560 × 1600 pixels, `<name>-phone-light.webp` and `<name>-phone-dark.webp` 780 × 1040. Each picture needs all four.
+The workflow "Pictures for the site" takes those of Studio. Its window is never as narrow as a phone, so the phone ones are cut out of a larger one:
+
+```sh
+ffmpeg -i studio-narrow-light.png -vf crop=780:1040:1020:0 studio-stopped-phone-light.png
+ffmpeg -i studio-runs-light.png -vf crop=780:1040:0:560 studio-runs-phone-light.png
+```
+
 To renew them, put the PNG files of a run into a folder and convert them, which needs `cwebp`:
 
 ```sh

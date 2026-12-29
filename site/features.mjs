@@ -7,7 +7,7 @@ const here = import.meta.dirname;
 const features = JSON.parse(readFileSync(join(here, 'src/features.json'), 'utf8'));
 const asked = (process.env.SITE_SHOW ?? '').split(',').filter(Boolean);
 for (const name of asked) if (!(name in features)) throw new Error(`SITE_SHOW: there is no feature ${name}`);
-const SIZES = { '': [2560, 1600], '-phone': [780, 1400] };
+const SIZES = { '': [2560, 1600], '-phone': [780, 1040] };
 
 export function shows(name) {
   if (!(name in features)) throw new Error(`features.json does not name ${name}`);

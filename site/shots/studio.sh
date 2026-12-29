@@ -16,7 +16,6 @@ snap() {
 }
 for theme in light dark; do
   snap studio-stopped steps "$theme" 1280x800 ''
-  snap studio-earlier earlier "$theme" 1280x800 ''
   snap studio-runs runs "$theme" 1280x800 ''
   snap studio-code code "$theme" 1280x800 ''
   snap studio-terminal terminal "$theme" 1280x800 ''

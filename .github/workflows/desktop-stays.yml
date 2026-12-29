@@ -5,15 +5,17 @@ on:
   push:
     branches: [desktop-stays]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/**, selftest/stays/**, bench/desktop/plant.py, .github/workflows/desktop-stays.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: desktop-stays-${{ github.ref }}
+  group: desktop-stays-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   stays:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::story::Reason;
 
+/// How much one request can have, in bytes. Many a place that runs functions takes no more.
+pub const LARGEST: usize = 4 << 20;
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
 /// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,

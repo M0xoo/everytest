@@ -90,6 +90,7 @@ jobs:
         working-directory: compat/playwright/conformance
   # Cypress projects: every test ends, says and sees the same in Cypress itself, with the same browser
   cypress:
+    if: ${{ !github.event.pull_request.draft }}
     needs: build
     name: cypress (${{ matrix.version }})
     runs-on: ubuntu-24.04

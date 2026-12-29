@@ -223,9 +223,7 @@ fn keep(root: &Path, ago: u64, events: &str, more: &Value) -> PathBuf {
 }
 
 fn fails(root: &Path) -> String {
-    fs::read_to_string(root.join("fails")).unwrap()
-        + "\n"
-        + r#"{"event":"finished","passed":false,"duration":4100,"problem":null}"#
+    fs::read_to_string(root.join("fails")).unwrap() + r#"{"event":"finished","passed":false,"duration":4100,"problem":null}"#
 }
 
 fn list_runs(window: &mut Runtime<State>) {
@@ -385,7 +383,7 @@ fn a_run_can_fail_although_its_tests_passed() {
     let (mut window, root) = open();
     let passes = fs::read_to_string(root.join("passes")).unwrap();
     let finished =
-        |problem: &str| format!("{passes}\n{{\"event\":\"finished\",\"passed\":false,\"duration\":9,\"problem\":{problem}}}");
+        |problem: &str| format!("{passes}{{\"event\":\"finished\",\"passed\":false,\"duration\":9,\"problem\":{problem}}}");
     keep(&root, 1, &finished("null"), &json!({}));
     keep(&root, 2, &finished("\"the server did not stop\""), &json!({}));
     list_runs(&mut window);

@@ -10,7 +10,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
-const plain = (text, project) => (text ?? '').replaceAll(project, '.').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
+const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
 async function run(command, args, cwd, env = {}) {
   const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env } });
@@ -50,9 +50,9 @@ function outcomes(report, project) {
 
 const hash = content => createHash('sha256').update(content).digest('hex');
 
-/** An archive of requests without its times. */
+/** An archive of requests without its times and ports. */
 function requested(content) {
-  const isTime = /^(startedDateTime|time|timings|_monotonicTime)$/;
+  const isTime = /^(startedDateTime|time|timings|pageTimings|_monotonicTime|_?serverPort)$/;
   return JSON.stringify(JSON.parse(content, (key, value) => (isTime.test(key) ? undefined : value)), null, 1);
 }
 
@@ -72,7 +72,7 @@ function filmed(content) {
 }
 
 /** What a trace tells: its steps, its requests and which files it has. Pictures of the moment and times are its own. */
-function traced(file, project) {
+function traced(file, projects) {
   const names = execFileSync('unzip', ['-Z1', file], { encoding: 'utf8' }).trim().split('\n');
   const lines = names.filter(name => /\.(trace|network)$/.test(name)).flatMap(name =>
     execFileSync('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter(Boolean).map(JSON.parse));
@@ -80,15 +80,13 @@ function traced(file, project) {
   const requests = lines.filter(({ type }) => type === 'resource-snapshot').map(({ snapshot: { request, response } }) =>
     `${request.method} ${request.url} ${request.postData?.text ?? ''} ${response.status}`);
   // A source is called by a hash of its path, which is another one there; what it says has to be the same.
-  const kinds = [...new Set(names.filter(name => !name.startsWith('resources/')).map(name => {
-    if (name.startsWith('screencast/')) return 'pictures of the page';
-    return name.startsWith('src/') ? `source ${hash(execFileSync('unzip', ['-p', file, name], { maxBuffer: 1 << 28 }))}` : name;
-  }))].sort();
-  return plain([...kinds, ...steps, ...requests.sort()].join('\n'), project);
+  const kinds = names.filter(name => !/^(resources|screencast)\//.test(name)).map(name =>
+    name.startsWith('src/') ? `source ${hash(execFileSync('unzip', ['-p', file, name], { maxBuffer: 1 << 28 }))}` : name).sort();
+  return plain([...kinds, ...steps, ...requests.sort()].join('\n'), ...projects);
 }
 
-/** What every file of a project holds, as far as it is the same in every run. */
-function files(folder, project) {
+/** What every file of a project holds, as far as it is the same in every run. `projects`: where the project was, by its paths. */
+function files(folder, ...projects) {
   const found = new Map();
   for (const item of readdirSync(folder, { recursive: true, withFileTypes: true })) {
     const path = join(item.parentPath, item.name);
@@ -96,10 +94,10 @@ function files(folder, project) {
     if (!item.isFile() || /(^|\/)(\.git|\.everytest|node_modules)\//.test(name) || name === 'report.json') continue;
     const content = readFileSync(path);
     const isText = !content.includes(0);
-    const dated = text => plain(text, project).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z|\w{3}, \d\d \w{3} \d{4} [\d:]{8} GMT/g, 'DATE');
+    const dated = text => plain(text, ...projects).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z|\w{3}, \d\d \w{3} \d{4} [\d:]{8} GMT/g, 'DATE');
     const kind = extname(name);
     if (kind === '.webm') found.set(name, filmed(content));
-    else if (kind === '.zip') found.set(name, traced(path, project));
+    else if (kind === '.zip') found.set(name, traced(path, projects));
     else if (kind === '.har') found.set(name, dated(requested(content.toString())));
     else if (kind === '.cast') found.set(name, dated(shown(content.toString())));
     // Its pictures are those of the `.cast`, each for as long as it was there.
@@ -119,53 +117,57 @@ function fetched(name, to) {
   return line('pwd -P').toString().trim();
 }
 
-function differing(title, one, other) {
-  let count = 0;
+/** What differs between two sides, by name, and how. */
+function differing(one, other, describe) {
+  const found = new Map();
   for (const name of new Set([...one.keys(), ...other.keys()])) {
-    const [a, b] = [one.get(name) ?? 'nothing', other.get(name) ?? 'nothing'];
-    if (a === b) continue;
-    count++;
-    const [left, right] = [a.split('\n'), b.split('\n')];
-    const at = left.findIndex((line, index) => line !== right[index]);
-    const index = at < 0 ? left.length : at;
-    console.log(`${title}: ${name}\n    here:  ${left[index]?.slice(0, 300)}\n    there: ${right[index]?.slice(0, 300)}`);
+    const [a, b] = [one.get(name), other.get(name)];
+    if (JSON.stringify(a) !== JSON.stringify(b)) found.set(name, describe(a, b));
   }
-  return count;
+  return found;
+}
+
+function results(one, other) {
+  const lines = ['status', 'errors', 'files', 'stdout', 'stderr'].flatMap(key => {
+    const [a, b] = [one, other].map(result => JSON.stringify(result?.[key]));
+    return a === b ? [] : [`    ${key} here:  ${a}`, `    ${key} there: ${b}`];
+  });
+  return lines.join('\n');
+}
+
+function contents(one = 'nothing', other = 'nothing') {
+  const [left, right] = [one.split('\n'), other.split('\n')];
+  const at = left.findIndex((line, index) => line !== right[index]);
+  const index = at < 0 ? left.length : at;
+  return `    here:  ${left[index]?.slice(0, 300)}\n    there: ${right[index]?.slice(0, 300)}`;
+}
+
+/** Runs the suite in a copy of `folder`, called `side`. */
+async function checked(folder, all, side, on) {
+  const project = join(all, side, basename(folder));
+  mkdirSync(dirname(project));
+  cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
+  await run('git', ['init', '-q'], project);
+  const began = performance.now();
+  const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
+  const seconds = ((performance.now() - began) / 1000).toFixed(1);
+  const report = join(project, 'report.json');
+  if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
+  const found = existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map();
+  return { project, code, seconds, breaks: said.split('is lost').length - 1, found };
 }
 
 let differences = 0;
 for (const folder of folders) {
   const all = realpathSync(mkdtempSync('/tmp/et-compare-'));
-  const sides = [];
-  for (const [side, on] of [['here', ['--no-session']], ['there', ['--on', machine]]]) {
-    const project = join(all, side, basename(folder));
-    mkdirSync(dirname(project));
-    cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
-    await run('git', ['init', '-q'], project);
-    const began = performance.now();
-    const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
-    const seconds = ((performance.now() - began) / 1000).toFixed(1);
-    const report = join(project, 'report.json');
-    if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
-    sides.push({ project, code, seconds, breaks: said.split('is lost').length - 1, found: existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map() });
-  }
-  const [here, there] = sides;
-  const names = new Set([...here.found.keys(), ...there.found.keys()]);
-  let different = here.code !== there.code || !names.size ? 1 : 0;
-  for (const name of names) {
-    const [one, other] = [here.found.get(name), there.found.get(name)];
-    if (JSON.stringify(one) === JSON.stringify(other)) continue;
-    different++;
-    console.log(`${name}`);
-    for (const key of ['status', 'errors', 'files', 'stdout', 'stderr']) {
-      const [a, b] = [one, other].map(result => JSON.stringify(result?.[key]));
-      if (a !== b) console.log(`    ${key} here:  ${a}\n    ${key} there: ${b}`);
-    }
-  }
-  const mine = files(here.project, here.project);
-  const back = files(there.project, there.project);
+  const here = await checked(folder, all, 'here', ['--no-session']);
+  const there = await checked(folder, all, 'there', ['--on', machine]);
   const copy = join(all, 'machine');
-  const left = files(copy, fetched(basename(folder), copy));
+  const place = fetched(basename(folder), copy);
+  const mine = files(here.project, here.project);
+  // Traces keep the paths of the machine.
+  const back = files(there.project, there.project, place);
+  const left = files(copy, place);
   for (const name of mine.keys()) {
     // What tests write next to their results stays there if Git ignores it.
     if (back.has(name) || !left.has(name) || /^(test-results|playwright-report)\//.test(name)) continue;
@@ -173,10 +175,28 @@ for (const folder of folders) {
     console.log(`stays on the machine, as Git ignores it: ${name}`);
     back.set(name, left.get(name));
   }
-  different += differing('file that came back', mine, back);
-  different += differing('file on the machine', mine, left);
+  const kinds = {
+    run: differing(here.found, there.found, results),
+    'file that came back': differing(mine, back, contents),
+    'file on the machine': differing(mine, left, contents),
+  };
+  // What is not even the same in two runs here says nothing about the machine.
+  const isAny = Object.values(kinds).some(found => found.size);
+  const again = isAny ? await checked(folder, all, 'again', ['--no-session']) : here;
+  const shaky = new Set([
+    ...differing(here.found, again.found, results).keys(),
+    ...(isAny ? differing(mine, files(again.project, again.project), contents).keys() : []),
+  ]);
+  let different = 0;
+  for (const [kind, found] of Object.entries(kinds)) {
+    for (const [name, how] of found) {
+      if (!shaky.has(name)) different++;
+      console.log(`${shaky.has(name) ? 'differs in two runs here as well, ' : ''}${kind}: ${name}\n${how}`);
+    }
+  }
+  if (!here.found.size || (here.code !== there.code && here.code === again.code)) different++;
   const passed = [...here.found.values()].filter(({ status }) => status === 'passed').length;
-  console.log(`${folder}: ${names.size} runs, ${mine.size} files, ${passed} passed here, ${different} differences, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
+  console.log(`${folder}: ${here.found.size} runs, ${mine.size} files, ${passed} passed here, ${different} differences, ${shaky.size} shaky, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
   differences += different;
   rmSync(all, { recursive: true });
 }

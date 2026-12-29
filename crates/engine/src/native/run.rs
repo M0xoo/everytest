@@ -35,6 +35,7 @@ use super::{
 use crate::{
     Event, Filter, event,
     plugins::Need,
+    run::worker_count,
     worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
@@ -263,19 +264,20 @@ impl Worker {
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
             let live = self.live.as_ref().filter(|_| !filters.is_empty());
-            for path in
-                live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()])
-            {
+            let mut paths =
+                live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()]);
+            paths.retain(|path| {
                 let shown = path.to_string_lossy();
-                if live.is_none() && (!project.matches.match_any(&shown) || project.ignores.match_any(&shown)) {
-                    continue;
-                }
+                (live.is_some() || project.matches.match_any(&shown) && !project.ignores.match_any(&shown))
+                    && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+            });
+            let threads = worker_count(config.workers.as_deref()).unwrap_or(1);
+            self.world.modules.read_ahead(&paths, threads);
+            for path in paths {
+                let shown = path.to_string_lossy();
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
                 let wanted: Vec<_> = filters.iter().filter(|filter| filter.matches(&shown)).collect();
-                if !filters.is_empty() && wanted.is_empty()
-                    || errors.iter().any(|error| error.file == path)
-                    || left.iter().any(|left| left.file == path)
-                {
+                if errors.iter().any(|error| error.file == path) || left.iter().any(|left| left.file == path) {
                     continue;
                 }
                 let loaded = match self.load(&path).await {
@@ -340,6 +342,7 @@ impl Worker {
                     }
                 }
             }
+            self.world.modules.forget_ahead();
         }
         // It may have been fine in an earlier project.
         chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));

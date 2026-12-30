@@ -1,0 +1,24 @@
+name: Chrome profile ends
+on: { push: { branches: [chrome-profile-trial] } }
+permissions: { contents: read }
+concurrency: { group: chrome-profile-trial, cancel-in-progress: true }
+jobs:
+  ends:
+    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15] } }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with: { node-version: 24 }
+      - name: Build main, and the mend
+        run: |
+          for one in main:$(git merge-base origin/main HEAD) both:HEAD; do
+            git checkout -q "${one#*:}" -- plugins crates
+            cargo build --release --locked -p everytest -p everytest-chromium
+            mkdir "$RUNNER_TEMP/${one%%:*}"; cp target/release/everytest target/release/everytest-chromium "$RUNNER_TEMP/${one%%:*}"
+          done
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node -e "require('fs').accessSync('node_modules/.bin/playwright')" && node node_modules/electron/install.js
+        working-directory: compat/playwright/electron
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}bash trial/ends.sh

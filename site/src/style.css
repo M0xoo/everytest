@@ -15,7 +15,7 @@ nav.top a{text-decoration:none}nav.top a:not(.brand):hover{text-decoration:under
 .brand svg{width:26px;height:26px}.tip{fill:#ffc400}
 .theme{width:40px;height:40px;display:grid;place-items:center;border-radius:50%}.theme:hover{background:var(--lift)}
 h1,h2{font-weight:560;letter-spacing:-.035em;line-height:1.05;text-wrap:balance}
-h1{font-size:clamp(2.55rem,5.15vw,4.6rem);max-width:13.5ch}
+h1{overflow-wrap:anywhere;font-size:clamp(2.55rem,5.15vw,4.6rem);max-width:13.5ch}
 h2{font-size:clamp(2rem,3.7vw,3.2rem)}
 .home header,.hero{background:var(--plug);color:#17191d}.home .tip{fill:#fff}.home .theme:hover{background:#ffffff40}
 .hero{padding:clamp(28px,4vw,56px) 0 64px}
@@ -31,7 +31,7 @@ h2{font-size:clamp(2rem,3.7vw,3.2rem)}
 .seen{background:var(--lift);border-radius:14px;padding:20px 24px;min-height:112px;display:flex;flex-direction:column;justify-content:center;gap:6px}
 .seen strong{font-size:1.3rem;font-weight:600;letter-spacing:-.02em}.seen small{color:var(--soft);font-size:.95rem}
 .seen code{padding:0}.seen table{width:100%;border-collapse:collapse;font:400 .95rem "Geist Mono",monospace}.seen td,.seen th{text-align:left;padding:5px 0;font-weight:400}.seen th{color:var(--soft)}
-.shop{flex-direction:row;justify-content:space-between;align-items:center}.shop i{font-style:normal;white-space:nowrap;background:#1f4fd8;color:#fff;padding:12px 20px;border-radius:9px;font-weight:600}
+.shop>:first-child{flex:1 1 8rem}.shop{flex-flow:row wrap;gap:10px;justify-content:space-between;align-items:center}.shop i{font-style:normal;white-space:nowrap;background:#1f4fd8;color:#fff;padding:12px 20px;border-radius:9px;font-weight:600}
 .act{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center}
 .btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:12px;background:var(--plug);color:var(--on-plug);font-weight:600;text-decoration:none}
 .btn:hover{background:#ffd343}
@@ -79,7 +79,7 @@ section{margin-top:clamp(88px,9.5vw,136px)}.plug+section,main+.end{margin-top:0}
 .bars{display:grid;gap:26px;margin-top:8px}
 .bar{display:grid;grid-template-columns:250px 1fr;gap:24px;align-items:center;font-size:1.1rem}
 .bar div{display:flex;align-items:center;gap:16px}
-.bar i{height:46px;border-radius:9px;background:var(--line);width:calc(var(--n)/1.57*(100% - 110px));min-width:9px}
+.bar i{height:46px;border-radius:9px;background:var(--line);width:calc(var(--n)/1.57*(100% - 6.875rem));min-width:9px}
 .bar.us i{background:var(--plug)}.bar.us{font-weight:600}
 .bar b{font-weight:600;font-size:1.5rem;letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
 .fine{color:var(--soft);font-size:.98rem;margin-top:30px;max-width:80ch}
@@ -95,7 +95,7 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:96px;color:#aeb5bf}fo
 .view{grid-area:2/1/span 2;display:grid;grid-template-rows:subgrid;min-width:0}.view[hidden]{display:grid!important;visibility:hidden}
 .view p{color:var(--soft);font-size:1.1rem;text-wrap:pretty}.view a{color:var(--ink);white-space:nowrap}
 .said{margin-top:clamp(56px,7vw,96px)}.said h3{font-size:clamp(1.7rem,2.9vw,2.5rem);font-weight:560;letter-spacing:-.035em;line-height:1.1;text-wrap:balance}
-.suite{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:20px 64px;align-items:center;padding:30px 0;border-top:1px solid var(--line)}.suite h3{font-size:1.3rem;font-weight:600;letter-spacing:-.02em}.suite p{color:var(--soft)}.suite .bars{gap:10px;margin:0}.suite .bar{grid-template-columns:6.2em 1fr;gap:16px}.suite .bar i{height:34px;width:calc(var(--n)*(100% - 110px))}
+.suite{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:20px 64px;align-items:center;padding:30px 0;border-top:1px solid var(--line)}.suite h3{font-size:1.3rem;font-weight:600;letter-spacing:-.02em}.suite p{color:var(--soft)}.suite .bars{gap:10px;margin:0}.suite .bar{display:flex;flex-wrap:wrap;gap:6px 16px}.suite .bar span{flex:0 0 6.2em}.suite .bar div{flex:1 1 9rem}.suite .bar i{height:34px;width:calc(var(--n)*(100% - 6.875rem))}
 @media(max-width:1100px){.join,.plug .foot{column-gap:72px}}
 @media(max-width:860px){
  .wrap{width:calc(100% - 40px)}nav.top{gap:16px;height:64px}nav.top .x{display:none}

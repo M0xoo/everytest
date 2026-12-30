@@ -72,7 +72,7 @@ async function make() {
       blockquote({ tokens }) { return `<aside>${this.parser.parse(tokens)}</aside>\n`; },
       table({ header, rows }) {
         const cells = (row, tag) => `<tr>${row.map(cell => `<${tag}>${this.parser.parseInline(cell.tokens)}</${tag}>`).join('')}</tr>`;
-        if (header.length > 2) return `<table><thead>${cells(header, 'th')}</thead><tbody>${rows.map(row => cells(row, 'td')).join('')}</tbody></table>\n`;
+        if (header.length > 2) return `<div class="wide"><table><thead>${cells(header, 'th')}</thead><tbody>${rows.map(row => cells(row, 'td')).join('')}</tbody></table></div>\n`;
         return `<dl class="facts">${rows.map(([a, ...rest]) => `<div><dt>${this.parser.parseInline(a.tokens)}</dt><dd>${rest.map(cell => this.parser.parseInline(cell.tokens)).join(' ')}</dd></div>`).join('')}</dl>\n`;
       },
     } });

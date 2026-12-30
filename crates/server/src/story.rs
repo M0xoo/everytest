@@ -6,8 +6,13 @@ use everytest_protocol::event::{Event, Listed, Problem, Shown};
 use regress::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::runs::is_picture;
+
 /// How much of a message or a screen is told where many of them are.
 const LONGEST: usize = 8 * 1024;
+/// How long a name is told, and how many of them.
+const NAME: usize = 1024;
+const NAMES: usize = 20;
 
 /// Tests that failed for the same reason, told by the first of them.
 #[derive(Clone, Serialize, Deserialize)]
@@ -94,19 +99,19 @@ impl Try {
         let whole = self.errors.iter().find(|problem| blamed.is_none_or(|(.., error)| problem.message.contains(error)));
         let error = whole.map(|problem| problem.message.as_str()).or(blamed.map(|(.., error)| error));
         let (picture, text) = match &self.shows {
-            Some(Shown::File(name)) => (Some(name.clone()), None),
-            Some(Shown::Text(text)) => (None, Some(cut(text))),
+            Some(Shown::File(name)) => (Some(name.clone()).filter(|name| is_picture(name)), None),
+            Some(Shown::Text(text)) => (None, Some(cut(text, LONGEST))),
             _ => (None, None),
         };
         Reason {
-            test: test.id.clone(),
-            titles: test.titles.clone(),
-            file: test.file.to_string_lossy().into_owned(),
+            test: cut(&test.id, NAME),
+            titles: names(&test.titles),
+            file: cut(&test.file.to_string_lossy(), NAME),
             line: test.line,
             step: blamed.map(|(at, ..)| at),
-            title: blamed.map(|(_, step, _)| step.title.clone()),
-            error: cut(error.unwrap_or("The test failed, and nothing says why.")),
-            similar: self.similar.clone(),
+            title: blamed.map(|(_, step, _)| cut(&step.title, NAME)),
+            error: cut(error.unwrap_or("The test failed, and nothing says why."), LONGEST),
+            similar: names(&self.similar),
             tests: 1,
             picture,
             text,
@@ -118,8 +123,12 @@ pub fn has_failed(status: &str) -> bool {
     matches!(status, "failed" | "timedOut")
 }
 
-fn cut(text: &str) -> String {
-    text[..text.floor_char_boundary(LONGEST)].to_owned()
+fn cut(text: &str, longest: usize) -> String {
+    text[..text.floor_char_boundary(longest)].to_owned()
+}
+
+fn names(all: &[String]) -> Vec<String> {
+    all.iter().take(NAMES).map(|name| cut(name, NAME)).collect()
 }
 
 /// Everything that is known about a run by now.

@@ -424,7 +424,8 @@ test('no machine is left on, and one that does not start costs no minutes', asyn
   const [owner] = readdirSync(join(server.folder, 'on'));
   writeFileSync(join(server.folder, 'on', owner, 'lost'), '');
   await server.start();
-  await expect.poll(() => log(server)).toContain('stop lost');
+  // A clock outside may have had it look a moment ago.
+  await expect.poll(() => log(server), { timeout: 20_000 }).toContain('stop lost');
   await run.is('running');
   await run.finish();
   await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1 });
@@ -577,4 +578,36 @@ test('a server without machines says so, and one with a wrong limit does not sta
   const plain = await usage(rosa, 'rosa-plain');
   expect([plain.used, plain.of, plain.limits]).toEqual([0, undefined, undefined]);
   for (const wrong of ['longest: 0', 'runs: 0', 'minuts: 3', 'tell: "http://example.com/"']) await expect(limited(wrong), wrong).rejects.toThrow(wrong.split(':')[0]);
+});
+
+test('a run that is deleted still counts for its project and its key', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 5, longest: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa', 'shop', 1);
+  const run = await Run.begin(server, key, 'a');
+  await run.is('running');
+  expect((await rosa.ask('DELETE', `/runs/${run.id}`)).status).toBe(200);
+  await expect.poll(() => log(server)).toContain(`stop ${run.id}-1`);
+  await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1, by: [{ project: 'shop' }] });
+  await (await Run.begin(server, key, 'b')).is('refused', 'this key has used 1 of 1 minutes');
+});
+
+test('whoever plays the clock does not make the server ask for its machines each time', async () => {
+  const server = await serve('server', `machines: { plugin: ${PLUGIN} }\nclock: outside\n`);
+  try {
+    for (let times = 0; times < 5; times++) expect((await fetch(`${server.address}/v1/clock`, { method: 'POST' })).status).toBe(200);
+    expect(readFileSync(join(server.folder, 'looks.log'), 'utf8')).toBe('look\n');
+  } finally {
+    await server.end();
+  }
+});
+
+test('nobody reads in an answer why a machine cannot be reached, and nowhere a secret', async ({ limited, person, request }) => {
+  const server = await limited('longest: 1', ', token: { secret: STAND_IN_SECRET }');
+  const key = await keyFor(await enter(server, person, request, 'rosa'), 'rosa');
+  const run = await Run.begin(server, key, 'a');
+  await run.is('running');
+  writeFileSync(join(server.folder, 'cut-off'), '');
+  const refused = await send(server, key, `/runs/${run.id}/shells`, JSON.stringify({ command: 'true' }));
+  expect(refused).toEqual({ status: 503, body: { error: 'the machine cannot be reached, and the log of the server says why' } });
 });

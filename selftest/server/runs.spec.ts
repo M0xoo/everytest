@@ -6,8 +6,8 @@ import { Follower } from './follow.mjs';
 import { type Server, type Somebody, bring, enter, expect, onDisk, serve, test as base } from './team';
 
 const TYPED = 'marked horse 4711';
-/** What such a picture begins with. */
-const PNG = Buffer.from('89504e47', 'hex');
+/** What such pictures begin with. */
+const [PNG, JPEG] = ['89504e470d0a1a0a', 'ffd8ffe0'].map(bytes => Buffer.from(bytes, 'hex'));
 
 const test = base.extend<{ project: Project }>({
   project: async ({ terminal }, use) => {
@@ -184,7 +184,7 @@ test('lines are taken once and in order, and only from a key of that project', a
   expect((await send(server, key, 'POST', '/runs', JSON.stringify({ id: 'a1' }))).body).toMatchObject({ id: run, lines: 2 });
 
   for (const text of ['no event\n', '{"a":1}\n', JSON.stringify(ended('a'))]) expect((await send(server, key, 'POST', `${events}2`, text)).status).toBe(400);
-  for (const [name, bytes] of [['1.png', Buffer.from('<script>')], ['1.html', PNG], ['..%2F1.png', PNG]] as const) {
+  for (const [name, bytes] of [['1.png', Buffer.from('<script>')], ['1.html', PNG], ['..%2F1.png', PNG], ['1.jpg', PNG], ['1.png', JPEG], ['1.png', PNG.subarray(0, 4)]] as const) {
     expect((await send(server, key, 'PUT', `/runs/${run}/pictures/${name}`, bytes)).status, name).toBe(400);
   }
   expect((await send(server, other, 'POST', `${events}2`, lines(ended('a')))).status).toBe(404);
@@ -401,4 +401,18 @@ test('nothing is added to a run that somebody stopped, nor with what came from a
   expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/keys/${keys[0].id}`)).status).toBe(200);
   expect((await send(server, its, 'POST', `/runs/${second}/events?from=0`, lines(found('a')))).status).toBe(401);
   expect((await send(server, its, 'PUT', `/runs/${second}/pictures/1.png`, PNG)).status).toBe(401);
+});
+
+test('what is to fix has no name that leads elsewhere, and none without an end', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-names');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'n1');
+  const long = 'x'.repeat(100_000);
+  const tests = ['a', 'b'].map(id => ({ id, project: '', file: `${long}.spec.ts`, line: 1, titles: [id, ...Array(50).fill(long)], plugins: [] }));
+  const shows = (test: string, file: string) => ({ event: 'screen', test, at: 0, shows: { file } });
+  const story = [{ event: 'found', tests }, began('a'), shows('a', '../../accounts/acme/keys'), ended('a', 'one'), began('b'), shows('b', '2.png'), ended('b', 'two')];
+  expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(...story, finished(false)))).toMatchObject({ status: 200 });
+  const { fixes } = (await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body;
+  expect(fixes.map((fix: any) => [fix.titles[0], fix.picture])).toEqual([['a', undefined], ['b', '2.png']]);
+  expect(JSON.stringify(fixes).length).toBeLessThan(100_000);
 });

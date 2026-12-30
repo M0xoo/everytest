@@ -276,7 +276,7 @@ fn no_run() -> Refused {
 }
 
 /// Whether the recorder names pictures like this.
-fn is_picture(name: &str) -> bool {
+pub fn is_picture(name: &str) -> bool {
     let number = name.strip_suffix(".png").or_else(|| name.strip_suffix(".jpg"));
     number.is_some_and(|number| (1..=9).contains(&number.len()) && number.bytes().all(|digit| digit.is_ascii_digit()))
 }
@@ -570,7 +570,8 @@ impl Accounts {
 
     /// Keeps a picture that an event is about to name.
     pub async fn take_picture(&self, key: &KeyFor, id: &str, name: &str, bytes: &[u8]) -> Result<(), Refused> {
-        if !is_picture(name) || !(bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xff\xd8")) {
+        let begins: &[u8] = if name.ends_with(".png") { b"\x89PNG\r\n\x1a\n" } else { b"\xff\xd8\xff" };
+        if !is_picture(name) || !bytes.starts_with(begins) {
             return Err(Refused::invalid("a picture is a PNG or a JPEG, and called by its number"));
         }
         loop {

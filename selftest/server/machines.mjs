@@ -38,7 +38,10 @@ function connect(session, name, command) {
 }
 
 const connection = {
-  start: ({ command }, session) => connect(session, machines.get(session), command),
+  start({ command }, session) {
+    if (existsSync(file('cut-off'))) throw new Error(`nothing answers to ${options.token}`);
+    return connect(session, machines.get(session), command);
+  },
   write({ data }, session) {
     programs.get(session).stdin.write(Buffer.from(data, 'base64'));
     return null;
@@ -72,7 +75,10 @@ const actions = {
     rmSync(file('on', owner, name), { force: true });
     return options.cost === undefined ? {} : { cost: options.cost };
   },
-  list: ({ owner }) => (existsSync(file('on', owner)) ? readdirSync(file('on', owner)) : []),
+  list({ owner }) {
+    appendFileSync(file('looks.log'), 'look\n');
+    return existsSync(file('on', owner)) ? readdirSync(file('on', owner)) : [];
+  },
 };
 
 const methods = {

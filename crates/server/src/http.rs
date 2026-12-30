@@ -205,7 +205,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
-            accounts.tick(true).await?;
+            accounts.tick_from_outside().await?;
             Ok(json(StatusCode::OK, &()))
         }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),

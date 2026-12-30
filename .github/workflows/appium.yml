@@ -22,9 +22,12 @@ jobs:
       matrix:
         include:
           - name: commands
-            tests: test_sessions.py test_fingers.py test_effects.py test_web.py test_android.py
+            tests: test_sessions.py test_effects.py test_web.py test_android.py
           - name: moving screens
             tests: test_moving.py
+          # The phone keeps a PIN.
+          - name: fingers
+            tests: test_fingers.py
     name: Android, ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -62,6 +65,10 @@ jobs:
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done; am wait-for-broadcast-idle'
+      - name: Teach the phone a finger
+        if: matrix.name == 'fingers'
+        run: |
+          DEVICE=emulator-5554 "$RUNNER_TEMP/python/bin/python" compat/appium/test_fingers.py
       - name: Compare
         run: >
           "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --device emulator-5554 --rounds "$ROUNDS" --tests $TESTS

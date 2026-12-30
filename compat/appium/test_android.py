@@ -479,6 +479,10 @@ def test_reads_the_network(driver, tell):
 
 def test_reads_about_the_device(driver, tell):
     about = driver.execute_script("mobile: deviceInfo", {})
+    for network in about["networks"]:
+        # A phone changes these from one moment to the next.
+        for name in ["linkDownBandwidthKbps", "linkUpstreamBandwidthKbps", "signalStrength"]:
+            network["capabilities"][name] = type(network["capabilities"][name]).__name__
     # Android gives every app that asks another one.
     tell(**{**about, "androidId": len(about["androidId"])})
 
@@ -496,17 +500,19 @@ def test_resets_the_cache(driver, tell):
 
 def test_reads_the_log(driver, tell):
     tell(has_it="logcat" in driver.log_types)
-    driver.get_log("logcat")
+    lines = driver.get_log("logcat")
     for time_ in ["first", "second"]:
         mark = f"mark {time.time_ns()}"
         adb("shell", f"log -t shop {mark}")
         time.sleep(1)
-        lines = driver.get_log("logcat")
+        known, lines = lines, driver.get_log("logcat")
         told = [entry for entry in lines if mark in entry["message"]]
         if not told:
-            last = lines[-1]["message"] if lines else "none"
-            raise AssertionError(f"{time_}: not among {len(lines)} lines, the last is {last[:90]}, and the device has {adb('shell', 'logcat -d -v threadtime -t 1')[-90:]}")
-        again = [entry for entry in driver.get_log("logcat") if mark in entry["message"]]
+            ends = [each[-1]["message"][:60] for each in (known, lines) if each]
+            raise AssertionError(f"{time_}: not among {len(lines)} lines after {ends}, and the device has {adb('shell', f'logcat -d -v threadtime -s shop | grep {mark[5:]}')}")
+        new = driver.get_log("logcat")
+        again = [entry for entry in new if mark in entry["message"]]
+        lines = new or lines
         tell(**{time_: [len(told), len(again), told[0]["level"], abs(told[0]["timestamp"] / 1000 - time.time()) < 60]})
 
 

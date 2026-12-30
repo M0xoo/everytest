@@ -451,6 +451,60 @@ fn package_of(arguments: &Value) -> Result<&str> {
     named.ok_or_else(|| Failure::argument("the `appId` of the app is missing"))
 }
 
+/// The networks in what `dumpsys connectivity` says.
+fn networks(said: &str) -> Vec<Value> {
+    // The numbers of Android's ConnectivityManager and TelephonyManager.
+    const TYPES: [(&str, u32); 6] = [("MOBILE", 0), ("WIFI", 1), ("BLUETOOTH", 7), ("DUMMY", 8), ("ETHERNET", 9), ("VPN", 17)];
+    const SUBTYPES: [(&str, u32); 12] = [
+        ("GPRS", 1),
+        ("EDGE", 2),
+        ("UMTS", 3),
+        ("HSDPA", 8),
+        ("HSUPA", 9),
+        ("HSPA", 10),
+        ("LTE", 13),
+        ("HSPA+", 15),
+        ("GSM", 16),
+        ("TD_SCDMA", 17),
+        ("IWLAN", 18),
+        ("NR", 20),
+    ];
+    let number = |of: &[(&str, u32)], name: &str| of.iter().find(|(known, _)| *known == name).map_or(0, |(_, number)| *number);
+    let after = |text: &str, before: &str| text.split_once(before).map(|(_, rest)| rest.to_owned());
+    let word = |text: &str, before: &str| Some(after(text, before)?.split_whitespace().next()?.to_owned());
+    let network = |line: &str| {
+        let info = after(line, " ni{")?;
+        let (info, _) = info.split_once('}')?;
+        let (kind, state) = info.split_once(' ')?;
+        let (kind, subtype) = kind.trim_end_matches(']').split_once('[').unwrap_or((kind, ""));
+        let (state, extra) = state.split_once(" extra: ").unwrap_or((state, ""));
+        let state = state.split(['/', ' ']).next()?;
+        let can = after(line, " nc{")?;
+        let names = |before: &str, prefix: &str| {
+            let names = word(&can, before).unwrap_or_default();
+            // Applications are not told about this one.
+            let names = names.split('&').filter(|name| !name.is_empty() && *name != "NOT_VCN_MANAGED");
+            names.map(|name| format!("{prefix}{name}")).collect::<Vec<_>>().join(",")
+        };
+        let count = |before: &str| word(&can, before)?.trim_end_matches("Kbps").parse::<i64>().ok();
+        let is_connected = state == "CONNECTED";
+        Some(json!({
+            "type": number(&TYPES, kind), "typeName": kind, "subtype": number(&SUBTYPES, subtype), "subtypeName": subtype,
+            "isConnected": is_connected, "detailedState": state, "state": state, "extraInfo": extra,
+            "isAvailable": true, "isFailover": false, "isRoaming": !can.contains("NOT_ROAMING"),
+            "capabilities": {
+                "transportTypes": names("Transports: ", "TRANSPORT_"),
+                "networkCapabilities": names("Capabilities: ", "NET_CAPABILITY_"),
+                "linkUpstreamBandwidthKbps": count("LinkUpBandwidth>=").unwrap_or(0),
+                "linkDownBandwidthKbps": count("LinkDnBandwidth>=").unwrap_or(0),
+                "signalStrength": count("SignalStrength: ").unwrap_or(i32::MIN.into()),
+                "SSID": null,
+            },
+        }))
+    };
+    said.lines().filter(|line| line.trim_start().starts_with("NetworkAgentInfo{")).filter_map(network).collect()
+}
+
 /// A number, also if it comes as a text.
 fn number(arguments: &Value, name: &str) -> Option<f64> {
     arguments[name].as_f64().or_else(|| arguments[name].as_str()?.parse().ok())
@@ -1033,6 +1087,7 @@ impl Session {
                     "bluetooth": { "state": if line(10) == "1" { "ON" } else { "OFF" } },
                     "realDisplaySize": format!("{}x{}", display.right, display.bottom),
                     "displayDensity": self.density().await?,
+                    "networks": networks(&self.shell("dumpsys connectivity").await?),
                 }));
             }
             "getDisplayDensity" => return Ok(self.density().await?.into()),
@@ -1471,6 +1526,21 @@ mod tests {
         let bar = node("bar", "android.widget.FrameLayout", [0, 0, 100, 20], "vei", json!({ "label": "Clock" }), json!([]));
         let told = json!({ "changes": 7, "display": [100, 400, 0], "windows": [{ "root": bar }, { "active": true, "root": app }, { "title": "Stuck" }] });
         Seen::new(&told, settings.as_object().unwrap())
+    }
+
+    #[test]
+    fn reads_the_networks() {
+        let said = "Current Networks:\n  NetworkAgentInfo{network{156}  handle{1}  ni{MOBILE[HSPA] CONNECTED extra: epc.example} created=1  lp{{InterfaceName: eth0}}  nc{[ Transports: CELLULAR Capabilities: MMS&NOT_ROAMING&NOT_VCN_MANAGED LinkUpBandwidth>=14Kbps LinkDnBandwidth>=20Kbps Specifier: <X>]}}\n  NetworkAgentInfo{network{157}  handle{2}  ni{WIFI CONNECTED extra: } created=2  nc{[ Transports: WIFI Capabilities: INTERNET SignalStrength: -50]}}";
+        let found = networks(said);
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            (&found[0]["type"], &found[0]["subtype"], &found[0]["extraInfo"]),
+            (&json!(0), &json!(10), &json!("epc.example"))
+        );
+        let can = &found[0]["capabilities"];
+        assert_eq!(can["networkCapabilities"], "NET_CAPABILITY_MMS,NET_CAPABILITY_NOT_ROAMING");
+        assert_eq!((&can["linkUpstreamBandwidthKbps"], &can["linkDownBandwidthKbps"]), (&json!(14), &json!(20)));
+        assert_eq!((&found[1]["typeName"], &found[1]["capabilities"]["signalStrength"]), (&json!("WIFI"), &json!(-50)));
     }
 
     #[test]

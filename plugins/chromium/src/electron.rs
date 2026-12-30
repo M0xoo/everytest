@@ -29,7 +29,7 @@ use crate::{
 
 const PRELUDE: &str = include_str!("electron.js");
 /// Node speaks to whoever connects, without sessions.
-const NODE: &str = "";
+pub const NODE: &str = "";
 /// How many of its last lines an app is quoted with when it does not start.
 const QUOTED: usize = 8;
 /// How long Node may take to pause before it is let go once more.
@@ -202,9 +202,11 @@ impl Main {
         self.run("globalThis[Symbol.for('everytest')].start()").await
     }
 
+    /// Asks the app to end, and waits until no code of its own runs any more.
     pub async fn quit(&self) {
-        // It may be gone before it has answered.
-        let _ = self.run("setImmediate(() => globalThis[Symbol.for('everytest')].electron.app.quit()), undefined").await;
+        // The answer never comes: Node takes the connection with it. It would come if nobody kept the promise.
+        let quit = "(ours => ours.ending = new Promise(() => setImmediate(() => ours.electron.app.quit())))(globalThis[Symbol.for('everytest')])";
+        let _ = self.0.send(Some(NODE), "Runtime.evaluate", json!({ "expression": quit, "awaitPromise": true })).await;
     }
 
     async fn run(&self, expression: &str) -> Result<()> {
@@ -224,5 +226,15 @@ mod tests {
         listen(&b"Waiting for the debugger to disconnect...\n"[..], say, Arc::new(Mutex::new(Some(Arc::clone(&node))))).await;
         node.hear(br#"{"id":1,"result":7}"#);
         assert_eq!(answer.await.unwrap().get(), "7");
+    }
+
+    #[tokio::test]
+    async fn an_app_has_ended_when_its_node_is_gone() {
+        let (node, _outgoing) = Cdp::new();
+        let main = Main(Arc::clone(&node));
+        let mut quit = std::pin::pin!(main.quit());
+        assert!(timeout(PAUSE_TIMEOUT, &mut quit).await.is_err());
+        node.end();
+        assert!(timeout(PAUSE_TIMEOUT, quit).await.is_ok());
     }
 }

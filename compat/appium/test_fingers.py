@@ -1,4 +1,4 @@
-"""A finger on the sensor of an emulator, which first has to know one: with a session of its own, as only one tool at a time can look at the screen."""
+"""A finger on the sensor of an emulator, which first has to know one: `python test_fingers.py` teaches it, before a server looks at the screen, and leaves a PIN."""
 
 import re
 import time
@@ -19,8 +19,7 @@ def screen():
     return adb("shell", "cat /data/local/tmp/screen.xml")
 
 
-@pytest.fixture(scope="module")
-def finger():
+def learn():
     """Goes through the settings of the phone as a person does, with finger 1."""
     adb("shell", f"input keyevent 224; wm dismiss-keyguard; locksettings set-pin {PIN}")
     adb("shell", "am start -W -a android.settings.FINGERPRINT_ENROLL")
@@ -50,12 +49,12 @@ def finger():
         time.sleep(0.7)
     said = [(node["text"][:25], node["class"].split(".")[-1], node["enabled"], node["bounds"]) for node in nodes if node["clickable"] == "true"]
     adb("shell", "input keyevent 3")
-    try:
-        assert knows_a_finger(), f"the phone did not learn a finger, and one can press {said}"
-        yield
-    finally:
-        # A phone that asks for a PIN is another one for the tests that follow.
-        adb("shell", f"locksettings clear --old {PIN}; input keyevent 224; wm dismiss-keyguard")
+    assert knows_a_finger(), f"the phone did not learn a finger, and one can press {said}, in {seen[-600:]}"
+
+
+@pytest.fixture(scope="module")
+def finger():
+    assert knows_a_finger(), "teach the phone one first: python test_fingers.py"
 
 
 @pytest.mark.parametrize("which", ["known", "unknown"])
@@ -72,3 +71,7 @@ def test_effect_of_a_finger(finger, outside, tell, which):
             adb("emu", "finger", "remove")
     finally:
         driver.quit()
+
+
+if __name__ == "__main__":
+    learn()

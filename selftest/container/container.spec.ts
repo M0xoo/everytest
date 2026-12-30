@@ -20,7 +20,9 @@ test('a server, its owner, a run with a failure, and all of it after a new start
   };
   const compose = async (...given: string[]) => {
     const { said, exitCode } = await run(['docker', 'compose', ...given]);
-    expect(exitCode, said).toBe(0);
+    // For a port that is taken: by whom.
+    const sockets = exitCode === 0 ? '' : (await run(['sudo', 'ss', '-tuanp'])).said;
+    expect(exitCode, said + sockets).toBe(0);
     return said;
   };
   // The certificate is one that only this proxy knows, as nobody outside can reach the address.

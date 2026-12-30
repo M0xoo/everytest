@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. So far people can sign in, form teams, and see the runs that a key sent; the server does not run tests itself yet.
+> This is not in a release yet. What is described here works, and can still change.
 
 A server is one program and one file. Write `server.yml`:
 
@@ -150,8 +150,8 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 | | |
 |---|---|
 | `minutes` | How many an account has in a calendar month, by the clock of UTC. Every second counts, and a machine that is paid for by the minute counts at least that long |
-| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
-| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
+| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old. Google and Microsoft do not tell, so there it is the first 30 days on your server |
+| `runs` | How many machines the runs of an account have at once, and never more than 100 for one run. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |

@@ -3,7 +3,7 @@ root=$GITHUB_WORKSPACE; tool=$root/target/release/everytest
 mkdir -p "$RUNNER_TEMP/watch"; cd "$RUNNER_TEMP/watch"
 bash "$root/trial/shell/watch.sh" & watcher=$!
 (cd "$root/trial/shell" && "$tool" check --no-session hold.spec.ts); sleep 14
-cat seen-*.txt; grep -q -- '-- [1-9][0-9]* calls' seen-*.txt && grep -q 'Thread_' seen-*.txt || { echo "the watcher sees nothing"; exit 1; }
+cat seen-*.txt; grep -q -- '-- *[1-9][0-9]* calls' seen-*.txt && grep -q 'Thread_' seen-*.txt || { echo "the watcher sees nothing"; exit 1; }
 mkdir control; mv seen-* fs-* sample-* control
 cd "$root/compat/playwright/conformance/features"
 end=$((SECONDS + 1800)); n=0; red=0

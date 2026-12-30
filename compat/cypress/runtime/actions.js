@@ -33,6 +33,8 @@ const sayMoved = (element, type, bubbling) => {
   element.dispatchEvent(new FocusEvent(type, { view }));
   element.dispatchEvent(new FocusEvent(bubbling, { view, bubbles: true }));
 };
+/** Cypress moves the focus to what is disabled too, if it has a tabindex. The browser does not, so nothing has it then. */
+const takesFocus = (element) => isFocusable(element) && (!isDisabled(element) || element.matches('[tabindex], [contenteditable]'));
 /** A window that does not have the focus gets no events when it moves. Cypress sends them itself then, also when the page moves it. */
 const sayFocus = (win) => {
   const { document: doc } = win;
@@ -57,9 +59,12 @@ const sayFocus = (win) => {
     };
     prototype.focus = function (...options) {
       const before = focused();
-      if (before && before !== this && isFocusable(this) && !this.matches(':disabled')) leave(before);
-      if (hears(this, 'focus', () => focus.apply(this, options)) || before === this || focused() !== this) return;
-      if (before) sayMoved(before, 'blur', 'focusout');
+      if (before && before !== this && takesFocus(this) && isVisible(this)) leave(before);
+      if (hears(this, 'focus', () => focus.apply(this, options)) || before === this) return;
+      if (focused() !== this) {
+        if (!takesFocus(this) || !isVisible(this)) return;
+        before?.blur();
+      } else if (before) sayMoved(before, 'blur', 'focusout');
       sayMoved(this, 'focus', 'focusin');
     };
   }
@@ -250,7 +255,7 @@ const focusByPress = (element) => {
   sayMoved(element, 'focus', 'focusin');
 };
 const focusableFrom = (element) => {
-  for (let one = element; one; one = parentOf(one)) if (isFocusable(one) && !isDisabled(one)) return one;
+  for (let one = element; one; one = parentOf(one)) if (takesFocus(one)) return one;
   return element.ownerDocument.body;
 };
 
@@ -464,13 +469,13 @@ action('focus', async function (subject, options = {}) {
     const [element] = this.ask();
     if (isDisabled(element)) stop(failure(this, `this element is \`disabled\`:\n\n\`${shortHtml(element)}\``));
     const isThere = element.getRootNode().activeElement === element;
-    focusOn(element);
+    const isHeard = focusOn(element);
     // It is said again of what has the focus already.
     if (isThere) {
       leave(element);
       sayMoved(element, 'focus', 'focusin');
     }
-    if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
+    if (!isHeard && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
   await settle();
 }, { subject: ['element', 'window'] });

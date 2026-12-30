@@ -61,10 +61,15 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
 - `{enter}` presses a button that has the focus before `keyup`, a space after it, each once. This click does not bubble and cannot be
   prevented: a listener on the document hears it only when it captures. Enter makes no click on a link, a checkbox or a radio.
+- `{enter}` sends the form around what has the focus, also around a link or a box: through its submit button, else with an `Event` of its own if
+  it has a single field. Only a text area and an editor keep it. A submit button that has the focus is pressed first, so its form is sent twice.
 - A press on a `label` reaches its field as a second click with `detail` 0.
 - A field that is typed into says `change` when a command or a script takes the focus from it within the same test, also when `cy.focus`
   gives it once more. It says none when it is removed, moved, hidden or disabled. The next test knows nothing of it.
 - `type` with `force` sends the keys to its element, whatever has the focus, and changes the text of a field that is disabled or read-only too.
+- A page that calls `focus()` on something visible that is disabled and has a `tabindex`, or is in a disabled `fieldset` or in what is
+  `inert`, takes the focus from what had it. The element hears `focus` and `focusin` each time, and nothing has the focus. React does
+  this to a button that its own press disables.
 - What a press cannot focus, as something that its `mousedown` hid, hears `focus` and `focusin` all the same.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.

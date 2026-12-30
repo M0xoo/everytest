@@ -285,11 +285,11 @@ impl Desk {
             }
         };
         let answer = answer.and_then(|answer| from_json::<CarriedOn>(answer.as_deref()));
-        let CarriedOn { problem, result, saved, stuck } =
+        let CarriedOn { problem, result, stuck } =
             answer.unwrap_or_else(|error| CarriedOn { problem: Some(error.message), ..CarriedOn::default() });
         let result = result.map(|ended| self.result(ended));
         let problem = problem.or_else(|| result.is_none().then(|| format!("{} did not say how it went", self.runner.name)));
-        self.send(FromWorker::CarriedOn(Box::new(worker::CarriedOn { problem, result, saved, stuck, repeated: None })));
+        self.send(FromWorker::CarriedOn(Box::new(worker::CarriedOn { problem, result, stuck, repeated: None })));
         Ok(())
     }
 

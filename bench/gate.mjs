@@ -12,7 +12,7 @@ const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     rounds: { type: 'string', default: '20' },
-    suites: { type: 'string', default: 'web,terminal,commands,api,database' },
+    suites: { type: 'string', default: 'web,terminal,commands,api,api-long,database' },
     limit: { type: 'string', default: '5' },
     out: { type: 'string' },
   },
@@ -34,7 +34,7 @@ function between(ratios) {
 const found = [];
 let hasFailed = false;
 for (const name of options.suites.split(',')) {
-  const { suite, tools, run, end } = await prepare(name, (all) => {
+  const { suite, tools, copies, run, end } = await prepare(name, (all) => {
     const us = all.find((tool) => tool.name === 'EveryTest');
     return builds.map((binary) => ({ ...us, binary }));
   });
@@ -52,7 +52,7 @@ for (const name of options.suites.split(',')) {
       }
     }
     const ratios = seconds[1].map((after, i) => after / seconds[0][i]);
-    found.push({ name: suite.name, mode, seconds, ratio: median(ratios), range: between(ratios) });
+    found.push({ name: copies > 1 ? `${suite.name}, ${copies * suite.tests.length} tests` : suite.name, mode, seconds, ratio: median(ratios), range: between(ratios) });
   }
   end();
 }

@@ -153,7 +153,7 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("cwd", Value::pure("cwd", move |_| Ok(directory.clone()))),
         ("uptime", Value::pure("uptime", |_| Ok(uptime().into()))),
         ("hrtime", hrtime()),
-        ("kill", Value::pure("kill", |arguments| kill(arguments))),
+        ("kill", Value::pure("kill", kill)),
         timers::next_tick(),
         ("stdout", object([print_as_is(false)])),
         ("stderr", object([print_as_is(true)])),

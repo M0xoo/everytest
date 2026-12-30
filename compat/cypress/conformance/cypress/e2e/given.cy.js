@@ -576,3 +576,70 @@ describe('scroll bars', () => {
     cy.window().then((win) => { note('percent', [win.scrollX, win.scrollY]); });
   });
 });
+
+describe('contains inside', () => {
+  const PAGES = {
+    button: '<button id="x"><b id="i">one</b></button>',
+    'button with more around it': '<button id="x"><i id="o"><b id="i">one</b></i> two</button>',
+    link: '<a id="x" href="#"><b id="i">one</b></a>',
+    label: '<label id="x"><b id="i">one</b></label>',
+    'button in a list': '<ul id="x"><li id="l"><button id="b"><b id="i">one</b></button></li></ul>',
+    'link in a button': '<button id="x"><a id="l" href="#"><b id="i">one</b></a></button>',
+    'button with the words of its own': '<button id="x">one</button>',
+    'part of a button': '<button id="b"><i id="x"><b id="i">one</b></i></button>',
+    'box in a box': '<div id="x"><div id="o"><div id="i">one</div></div></div>',
+  };
+  for (const [name, body] of Object.entries(PAGES)) {
+    it(`a ${name}`, () => {
+      show(body);
+      const id = (way) => ($found) => { note(way, $found.toArray().map((one) => one.id)); };
+      cy.get('#x').contains('one').then(id('words'));
+      cy.get('#x').contains(/^one$/).then(id('an expression'));
+      cy.get('#x').contains('*', 'one').then(id('any element'));
+      cy.get('#x').contains('#x', 'one').then(id('itself'));
+      cy.get('#x').within(() => { cy.contains('one').then(id('within')); });
+      cy.contains('one').then(id('the page'));
+    });
+  }
+
+  const LISTS = {
+    'the first has them itself': '<li id="a">one</li><li id="b"><b id="bb">one</b></li>',
+    'the last has them itself': '<li id="a"><b id="ab">one</b></li><li id="b">one</li>',
+    'both have a button': '<li id="a">one <button id="ab">two</button></li><li id="b"><button id="bb">one</button></li>',
+    'one in the other': '<li id="a">one<ul><li id="b"><b id="bb">one</b></li></ul></li>',
+  };
+  for (const [name, body] of Object.entries(LISTS)) {
+    it(`several: ${name}`, () => {
+      show(`<ul>${body}</ul>`);
+      const id = (way) => ($found) => { note(way, $found.toArray().map((one) => one.id)); };
+      cy.get('li').contains('one').then(id('words'));
+      cy.get('li').contains(/^one$/).then(id('an expression'));
+      cy.get('li').contains('li', 'one').then(id('with a selector'));
+    });
+  }
+});
+
+describe('a field that has the focus once it can be used', () => {
+  const page = (later) => `<input id="x" disabled><input id="y"><script>
+    log = [];
+    for (const type of ['pointerover', 'mouseover', 'mousemove', 'pointerdown', 'mousedown', 'mouseup', 'click', 'focusin', 'focusout', 'keydown', 'input', 'change']) {
+      document.addEventListener(type, (event) => { log.push(type + ' ' + event.target.id); }, true);
+    }
+    setTimeout(() => { x.disabled = false; ${later} }, 400);
+  </script>`;
+  const pages = { 'the page gives it': 'x.focus();', 'another has it': 'y.focus();', 'nothing has it': '' };
+  const ways = {
+    type: ($x) => $x.type('ab'),
+    'type with force': ($x) => $x.type('ab', { force: true }),
+    clear: ($x) => $x.clear(),
+    click: ($x) => $x.click(),
+    focus: ($x) => $x.focus(),
+  };
+  for (const [name, later] of Object.entries(pages)) for (const [way, act] of Object.entries(ways)) {
+    it(`${way}, and ${name}`, () => {
+      show(page(later));
+      act(cy.get('#x'));
+      cy.window().then((win) => { note('says', win.log); note('value', win.x.value); });
+    });
+  }
+});

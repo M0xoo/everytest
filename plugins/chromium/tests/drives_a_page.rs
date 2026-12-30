@@ -650,7 +650,6 @@ fn only_a_password_in_a_frame_is_a_secret() {
     }
 }
 
-/// A page may load what comes next in a second frame, and show that one instead of the first.
 #[test]
 fn measures_what_a_click_opened_once_it_is_in_its_place() {
     let mut plugin = Plugin::start();
@@ -668,6 +667,7 @@ fn measures_what_a_click_opened_once_it_is_in_its_place() {
     }
 }
 
+/// A page may load what comes next in a second frame, and show that one instead of the first.
 #[test]
 fn looks_again_which_frame_matches() {
     let mut plugin = Plugin::start();

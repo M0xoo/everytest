@@ -51,6 +51,26 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `type` on an element that is no field, but has one inside, presses it first, and refuses only if nothing got the focus.
 - `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.
 - 16 asks the browser's `checkVisibility` whether an element is visible; before, Cypress has rules of its own.
+- Of several elements one is enough: `be.visible` holds if any is seen, `be.hidden` if any is hidden, and so both can hold at
+  once. `Cypress.dom.isVisible` asks for all of them in 16, and for the first before.
+- `wrap`, `then`, a command of the project and `cy.now` hand on an element as jQuery, also a list of elements and what a promise
+  gives; the first of a list decides. `its` and `invoke` hand on the element itself, and so does `wrap` to the assertions right
+  behind it and to what follows those.
+- Such an element itself is enough for `find`, `parent`, `first`, `within`, `screenshot` and commands of the project. `click`, `type`, `clear`,
+  `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
+- `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
+- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
+- A press on a `label` reaches its field as a second click with `detail` 0.
+- A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.
+- A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
+  `blur` and `focusout`, and the focus is on `body` then.
+- What is said about elements (`have.class`, `be.visible`, `contain` …, also with `not`) never holds for an empty list, with
+  `expect` neither. All else is asked of it as well: `not.have.property`, `be.an`, `not.equal`, `satisfy` and a callback can hold for
+  an element that is not there. If something does not, the message is that the element was not found.
+- After the press and after the release Cypress looks again what is under the pointer, and moves it there with all events. The
+  release goes to what has opened meanwhile, the click to what holds both places. What its own press removes gets no
+  focus and no click. The second press of a `dblclick` goes to what is there by then, and `contextmenu` comes after the second look.
+  With `force` all goes to the element.
 
 ## Errors and hooks (`errors.cy.js`)
 

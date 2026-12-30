@@ -74,7 +74,7 @@ parent('wrap', async function (value, options = {}) {
   this.expired = (ms) => `\`cy.wrap()\` timed out waiting \`${ms}ms\` to complete.\n\nYou called \`cy.wrap()\` with a promise that never resolved.\n\nTo increase the timeout, use \`{ timeout: number }\``;
   this.keeps = isPromise(value) && !isJQuery(value) ? await value : value;
   return this.keeps;
-});
+}, { isBareToAssertions: true });
 
 const RESERVED = ['test', 'runnable', 'timeout', 'slow', 'skip', 'inspect', 'retries', 'currentRetry'];
 const aliasNamed = (name, command = 'get') => {

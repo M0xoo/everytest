@@ -116,9 +116,17 @@ pub struct Options {
     /// Whether to tell which folder that is.
     #[serde(default)]
     pub tells_where: bool,
-    /// What a command needs beside the place of a test to ask for the same. `None` if no command can.
     #[serde(default)]
-    pub again: Option<Vec<String>>,
+    pub again: Again,
+}
+
+/// What a command needs beside the place of a test to run it again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    /// The options without which the test is not found there.
+    pub finds: Vec<String>,
+    /// All others, to ask for the same. `None` if no command can.
+    pub others: Option<Vec<String>>,
 }
 
 impl Options {
@@ -182,7 +190,7 @@ impl Kept {
             options.color = false;
             options.interactive = false;
             options.kept_back = Vec::new();
-            options.again = None;
+            options.again = Again::default();
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };

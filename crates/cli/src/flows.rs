@@ -89,6 +89,6 @@ impl FlowArgs {
         }
         options.env.insert("EVERYTEST_MAESTRO".to_owned(), told.to_string());
         // The place of a flow does not say which others make up its workspace.
-        options.again = None;
+        options.again.others = None;
     }
 }

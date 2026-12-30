@@ -498,6 +498,20 @@ test('the command of the report has the other options of the run, as a shell nee
   expect(second.exitCode).toBe(0);
 });
 
+test('the command for any failure has the config and the project', async ({ project }) => {
+  project.write({
+    'own/a.spec.ts': STOPS,
+    'own.config.ts': `import { defineConfig } from '@playwright/test';
+      export default defineConfig({ testDir: 'own', projects: [{ name: 'small phone' }, { name: 'desk' }] });`,
+    'playwright.config.ts': "export default { testDir: 'others' };",
+  });
+  const { stdout } = await project.check('-c', 'own.config.ts', '--project=small phone', '--timeout=20000');
+  const [, command] = stdout.match(/Run it again: everytest (.+)/)!;
+  expect(command).toBe("check own/a.spec.ts:2 --config own.config.ts --project 'small phone'");
+  const second = await project.run(['sh', '-c', `"$0" ${command} --no-session`, everytest]);
+  expect(second.stdout).toMatch(/\[small phone\][^]*1 failed/);
+});
+
 test('a secret in the options stays hidden', async ({ project }) => {
   project.write({ 'a.spec.ts': STOPS });
   const secret = `word-${Date.now()}`;

@@ -25,6 +25,7 @@ use crate::{
     aside::Aside,
     event::{Event, Problem},
     output::{Console, Output},
+    run::Again,
     runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -61,8 +62,8 @@ pub struct Report<'a> {
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
-    /// The options with which the command that a failure names carries on.
-    pub again: Option<Vec<String>>,
+    /// The options of the command that a failure names.
+    pub again: Again,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -229,7 +230,7 @@ impl<'a> Report<'a> {
             entries,
             done: 0,
             workers: 1,
-            again: None,
+            again: Again::default(),
             stopped: None,
         }
     }
@@ -519,13 +520,13 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let place = format!("{}:{}", file.display(), test.line);
         let place = quoted(&place, cfg!(windows)).unwrap_or(place);
-        let _ = write!(text, "\n    Run it again: everytest check {on}{place}");
+        let finds = self.repeated(&self.again.finds);
+        let _ = write!(text, "\n    Run it again: everytest check {on}{place}{}", finds.as_deref().unwrap_or_default());
         if result.kept {
-            let again =
-                self.again.as_ref().and_then(|again| again.iter().map(|word| self.repeated(word)).collect::<Option<String>>());
-            text.push_str(again.as_deref().unwrap_or_default());
+            let others = finds.and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            text.push_str(others.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
-            text.push_str(if again.is_some() {
+            text.push_str(if others.is_some() {
                 ": this command carries on from there."
             } else {
                 ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
@@ -539,10 +540,16 @@ impl<'a> Report<'a> {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
     }
 
-    /// An option for the command line, unless it would show a secret.
-    fn repeated(&self, word: &str) -> Option<String> {
-        let is_secret = self.cleaned(word.to_owned()) != word;
-        quoted(word, cfg!(windows)).filter(|_| !is_secret).map(|word| format!(" {word}"))
+    /// Options for the command line, unless they would show a secret.
+    fn repeated(&self, options: &[String]) -> Option<String> {
+        let mut all = String::new();
+        for word in options {
+            if self.cleaned(word.clone()) != *word {
+                return None;
+            }
+            let _ = write!(all, " {}", quoted(word, cfg!(windows))?);
+        }
+        Some(all)
     }
 
     fn cleaned(&self, mut said: String) -> String {

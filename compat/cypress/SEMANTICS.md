@@ -59,9 +59,13 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Such an element itself is enough for `find`, `parent`, `first`, `within`, `screenshot` and commands of the project. `click`, `type`, `clear`,
   `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
-- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
+- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once. This click does not bubble and cannot be
+  prevented: a listener on the document hears it only when it captures. Enter makes no click on a link, a checkbox or a radio.
 - A press on a `label` reaches its field as a second click with `detail` 0.
-- A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.
+- A field that is typed into says `change` when a command or a script takes the focus from it within the same test, also when `cy.focus`
+  gives it once more. It says none when it is removed, moved, hidden or disabled. The next test knows nothing of it.
+- `type` with `force` sends the keys to its element, whatever has the focus, and changes the text of a field that is disabled or read-only too.
+- What a press cannot focus, as something that its `mousedown` hid, hears `focus` and `focusin` all the same.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.
 - What is said about elements (`have.class`, `be.visible`, `contain` …, also with `not`) never holds for an empty list, with

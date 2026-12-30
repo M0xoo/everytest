@@ -3,7 +3,7 @@ import { defineConfig, devices, expect, test, type Locator } from 'everytest';
 
 declare module 'everytest' {
   interface Plugins {
-    mail: { inbox(address: string): Promise<{ subject: string }[]> };
+    post: { inbox(address: string): Promise<{ subject: string }[]> };
   }
 }
 
@@ -63,8 +63,30 @@ test('a database', async ({ database }) => {
   await expect(database.table('customers')).toBeVisible();
 });
 
-test('a plugin of our own', async ({ mail }) => {
-  expect(await mail.inbox('ada@studio')).toEqual([{ subject: 'Welcome' }]);
+test('servers an app talks to', async ({ redis, mongodb, rabbitmq, kafka, mail, s3, page }) => {
+  await redis.set('cart:1', { items: 2 });
+  await expect(redis.key('cart:1')).toContain({ items: '2' });
+  await expect(redis.keys('cart:*')).toHaveCount(1, { timeout: 100 });
+  await mongodb.insert('customers', { name: 'Ada' });
+  await expect(mongodb.find('customers', { name: 'Ada' })).toContainDocument({ name: 'Ada' });
+  await rabbitmq.publish({ exchange: 'orders', key: 'paid' }, { id: 1 });
+  await expect(rabbitmq.published('orders', 'paid')).toHaveMessages([{ id: 1 }]);
+  await kafka.send('orders', 'paid', { key: 'ada' });
+  await expect(kafka.topic('orders', 'ada')).not.toBeEmpty();
+  await page.goto(await mail.to('ada@example.com').link(/confirm/));
+  const [{ subject }] = await mail.to().messages();
+  expect(subject).toBe('Welcome');
+  await s3.putFile('a.html', 'a.html', { type: 'text/html' });
+  await expect(s3.object('a.html')).toExist();
+  await expect(s3.objects()).toHaveCount(1);
+  // @ts-expect-error there is no message at a key
+  await expect(redis.key('cart:1')).toContainMessage('paid');
+  // @ts-expect-error a mail server has no image
+  test.use({ mailOptions: { server: 'mail:1' }, s3Options: { url: 'http://localhost' } });
+});
+
+test('a plugin of our own', async ({ post }) => {
+  expect(await post.inbox('ada@studio')).toEqual([{ subject: 'Welcome' }]);
 });
 
 const signedIn = test.extend<{ user: string }>({

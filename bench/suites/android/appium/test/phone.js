@@ -1,10 +1,21 @@
 import { spawn } from 'node:child_process';
+import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync } from 'node:fs';
 import { remote } from 'webdriverio';
 
 const isWarm = Boolean(process.env.WARM);
 const port = Number(process.env.PORT ?? (isWarm ? 4723 : 4725));
 const [program, ...options] = process.env.SERVER ? JSON.parse(process.env.SERVER) : [process.env.APPIUM];
 let server;
+const began = performance.timeOrigin;
+const say = (what) => process.env.TRACE && appendFileSync(process.env.TRACE, `${JSON.stringify({ run: began, who: process.env.SERVER ? 'EveryTest' : 'Appium', warm: isWarm, at: performance.now(), ...what })}\n`);
+const asked = new Map();
+subscribe('undici:request:create', ({ request }) => asked.set(request, performance.now()));
+subscribe('undici:request:trailers', ({ request }) => {
+  const path = request.path.replace(/session\/[^/]*/, 'session/S').replace(/element\/[^/]*/, 'element/E');
+  say({ url: `${request.method} ${path}`, body: String(request.body ?? '').slice(0, 160), takes: performance.now() - asked.get(request) });
+});
+say({ mark: 'loaded' });
 export let driver;
 
 async function answers() {
@@ -35,10 +46,13 @@ before(async () => {
     },
   });
 });
+beforeEach(function () { say({ mark: this.currentTest?.title }); });
 beforeEach(() => driver.execute('mobile: startActivity', { intent: 'com.android.settings/.Settings', stop: true }));
 after(async () => {
   await driver?.deleteSession();
+  say({ mark: 'ended' });
   server?.kill();
+  process.on('exit', () => say({ mark: 'exit' }));
 });
 
 const ui = (selector) => driver.$(`android=${selector}`);

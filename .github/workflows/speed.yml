@@ -90,6 +90,7 @@ jobs:
           node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
         env:
           SUITE: ${{ matrix.suite }}
+          TRACE: ${{ github.workspace }}/results/trace.jsonl
           ROUNDS: ${{ (matrix.suite == 'android-long' || matrix.suite == 'ios-long') && '5' || inputs.rounds || '7' }}
           MACHINE: ${{ startsWith(matrix.suite, 'android') && 'android-34' || startsWith(matrix.suite, 'ios') && 'iphone' || 'linux' }}
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"

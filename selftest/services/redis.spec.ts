@@ -49,6 +49,22 @@ test('waits', async ({ redis, terminal }) => {
 });
 `;
 
+/** Every connection begins on database 0, also that of an app that goes on to another. */
+const CONNECTS = `import { test, expect } from 'everytest';
+import { writeFileSync } from 'node:fs';
+test.describe.configure({ mode: 'parallel' });
+test('ends', async ({ redis }) => {
+  writeFileSync('address', await redis.address());
+  await expect.poll(async () => String(await redis.run('CLIENT', 'LIST'))).toContain('cmd=blpop');
+});
+test('connects', async ({ terminal }) => {
+  const script = 'until [ -s address ]; do sleep 0.05; done; URL=$(cat address); redis-cli --no-auth-warning -u "\${URL%/*}" BLPOP nothing 3 2>&1';
+  const { stdout, exitCode } = await terminal.exec(['sh', '-c', script]);
+  expect(stdout.trim()).toBe('');
+  expect(exitCode).toBe(0);
+});
+`;
+
 async function ask(project, ...command: string[]) {
   const { stdout, stderr, exitCode } = await project.run(['redis-cli', '--no-auth-warning', '-u', address!, ...command]);
   expect(exitCode, stderr).toBe(0);
@@ -73,6 +89,11 @@ for (const [name, server] of [['an installed program', 'redis'], ['a container',
       const { said, exitCode } = await project.check();
       expect(said).toContain('24 passed');
       expect(exitCode).toBe(0);
+    });
+
+    test('leaves alone who only just connects', async ({ project }) => {
+      project.write({ 'a.spec.ts': CONNECTS });
+      expect((await project.check()).said).toContain('2 passed');
     });
 
     test('sees at once what an app writes', async ({ project }) => {

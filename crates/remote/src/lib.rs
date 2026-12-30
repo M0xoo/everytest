@@ -7,27 +7,13 @@ mod kit;
 mod launch;
 mod machines;
 mod paths;
-pub mod plugin;
 mod programs;
 mod stream;
-mod trust;
 mod wire;
-
-use std::fmt::Write;
 
 pub use agent::act;
 pub use client::{Ending, Variables, attach, check, check_here, check_in, why_no_sandbox};
+use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
-pub use plugin::{describe, installed};
-use sha2::{Digest, Sha256};
-pub use trust::settings;
 pub use wire::{Telling, Tells};
-
-/// The SHA-256 of `content`, as text.
-fn hash(content: &[u8]) -> String {
-    Sha256::digest(content).iter().fold(String::with_capacity(64), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}

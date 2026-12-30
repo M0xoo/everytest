@@ -121,6 +121,9 @@ export class Response extends Headed {
   request() {
     return this._request._api;
   }
+  frame() {
+    return this._request.frame();
+  }
   url() {
     return this.#raw.url;
   }

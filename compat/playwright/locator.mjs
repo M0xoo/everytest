@@ -224,16 +224,16 @@ export class Locator extends Finders(Object) {
     return hold(this._page, await this.#act('evaluateHandle', 'evaluate', asked, options));
   }
   async elementHandle(options) {
-    const asked = pageCall('(element) => element', 'elements[0]', undefined, { keep: true });
+    const asked = pageCall((element) => element, 'elements[0]', undefined, { keep: true });
     return hold(this._page, await this.#act('elementHandle', 'evaluate', asked, options));
   }
   /** The first element there is now, or null. */
   async _hold() {
-    const asked = { ...pageCall('(elements) => elements[0] ?? null', 'elements', undefined, { keep: true }), all: true };
+    const asked = { ...pageCall((elements) => elements[0] ?? null, 'elements', undefined, { keep: true }), all: true };
     return hold(this._page, await this.#act('elementHandle', 'evaluate', asked)).asElement();
   }
   async elementHandles() {
-    const asked = { ...pageCall('(elements) => elements', 'elements', undefined, { keep: true }), all: true };
+    const asked = { ...pageCall((elements) => elements, 'elements', undefined, { keep: true }), all: true };
     return holdAll(hold(this._page, await this.#act('elementHandles', 'evaluate', asked)));
   }
 

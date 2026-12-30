@@ -60,7 +60,7 @@ class JSHandle {
     return apiCall(`${this._name}.${name}()`, () => this._page._call('evaluate', asked));
   }
   async _property(name) {
-    const handle = hold(this._page, await this.#ask('getProperty', '(value, name) => value[name]', name, true));
+    const handle = hold(this._page, await this.#ask('getProperty', (value, name) => value[name], name, true));
     return { handle, value: handle._value };
   }
 
@@ -71,14 +71,14 @@ class JSHandle {
     return hold(this._page, await this.#ask('evaluateHandle', fn, argument, true));
   }
   async jsonValue() {
-    return this._object ? unpack(await this.#ask('jsonValue', '(value) => value')) : this._value;
+    return this._object ? unpack(await this.#ask('jsonValue', (value) => value)) : this._value;
   }
   async getProperty(name) {
     return (await this._property(name)).handle;
   }
   async getProperties() {
     const members = new Map();
-    for (const name of await this.evaluate('(value) => Object.keys(value)')) members.set(name, await this.getProperty(name));
+    for (const name of await this.evaluate((value) => Object.keys(value))) members.set(name, await this.getProperty(name));
     return members;
   }
   asElement() {

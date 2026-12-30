@@ -189,12 +189,12 @@ fn start(directory: &Path, is_afar: bool) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     command.arg("session").args(is_afar.then_some("--afar")).current_dir(directory);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    spawn(&mut command)
+    detached(&mut command)
 }
 
 /// Starts a process that stays alive when this terminal closes.
 #[cfg(unix)]
-fn spawn(command: &mut Command) -> io::Result<Child> {
+pub fn detached(command: &mut Command) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     // SAFETY: `setsid` is async-signal-safe.
     unsafe {
@@ -205,7 +205,7 @@ fn spawn(command: &mut Command) -> io::Result<Child> {
 
 /// Starts a process that stays alive when this console or this SSH connection closes.
 #[cfg(windows)]
-fn spawn(command: &mut Command) -> io::Result<Child> {
+pub fn detached(command: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x8;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;

@@ -24,5 +24,8 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 url = { workspace = true, features = ["serde"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

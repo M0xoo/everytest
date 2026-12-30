@@ -16,7 +16,7 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{GLOBAL, Obstacle, Translation, translate};
+use everytest_playwright::{GLOBAL, Obstacle, Translation, translate, translate_from};
 
 use super::{
     STACK, World,
@@ -35,6 +35,7 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
+use crate::formats;
 
 /// The name under which a file that is no ES module, or JSON, exports all it is.
 const REQUIRED: &str = "module.exports";
@@ -123,6 +124,8 @@ pub struct Gap {
 #[derive(Default)]
 struct File {
     source: String,
+    /// What a plugin made of it.
+    code: Option<String>,
     module: Module,
     /// All there is, when it holds no code.
     json: Option<serde_json::Value>,
@@ -218,7 +221,9 @@ impl Translated {
         let key = (path.to_owned(), is_script);
         let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
         // A test may have written it anew.
-        if let Some(file) = files().get(&key).filter(|file| file.source == source) {
+        // What a plugin makes of it can change without it.
+        let is_claimed = formats::translated(path).is_some();
+        if let Some(file) = files().get(&key).filter(|file| !is_claimed && file.source == source) {
             return Ok(Arc::clone(file));
         }
         let file = Arc::new(self::translated(path, source, is_script, aliases)?);
@@ -396,7 +401,10 @@ pub fn is_built_in(path: &Path) -> bool {
 }
 
 fn content(path: &Path) -> std::io::Result<String> {
-    if is_built_in(path) { Ok(MAESTRO.to_owned()) } else { fs::read_to_string(path) }
+    if is_built_in(path) {
+        return Ok(MAESTRO.to_owned());
+    }
+    formats::module(path).map_or_else(|| fs::read_to_string(path), Ok)
 }
 
 /// The file an import means, trying the endings that may be left out.
@@ -501,6 +509,9 @@ impl Modules {
 
     /// Whether a file, or one that it imports, was written for EveryTest, so that Node cannot run it.
     pub fn is_ours(&self, path: &Path) -> bool {
+        if formats::translated(path).is_some() {
+            return true;
+        }
         let files = self.files.borrow();
         let mut reached = HashSet::from([path]);
         let mut pending = vec![path];
@@ -571,9 +582,9 @@ impl Modules {
         files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
     }
 
-    /// The text of a file that was read.
+    /// The code of a file that was read, where the places in it lead.
     pub fn source(&self, path: &Path) -> String {
-        self.files.borrow().get(path).map(|file| file.source.clone()).unwrap_or_default()
+        self.files.borrow().get(path).map(|file| file.code.as_ref().unwrap_or(&file.source).clone()).unwrap_or_default()
     }
 
     /// Has a file read and run anew the next time.
@@ -711,10 +722,12 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
         return Ok(File { source, ..File::default() });
     }
     let is_known = |name: &str| KNOWN.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
-    let translated = match () {
-        () if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
-        () if is_script => everytest_maestro::script(&source, path, is_known),
-        () => translate(&source, path),
+    let written = formats::translated(path);
+    let translated = match &written {
+        Some(written) => translate_from(&written.code, &written.origins),
+        None if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
+        None if is_script => everytest_maestro::script(&source, path, is_known),
+        None => translate(&source, path),
     };
     let translated = translated
         .map_err(|error| Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at }))?;
@@ -762,6 +775,8 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
             imports.insert(Arc::clone(from), Found::Playwright);
         } else if &**from == COMMANDS {
             imports.insert(Arc::clone(from), Found::File(MAESTRO_FILE.into()));
+        } else if let Some(found) = from.strip_prefix("format:").and_then(|name| formats::place_of(path, name)) {
+            imports.insert(Arc::clone(from), Found::File(found));
         } else if let Some(script) = from.strip_prefix(SCRIPT) {
             let found = resolve(path, script);
             let found = found.ok_or_else(|| {
@@ -785,7 +800,8 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
             imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
+    let code = written.map(|written| written.code.clone());
+    Ok(File { source, code, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
 /// What `@playwright/test` exports.

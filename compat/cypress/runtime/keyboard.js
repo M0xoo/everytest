@@ -169,11 +169,11 @@ const jump = (element, where) => {
   }
 };
 
-/** A form is sent by Enter when it has a button for that, or a single field. */
+/** Enter sends the form around what has the focus when it has a button for that, or a single field: also after the button that has the focus was pressed. */
 const submitBy = (element) => {
-  const { form } = element;
-  if (!form || nameOf(element) !== 'input') return;
-  const button = [...form.elements].find((one) => (nameOf(one) === 'button' && one.type === 'submit') || (nameOf(one) === 'input' && ['submit', 'image'].includes(one.type)));
+  const form = element.form ?? element.closest?.('form');
+  if (!form) return;
+  const button = [...form.elements].find((one) => (nameOf(one) === 'button' && one.type === 'submit') || (nameOf(one) === 'input' && one.type === 'submit'));
   const fields = [...form.elements].filter((one) => nameOf(one) === 'input' && !TEXTLESS.includes(one.type));
   if (!button && fields.length > 1) return;
   if (button) {
@@ -258,7 +258,10 @@ class Typist {
       else if (isTextField(target)) {
         this.commit();
         submitBy(target);
-      } else if (!this.isClicked && target.matches(PRESSED_BY_ENTER)) clickByKey(target);
+      } else {
+        if (!this.isClicked && target.matches(PRESSED_BY_ENTER)) clickByKey(target);
+        submitBy(target);
+      }
     } else if (key === 'Backspace') {
       this.changed = drop('deleteContentBackward', (value, start, end) => (start === end ? [value.slice(0, Math.max(0, start - 1)) + value.slice(end), Math.max(0, start - 1)] : [value.slice(0, start) + value.slice(end), start])) || this.changed;
     } else if (key === 'Delete') {

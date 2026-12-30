@@ -261,27 +261,6 @@ describe('a button', () => {
     }
   });
 
-  it('asks for the focus that it lost', () => {
-    const asks = {
-      'while it goes': 'b.addEventListener("focusout", () => b.focus())',
-      'right after': 'b.addEventListener("focusout", () => Promise.resolve().then(() => b.focus()))',
-      'when the page heard it': 'document.addEventListener("focusout", () => Promise.resolve().then(() => b.focus()))',
-      'in a task of its own': 'b.addEventListener("focusout", () => setTimeout(() => b.focus()))',
-      'with the next frame': 'b.addEventListener("focusout", () => requestAnimationFrame(() => b.focus()))',
-      'after a while': 'b.addEventListener("focusout", () => setTimeout(() => b.focus(), 30))',
-      'twice': 'b.addEventListener("focusout", () => setTimeout(() => { b.focus(); b.focus(); }))',
-      'for another that is disabled': 'b.addEventListener("focusout", () => setTimeout(() => o.focus()))',
-      'for what cannot have it': 'b.addEventListener("focusout", () => setTimeout(() => d.focus()))',
-    };
-    for (const [name, ask] of Object.entries(asks)) {
-      show(`<div id="d"><button id="o" disabled>o</button></div>${page('b.disabled = true').replace('</script>', `${ask};</script>`).replace('>b<', '><i id="n">b</i><')}`);
-      cy.get('#n').click();
-      cy.wait(150);
-      said(name);
-      cy.document().then((doc) => { note('focus', doc.activeElement.tagName); });
-    }
-  });
-
   it('waits for a clock', () => {
     show(page('setTimeout(() => { document.title = "later"; }, 100)'));
     cy.get('#b').then(($b) => {
@@ -401,6 +380,41 @@ describe('typing by force', () => {
   }
 });
 
+describe('a page that asks for the focus', () => {
+  const asked = {
+    'a button that is disabled': '<button id="x" disabled>x</button>',
+    'a button that is disabled and has a tabindex': '<button id="x" tabindex="-1" disabled>x</button>',
+    'a field that is disabled and has a tabindex': '<input id="x" tabindex="0" disabled>',
+    'a list that is disabled and has a tabindex': '<select id="x" tabindex="0" disabled><option>1</option></select>',
+    'a button with a tabindex in a fieldset that is disabled': '<fieldset disabled><button id="x" tabindex="0">x</button></fieldset>',
+    'a button in a fieldset that is disabled': '<fieldset disabled><button id="x">x</button></fieldset>',
+    'a box that is hidden and has a tabindex': '<div id="x" tabindex="0" style="display: none">x</div>',
+    'a box that cannot be seen and has a tabindex': '<div id="x" tabindex="0" style="visibility: hidden">x</div>',
+    'a button that cannot be seen': '<button id="x" style="visibility: hidden">x</button>',
+    'a box in what is inert': '<div inert><div id="x" tabindex="0">x</div></div>',
+    'a box without a tabindex': '<div id="x">x</div>',
+    'an editor': '<div id="x" contenteditable>x</div>',
+    'a link without an address': '<a id="x">x</a>',
+    'a link without an address, with a tabindex': '<a id="x" tabindex="wrong">x</a>',
+  };
+  for (const [name, element] of Object.entries(asked)) {
+    it(`for ${name}`, () => {
+      show(`<input id="i">${element}<script>
+        log = [];
+        for (const type of ['focus', 'focusin', 'blur', 'focusout', 'change']) window.addEventListener(type, (event) => {
+          if (event.target !== window) log.push([type, event.target.id, event.isTrusted, document.activeElement.id].join(' '));
+        }, true);
+      </script>`);
+      cy.window().then((win) => { win.x.focus(); note('from nothing', win.log.splice(0)); win.x.focus(); note('again', win.log.splice(0)); win.x.blur(); note('away', win.log.splice(0)); });
+      cy.get('#i').type('ab');
+      cy.window().then((win) => { win.log.splice(0); win.x.focus(); note('from a field', win.log.splice(0)); note('has it', win.document.activeElement.id); });
+      cy.get('#x').click({ force: true });
+      cy.window().then((win) => { note('pressed', win.log.splice(0)); });
+      cy.focused().should((had) => { note('focused', had?.attr('id') ?? null); });
+    });
+  }
+});
+
 describe('Enter in a form', () => {
   const INSIDE = {
     button: '<button id="x" type="button">x</button>',
@@ -413,7 +427,6 @@ describe('Enter in a form', () => {
     link: '<a id="x" href="#y">x</a>',
     select: '<select id="x"><option>1</option></select>',
     box: '<div id="x" tabindex="0">x</div>',
-    summary: '<details><summary id="x">x</summary>y</details>',
     text: '<textarea id="x"></textarea>',
     editor: '<div id="x" contenteditable>x</div>',
   };

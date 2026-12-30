@@ -6,7 +6,6 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
 
@@ -18,6 +17,8 @@ use crate::{
     wire::{Entry, Kind, Left, Result as Found},
 };
 
+/// What is ignored stays so in upper and lower case, whatever the disk says.
+const ANY_CASE: [&str; 2] = ["-c", "core.ignorecase=true"];
 /// Folders that are never a part of a project.
 const NEVER: &[&str] = &[".git", "node_modules"];
 
@@ -202,10 +203,15 @@ pub fn unpack(bytes: &[u8]) -> io::Result<Vec<u8>> {
 pub fn place(root: &Path, path: &str) -> io::Result<PathBuf> {
     let refused = || io::Error::other(format!("{path} is not a path inside of the project"));
     let parts = Path::new(path).components().map(|part| match part {
-        Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => Some(name),
+        Component::Normal(name) if !is_git(&name.to_string_lossy()) => Some(name),
         _ => None,
     });
     let parts: Vec<_> = parts.collect::<Option<_>>().ok_or_else(refused)?;
+    // Another way to write a path would pass for another file.
+    let is_plain = parts.iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("/") == path;
+    if !is_plain || cfg!(windows) && path.contains(':') {
+        return Err(refused());
+    }
     let Some((name, folders)) = parts.split_last() else { return Err(refused()) };
     let mut full = root.to_owned();
     for folder in folders {
@@ -215,6 +221,15 @@ pub fn place(root: &Path, path: &str) -> io::Result<PathBuf> {
         }
     }
     Ok(full.join(name))
+}
+
+/// Whether some file system takes this name for `.git`.
+fn is_git(name: &str) -> bool {
+    let is_unseen =
+        |c: &char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let name: String = name.chars().take_while(|c| *c != ':').filter(|c| !is_unseen(c)).collect();
+    let name = name.trim_end_matches(['.', ' ']);
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
 }
 
 /// Writes a file in one step, so that nobody finds half of it.
@@ -227,17 +242,13 @@ pub fn write(root: &Path, path: &str, kind: Kind, content: &[u8]) -> io::Result<
         let _ = fs::remove_file(&full);
         return link(&String::from_utf8_lossy(content), &full);
     }
-    // Another run may write the same file right now.
-    static DRAFTS: AtomicU64 = AtomicU64::new(0);
     let mut draft = full.clone().into_os_string();
-    draft.push(format!(".{}-{}.everytest-draft", std::process::id(), DRAFTS.fetch_add(1, Ordering::Relaxed)));
-    let written = fs::write(&draft, content)
-        .and_then(|()| set_program(Path::new(&draft), kind == Kind::Program))
-        .and_then(|()| fs::rename(&draft, &full));
-    if written.is_err() {
-        let _ = fs::remove_file(&draft);
-    }
-    written
+    // Two runs may write the same file at once.
+    let writer = hash(format!("{} {:?}", std::process::id(), std::thread::current().id()).as_bytes());
+    draft.push(format!(".{}.everytest-draft", &writer[..8]));
+    fs::write(&draft, content)?;
+    set_program(Path::new(&draft), kind == Kind::Program)?;
+    fs::rename(&draft, &full)
 }
 
 #[cfg(unix)]
@@ -261,6 +272,18 @@ fn set_program(file: &Path, is_program: bool) -> io::Result<()> {
 #[cfg(windows)]
 fn set_program(_file: &Path, _is_program: bool) -> io::Result<()> {
     Ok(())
+}
+
+/// Whether nothing from the other side may be written here, whatever Git says, unless it was sent.
+pub fn is_private(path: &str) -> bool {
+    let path = path.to_lowercase();
+    path.split('/').any(|name| NEVER.contains(&name)) || is_own(&path) || is_secret(&path)
+}
+
+/// Whether a path, as far as it is there, has the names that the disk has. Most disks of a Mac and of Windows take others too.
+pub fn is_as_named(full: &Path) -> bool {
+    let there = full.ancestors().find(|path| path.symlink_metadata().is_ok());
+    there.is_none_or(|there| there.is_symlink() || there.canonicalize().is_ok_and(|real| real == there))
 }
 
 /// Whether EveryTest keeps this for itself.
@@ -292,38 +315,61 @@ pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf], 
     let sent: HashMap<&str, &Entry> = sent.iter().map(|entry| (entry.path.as_str(), entry)).collect();
     let found = walk(root, Some(since)).into_iter().filter_map(|path| {
         let now = entry(root, path).ok().flatten().filter(|entry| entry.kind != Kind::Link)?;
-        let was = sent.get(now.path.as_str()).map(|entry| entry.hash.clone());
-        if was.as_ref() == Some(&now.hash) {
+        if sent.get(now.path.as_str()).is_some_and(|was| was.hash == now.hash) {
             return None;
         }
-        let full = root.join(&now.path);
-        let left = if leaves.contains(&full) {
-            Left::Report
-        } else if leaves.iter().any(|folder| full.starts_with(folder)) {
-            Left::Artifact
-        } else if is_own(&now.path) || was.is_none() && made.contains(&full) {
+        let left = kind_of(&root.join(&now.path), leaves);
+        if left == Left::Changed
+            && (is_own(&now.path) || !sent.contains_key(now.path.as_str()) && made.contains(&root.join(&now.path)))
+        {
             return None;
-        } else {
-            Left::Changed
-        };
-        Some(Found { path: now.path, hash: now.hash, left, was })
+        }
+        Some(Found { path: now.path, hash: now.hash, left })
     });
     found.collect()
 }
 
+/// What a file is to a run that leaves something in these places.
+pub fn kind_of(file: &Path, leaves: &[PathBuf]) -> Left {
+    if leaves.iter().any(|leaf| leaf == file) {
+        Left::Report
+    } else if leaves.iter().any(|folder| file.starts_with(folder)) {
+        Left::Artifact
+    } else {
+        Left::Changed
+    }
+}
+
 /// Those of `paths` that Git ignores.
 pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(["check-ignore", "-z", "--stdin"]);
-    let Ok(mut process) = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    if paths.is_empty() || git(root, &["rev-parse"]).is_err() {
         return HashSet::new();
+    }
+    if let Some(ignored) = ignored_at_once(root, paths) {
+        return ignored;
+    }
+    // One path in a repository within this one, and Git answers for none. What it cannot tell counts as ignored.
+    let is_ignored = |path: &&&str| {
+        let full = root.join(path);
+        let folder = full.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(root);
+        let asked =
+            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full).output();
+        !asked.is_ok_and(|output| output.status.code() == Some(1))
     };
+    paths.iter().filter(is_ignored).map(|path| (*path).to_owned()).collect()
+}
+
+/// `None` if Git refuses to answer.
+fn ignored_at_once(root: &Path, paths: &[&str]) -> Option<HashSet<String>> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(ANY_CASE).args(["check-ignore", "-z", "--stdin"]);
+    let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let given = paths.join("\0");
     if let Some(mut input) = process.stdin.take() {
         std::thread::spawn(move || input.write_all(given.as_bytes()));
     }
-    let output = process.wait_with_output().map(|output| output.stdout).unwrap_or_default();
-    String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect()
+    let output = process.wait_with_output().ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
+    Some(String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect())
 }
 
 /// Files and folders that are here and stay here, as Git ignores them.
@@ -348,7 +394,20 @@ mod tests {
     fn writes_only_inside_of_the_project() {
         let root = std::env::temp_dir().join(format!("everytest-files-{}", std::process::id()));
         fs::create_dir_all(root.join("in")).unwrap();
-        for path in ["../out", "/etc/passwd", "", "in/../../out", ".git/hooks/pre-commit", "in/.GIT/config"] {
+        for path in [
+            "../out",
+            "/etc/passwd",
+            "",
+            "in/../../out",
+            ".git/hooks/pre-commit",
+            "in/.GIT/config",
+            ".git./x",
+            "git~1/x",
+            "in//a",
+            "in/./a",
+            "./a",
+            "in/a/",
+        ] {
             assert!(write(&root, path, Kind::File, b"x").is_err(), "{path}");
         }
         #[cfg(unix)]
@@ -362,17 +421,22 @@ mod tests {
     }
 
     #[test]
-    fn writes_a_file_for_two_runs_at_once() {
+    fn two_can_write_a_file_at_once() {
         let root = std::env::temp_dir().join(format!("everytest-at-once-{}", std::process::id()));
-        let writes = || (0..500).try_for_each(|_| write(&root, "a", Kind::File, b"x"));
+        let write_often = || (0..500).try_for_each(|_| write(&root, "a", Kind::File, b"x"));
         std::thread::scope(|scope| {
-            let runs = [scope.spawn(writes), scope.spawn(writes)];
-            for run in runs {
-                run.join().unwrap().unwrap();
-            }
+            let writers = [scope.spawn(write_often), scope.spawn(write_often)];
+            writers.into_iter().for_each(|writer| writer.join().unwrap().unwrap());
         });
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn knows_what_nobody_else_may_write() {
+        let closed = ["node_modules/a.js", "a/NODE_MODULES/b.js", ".npmrc", "a/.EnvRC", ".everytest/setup/note"];
+        assert!(closed.iter().all(|path| is_private(path)));
+        assert!(!["test-results/a.txt", "a.spec.ts-snapshots/b.png", ".env.example"].iter().any(|path| is_private(path)));
     }
 
     #[test]

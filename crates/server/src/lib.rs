@@ -19,7 +19,7 @@ mod story;
 mod teams;
 mod web;
 
-pub use client::{allow, login, logout};
+pub use client::{allow, login, logout, show};
 pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;
 pub use send::{Proof, Sender, tell};

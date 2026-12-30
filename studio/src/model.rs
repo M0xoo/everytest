@@ -14,20 +14,30 @@ pub enum Status {
     Running,
     Passed,
     Failed,
+    /// It failed, and the project says that this is fine for now.
+    Aside,
     Skipped,
     /// It was running when its run was stopped.
     Stopped,
 }
 
 impl Status {
-    /// What came of a test that ended as `status`, which older versions said without whether that `is_ok`.
-    pub fn of(status: &str, is_ok: Option<bool>) -> Self {
-        match status {
+    /// What came of a test, if `event` says that it ended.
+    pub fn after(event: &Event) -> Option<Self> {
+        let Event::Ended { status, is_failure, is_aside, .. } = event else { return None };
+        Some(match &**status {
             "skipped" => Self::Skipped,
             "interrupted" => Self::Stopped,
-            _ if is_ok.unwrap_or(status == "passed") => Self::Passed,
-            _ => Self::Failed,
-        }
+            _ if *is_aside => Self::Aside,
+            // Older versions did not say it.
+            _ if is_failure.unwrap_or(status != "passed") => Self::Failed,
+            _ => Self::Passed,
+        })
+    }
+
+    /// Whether something went wrong in the test, whatever that means for its run.
+    pub fn is_bad(self) -> bool {
+        matches!(self, Self::Failed | Self::Aside)
     }
 }
 
@@ -74,6 +84,8 @@ pub struct Test {
     pub seen: Option<Seen>,
     pub errors: Vec<Problem>,
     pub page_errors: Vec<String>,
+    /// Until when it is set aside, and why.
+    pub aside: Option<String>,
     pub duration: f64,
     /// How often it failed before this try.
     pub failures: u32,
@@ -114,6 +126,7 @@ impl Test {
             seen: None,
             errors: Vec::new(),
             page_errors: Vec::new(),
+            aside: None,
             duration: 0.0,
             failures: 0,
             is_kept: false,
@@ -173,7 +186,7 @@ impl Test {
     fn begin(&mut self, attempt: u32, carries_on: bool) {
         if attempt == 0 {
             self.failures = 0;
-        } else if !carries_on && self.status == Status::Failed {
+        } else if !carries_on && self.status.is_bad() {
             self.failures += 1;
         }
         let stopped = self.steps.iter().rfind(|step| step.parent == 0 && step.error.is_some()).map(|step| step.start);
@@ -201,6 +214,9 @@ impl Test {
 
     /// Takes in what `event` says about this test.
     pub fn hear(&mut self, event: Event) {
+        if let Some(status) = Status::after(&event) {
+            self.status = status;
+        }
         match event {
             Event::Began { attempt, carries_on, .. } => self.begin(attempt, carries_on),
             Event::StepBegan { step, parent, title, start, file, line, .. } => {
@@ -249,8 +265,8 @@ impl Test {
                 });
             }
             Event::Seen { view, .. } => self.seen = Some(view),
-            Event::Ended { status, is_ok, duration, kept, errors, page_errors, .. } => {
-                self.status = Status::of(&status, is_ok);
+            Event::Ended { duration, kept, errors, page_errors, annotations, .. } => {
+                self.aside = annotations.into_iter().find(|note| note.kind == "set aside").and_then(|note| note.description);
                 self.duration = self.duration.max(duration + self.lead);
                 (self.is_kept, self.errors, self.page_errors) = (kept, errors, page_errors);
             }

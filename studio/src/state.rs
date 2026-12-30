@@ -655,7 +655,7 @@ impl State {
                 }
                 self.choose_something();
             }
-            Event::Printed { text, is_error } => {
+            Event::Printed { text, is_error, .. } => {
                 self.output += &words::uncoloured(&text);
                 if self.output.len() > MOST_OUTPUT {
                     let half = self.output.len() - MOST_OUTPUT / 2;
@@ -668,8 +668,7 @@ impl State {
                 }
             }
             event => {
-                self.has_failed |=
-                    matches!(&event, Event::Ended { status, is_ok, .. } if Status::of(status, *is_ok) == Status::Failed);
+                self.has_failed |= Status::after(&event) == Some(Status::Failed);
                 let is_new = matches!(event, Event::Began { .. } | Event::Seen { .. });
                 if is_new && about(&event) == self.selected.as_deref() {
                     (self.pointed, self.picked, self.picks) = (None, None, false);
@@ -716,7 +715,7 @@ impl State {
             self.forget_place();
         }
         self.selected = Some(id.to_owned());
-        if self.selected().is_some_and(|test| matches!(test.status, Status::Passed | Status::Failed)) {
+        if self.selected().is_some_and(|test| matches!(test.status, Status::Passed | Status::Failed | Status::Aside)) {
             self.problem = None;
         }
         self.load_source();
@@ -809,7 +808,7 @@ impl State {
     }
 
     pub fn fix(&self, test: &Test) -> Option<words::Fix> {
-        let step = test.failed_step().filter(|_| test.status == Status::Failed)?;
+        let step = test.failed_step().filter(|_| test.status.is_bad())?;
         let (at, line) = self.suggested(test)?;
         let source = &self.sources.get(&test.listed.file)?.text;
         // What is mended is the file as it is now.

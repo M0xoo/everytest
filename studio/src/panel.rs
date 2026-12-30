@@ -132,6 +132,7 @@ fn note(state: &State, test: &Test) -> Option<String> {
         Status::Passed if test.is_flaky() => format!("It failed {} times before it passed", test.failures),
         Status::Passed if !test.errors.is_empty() => "It failed, as the test says it should".to_owned(),
         Status::Passed if test.steps.is_empty() => "This test has no steps".to_owned(),
+        Status::Aside => format!("Set aside {}", test.aside.as_deref().unwrap_or_default()),
         Status::Stopped => "The run was stopped here".to_owned(),
         Status::New if state.opened.is_some() => "It did not run".to_owned(),
         _ => return None,
@@ -161,7 +162,7 @@ fn steps(state: &State, paint: Paint, test: &Test) -> El {
         },
         move |state, at| {
             let Some((test, step)) = state.selected().and_then(|test| Some((test, test.steps.get(at)?))) else { return el() };
-            if Some(step.id) == failed && test.status == Status::Failed {
+            if Some(step.id) == failed && test.status.is_bad() {
                 failure(state, paint, test, step)
             } else {
                 step_row(state, paint, test, step, state.now(test), here == Some(step.id))
@@ -169,7 +170,7 @@ fn steps(state: &State, paint: Paint, test: &Test) -> El {
         },
     );
     let mut list = col().w_full().pb(12.0).child(rows);
-    if failed.is_none() && test.status == Status::Failed {
+    if failed.is_none() && test.status.is_bad() {
         list = list.child(
             col()
                 .w_full()
@@ -182,7 +183,7 @@ fn steps(state: &State, paint: Paint, test: &Test) -> El {
                 .child(advice(state, paint, test)),
         );
     }
-    if test.status == Status::Failed {
+    if test.status.is_bad() {
         for (at, message) in others(test, test.failed_step()).enumerate() {
             let said = message.lines().take(6).collect::<Vec<_>>().join("\n");
             list = list.child(
@@ -202,7 +203,7 @@ fn steps(state: &State, paint: Paint, test: &Test) -> El {
     if let Some(note) = note(state, test) {
         list = list.child(text(note).key("note").font(BODY).color(paint.soft).w_full().pl(40.0).pr(14.0).py(8.0).wrap());
     }
-    if matches!(test.status, Status::Failed | Status::New | Status::Stopped) {
+    if matches!(test.status, Status::Failed | Status::Aside | Status::New | Status::Stopped) {
         for (at, line) in left_over(state, test).into_iter().enumerate() {
             list = list.child(row().key(format!("later-{at}")).h(32.0).pl(40.0).pr(14.0).w_full().center_y().child(label(
                 words::plain(&line, None),
@@ -346,7 +347,7 @@ fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
         let line = took.entry(line).or_insert((0.0, 0.0));
         *line = (line.0 + step.duration.unwrap_or(now - step.start), test.after(step, now));
     }
-    let failed = test.failed_step().filter(|_| test.status == Status::Failed);
+    let failed = test.failed_step().filter(|_| test.status.is_bad());
     let stopped = failed.and_then(|step| step.line).or(test.errors.first().and_then(|error| test.line_of(error)));
     let here = state.at.and_then(|at| test.step_at(at - 0.01)).and_then(|step| step.line);
     let last = test.steps.iter().filter_map(|step| step.line).max();
@@ -360,7 +361,7 @@ fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
     let mut passed_by = 0;
     for (at, line) in source.text.lines().enumerate() {
         let number = at as u32 + 1;
-        let has_failed = stopped == Some(number) && test.status == Status::Failed;
+        let has_failed = stopped == Some(number) && test.status.is_bad();
         let is_later =
             stopped.is_some_and(|stopped| number > stopped) && last.is_some_and(|last| number > last) && passed_by < later;
         if is_later && line.trim().starts_with("await ") {

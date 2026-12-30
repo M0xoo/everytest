@@ -50,6 +50,8 @@ pub enum End {
         /// How many passed only after they had failed.
         flaky: usize,
         failed: Vec<String>,
+        /// How many failed, which the project says is fine for now.
+        aside: usize,
         /// Whether it failed as a whole, and the reason if there is one, such as a clean-up that went wrong.
         problem: Option<String>,
     },
@@ -81,11 +83,12 @@ impl Past {
                 let why = problem.trim().lines().next().map_or_else(|| format!("{passed} passed"), ToOwned::to_owned);
                 ("The run failed".into(), why)
             }
-            End::Finished { passed, flaky: flaky @ 1.., .. } => {
-                (if *passed > 0 { format!("{flaky} flaky, {passed} passed") } else { format!("{flaky} flaky") }, from)
+            End::Finished { passed: 0, flaky: 0, aside: 0, .. } => ("All were skipped".into(), from),
+            End::Finished { passed, flaky, aside, .. } => {
+                let counts = [(flaky, "flaky"), (passed, "passed"), (aside, "set aside")];
+                let counts = counts.into_iter().filter(|(count, _)| **count > 0);
+                (counts.map(|(count, word)| format!("{count} {word}")).collect::<Vec<_>>().join(", "), from)
             }
-            End::Finished { passed: 0, .. } => ("All were skipped".into(), from),
-            End::Finished { passed, .. } => (format!("{passed} passed"), from),
             End::Stopped { all, ran } => (format!("Stopped after {ran} of {all}"), from),
             End::Problem(problem) => ("The tests did not run".into(), problem.trim().lines().next().unwrap_or_default().into()),
             End::Unreadable(reason) => ("Cannot be opened".into(), (*reason).into()),
@@ -187,6 +190,7 @@ impl Folder {
                 }
                 return unreadable(DAMAGED);
             };
+            let status = Status::after(&event);
             match event {
                 Event::Found { tests } => {
                     titles.extend(tests.into_iter().map(|mut test| (test.id, test.titles.pop().unwrap_or_default())));
@@ -194,13 +198,13 @@ impl Folder {
                 Event::Began { test, attempt, carries_on, .. } => {
                     if attempt == 0 {
                         has_failed_before.remove(&test);
-                    } else if !carries_on && ended.contains(&(test.clone(), Status::Failed)) {
+                    } else if !carries_on && ended.iter().any(|(known, status)| *known == test && status.is_bad()) {
                         has_failed_before.insert(test.clone());
                     }
                     ended.retain(|(known, _)| *known != test);
                     finished = None;
                 }
-                Event::Ended { test, status, is_ok, .. } => ended.push((test, Status::of(&status, is_ok))),
+                Event::Ended { test, .. } => ended.extend(status.map(|status| (test, status))),
                 Event::Finished { passed, problem, .. } => finished = Some((passed, problem)),
                 _ => {}
             }
@@ -218,6 +222,7 @@ impl Folder {
                 all: titles.len() - skipped.min(titles.len()),
                 passed: passed - flaky,
                 flaky,
+                aside: count(Status::Aside),
                 failed: failed.map(|(test, _)| titles.get(test).cloned().unwrap_or_default()).collect(),
                 problem: if is_ok { None } else { Some(problem.unwrap_or_default()) },
             },

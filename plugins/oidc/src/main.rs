@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     ci::{CHECK, Check, Job, KIND},
     connection::Target,
     from_json, serve, to_json,
@@ -23,6 +23,13 @@ const FRESH: Duration = Duration::from_secs(60 * 60);
 const AGAIN: Duration = Duration::from_secs(30);
 /// How far the clocks may be apart, in seconds.
 const APART: u64 = 60;
+
+const OPTIONS: &[(&str, &str)] = &[
+    ("service", "github or gitlab; without it, the other three are needed"),
+    ("issuer", "Who signs the tokens"),
+    ("repository", "The field of a token with the name of the repository"),
+    ("id", "The field with what never changes about a repository"),
+];
 
 struct Oidc {
     http: reqwest::Client,
@@ -221,6 +228,12 @@ impl Plugin for Oidc {
 
     fn actions(&self) -> Vec<Action> {
         Vec::new()
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        let settings =
+            OPTIONS.iter().map(|(name, description)| Setting { name: (*name).into(), description: (*description).into() });
+        Some(settings.collect())
     }
 
     fn kinds(&self) -> Vec<String> {

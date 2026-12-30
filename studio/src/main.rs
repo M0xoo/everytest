@@ -64,7 +64,7 @@ fn ran(state: &mut State) {
     state.wait();
     state.start(&Goal::All);
     state.wait();
-    let failed = state.tests.iter().find(|test| test.status == model::Status::Failed).map(|test| test.listed.id.clone());
+    let failed = state.tests.iter().find(|test| test.status.is_bad()).map(|test| test.listed.id.clone());
     if let Some(failed) = failed {
         state.select(&failed);
     }

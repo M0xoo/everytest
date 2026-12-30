@@ -283,7 +283,11 @@ class RunningTest {
     // Calls into the engine give up at the deadline and say why, so let them speak too.
     this.#timer = setTimeout(() => {
       this.checkTime();
-      this.#timer = setTimeout(() => this.#expire(this.outOfTime), 100);
+      this.#timer = setTimeout(() => {
+        // The first look came too early if the timer was ahead of the clock.
+        this.checkTime();
+        this.#expire(this.outOfTime);
+      }, 100);
     }, Math.max(0, this.deadline - now()));
   }
 
@@ -428,7 +432,7 @@ class TestRun {
   async carryOn(test, testChanged, saved) {
     const before = this.journal;
     const resume = before.resumeAt(testChanged);
-    if (!resume) return 'it uses more than one page';
+    if (!resume) return 'the test uses more than one page, and only one can be loaded again';
     const kept = before.entries.slice(0, resume.keep);
     if (kept.some((entry) => entry.end === undefined)) return 'a step it did not wait for is still running';
     // Going on for longer than it takes to get here again would be slower than starting over.
@@ -462,7 +466,7 @@ class TestRun {
     clearTimeout(timer);
     if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step failed when it was done again';
     return undefined;
   }
 
@@ -636,7 +640,7 @@ async function carryOn() {
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved, repeated };
+  return { result: { index, kept, ...result }, repeated };
 }
 
 // --- the engine's side ---
@@ -667,7 +671,7 @@ const HANDLERS = {
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, stuck: false, repeated: null, ...(await carryOn()) } });
+    current.connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {
@@ -699,6 +703,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),

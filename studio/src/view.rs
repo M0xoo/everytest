@@ -244,11 +244,13 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
         Status::Passed if test.is_flaky() => label("flaky", SMALL, paint.ink),
         Status::Passed => label(words::time(test.duration), SMALL, paint.faint),
         Status::Failed => icon(Icon::Cross, paint.red),
+        Status::Aside => label("set aside", SMALL, paint.soft),
         Status::Skipped => label("skipped", SMALL, paint.faint),
         Status::Stopped => label("stopped", SMALL, paint.soft),
     };
     let said = match test.status {
         Status::Failed => format!("{title}, failed"),
+        Status::Aside => format!("{title}, set aside"),
         Status::Passed if test.is_flaky() => format!("{title}, flaky"),
         Status::Passed => format!("{title}, passed"),
         Status::Stopped => format!("{title}, stopped"),
@@ -286,6 +288,7 @@ fn footer(state: &State, paint: Paint) -> El {
         (count(Status::Passed) - flaky, "passed", paint.soft),
         (flaky, "flaky", paint.ink),
         (count(Status::Failed), "failed", paint.red),
+        (count(Status::Aside), "set aside", paint.soft),
     ];
     let counts: Vec<_> = counts.into_iter().filter(|(count, ..)| *count > 0).collect();
     let all = mine().count();
@@ -571,7 +574,9 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let is_past = state.opened.is_some();
     let is_gone = state.opened.as_ref().is_some_and(|opened| !matches!(opened.past.end, End::Problem(_) | End::Running));
     let title = match () {
-        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed)) => "The run failed",
+        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed | Status::Aside)) => {
+            "The run failed"
+        }
         () if is_gone => "This run cannot be opened",
         () => "The tests did not run",
     };

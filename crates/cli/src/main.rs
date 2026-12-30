@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     env, fs,
     io::IsTerminal,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -24,7 +25,7 @@ use tokio::sync::mpsc;
 
 /// Tests web pages, programs, phone and desktop apps, APIs and databases. Runs Playwright test files too.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = everytest_engine::VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -52,6 +53,8 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Print what became of a run on the server that your team shares, and why, by the address of its page
+    Show { address: String },
     /// Check everytest.yml and show what a run would do, without starting anything
     Sandbox,
     /// Sign in to the server that your team shares, in the browser
@@ -61,6 +64,9 @@ enum Command {
         /// How to sign in, if the server has several ways, such as `github`
         #[arg(long, value_name = "WAY")]
         with: Option<String>,
+        /// The link that `everytest server link` made, for whoever runs the server
+        #[arg(long, value_name = "LINK", conflicts_with = "with")]
+        link: Option<String>,
     },
     /// Sign out of a server
     Logout {
@@ -71,7 +77,10 @@ enum Command {
     #[command(subcommand)]
     Cloud(CloudCommand),
     /// Run a server for a team
+    #[command(args_conflicts_with_subcommands = true)]
     Server {
+        #[command(subcommand)]
+        act: Option<ServerCommand>,
         /// What it uses and where it listens
         #[arg(default_value = "server.yml")]
         config: PathBuf,
@@ -122,21 +131,52 @@ enum CloudCommand {
 }
 
 #[derive(Subcommand)]
+enum ServerCommand {
+    /// Write server.yml, see whether this computer is ready for a server, and get a link to sign in with
+    Setup {
+        /// The file to write
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// How others reach the server, such as `https://tests.acme.com`; asked for if it is missing
+        #[arg(long, value_name = "URL")]
+        address: Option<String>,
+        /// The address and port on this computer; `127.0.0.1:4300` behind a proxy if nothing is said
+        #[arg(long, value_name = "IP:PORT")]
+        listen: Option<SocketAddr>,
+        /// Your name, as others will read it
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Make a new link for whoever runs the server to sign in with; it ends the one before
+    Link {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// Your name, if you sign in for the first time
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be, such as `connection`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci`
         kind: String,
-        /// Where to put it, such as `tools/our-tunnel.mjs`
+        /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
     },
     /// Run what the plugins of EveryTest itself have to pass
     Check {
         /// Its name, or where its file is
         plugin: String,
-        /// Its options, as they would be in `machines.yml`, such as `host=build-box`
+        /// Its options, as they would be in the file that names it, such as `host=build-box`
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
+        /// What to try it with: files for a `format`, names of secrets that it knows for `secrets`
+        #[arg(last = true)]
+        files: Vec<PathBuf>,
     },
 }
 
@@ -248,7 +288,8 @@ struct CheckArgs {
     /// Start everything from scratch and leave nothing running; the default when `CI` is set
     #[arg(long)]
     no_session: bool,
-    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
+    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`, or the
+    /// name of a plugin
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
@@ -289,15 +330,23 @@ async fn main() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory),
-        Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
+        Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),
+        Command::Login { server, with, .. } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
         }
-        Command::Server { config } => server::serve(&config).await.map(|()| true),
+        Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
+        Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name }), .. } => {
+            server::setup(&config, server::Answers { address, listen, name }).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Link { config, name }), .. } => {
+            server::link(&config, name).await.map(|()| true)
+        }
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
-        Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
+        Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
@@ -402,16 +451,23 @@ async fn check(args: CheckArgs) -> Result<bool> {
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(
-            remote::check(&on, &on, &directory, options, given.unwrap_or_default(), None, &|output| output.print()).await,
-        );
+        let given = given.unwrap_or_default();
+        let run = || async {
+            let show = |output: Output| output.print();
+            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await)
+        };
+        return until_agreed(run).await;
     }
     if let Some(given) = given {
         if proof.is_some() {
             eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
         }
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
+        let run = || async {
+            let show = |output: Output| output.print();
+            shown_afar(remote::check_here(&directory, options.clone(), given.clone(), &show).await)
+        };
+        return until_agreed(run).await;
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
@@ -420,11 +476,21 @@ async fn check(args: CheckArgs) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = check_here(directory, options, use_session, show).await;
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
     passed
+}
+
+/// Runs, and does it again after somebody agreed to a plugin.
+async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
+    loop {
+        match run().await {
+            Err(Error::Asks(question)) => question.ask()?,
+            outcome => return outcome,
+        }
+    }
 }
 
 async fn check_here(

@@ -36,8 +36,7 @@ macOS and Linux: \`curl -fsSL https://everytest.dev/install.sh | EVERYTEST_VERSI
 
 Windows, in PowerShell: \`\$env:EVERYTEST_VERSION = 'preview'; irm https://everytest.dev/install.ps1 | iex\`
 
-Not in it yet: tests of web pages and terminals on Windows, and runs \`--on\` a machine with another system or processor than
-yours. On a Mac, install it with the line above: macOS refuses programs from a browser that Apple has not checked.
+Not in it yet: tests of web pages and terminals on Windows. On a Mac, install it with the line above: macOS refuses programs from a browser that Apple has not checked.
 
 Built from $commit by [this run](https://github.com/$repository/actions/runs/$run)." "$work"/dist/*
 gh release delete preview --repo "$repository" --cleanup-tag --yes 2>/dev/null || true

@@ -425,9 +425,9 @@ fn step_ended(test: &str, id: u64, error: Option<&str>) -> Value {
     json!({ "event": "step_ended", "test": test, "step": id, "duration": 5, "error": error, "kept": false })
 }
 
-fn ended(test: &str, status: &str, is_ok: bool, errors: &[&str]) -> Value {
+fn ended(test: &str, status: &str, is_failure: bool, errors: &[&str]) -> Value {
     let errors: Vec<_> = errors.iter().map(|message| json!({ "message": message, "file": null, "line": null })).collect();
-    json!({ "event": "ended", "test": test, "status": status, "is_ok": is_ok, "duration": 20, "kept": false, "errors": errors,
+    json!({ "event": "ended", "test": test, "status": status, "is_failure": is_failure, "duration": 20, "kept": false, "errors": errors,
         "page_errors": [] })
 }
 
@@ -446,9 +446,9 @@ fn a_test_that_should_fail_is_right_when_it_does_and_wrong_when_it_passes() {
         began("saves", 0),
         step("saves", 1, "expect(1).toBe(2)"),
         step_ended("saves", 1, Some("not the same")),
-        ended("saves", "failed", true, &["not the same"]),
+        ended("saves", "failed", false, &["not the same"]),
         began("opens", 0),
-        ended("opens", "passed", false, &["Expected to fail, but passed"]),
+        ended("opens", "passed", true, &["Expected to fail, but passed"]),
         finished(false),
     ]);
     assert_eq!(says(&window), [("opens failed".into(), "main".into())]);
@@ -462,14 +462,36 @@ fn a_test_that_should_fail_is_right_when_it_does_and_wrong_when_it_passes() {
 }
 
 #[test]
+fn a_test_set_aside_fails_without_its_run() {
+    let mut aside = ended("saves", "failed", false, &["not the same"]);
+    aside["is_aside"] = true.into();
+    aside["annotations"] = json!([{ "type": "set aside", "description": "until 2999-01-01: The bank is slow" }]);
+    let (window, root) = opened(&[
+        began("saves", 0),
+        step("saves", 1, "expect(1).toBe(2)"),
+        step_ended("saves", 1, Some("not the same")),
+        aside,
+        began("opens", 0),
+        ended("opens", "passed", false, &[]),
+        finished(true),
+    ]);
+    assert_eq!(says(&window), [("1 passed, 1 set aside".into(), "main".into())]);
+    assert!(shows(&window, "option", "saves for later, set aside"));
+    assert!(shows(&window, "button", "1 passed, 1 set aside. Earlier runs"));
+    assert!(reads(&window, "Set aside until 2999-01-01: The bank is slow"));
+    assert!(shows(&window, "button", "Copy for agent"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_test_that_failed_before_it_passed_is_flaky() {
     let (window, root) = opened(&[
         began("saves", 0),
-        ended("saves", "failed", false, &["no"]),
+        ended("saves", "failed", true, &["no"]),
         began("saves", 1),
-        ended("saves", "passed", true, &[]),
+        ended("saves", "passed", false, &[]),
         began("opens", 0),
-        ended("opens", "passed", true, &[]),
+        ended("opens", "passed", false, &[]),
         finished(true),
     ]);
     assert_eq!(says(&window), [("1 flaky, 1 passed".into(), "main".into())]);
@@ -487,7 +509,7 @@ fn every_failure_of_a_test_is_explained() {
         step_ended("saves", 1, Some("One is 2")),
         step("saves", 2, "expect.soft(two).toBe(2)"),
         step_ended("saves", 2, Some("Two is 3")),
-        ended("saves", "failed", false, &["One is 2", "Two is 3", "Error: untidy"]),
+        ended("saves", "failed", true, &["One is 2", "Two is 3", "Error: untidy"]),
         finished(false),
     ]);
     for said in ["One is 2", "Two is 3", "Error: untidy"] {
@@ -504,7 +526,7 @@ fn a_failed_check_says_what_was_there_instead() {
         began("saves", 0),
         step("saves", 1, title),
         step_ended("saves", 1, Some(&message)),
-        ended("saves", "failed", false, &[&message]),
+        ended("saves", "failed", true, &[&message]),
         finished(false),
     ]);
     assert!(reads(&window, "Expected: \"Ada\"\nReceived: \"Bob\""));
@@ -514,7 +536,7 @@ fn a_failed_check_says_what_was_there_instead() {
 
 #[test]
 fn a_test_without_steps_says_so() {
-    let (window, root) = opened(&[began("saves", 0), ended("saves", "passed", true, &[]), finished(true)]);
+    let (window, root) = opened(&[began("saves", 0), ended("saves", "passed", false, &[]), finished(true)]);
     assert!(reads(&window, "This test has no steps"));
     assert!(!reads(&window, "No picture of it was kept"));
     fs::remove_dir_all(root).unwrap();
@@ -528,7 +550,7 @@ fn what_was_printed_is_there() {
         printed("\u{1b}[32m3 mugs\u{1b}[39m\n", false),
         began("saves", 0),
         printed("no stock\n", true),
-        ended("saves", "passed", true, &[]),
+        ended("saves", "passed", false, &[]),
         finished(true),
     ]);
     click(&mut window, "tab", "Output");
@@ -614,7 +636,7 @@ fn a_test_with_thousands_of_steps_builds_only_those_in_view() {
     let titles: Vec<_> = (1..=3000).map(|id| format!("page.goto('/{id}')")).collect();
     let steps = titles.iter().zip(1..).flat_map(|(title, id)| [step("saves", id, title), step_ended("saves", id, None)]);
     let events: Vec<_> =
-        [began("saves", 0)].into_iter().chain(steps).chain([ended("saves", "passed", true, &[]), finished(true)]).collect();
+        [began("saves", 0)].into_iter().chain(steps).chain([ended("saves", "passed", false, &[]), finished(true)]).collect();
     let (mut window, root) = opened(&events);
     assert_eq!(window.state.selected().unwrap().steps.len(), 3000);
     assert!(shows(&window, "button", "Open “/1”") && !shows(&window, "button", "Open “/3000”"));

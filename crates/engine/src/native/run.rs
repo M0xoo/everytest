@@ -354,6 +354,7 @@ impl Worker {
                             retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
                             round,
                             plugins: plugins.clone(),
+                            aside: None,
                         };
                         chosen.push((described, test.is_chosen()));
                     }

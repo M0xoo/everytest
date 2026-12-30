@@ -82,10 +82,10 @@ const el = (name, props = {}, ...inside) => {
   return made;
 };
 const time = ms => ms < 1000 ? `${Math.round(ms)}ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m ${Math.round(ms % 60000 / 1000)}s`;
-const MARKS = { failed: ['✗', 'bad'], flaky: ['±', 'bad'], passed: ['✓', 'ok'], skipped: ['–', 'soft'], did_not_run: ['–', 'soft'] };
+const MARKS = { failed: ['✗', 'bad'], flaky: ['±', 'bad'], set_aside: ['✗', 'soft'], passed: ['✓', 'ok'], skipped: ['–', 'soft'], did_not_run: ['–', 'soft'] };
 const mark = verdict => el('span', { class: MARKS[verdict][1], 'aria-label': verdict }, MARKS[verdict][0]);
 const plain = text => text.replace(/\x1b\[[\d;]*[A-Za-z]/g, '');
-const NAMES = { failed: 'Failed', flaky: 'Flaky', passed: 'Passed', skipped: 'Skipped', did_not_run: 'Did not run' }, ORDER = Object.keys(NAMES);
+const NAMES = { failed: 'Failed', flaky: 'Flaky', set_aside: 'Set aside', passed: 'Passed', skipped: 'Skipped', did_not_run: 'Did not run' }, ORDER = Object.keys(NAMES);
 const count = kind => run.tests.filter(test => test.verdict === kind).length;
 let shown = 'all', words = '';
 

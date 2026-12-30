@@ -1,5 +1,5 @@
-<testsuites id="" name="a &amp; b" tests="18" failures="4" skipped="4" errors="2" time="">
-<testsuite name="ends.spec.ts" timestamp="" hostname="one" tests="12" failures="2" skipped="4" time="" errors="2">
+<testsuites id="" name="a &amp; b" tests="19" failures="4" skipped="4" errors="2" time="">
+<testsuite name="ends.spec.ts" timestamp="" hostname="one" tests="13" failures="2" skipped="4" time="" errors="2">
 <testcase name="[one] is skipped" classname="ends.spec.ts" file="tests/ends.spec.ts">
 <properties>
 <property name="skip" value="">
@@ -99,6 +99,15 @@
 </properties>
 <skipped>
 </skipped>
+</testcase>
+<testcase name="[one] fails, then skips itself" classname="ends.spec.ts" file="tests/ends.spec.ts" time="">
+<properties>
+<property name="skip" value="">
+</property>
+</properties>
+<flakyFailure message="expect(received).toBe(expected)" type="expect.toBe" time="">
+
+</flakyFailure>
 </testcase>
 </testsuite>
 <testsuite name="shared.spec.ts" timestamp="" hostname="one" tests="3" failures="1" skipped="0" time="" errors="0">

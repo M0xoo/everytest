@@ -16,7 +16,7 @@ use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, event,
+    Error, Event, Result, aside, event,
     ground::Ground,
     node,
     output::{Console, Output},
@@ -313,19 +313,7 @@ impl Engine {
         options.ground.settle(&mut options.env)?;
         // Files may have come or gone, and with them where imports lead.
         self.crew.launcher.translated = Arc::default();
-        self.crew.run = Some(Run {
-            config: options.config.clone(),
-            overrides: options.overrides.clone(),
-            keep_after: options.keep_after,
-            live: options.live.clone(),
-            env: options.env.clone(),
-            started: 0,
-            most_at_once: 0,
-            plugins: Vec::new(),
-            most_in_node: 0,
-            settled: None,
-            leaves: Vec::new(),
-        });
+        self.crew.run = Some(Run::new(&options));
         let outcome = match options.ground.set_up(&options.env, &self.crew.launcher.console).await {
             Ok(()) => run(&mut self.crew, options, waited).await,
             Err(error) => Err(error),
@@ -358,6 +346,19 @@ impl Engine {
     /// The files and folders the last run left for whoever asked for it.
     pub fn leaves(&self) -> &[PathBuf] {
         self.crew.run.as_ref().map_or(&[], |run| &run.leaves)
+    }
+
+    /// What a run with these options would leave, going by the config alone.
+    pub async fn would_leave(&mut self, mut options: Options) -> Result<Vec<PathBuf>> {
+        options.ground.settle(&mut options.env)?;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(&options));
+        let read = read_config(&mut self.crew, &options).await;
+        self.abandon().await;
+        let config = read?.config;
+        let directory = &self.crew.launcher.directory;
+        let reporters = Reporters::read(&config.reporter, &options.env, &config.root, directory, config.shard);
+        Ok(leaves(&config, &reporters, options.tells_where.then_some(directory)))
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.
@@ -521,8 +522,15 @@ struct Wanted {
     kept_back: Vec<PathBuf>,
 }
 
-/// Reads the config and finds the tests. Node does what our own runtime cannot.
-async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
+/// A config, and the workers that know it.
+struct Read {
+    config: Config,
+    idle: Vec<WorkerId>,
+    first: WorkerId,
+}
+
+/// Reads the config, with Node if our own runtime cannot.
+async fn read_config(crew: &mut Crew, options: &Options) -> Result<Read> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
@@ -547,7 +555,16 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
             explain("Node runs the tests, as EveryTest cannot read their config yet:", &reasons, &directory, &console);
         }
     }
-    let mut config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    Ok(Read { config, idle, first })
+}
+
+/// Reads the config and finds the tests. Node does what our own runtime cannot.
+async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
+    let console = crew.launcher.console.clone();
+    let directory = crew.launcher.directory.clone();
+    let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
+    let Read { mut config, mut idle, first } = read_config(crew, options).await?;
     if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
@@ -562,10 +579,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
 
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     if let Some(run) = &mut crew.run {
-        run.leaves = leaves(&config, &reporters);
-        if options.tells_where {
-            run.leaves.push(directory.join(RUNS));
-        }
+        run.leaves = leaves(&config, &reporters, options.tells_where.then_some(&directory));
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
@@ -583,13 +597,14 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         grep_invert: options.grep_invert.clone(),
         kept_back: options.kept_back.clone(),
     };
-    let tests = finder.select(wanted, &config, options, &console).await?;
+    let mut tests = finder.select(wanted, &config, options, &console).await?;
+    aside::mark(&mut tests, &config)?;
     let Finder { idle, for_node, .. } = finder;
     Ok(Opened { idle, config, reporters, servers, tests, for_node })
 }
 
-/// Where a run writes what is worth keeping.
-fn leaves(config: &Config, reporters: &Reporters) -> Vec<PathBuf> {
+/// Where a run writes what is worth keeping, with all that is kept of it in `recorded`.
+fn leaves(config: &Config, reporters: &Reporters, recorded: Option<&PathBuf>) -> Vec<PathBuf> {
     let folders = config.described["projects"].as_array().into_iter().flatten();
     let mut leaves: Vec<PathBuf> = folders.filter_map(|project| project["outputDir"].as_str().map(PathBuf::from)).collect();
     if leaves.is_empty() {
@@ -597,6 +612,7 @@ fn leaves(config: &Config, reporters: &Reporters) -> Vec<PathBuf> {
     }
     leaves.extend(reporters.documents.iter().filter_map(|document| document.file.clone()));
     leaves.push(config.root.join(LAST_RUN));
+    leaves.extend(recorded.map(|directory| directory.join(RUNS)));
     leaves.sort();
     leaves.dedup();
     leaves
@@ -1055,11 +1071,12 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
-                    if let Some(test) = assignment.test(tried.result.index, &known) {
+                    let test = assignment.test(tried.result.index, &known);
+                    if let Some(test) = test {
                         console.happened(|| tried.event(test));
                     }
+                    failures += usize::from(!test.is_some_and(Test::is_aside));
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
-                    failures += 1;
                     if !is_retried {
                         schedule.abandon_dependents(assignment.group.project);
                     }
@@ -1122,9 +1139,10 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
                 }
                 assignment.left_out(&remaining, failed, &known).for_each(|test| report.leave_out(test));
+                let is_aside = assignment.failed.and_then(|turn| assignment.test(turn.index, &known)).is_some_and(Test::is_aside);
                 let (again, is_retried) = assignment.again(remaining, failed, &known);
                 if failed && !is_retried {
-                    failures += 1;
+                    failures += usize::from(!is_aside);
                     schedule.abandon_dependents(assignment.group.project);
                 }
                 schedule.finish(again);
@@ -1318,6 +1336,24 @@ struct Run {
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,
     leaves: Vec<PathBuf>,
+}
+
+impl Run {
+    fn new(options: &Options) -> Self {
+        Self {
+            config: options.config.clone(),
+            overrides: options.overrides.clone(),
+            keep_after: options.keep_after,
+            live: options.live.clone(),
+            env: options.env.clone(),
+            started: 0,
+            most_at_once: 0,
+            plugins: Vec::new(),
+            most_in_node: 0,
+            settled: None,
+            leaves: Vec::new(),
+        }
+    }
 }
 
 impl Crew {

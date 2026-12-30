@@ -2,7 +2,10 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
+import { Clock } from './clock.mjs';
+import { DOWNLOADS, Download } from './downloads.mjs';
 import { Emitter } from './emitter.mjs';
+import { Exposed, answer } from './exposed.mjs';
 import { isRead } from './journal.mjs';
 import { loaded } from './loader.mjs';
 import { Documents, Frame } from './frames.mjs';
@@ -136,7 +139,8 @@ class Mouse {
 /** What has to be watched for an event to be told. */
 const TOPICS = {
   request: 'network', response: 'network', requestfinished: 'network', requestfailed: 'network', console: 'console', pageerror: 'console',
-  dialog: 'dialog', filechooser: 'filechooser', close: null, frameattached: null, framenavigated: null, framedetached: null,
+  dialog: 'dialog', filechooser: 'filechooser', domcontentloaded: 'lifecycle', load: 'lifecycle', close: null, download: null, frameattached: null,
+  framenavigated: null, framedetached: null, page: null, popup: null,
 };
 function topicOf(name, event) {
   if (!(event in TOPICS)) throw new Error(`the event "${event}" of a ${name} is not supported by EveryTest yet`);
@@ -275,6 +279,8 @@ export class Page extends Emitter(Documents(Finders(Object))) {
   #id;
   #closed = false;
   #sessions = new Map();
+  #exposed = new Exposed();
+  #opener;
   /** The same frame is always the same object for the test. The main one has no id. */
   #frames = new Map();
 
@@ -291,6 +297,38 @@ export class Page extends Emitter(Documents(Finders(Object))) {
     this.#viewport = context.options.viewport ?? null;
     this._api = strictApi(this, 'page');
     return this._api;
+  }
+
+  /** For a window that waits: sets it up like the other pages, before it loads anything, and answers whether it is there. */
+  async _begin(opener, calls, events) {
+    this.#opener = opener;
+    for (const topic of new Set(events.map((event) => topicOf('page', event)).filter(Boolean))) {
+      this.#topics.add(topic);
+      calls.push(['watch', { topic }]);
+    }
+    const [isThere] = await this.#prepare(this._ask('begin_page', { calls: calls.map(([action, params]) => [action, { ...params, page: this.#id }]) })).then((all) => all.slice(-1));
+    return isThere;
+  }
+  async opener() {
+    return this.#opener && !this.#opener.isClosed() ? this.#opener : null;
+  }
+  get clock() {
+    return this.#context.clock;
+  }
+  exposeFunction(name, run) {
+    return this.#expose('exposeFunction', name, run);
+  }
+  exposeBinding(name, run, options) {
+    return this.#expose('exposeBinding', name, run, options);
+  }
+  #expose(method, name, run, options) {
+    return apiCall(`page.${method}('${name}')`, async () => {
+      const source = this.#exposed.add(name, run, options, method === 'exposeBinding', [this.#context._exposed]);
+      await this._call('expose', { source });
+    });
+  }
+  get _exposed() {
+    return this.#exposed;
   }
 
   /** Straight to the plugin: these belong to no step of the test. */
@@ -319,6 +357,10 @@ export class Page extends Emitter(Documents(Finders(Object))) {
       const decide = (id, decision) => this._ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
+    if (event === 'page_gone') return this._end();
+    if (event === 'download') return this._tell('download', this.#context._download(this, data));
+    if (event === 'call') return answer(this, data, [this.#exposed, this.#context._exposed]);
+    if (event === 'load' || event === 'domcontentloaded') return this._tell(event, this._api);
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
@@ -533,6 +575,7 @@ export class Page extends Emitter(Documents(Finders(Object))) {
     this._end();
   }
   _end() {
+    if (this.#closed) return;
     this.#closed = true;
     this._tell('close', this._api);
   }
@@ -625,6 +668,9 @@ export class BrowserContext extends Emitter(Object) {
   /** Settings changed since it was opened. */
   #changes = [];
   #granted = new Map();
+  _exposed = new Exposed();
+  #clock;
+  #downloads = [];
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
   static #frames = new Map();
@@ -635,7 +681,8 @@ export class BrowserContext extends Emitter(Object) {
   static async open(options) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
-    const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
+    const downloads = (options.acceptDownloads ?? true) ? DOWNLOADS : undefined;
+    const config = { isolate: options.isolate ?? true, settings: settingsFrom(options), downloads, holds_windows: true };
     if ([...loaded.values()].some((source) => source.includes('networkidle'))) config.settings.followsRequests = true;
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
@@ -668,6 +715,8 @@ export class BrowserContext extends Emitter(Object) {
         const page = this.#pageOf(data);
         page?._emit('framenavigated', page.mainFrame());
       } else if (event === 'frame' || event === 'frame_gone') this.#follow(event, data);
+      else if (event === 'window') this.#welcome(data);
+      else if (event === 'download_over') this.#downloads.find(({ _id }) => _id === data.id)?._end(data.completed);
       else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
       else [...this.#pages, ...this.#services].find((page) => page._id === data.page)?._hear(event, data.data);
     });
@@ -690,6 +739,47 @@ export class BrowserContext extends Emitter(Object) {
     else known.delete(frame);
     const page = this.#pageOf({ page: id });
     page?._emit(event === 'frame_gone' ? 'framedetached' : isNew ? 'frameattached' : 'framenavigated', page._frame(frame));
+  }
+
+  /** Sets a window up that a page opened, and tells the test. */
+  async #welcome({ page: id, opener }) {
+    // A later attempt would have no such window.
+    if (current.journal) current.journal.cannotRepeat = true;
+    const from = this.#pageOf({ page: opener });
+    const page = this.#open(id);
+    const calls = this.#initScripts.map((source) => ['add_init_script', { source }]);
+    calls.push(...this._exposed.scripts.map((source) => ['expose', { source }]), ...this.#changes.map((settings) => ['emulate', { settings }]));
+    if (Object.keys(this._headers).length) calls.push(['set_headers', { headers: this._headers }]);
+    if (this._routes.patterns.length) calls.push(['hold_requests', { patterns: this._routes.patterns }]);
+    const isThere = await page._begin(from, calls, [...this.#topicEvents]).catch((error) => {
+      if (!this.#closed) this.errors.push(`a new window could not be set up: ${error.message}`);
+      return false;
+    });
+    // One that is gone before it showed anything was only there for a download.
+    if (!isThere) return;
+    this._emit('page', page);
+    from?._emit('popup', page);
+  }
+  _download(page, told) {
+    const download = new Download(page, told, this.options.acceptDownloads ?? true);
+    this.#downloads.push(download);
+    return download._api;
+  }
+  get clock() {
+    this.#clock ??= strictApi(new Clock(this), 'clock');
+    return this.#clock;
+  }
+  exposeFunction(name, run) {
+    return this.#expose('exposeFunction', name, run);
+  }
+  exposeBinding(name, run, options) {
+    return this.#expose('exposeBinding', name, run, options);
+  }
+  #expose(method, name, run, options) {
+    return apiCall(`context.${method}('${name}')`, async () => {
+      const source = this._exposed.add(name, run, options, method === 'exposeBinding', this.pages().map((page) => page._exposed));
+      await Promise.all(this.pages().map((page) => page._call('expose', { source })));
+    });
   }
 
   /** `around` is given what sends the request, and its answer is the one that is kept. */
@@ -772,8 +862,15 @@ export class BrowserContext extends Emitter(Object) {
   }
   async addInitScript(script, argument) {
     const source = await initScript(script, argument);
+    await apiCall('context.addInitScript()', () => this._addToDocuments(source));
+  }
+  /** `source` runs in every new document, and `change` is made to every page there is. */
+  async _addToDocuments(source, change) {
     this.#initScripts.push(source);
-    await apiCall('context.addInitScript()', () => Promise.all(this.pages().map((page) => page._call('add_init_script', { source }))));
+    await Promise.all(this.pages().map(async (page) => {
+      await page._call('add_init_script', { source });
+      await change?.(page);
+    }));
   }
 
   async cookies(urls = []) {
@@ -862,11 +959,13 @@ export class BrowserContext extends Emitter(Object) {
     this.#first = false;
     const page = new Page(this, id);
     for (const source of this.#initScripts) await page._call('add_init_script', { source });
+    for (const source of this._exposed.scripts) await page._call('expose', { source });
     for (const settings of this.#changes) await page._call('emulate', { settings });
     this.#pages.push(page);
     for (const event of this.#topicEvents) page._expect(event);
     if (Object.keys(this._headers).length) await page._sendHeaders();
     if (this._routes.patterns.length) await page._holdRequests();
+    this._emit('page', page);
     return page;
   }
   async close() {
@@ -879,6 +978,7 @@ export class BrowserContext extends Emitter(Object) {
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
     for (const page of pages) page._end();
+    await Promise.all(this.#downloads.map((download) => download._forget()));
   }
 }
 

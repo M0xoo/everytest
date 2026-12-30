@@ -1,9 +1,11 @@
 // The documents of a page: the main one and those in its frames.
 import { readFile } from 'node:fs/promises';
-import { apiCall, current, strictApi } from './current.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { apiCall, current, now, perform, strictApi, timeLeft } from './current.mjs';
+import { EngineError } from './connection.mjs';
 import { hold, pageCall, waitAndHold } from './handles.mjs';
 import { Finders, Locator, join, parseSelector, pattern } from './locator.mjs';
-import { urlPattern } from './page.mjs';
+import { urlMatcher, urlPattern } from './page.mjs';
 import { unpack } from './values.mjs';
 
 const DELEGATED = [
@@ -35,12 +37,27 @@ export const Documents = (Base) =>
       return this.#step(`waitForLoadState('${until}')`, 'wait_for_load', { until }, timeout);
     }
     waitForURL(url, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
-      if (typeof url === 'function') throw new Error(`${this._name}.waitForURL() with a function is not supported by EveryTest yet`);
+      const load = async () => {
+        if (waitUntil !== 'commit') await this.#ask('wait_for_load', { until: waitUntil }, timeout);
+      };
+      if (typeof url === 'function') {
+        const title = `${this._name}.waitForURL()`;
+        return apiCall(title, async () => {
+          await perform(title, {}, () => this.#untilURL(urlMatcher(url), timeout));
+          await load();
+        });
+      }
       const expected = pattern(urlPattern(url, this._host._baseURL));
       return apiCall(`${this._name}.waitForURL('${url}')`, async () => {
         await this.#ask('expect', { matcher: 'toHaveURL', expected, not: false }, timeout);
-        if (waitUntil !== 'commit') await this.#ask('wait_for_load', { until: waitUntil }, timeout);
+        await load();
       });
+    }
+    async #untilURL(matches, timeout) {
+      const left = timeLeft(timeout);
+      for (const end = now() + left; !matches(this.url()); await sleep(20)) {
+        if (now() >= end) throw new EngineError({ code: 'timeout', message: `no matching address within ${left}ms, it is ${this.url()}` });
+      }
     }
     title() {
       return this.#step('title()', 'title', {});

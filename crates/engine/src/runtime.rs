@@ -15,14 +15,17 @@ macro_rules! files {
 }
 
 const FILES: &[(&str, &str)] = files!["playwright/", "":
+    "clock.mjs",
     "config.mjs",
     "connection.mjs",
     "current.mjs",
     "decorators.mjs",
     "devices.json",
     "devices.mjs",
+    "downloads.mjs",
     "emitter.mjs",
     "expect.mjs",
+    "exposed.mjs",
     "files.mjs",
     "fixtures.mjs",
     "frames.mjs",
@@ -43,6 +46,9 @@ const FILES: &[(&str, &str)] = files!["playwright/", "":
     "values.mjs",
     "worker.mjs",
 ];
+
+/// The script behind `page.clock`, which both runtimes put into pages.
+const CLOCK: (&str, &str) = ("clock.js", include_str!("native/clock.js"));
 
 const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "assemble.mjs",
@@ -115,7 +121,7 @@ pub fn cache() -> Option<PathBuf> {
 /// Writes the runtime to the cache unless this version is there already, and answers where one of its files is.
 pub fn script(name: &str) -> Result<PathBuf> {
     let mut hasher = DefaultHasher::new();
-    (FILES, FOR_CYPRESS).hash(&mut hasher);
+    (FILES, CLOCK, FOR_CYPRESS).hash(&mut hasher);
     let directory = cache().unwrap_or_else(env::temp_dir).join(format!("runtime-{:016x}", hasher.finish()));
     if !directory.is_dir() {
         // Another run may do the same right now, so the finished directory appears in one step.
@@ -124,7 +130,7 @@ pub fn script(name: &str) -> Result<PathBuf> {
         for folder in ["cypress/runtime", "cypress/vendor"] {
             fs::create_dir_all(draft.join(folder)).map_err(failed(&draft))?;
         }
-        for (name, source) in FILES.iter().chain(FOR_CYPRESS) {
+        for (name, source) in FILES.iter().chain([&CLOCK]).chain(FOR_CYPRESS) {
             fs::write(draft.join(name), source).map_err(failed(&draft))?;
         }
         if let Err(error) = fs::rename(&draft, &directory) {

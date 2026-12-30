@@ -12,7 +12,6 @@ use std::{
 use everytest_protocol::Json;
 use everytest_protocol::event::RUNS;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{

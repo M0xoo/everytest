@@ -74,6 +74,15 @@ struct Remote {
     description: Option<String>,
 }
 
+/// What a function of the injected script mostly waits for.
+fn waited_for(function: &str) -> &'static str {
+    match function {
+        "expect" | "wait_for" => phases::CONDITION,
+        "rest" => phases::SLEEP,
+        _ => phases::FIND,
+    }
+}
+
 impl Page {
     /// The id of the main frame.
     pub fn root(&self) -> String {
@@ -174,7 +183,12 @@ impl Page {
         let left = milliseconds(patience);
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
-        let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
+        let began = Instant::now();
+        let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else {
+            // What the page had noted went away with it.
+            phases::note(waited_for(function), None, began, began.elapsed());
+            return Ok(None);
+        };
         match from_json::<Outcome>(Some(&*result))?.noted() {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {

@@ -99,7 +99,7 @@ fn test(report: &Report, entry: &Entry, files: &mut Files) -> io::Result<Value> 
     {
         *last += &format!(" (round {})", test.round + 1);
     }
-    let notes = entry.annotations().iter().filter_map(|note| {
+    let notes = entry.annotations().into_iter().filter_map(|note| {
         let kind = note["type"].as_str()?;
         Some(note["description"].as_str().map_or_else(|| kind.to_owned(), |text| format!("{kind}: {text}")))
     });

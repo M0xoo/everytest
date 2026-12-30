@@ -227,6 +227,40 @@ describe('a button', () => {
     cy.document().then((doc) => { note('focus', doc.activeElement.tagName); });
   });
 
+  it('says the same click for a key as for a press', () => {
+    show(`<div id="d"><button id="b" type="button">b</button><button id="s">s</button><a id="a" href="#x">a</a><input id="c" type="checkbox"><input id="r" type="radio"><input id="p" type="button" value="p"></div><script>
+      log = [];
+      const say = (where) => (event) => log.push([where, event.target.id, event.constructor.name, event.isTrusted, event.bubbles, event.cancelable, event.composed, event.detail, event.button, event.buttons, event.clientX > 0, event.view === window].join(' '));
+      window.addEventListener('click', say('first'), true);
+      document.addEventListener('click', say('last'));
+    </script>`);
+    for (const id of ['b', 's', 'a', 'c', 'r', 'p']) for (const [name, key] of [['enter', '{enter}'], ['space', ' ']]) {
+      cy.get(`#${id}`).focus().type(key);
+      cy.window().then((win) => { note(`${name} on ${id}`, win.log.splice(0)); });
+    }
+  });
+
+  it('keeps the focus where its press leaves it', () => {
+    const acts = {
+      'is disabled': 'b.disabled = true',
+      'is disabled and asks for the focus': 'b.disabled = true; b.focus()',
+      'is disabled and asks soon': 'b.disabled = true; Promise.resolve().then(() => b.focus())',
+      'is disabled and asks later': 'b.disabled = true; setTimeout(() => b.focus(), 50)',
+      'is hidden and asks for the focus': 'b.style.display = "none"; b.focus()',
+      'is hidden and asks later': 'b.style.display = "none"; setTimeout(() => b.focus(), 50)',
+      'comes anew': 'b.outerHTML = b.outerHTML',
+      'moves': 'document.body.append(b)',
+    };
+    for (const type of ['mousedown', 'click']) for (const [name, act] of Object.entries(acts)) {
+      show(page('').replace('</script>', `b.on${type} = () => { ${act} };</script>`));
+      cy.get('#i').focus();
+      cy.get('#b').click();
+      cy.wait(150);
+      said(`${name}, ${type}`);
+      cy.document().then((doc) => { note('focus', doc.activeElement.tagName); });
+    }
+  });
+
   it('waits for a clock', () => {
     show(page('setTimeout(() => { document.title = "later"; }, 100)'));
     cy.get('#b').then(($b) => {
@@ -243,5 +277,302 @@ describe('a label', () => {
     show('<label id="l">x<input id="r" type="radio"></label><script>log = []; r.onclick = (e) => log.push([e.detail, e.isTrusted, e.constructor.name, e.clientX > 0]);</script>');
     cy.get('#l').click('left').dblclick('left');
     cy.window().then((win) => { note('press', win.log); });
+  });
+});
+
+describe('a field that was typed into', () => {
+  const PAGE = `<input id="i"><input id="j"><button id="b">b</button><script>
+    log = [];
+    for (const type of ['change', 'blur', 'focusout', 'focus', 'focusin']) window.addEventListener(type, (event) => {
+      if (event.target !== window) log.push([type, event.target.id, event.isTrusted].join(' '));
+    }, true);
+  </script>`;
+  const leaves = {
+    'goes': (win) => win.i.remove(),
+    'goes with all around it': (win) => { win.document.body.innerHTML = ''; },
+    'is replaced': (win) => { win.i.outerHTML = '<input id="i">'; },
+    'moves': (win) => win.document.body.append(win.i),
+    'is hidden': (win) => { win.i.style.display = 'none'; },
+    'is disabled': (win) => { win.i.disabled = true; },
+    'loses the focus': (win) => win.i.blur(),
+    'loses it to another': (win) => win.j.focus(),
+    'gets a text of the page': (win) => { win.i.value = 'page'; win.i.blur(); },
+  };
+  for (const [name, leave] of Object.entries(leaves)) {
+    it(name, () => {
+      show(PAGE);
+      cy.get('#i').type('ab');
+      cy.window().then((win) => { win.log.splice(0); leave(win); });
+      cy.wait(100);
+      cy.window().then((win) => { note('events', win.log); });
+    });
+  }
+
+  it('gets the focus again', () => {
+    show(PAGE);
+    cy.get('#i').type('ab');
+    cy.window().then((win) => { win.log.splice(0); });
+    cy.get('#i').focus();
+    cy.get('#i').type('c');
+    cy.get('#i').click();
+    cy.get('#i').blur();
+    cy.window().then((win) => { note('events', win.log); });
+  });
+
+  it('sends its form', () => {
+    const say = `for (const type of ['click', 'submit']) document.addEventListener(type, (event) => {
+      log.push(['last', type, event.target.id, event.constructor.name, event.isTrusted, event.bubbles, event.cancelable, event.detail, event.submitter?.id].join(' '));
+      if (type === 'submit') event.preventDefault();
+    });`;
+    show(`<form id="f"><input id="i"><button id="s">s</button></form><form id="g"><input id="k"></form>${PAGE.slice(PAGE.indexOf('<script>')).replace('</script>', `f.addEventListener('click', (event) => log.push('form ' + event.target.id), true); ${say}</script>`)}`);
+    cy.get('#i').type('ab{enter}');
+    cy.window().then((win) => { note('by its button', win.log.splice(0)); });
+    cy.get('#k').type('ab{enter}');
+    cy.window().then((win) => { note('without one', win.log.splice(0)); });
+    cy.get('#s').focus().type('{enter}');
+    cy.window().then((win) => { note('by the button', win.log.splice(0)); });
+  });
+
+  if (Number.parseInt(Cypress.version, 10) >= 15) {
+    it('is left with the Tab key', () => {
+      show(PAGE);
+      cy.get('#i').type('ab');
+      cy.window().then((win) => { win.log.splice(0); });
+      cy.press('Tab');
+      cy.window().then((win) => { note('events', win.log); });
+    });
+  }
+
+  it('goes when something else is pressed', () => {
+    show(PAGE.replace('</script>', 'b.onclick = () => i.remove();</script>').replace('<button', '<button onmousedown="event.preventDefault()"'));
+    cy.get('#i').type('ab');
+    cy.window().then((win) => { win.log.splice(0); });
+    cy.get('#b').click();
+    cy.window().then((win) => { note('events', win.log); });
+  });
+});
+
+describe('what a press and a key say', () => {
+  const PAGE = `<input id="i"><textarea id="t"></textarea><button id="b">b</button><div id="e" contenteditable>e</div><script>
+    log = [];
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'contextmenu', 'keydown', 'keypress', 'beforeinput', 'textInput', 'input', 'keyup']) window.addEventListener(type, (event) => {
+      if (event.target !== window) log.push([type, event.constructor.name, event.target.id, event.data, event.inputType, event.detail, event.pointerType].join(' '));
+    }, true);
+  </script>`;
+  const ways = {
+    click: () => cy.get('#b').click(),
+    'click by force': () => cy.get('#b').click({ force: true }),
+    dblclick: () => cy.get('#b').dblclick(),
+    rightclick: () => cy.get('#b').rightclick(),
+    check: () => cy.get('#b').invoke('replaceWith', '<input id="c" type="checkbox">').then(() => cy.get('#c').check()),
+    'a field': () => cy.get('#i').type('a{backspace}{del}'),
+    'a text area': () => cy.get('#t').type('a{enter}b{backspace}'),
+    'an editor': () => cy.get('#e').type('a{enter}b{backspace}'),
+  };
+  for (const [name, act] of Object.entries(ways)) {
+    it(name, () => {
+      show(PAGE);
+      act();
+      cy.window().then((win) => { note('events', win.log); note('editor', win.e.innerHTML); });
+    });
+  }
+});
+
+describe('a list', () => {
+  for (const name of ['click', 'dblclick', 'rightclick']) {
+    it(`takes no ${name}`, () => {
+      failsWith('<select>');
+      show('<select id="s"><option>1</option></select>');
+      cy.get('#s')[name]();
+    });
+  }
+});
+
+describe('typing by force', () => {
+  const FIELDS = {
+    'a field that is disabled': '<input id="i" value="v" disabled>',
+    'a text area that is disabled': '<textarea id="i" disabled>v</textarea>',
+    'a field that only shows': '<input id="i" value="v" readonly>',
+    'a field in a fieldset that is disabled': '<fieldset disabled><input id="i" value="v"></fieldset>',
+    'a field that is hidden': '<input id="i" value="v" style="display: none">',
+    'a disabled field in what can have the focus': '<div id="d" tabindex="0"><input id="i" value="v" disabled></div>',
+  };
+  for (const [name, field] of Object.entries(FIELDS)) {
+    it(name, () => {
+      show(`<input id="j">${field}<script>
+        log = [];
+        for (const type of ['pointerdown', 'mousedown', 'click', 'focus', 'blur', 'keydown', 'keypress', 'beforeinput', 'textInput', 'input', 'keyup', 'change']) window.addEventListener(type, (event) => {
+          if (event.target !== window) log.push([type, event.target.id || event.target.localName, event.key, event.target.value].join(' '));
+        }, true);
+      </script>`);
+      cy.get('#j').focus();
+      cy.get('#i').type('ab{backspace}{enter}', { force: true });
+      cy.get('#i').then(($i) => { note('value', $i.val()); });
+      cy.document().then((doc) => { note('focus', doc.activeElement.id || doc.activeElement.localName); });
+      cy.window().then((win) => { note('events', win.log); });
+      cy.get('#i').clear({ force: true });
+      cy.get('#i').then(($i) => { note('cleared', $i.val()); });
+    });
+  }
+});
+
+describe('a page that asks for the focus', () => {
+  const asked = {
+    'a button that is disabled': '<button id="x" disabled>x</button>',
+    'a button that is disabled and has a tabindex': '<button id="x" tabindex="-1" disabled>x</button>',
+    'a field that is disabled and has a tabindex': '<input id="x" tabindex="0" disabled>',
+    'a list that is disabled and has a tabindex': '<select id="x" tabindex="0" disabled><option>1</option></select>',
+    'a button with a tabindex in a fieldset that is disabled': '<fieldset disabled><button id="x" tabindex="0">x</button></fieldset>',
+    'a button in a fieldset that is disabled': '<fieldset disabled><button id="x">x</button></fieldset>',
+    'a box that is hidden and has a tabindex': '<div id="x" tabindex="0" style="display: none">x</div>',
+    'a box that cannot be seen and has a tabindex': '<div id="x" tabindex="0" style="visibility: hidden">x</div>',
+    'a button that cannot be seen': '<button id="x" style="visibility: hidden">x</button>',
+    'a box in what is inert': '<div inert><div id="x" tabindex="0">x</div></div>',
+    'a box without a tabindex': '<div id="x">x</div>',
+    'an editor': '<div id="x" contenteditable>x</div>',
+    'a link without an address': '<a id="x">x</a>',
+    'a link without an address, with a tabindex': '<a id="x" tabindex="wrong">x</a>',
+  };
+  for (const [name, element] of Object.entries(asked)) {
+    it(`for ${name}`, () => {
+      show(`<input id="i">${element}<script>
+        log = [];
+        for (const type of ['focus', 'focusin', 'blur', 'focusout', 'change']) window.addEventListener(type, (event) => {
+          if (event.target !== window) log.push([type, event.target.id, event.isTrusted, document.activeElement.id].join(' '));
+        }, true);
+      </script>`);
+      cy.window().then((win) => { win.x.focus(); note('from nothing', win.log.splice(0)); win.x.focus(); note('again', win.log.splice(0)); win.x.blur(); note('away', win.log.splice(0)); });
+      cy.get('#i').type('ab');
+      cy.window().then((win) => { win.log.splice(0); win.x.focus(); note('from a field', win.log.splice(0)); note('has it', win.document.activeElement.id); });
+      cy.get('#x').click({ force: true });
+      cy.window().then((win) => { note('pressed', win.log.splice(0)); });
+      cy.focused().should((had) => { note('focused', had?.attr('id') ?? null); });
+    });
+  }
+});
+
+describe('a focus that a page takes its own way', () => {
+  const page = (body, act = '') => `${body}<script>
+    log = [];
+    for (const type of ['mousedown', 'focus', 'focusin', 'blur', 'focusout', 'keydown', 'input', 'change', 'click']) window.addEventListener(type, (event) => {
+      if (event.target !== window) log.push([type, event.target.id || event.target.localName, event.isTrusted, document.activeElement.id].join(' '));
+    }, true);
+    ${act}
+  </script>`;
+  const said = (name) => cy.window().then((win) => { note(name, [win.log.splice(0), win.document.activeElement.id]); });
+
+  it('by the page itself', () => {
+    show(page('<input id="i"><button id="b">b</button>'));
+    cy.window().then((win) => { win.document.body.focus(); });
+    said('from nothing');
+    cy.get('#i').focus();
+    cy.window().then((win) => { win.document.body.focus(); });
+    said('from a field');
+    cy.window().then((win) => { win.document.documentElement.focus(); });
+    said('to the root');
+  });
+
+  it('while the focus moves', () => {
+    show(page('<div id="d" tabindex="0">d</div><button id="b">b</button><button id="o">o</button>', 'd.addEventListener("focusout", () => b.focus());'));
+    cy.get('#d').focus();
+    said('begin');
+    cy.get('#b').click();
+    said('to what is pressed');
+    cy.get('#d').focus();
+    cy.get('#o').click();
+    said('to something else');
+    cy.window().then((win) => { win.d.focus(); win.log.splice(0); win.b.focus(); });
+    said('by a script');
+  });
+
+  for (const type of ['pointerdown', 'mousedown', 'focusout', 'mouseup']) {
+    it(`for what is pressed, on ${type}`, () => {
+      show(page('<div id="d" tabindex="0">d</div><button id="b">b</button>', `window.addEventListener("${type}", () => b.focus());`));
+      cy.get('#d').focus();
+      cy.get('#b').click();
+      said('press');
+      cy.get('#b').click();
+      said('press again');
+    });
+  }
+
+  const typed = { 'a field': '<input id="x">', 'a box': '<div id="x" tabindex="0">x</div>', 'a button': '<button id="x">x</button>', 'an editor': '<div id="x" contenteditable>x</div>' };
+  for (const [name, element] of Object.entries(typed)) for (const [from, start] of [['a button', '#b'], ['a field', '#i'], ['nothing', null]]) {
+    it(`for ${name} whose press is prevented, from ${from}`, () => {
+      show(page(`<button id="b">b</button><input id="i">${element}`, 'x.addEventListener("mousedown", (event) => event.preventDefault());'));
+      if (start) cy.get(start).focus();
+      cy.get('#x').type('a{downarrow}');
+      said('type');
+    });
+  }
+});
+
+describe('Enter in a form', () => {
+  const INSIDE = {
+    button: '<button id="x" type="button">x</button>',
+    reset: '<input id="x" type="reset">',
+    image: '<input id="x" type="image" alt="x">',
+    checkbox: '<input id="x" type="checkbox">',
+    radio: '<input id="x" type="radio">',
+    range: '<input id="x" type="range">',
+    color: '<input id="x" type="color">',
+    link: '<a id="x" href="#y">x</a>',
+    select: '<select id="x"><option>1</option></select>',
+    box: '<div id="x" tabindex="0">x</div>',
+    text: '<textarea id="x"></textarea>',
+    editor: '<div id="x" contenteditable>x</div>',
+  };
+  for (const [name, element] of Object.entries(INSIDE)) for (const [end, button] of [['with a button', '<button id="s">s</button>'], ['without one', '']]) {
+    it(`${name} in a form ${end}`, () => {
+      show(`<form id="f">${element}${button}</form><script>
+        log = [];
+        for (const type of ['click', 'submit', 'reset', 'toggle']) f.addEventListener(type, (event) => {
+          log.push([type, event.target.id, event.bubbles, event.cancelable].join(' '));
+          if (type === 'submit') event.preventDefault();
+        }, true);
+      </script>`);
+      cy.get('#x').focus().type('{enter}');
+      cy.window().then((win) => { note('enter', win.log); });
+    });
+  }
+});
+
+describe('scroll bars', () => {
+  it('take room', () => {
+    show('<div id="d" style="width: 100px; height: 100px; overflow: auto"><p style="height: 500px">x</p></div>');
+    cy.window().then((win) => { note('of a box', win.d.offsetWidth - win.d.clientWidth); });
+    show('<p style="height: 5000px">x</p>');
+    cy.window().then((win) => { note('of the page', win.innerWidth - win.document.documentElement.clientWidth); });
+  });
+
+  const boxes = {
+    plain: '',
+    'of an odd size': 'width: 201px; height: 201px',
+    'with a border': 'border: 10px solid',
+    'with padding': 'padding: 20px',
+    'with both': 'border: 10px solid; padding: 20px',
+    'with both inside': 'border: 10px solid; padding: 20px; box-sizing: border-box',
+    'without bars': 'border: 10px solid; padding: 20px; overflow: hidden',
+  };
+  for (const [name, style] of Object.entries(boxes)) {
+    it(`move with a box ${name}`, () => {
+      show(`<div id="d" style="width: 200px; height: 200px; overflow: auto; ${style}"><p style="width: 1000px; height: 1000px; margin: 0">x</p></div>`);
+      for (const place of ['bottomRight', 'center', 'right', 'bottom']) {
+        cy.get('#d').scrollTo(place, { ensureScrollable: false });
+        cy.window().then((win) => { note(place, [win.d.scrollLeft, win.d.scrollTop]); });
+      }
+      cy.get('#d').scrollTo('50%', '25%', { ensureScrollable: false });
+      cy.window().then((win) => { note('percent', [win.d.scrollLeft, win.d.scrollTop]); });
+    });
+  }
+
+  it('move with the page', () => {
+    show('<p style="width: 5000px; height: 5000px; margin: 0">x</p>');
+    for (const place of ['bottomRight', 'center']) {
+      cy.scrollTo(place);
+      cy.window().then((win) => { note(place, [win.scrollX, win.scrollY]); });
+    }
+    cy.scrollTo('50%', '25%');
+    cy.window().then((win) => { note('percent', [win.scrollX, win.scrollY]); });
   });
 });

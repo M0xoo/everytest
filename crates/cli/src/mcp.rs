@@ -71,6 +71,7 @@ const PAGES: &[(&str, &str)] = pages![
     "playwright",
     "command-line",
     "failures",
+    "prove",
     "carry-on",
     "everytest-yml",
     "studio",
@@ -190,6 +191,7 @@ struct ReadDocs {
     /// - playwright
     /// - command-line
     /// - failures
+    /// - prove
     /// - carry-on
     /// - everytest-yml
     /// - studio

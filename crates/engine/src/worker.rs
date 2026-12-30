@@ -1,7 +1,7 @@
 //! A Node process that loads test files and runs the tests it is told to.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::PathBuf,
     process::Stdio,
@@ -24,7 +24,7 @@ use crate::{
     aside::Aside,
     door::{self, Door},
     event::Area,
-    native, node,
+    format_worker, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
@@ -60,6 +60,9 @@ pub struct Call {
 pub enum FromWorker {
     Call(Call),
     Ready(Box<Config>),
+    /// The same from a worker that does not read the config.
+    #[serde(skip)]
+    Up,
     Collected(Collected),
     Begin {
         index: TestIndex,
@@ -115,6 +118,9 @@ pub enum ToWorker {
         project: usize,
         file: PathBuf,
         tests: Vec<Turn>,
+        /// Milliseconds that each of them may take, or 0, and how often it is tried again, for a worker that cannot know.
+        #[serde(skip)]
+        limits: Vec<(u64, u32)>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
     },
@@ -195,6 +201,15 @@ pub struct Config {
     /// Which reports to give, as the config says it.
     #[serde(default)]
     pub reporter: serde_json::Value,
+    /// Programs that are plugins by these names.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, String>,
+    /// Plugins that know other formats of test files, each as a report is named.
+    #[serde(default)]
+    pub formats: serde_json::Value,
+    /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
+    #[serde(default)]
+    pub secrets: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,
@@ -555,6 +570,8 @@ pub enum Runtime {
     Native,
     /// Node, for all others.
     Node,
+    /// The plugin that knows their format, by its place among the formats of the run.
+    Format(usize),
 }
 
 pub struct Worker {
@@ -576,6 +593,12 @@ impl Launcher {
     pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
             return self.launch_node(id, script);
+        }
+        if let Runtime::Format(at) = runtime {
+            let runner = formats::runner(at).ok_or_else(|| Error::Setup("the plugin of a format is gone".into()))?;
+            let (plugins, inbox) = (Arc::clone(&self.plugins), self.inbox.clone());
+            let (outbox, done) = format_worker::launch(id, runner, plugins, inbox, self.console.of(id));
+            return Ok(Worker { outbox, body: Body::Thread(done) });
         }
         let (outbox, done) = native::launch(
             id,

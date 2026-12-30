@@ -1028,6 +1028,8 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             };
             let given = to_json(&given)?;
             if asked.get("property").is_some_and(|property| property == "box") {
+                // Pages often place what a click opened when they draw next.
+                page.catch_up().await;
                 let (area, frame) = page.inject_at::<Option<Area>, _>(&given, action, argument, deadline).await?;
                 return match area {
                     Some(area) => to_json(&page.in_window(area, &frame).await?),

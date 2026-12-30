@@ -355,6 +355,14 @@ def main():
     phone, results = PLATFORMS[options.platform](options), []
     if options.planted:
         find_planted(options, phone, effects)
+    if options.platform == "ios":
+        # When Maestro is the first to use a new simulator, the apps on it stay light, whoever makes it dark (3 of 3, and none of
+        # 4 that EveryTest was the first on).
+        phone.begin()
+        commands = ["launchApp", {"setDarkMode": "enabled"}, {"assertVisible": "It is dark"}]
+        why, _ = run(options, phone, "EveryTest", {"name": "first", "reads": []}, commands)
+        if why:
+            raise SystemExit(f"the phone does not get dark: {why}")
     print("| effect | proves | |\n| --- | --- | --- |")
     for effect in part_of(options, effects):
         if not re.search(options.only, effect["name"]):

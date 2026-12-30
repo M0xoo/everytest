@@ -31,7 +31,7 @@ use crate::{
     jobs::JOB,
     machines::Machines,
     projects::KEY,
-    runs::TELLER,
+    runs::{Reader, TELLER},
     store::{Opened, Store},
 };
 
@@ -233,6 +233,35 @@ async fn events(
     Ok(ok(&accounts.hear(key, id, from, text).await?))
 }
 
+/// The runs, for people and for keys.
+async fn reading(
+    accounts: &Arc<Accounts>,
+    reader: Reader,
+    parts: &[&str],
+    request: &Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    match parts {
+        ["accounts", account, "runs"] => {
+            let query = query(request);
+            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
+            let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
+            Ok(ok(&accounts.runs(&reader, account, number(&query, "before")?, limit, project).await?))
+        }
+        ["runs", id] => Ok(ok(&accounts.run(&reader, id).await?)),
+        ["runs", id, "text"] => Ok(typed("text/plain; charset=utf-8", whole(accounts.text(&reader, id).await?.into_bytes()))),
+        ["runs", id, "events"] => {
+            let from = number(&query(request), "from")?.unwrap_or_default();
+            Ok(lines(Arc::clone(accounts).follow(reader, (*id).to_owned(), from).await?))
+        }
+        ["runs", id, "pictures", name] => {
+            let bytes = accounts.picture(&reader, id, name).await?;
+            let kind = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            Ok(typed(kind, whole(bytes)))
+        }
+        _ => Err(Refused::not_found("there is no such address")),
+    }
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
@@ -269,6 +298,9 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("POST", ["runs", id, "shells", name]) => {
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
+            ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
+                reading(accounts, Reader::Project(key), &parts, &request).await
+            }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -282,26 +314,13 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
             Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
         }
+        ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
+            reading(accounts, Reader::Somebody(me), &parts, &request).await
+        }
         ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
-        ("GET", ["accounts", account, "runs"]) => {
-            let query = query(&request);
-            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
-            let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
-            Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
-        }
-        ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
         ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
         ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
-        ("GET", ["runs", id, "events"]) => {
-            let from = number(&query(&request), "from")?.unwrap_or_default();
-            Ok(lines(Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?))
-        }
-        ("GET", ["runs", id, "pictures", name]) => {
-            let bytes = accounts.picture(&me, id, name).await?;
-            let kind = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
-            Ok(typed(kind, whole(bytes)))
-        }
         ("GET", ["accounts", account, "members"]) => Ok(ok(&accounts.people(&me, account).await?)),
         ("PATCH", ["accounts", account, "members", person]) => {
             Ok(ok(&accounts.set_role(&me, account, person, body::<NewRole>(request).await?.role).await?))

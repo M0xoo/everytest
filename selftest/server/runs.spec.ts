@@ -418,7 +418,7 @@ test('what is to fix has no name that leads elsewhere, and none without an end',
 });
 
 test('a run that ends again and again takes what it is allowed to, and not more', async ({ server, person, request }) => {
-  const rosa = await enter(server, person, request, 'rosa-again');
+  const rosa = await enter(server, person, request, 'rosa-rounds');
   const key = await keyFor(rosa, rosa.account, 'shop');
   const stored = async () => (await rosa.ask('GET', `/accounts/${rosa.account}/usage`)).body.stored;
   // So many reasons that they are kept in a file of their own.

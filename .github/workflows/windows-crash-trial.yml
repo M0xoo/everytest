@@ -6,13 +6,23 @@ jobs:
   hammer:
     runs-on: windows-2025
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { job: [0, 1, 2, 3] } }
+    strategy: { fail-fast: false, matrix: { what: [tests, tests-again, stress] } }
+    env: { CARGO_PROFILE_RELEASE_DEBUG: line-tables-only, CARGO_PROFILE_RELEASE_STRIP: none }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p everytest-desktop
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: Keep what a crash of the plugin leaves
+        run: |
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\everytest-desktop.exe"
+          New-Item $key -Force | Out-Null
+          New-ItemProperty $key -Name DumpFolder -Value "C:\dumps" -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty $key -Name DumpType -Value 2 -PropertyType DWord -Force | Out-Null
       - run: ./build.ps1
         working-directory: examples/desktop/windows
-      - run: ./crash-trial.ps1 -Minutes 28 -Job ${{ matrix.job }}
+      - run: ./crash-trial.ps1 -Minutes 15 -What ${{ matrix.what }}
         working-directory: examples/desktop/windows
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'stacks-${{ matrix.what }}', path: examples/desktop/windows/stacks }

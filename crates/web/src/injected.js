@@ -1883,7 +1883,8 @@
         if (!run) throw new Invalid(`unknown expectation "${matcher}"`);
         const { pass, received, missing } = target ? run(query(target), check) : run(check);
         const holds = not ? !pass && (!missing || ['toBeVisible', 'toBeAttached', 'toBeInViewport'].includes(matcher)) : pass;
-        return holds ? { value: null } : JSON.stringify({ received });
+        const is_secret = ['toHaveValue', 'toBeEmpty'].includes(matcher) && query(target).some((e) => controlOf(e).type === 'password');
+        return holds ? { value: { is_secret } } : JSON.stringify({ received, is_secret });
       }, timeout, true),
 
     /** Reads now for `count` and `state`; other properties wait for the element. */

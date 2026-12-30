@@ -18,15 +18,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: cargo build --release --locked
-      - run: node bench/flashwright.mjs "$RUNNER_TEMP/bench" target/release/everytest --rounds "$ROUNDS" --time "$GITHUB_WORKSPACE/compat/time" | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: |
+          for one in now:8ae0932186218a05755b8b97f3569085ef3e5c59 spare:88944900316a6e06d776f99ed842fac785107110; do
+            git worktree add -q --detach "$RUNNER_TEMP/${one%%:*}" "${one#*:}"
+            (cd "$RUNNER_TEMP/${one%%:*}" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-${one%%:*}" cargo build --release --locked)
+          done
+          if cmp "$RUNNER_TEMP/target-now/release/everytest-chromium" "$RUNNER_TEMP/target-spare/release/everytest-chromium"; then exit 1; fi
+      - run: node bench/flashwright.mjs "$RUNNER_TEMP/bench" "$RUNNER_TEMP/target-now/release/everytest" --rounds "$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash # -o pipefail: a failed comparison fails the step
         env:
-          ROUNDS: 1
+          ROUNDS: 20
+          SPARE: ${{ runner.temp }}/target-spare/release/everytest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

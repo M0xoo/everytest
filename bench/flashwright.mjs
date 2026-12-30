@@ -28,6 +28,7 @@ const theirs = ['node_modules/.bin/playwright', 'test'];
 const WAYS = {
   'EveryTest': { command: [binary, 'check'] },
   'EveryTest, shared': { command: [binary, 'check', '--isolate', 'false'] },
+  'EveryTest, spare': { command: [realpathSync(process.env.SPARE), 'check', '--isolate', 'false'] },
   'Flashwright': { command: theirs, package: `flashwright-test@${FLASHWRIGHT}` },
   'Flashwright, strict': { command: theirs, package: `flashwright-test@${FLASHWRIGHT}`, env: { FLASHWRIGHT_ISOLATION: 'strict' } },
   'Playwright': { command: theirs, package: `@playwright/test@${PLAYWRIGHT}` },
@@ -37,6 +38,8 @@ const PAIRS = [
   ['EveryTest', 'Flashwright', 'each as it comes'],
   ['EveryTest', 'Flashwright, strict', 'a new context for each test'],
   ['EveryTest, shared', 'Flashwright', 'one context for all tests of a worker'],
+  ['EveryTest, spare', 'Flashwright', 'the same with a spare tab'],
+  ['EveryTest, spare', 'EveryTest, shared', 'the spare tab against main'],
 ];
 const TIMED = Object.keys(WAYS).filter((way) => way !== 'Playwright');
 const CASES = { '24 tests, 1 worker': ['-j', '1'], '24 tests, 4 workers': ['-j', '4'], 'one test': ['-j', '1', ONE] };
@@ -174,7 +177,7 @@ for (let round = 0; round <= rounds; round++) { // the first fills caches and st
   if (round % 10 === 0) console.log(`round ${round} of ${rounds}, load ${loadavg()[0].toFixed(1)}`);
 }
 await stop(server);
-spawnSync(binary, ['stop', '--all'], { env: environment });
+for (const one of [binary, process.env.SPARE]) spawnSync(one, ['stop', '--all'], { env: environment });
 
 const middle = (values) => { const all = values.toSorted((a, b) => a - b), half = all.length >> 1; return all.length % 2 ? all[half] : (all[half - 1] + all[half]) / 2; };
 function between(ratios) { // as in gate.mjs

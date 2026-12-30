@@ -25,7 +25,7 @@ use super::{
     steps::{Typing, record_typing},
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
-use crate::{event::Shown, plugins, secrets::without_passwords, worker::SubjectView};
+use crate::{event::Shown, keeper, plugins, secrets::without_passwords, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -99,7 +99,13 @@ impl Connection {
             }
             _ => HashMap::new(),
         };
-        let options = options.to_json();
+        let mut options = options.to_json();
+        if let Some(serde_json::Value::Object(given)) = &mut options {
+            let accepted = manifest.accepts(given.keys());
+            accepted.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
+            let filled = keeper::fill(given, &env, |value| world.console.mask().add(value)).await;
+            filled.map_err(|problem| Stop::error(format!("setting up the \"{name}\" fixture: {problem}")))?;
+        }
         let app = options.as_ref().and_then(|options| options["app"].as_str());
         let app = app.map(|app| (app.to_owned(), newest(&world.directory.join(app))));
         let options = options.map(|options| everytest_protocol::to_json(&options)).transpose();

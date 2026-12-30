@@ -55,7 +55,7 @@ Then run what can break from your change:
 | `compat/maestro` | Flows that compare EveryTest with Maestro |
 | `selftest` | EveryTest, tested with EveryTest |
 | `examples` | A small project for each kind of test |
-| `bench` | The same suite timed under several runners |
+| `bench` | The comparisons with other tools, and the check that no change makes EveryTest slower |
 | `site` | The website and the docs |
 | `skills/everytest` | What a coding agent needs to know to use EveryTest |
 

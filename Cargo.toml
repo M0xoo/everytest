@@ -15,6 +15,7 @@ everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }
 everytest-maestro = { path = "crates/maestro" }
 everytest-playwright = { path = "crates/playwright" }
+everytest-proof = { path = "crates/proof" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 everytest-service-sdk = { path = "crates/service-sdk" }

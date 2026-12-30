@@ -333,6 +333,19 @@ for (const runtime of ['native', 'node']) {
   });
 }
 
+test('a test whose time is up, and a timer that is ahead of the clock', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test } from '@playwright/test';
+const { setTimeout } = globalThis;
+globalThis.setTimeout = ((run: () => void, ms: number) => setTimeout(run, ms - 20)) as any;
+test('waits', async () => { test.setTimeout(300); await new Promise(() => {}); });`,
+  });
+  project.env.EVERYTEST_RUNTIME = 'node';
+  const { said } = await project.check();
+  expect(said).toContain('Test timeout of 300ms exceeded.');
+  expect(said).not.toContain('thrown: undefined');
+});
+
 test('many files are read ahead by several workers, and each stays itself', async ({ project }) => {
   const names = Array.from({ length: 40 }, (_, i) => `${i + 10}.spec.ts`);
   const text = (name: string) => `import { test } from 'everytest';\ntest('is ${name}', () => {});`;

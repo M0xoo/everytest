@@ -35,7 +35,7 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Event, Filter, event,
+    Event, Filter, event, formats,
     plugins::Need,
     report,
     run::worker_count,
@@ -73,7 +73,7 @@ pub async fn work(
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
-            ToWorker::Run { project, file, tests, mut keep, queue } => {
+            ToWorker::Run { project, file, tests, mut keep, queue, .. } => {
                 let mut next = Some(Group { project, file, tests });
                 while let Some(group) = next {
                     match worker.run(group, keep, &queue, &send, &mut jobs).await {
@@ -151,7 +151,7 @@ fn failure(stop: &Stop) -> Failure {
     Failure { message: name + &stop.message(), snippet: location.as_ref().and_then(snippet), location }
 }
 
-fn snippet(location: &Location) -> Option<String> {
+pub fn snippet(location: &Location) -> Option<String> {
     let source = fs::read_to_string(&location.file).ok()?;
     let mut shown = Vec::new();
     let from = location.line.saturating_sub(2).max(1);
@@ -294,13 +294,17 @@ impl Worker {
                 live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()]);
             paths.retain(|path| {
                 let shown = path.to_string_lossy();
-                (live.is_some() || project.matches.match_any(&shown) && !project.ignores.match_any(&shown))
+                let claimed = formats::translated(path);
+                let is_test = claimed.is_some() || project.matches.match_any(&shown);
+                !claimed.is_some_and(|claimed| claimed.imported)
+                    && (live.is_some() || is_test && !project.ignores.match_any(&shown))
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
             });
             let threads = worker_count(config.workers.as_deref()).unwrap_or(1);
             self.world.modules.read_ahead(&paths, threads);
             for path in paths {
                 let shown = path.to_string_lossy();
+                let claimed = formats::translated(&path);
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
                 let wanted: Vec<_> = filters.iter().filter(|filter| filter.matches(&shown)).collect();
                 if errors.iter().any(|error| error.file == path) || left.iter().any(|left| left.file == path) {
@@ -314,7 +318,19 @@ impl Worker {
                     Err(refusal) => Err(refusal),
                 };
                 let tests = match loaded {
-                    Ok(tests) => tests,
+                    Ok(tests) => {
+                        if let Some(claimed) = claimed.filter(|claimed| claimed.tests != tests.len()) {
+                            let message = format!(
+                                "{} says that there are {} tests in it, and wrote {}",
+                                claimed.plugin,
+                                claimed.tests,
+                                tests.len()
+                            );
+                            errors.push(LoadError { file: path, failure: Failure { message, location: None, snippet: None } });
+                            continue;
+                        }
+                        tests
+                    }
                     Err(Refusal::Gaps(reasons)) if !self.world.modules.is_ours(&path) => {
                         left.push(LeftOver { file: path, reasons });
                         continue;
@@ -363,6 +379,7 @@ impl Worker {
                             retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
                             round,
                             plugins: plugins.clone(),
+                            aside: None,
                         };
                         chosen.push((described, test.is_chosen()));
                     }
@@ -1004,8 +1021,7 @@ impl Attempt<'_> {
 
     /// Runs the test again from where it stopped.
     async fn carry_on(&mut self, index: TestIndex) -> CarriedOn {
-        let refused =
-            |problem: String| CarriedOn { problem: Some(problem), result: None, saved: 0.0, stuck: false, repeated: None };
+        let refused = |problem: String| CarriedOn { problem: Some(problem), result: None, stuck: false, repeated: None };
         if self.worker.live.is_some() {
             return self.step(index).await.unwrap_or_else(refused);
         }
@@ -1018,7 +1034,10 @@ impl Attempt<'_> {
             let connections = self.running.connections.borrow().clone();
             return refused(match connections.iter().find_map(|connection| connection.same_app(&self.worker.directory)) {
                 Some(app) if !has_changed => format!("neither the test nor {app} has changed. Did you build it?"),
-                _ => "it uses more than one page, or something that cannot be repeated".into(),
+                _ if before.uses_plugins.get() => {
+                    "the test uses a terminal, an app or another plugin, and only a page can be loaded again".into()
+                }
+                _ => "the test uses more than one page, and only one can be loaded again".into(),
             });
         };
         if self.worker.keep_after.is_none_or(|least| saved < least) {
@@ -1083,7 +1102,7 @@ impl Attempt<'_> {
         } else if journal.diverged.get() || journal.is_replaying() {
             Some("the test changed before the step it stopped at")
         } else if !self.errors.is_empty() && !is_ahead && !journal.has_got_there() {
-            Some("an earlier step fails now")
+            Some("an earlier step failed when it was done again")
         } else if !self.errors.is_empty() && !is_ahead {
             stuck = journal.is_stuck();
             Some("it stopped at the same step again")
@@ -1098,7 +1117,7 @@ impl Attempt<'_> {
         let is_kept = self.is_worth_keeping();
         self.leave_so_far().await;
         self.pause();
-        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved, stuck, repeated }
+        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), stuck, repeated }
     }
 
     /// Does what the file of a live test says now, with the fixtures as the steps before left them.
@@ -1109,7 +1128,7 @@ impl Attempt<'_> {
             return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
         }
         modules.forget(&file);
-        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), saved: 0.0, stuck: false, repeated: None });
+        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), stuck: false, repeated: None });
         let test = match self.worker.load(&file).await {
             Ok(tests) => tests.first().cloned().ok_or("the file has no test")?,
             Err(refusal) => {

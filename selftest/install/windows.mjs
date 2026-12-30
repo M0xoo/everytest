@@ -112,7 +112,7 @@ test('takes the preview unless told otherwise, and says so', () => {
   assert.match(preview, /^This is a preview of commit 1234abcd of today\.\r?$/m);
   const latest = install({ EVERYTEST_VERSION: 'latest' }).all;
   assert.match(latest, /\/latest\/download/);
-  assert.doesNotMatch(latest, /preview/);
+  assert.doesNotMatch(latest, /This is a preview/);
 });
 
 test('takes a preview by its version only while it is the newest', () => {

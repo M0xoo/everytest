@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    Error, Result,
+    Error, Result, formats,
     worker::{Project, Test, Turn, WorkerId},
 };
 
@@ -62,7 +62,7 @@ impl Queue {
         if *keeps_last && schedule.waiting(|_| true) <= 1 {
             return None;
         }
-        let group = schedule.next(worker, |file| !for_node.contains(file))?;
+        let group = schedule.next(worker, |file| !for_node.contains(file) && formats::run_by(file).is_none())?;
         schedule.finish(None);
         Some(group)
     }

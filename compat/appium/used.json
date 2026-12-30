@@ -65,15 +65,15 @@
   {"call": "mobile: clickGesture", "only": "Android", "uses": [0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[clickGesture]"]},
   {"call": "mobile: longClickGesture", "only": "Android", "uses": [0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[longClickGesture]"]},
   {"call": "set location", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[setGeolocation]"]},
-  {"call": "mobile: type", "only": "Android", "uses": [0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[type]"]},
+  {"call": "mobile: type", "only": "Android", "uses": [0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[type]", "test_effect[type what has no keys]", "test_effect[type a line]"]},
   {"call": "mobile: resetAccessibilityCache", "only": "Android", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_resets_the_cache"]},
   {"call": "mobile: replaceElementValue", "only": "Android", "uses": [0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[replaceElementValue]", "test_effect[replaceElementValue and enter]"]},
   {"call": "mobile: performAccessibilityAudit", "only": "iOS", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []},
   {"call": "mobile: performIoHidEvent", "only": "iOS", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []},
   {"call": "lock and unlock", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[lock]", "test_effect[unlock]"]},
   {"call": "mobile: doubleTap", "only": "iOS", "uses": [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []},
-  {"call": "mobile: performEditorAction", "only": "Android", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []},
+  {"call": "mobile: performEditorAction", "only": "Android", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[performEditorAction]", "test_effect[performEditorAction by number]"]},
   {"call": "mobile: listApps", "uses": [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_lists_the_apps"]},
-  {"call": "mobile: injectEmulatorCameraImage", "only": "Android", "uses": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []},
-  {"call": "mobile: getNotifications", "only": "Android", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []}
+  {"call": "mobile: injectEmulatorCameraImage", "only": "Android", "uses": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[injectEmulatorCameraImage]"]},
+  {"call": "mobile: getNotifications", "only": "Android", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_reads_the_notifications"]}
 ]

@@ -492,6 +492,18 @@ def test_lists_the_apps(driver, tell):
     tell(count=len(apps), shop=apps[SHOP])
 
 
+def test_reads_the_notifications(driver, tell):
+    adb("shell", f"pm grant {SHOP} android.permission.POST_NOTIFICATIONS")
+    for time_, news in [("first", "Milk"), ("again", "Rye"), ("gone", "")]:
+        adb("shell", f"am start -W -n {SHOP}/.Main --es news '{news}'")
+        time.sleep(2)
+        told = driver.execute_script("mobile: getNotifications")["statusBarNotifications"]
+        # The key and the time are of this installation.
+        ours = [{**each, "key": each["key"].count("|"), "groupKey": each["groupKey"].count("|"), "postTime": each["postTime"] > 0} for each in told if each["packageName"] == SHOP]
+        assert ours
+        tell(**{time_: ours})
+
+
 def test_resets_the_cache(driver, tell):
     before = [row.text for row in driver.find_elements(AppiumBy.CLASS_NAME, TEXT)]
     tell(answer=driver.execute_script("mobile: resetAccessibilityCache", {}))

@@ -1,6 +1,7 @@
 //! Answers the clients of Appium, in whatever language a test is written, and drives the device through EveryTest's plugins.
 
 mod android;
+mod companion;
 mod failure;
 mod plugin;
 mod pointers;

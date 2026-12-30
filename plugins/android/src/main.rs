@@ -376,6 +376,11 @@ impl Phone {
                 self.device.adb.emulator(&["finger", "touch", &finger.to_string()]).await?;
                 Value::Null
             }
+            "showToCamera" => {
+                let image = first.as_str().ok_or_else(|| PluginError::invalid("expected the path of an image"))?;
+                self.device.adb.emulator(&["virtualscene-image", "table", image]).await?;
+                Value::Null
+            }
             "endForward" => {
                 let port = first.as_u64().ok_or_else(|| PluginError::invalid("expected a port"))?;
                 self.device.adb.end_forward(port).await?;

@@ -2,7 +2,9 @@
 
 import base64
 import itertools
+import struct
 import time
+import zlib
 
 import pytest
 from appium.webdriver.common.appiumby import AppiumBy
@@ -87,6 +89,11 @@ def focused(driver):
         time.sleep(0.5)
 
 
+def written(driver):
+    typed(driver)
+    focused(driver)
+
+
 def asked(driver):
     by_id(driver, "ask").click()
     WebDriverWait(driver, 20).until(expected.alert_is_present())
@@ -119,6 +126,26 @@ def asleep(driver):
     time.sleep(1)
 
 
+def plain(color):
+    """A PNG that is nothing but this color."""
+    chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    rows = (b"\0" + bytes(color) * 64) * 64
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def seeing(driver):
+    adb("shell", f"pm grant {SHOP} android.permission.CAMERA; am start -W -n {SHOP}/.Sight")
+    time.sleep(3)
+
+
+def shows(driver):
+    """Puts another color in front of the camera each time."""
+    driver.execute_script("mobile: injectEmulatorCameraImage", {"payload": base64.b64encode(plain(next(COLORS))).decode()})
+    # The app sees it a few pictures later.
+    time.sleep(3)
+
+
+COLORS = itertools.cycle([(255, 0, 0), (0, 0, 255)])
 CONTENT = base64.b64encode("Käse\n".encode() * 30_000).decode()
 
 # What comes before the command, each time, and the command.
@@ -155,6 +182,11 @@ COMMANDS = {
     "back": (lambda driver: by_id(driver, "next").click() if "Details" not in driver.current_activity else None, lambda driver: driver.back()),
     "hide_keyboard": (focused, lambda driver: driver.hide_keyboard()),
     "type": (focused, mobile("type", text="Rye")),
+    "type what has no keys": (focused, mobile("type", text="süß €1!")),
+    "type a line": (focused, mobile("type", text="Rye\n")),
+    "performEditorAction": (written, mobile("performEditorAction", action="done")),
+    "performEditorAction by number": (focused, mobile("performEditorAction", action=3)),
+    "injectEmulatorCameraImage": (seeing, shows),
     "accept an alert": (asked, lambda driver: driver.switch_to.alert.accept()),
     "dismiss an alert": (asked, lambda driver: driver.switch_to.alert.dismiss()),
     "activate_app": (stopped, lambda driver: driver.activate_app(SHOP)),

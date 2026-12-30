@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     iter,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -72,6 +73,9 @@ pub struct Session {
     browser: Option<Arc<Plugin>>,
     pub recording: Option<Recording>,
     pub log_read: Option<LogRead>,
+    pub has_companion: bool,
+    /// The file with what the camera of the emulator sees.
+    pub image: Option<PathBuf>,
 }
 
 pub fn text<'v>(value: &'v Value, name: &str) -> Result<&'v str> {
@@ -104,6 +108,8 @@ impl Session {
             browser: None,
             recording: None,
             log_read: None,
+            has_companion: false,
+            image: None,
         }
     }
 
@@ -178,6 +184,7 @@ impl Session {
         // A device that is gone has nothing left to give back.
         let _ = self.switch(NATIVE).await;
         let _ = self.stop_recording().await;
+        self.forget_image();
         if let Some(browser) = self.browser.take() {
             browser.stop().await;
         }

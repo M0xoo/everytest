@@ -396,6 +396,8 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         "shell" => (&["command", "args", "includeStderr"], &["timeout"]),
         "pressKey" => (&["keycode", "metastate", "isLongPress"], &[]),
         "type" => (&["text"], &[]),
+        "performEditorAction" => (&["action"], &[]),
+        "injectEmulatorCameraImage" => (&["payload"], &[]),
         "setGeolocation" => (&["latitude", "longitude"], &[]),
         "setConnectivity" => (&["wifi", "data", "airplaneMode"], &[]),
         "getConnectivity" => (&["services"], &[]),
@@ -964,7 +966,13 @@ impl Session {
                 }
                 self.key(code, number(arguments, "metastate").unwrap_or_default() as i64).await?;
             }
-            "type" => self.type_keys(text(arguments, "text")?).await?,
+            "type" => {
+                self.type_on_screen(&arguments["text"]).await?;
+                return Ok(true.into());
+            }
+            "performEditorAction" => self.perform_editor_action(&arguments["action"]).await?,
+            "getNotifications" => return self.notifications().await,
+            "injectEmulatorCameraImage" => self.show_to_camera(arguments).await?,
             "setClipboard" => {
                 only_text(arguments)?;
                 let content =
@@ -1346,6 +1354,7 @@ const KNOWN: &[&str] = &[
     "dontStopAppOnReset",
     "forceAppLaunch",
     "fullReset",
+    "injectedImageProperties",
     "newCommandTimeout",
     "noReset",
     "optionalIntentArguments",
@@ -1402,6 +1411,9 @@ impl Session {
     pub async fn begin(&mut self, wanted: &Map<String, Value>) -> Result<()> {
         let is = |name: &str| wanted.get(name) == Some(&Value::Bool(true));
         let named = |name: &str| wanted.get(name).and_then(Value::as_str);
+        if wanted.contains_key("injectedImageProperties") {
+            self.has_image_place().await?;
+        }
         let about = self.act("about", Value::Null).await?;
         self.package = about["package"].as_str().map(ToOwned::to_owned);
         self.activity = named("appActivity").map(ToOwned::to_owned);

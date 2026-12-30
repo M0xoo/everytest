@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::{net::TcpListener, sync::Mutex, time::sleep};
 
 use crate::{
-    android,
+    android, companion,
     failure::{Failure, Kind, Result},
     plugin::Plugin,
     session::Session,
@@ -244,6 +244,7 @@ impl Server {
         let title = wanted.remove("name").and_then(|name| name.as_str().map(ToOwned::to_owned));
         let title = title.unwrap_or_else(|| format!("session {count}"));
         let options = android::options(&wanted, self.options.devices)?;
+        companion::place_image(&wanted)?;
         let plugin = self.plugin().await.map_err(|error| not_created(error.into()))?;
         let setup = json!({ "directory": env::current_dir().unwrap_or_default(), "options": options });
         let setup = to_json(&setup).map_err(Failure::from)?;

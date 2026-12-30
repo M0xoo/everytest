@@ -44,7 +44,7 @@ jobs:
           # main fills it, in the job of the same name in check.yml
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build what runs on the device
-        run: plugins/android/device/build.sh && compat/appium/app/build.sh
+        run: plugins/android/device/build.sh && crates/webdriver/companion/build.sh && compat/appium/app/build.sh
       - run: cargo test --locked -p everytest-webdriver
       - run: cargo build --release --locked -p everytest -p everytest-android -p everytest-chromium
       - name: Install Appium and its client
@@ -63,7 +63,9 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          # Where Appium's documentation says that an image for the camera needs a place.
+          printf '%s\n' 'poster wall' 'size 2 2' 'position -0.807 0.320 5.316' 'rotation 0 -150 0' 'default poster.png' '' 'poster table' 'size 1 1' 'position 0 0 -1.5' 'rotation 0 0 0' > "$ANDROID_HOME/emulator/resources/Toren1BD.posters"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -camera-back virtualscene -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done; am wait-for-broadcast-idle'
       - name: Teach the phone a finger
         if: matrix.name == 'fingers'
@@ -84,4 +86,6 @@ jobs:
         if: always() && matrix.name == 'commands'
         with:
           name: device.dex
-          path: plugins/android/device/device.dex
+          path: |
+            plugins/android/device/device.dex
+            crates/webdriver/companion/companion.apk

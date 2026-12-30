@@ -1,6 +1,9 @@
 package org.everytest.shop;
 
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -55,6 +58,7 @@ public final class Main extends Page {
         item.setImeOptions(EditorInfo.IME_ACTION_DONE);
         item.setOnEditorActionListener((view, action, event) -> {
             if (event != null && event.getAction() != KeyEvent.ACTION_DOWN) return true;
+            if (event == null) log("the keyboard says " + action);
             put();
             return true;
         });
@@ -139,6 +143,26 @@ public final class Main extends Page {
 
     private void open(android.content.Intent intent) {
         if (intent.getData() != null) say("Opened " + intent.getData());
+        String news = intent.getStringExtra("news");
+        if (news != null) tell(news);
+    }
+
+    /** Shows a notification, or takes it away when there is no news. */
+    private void tell(String news) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("news", "News", NotificationManager.IMPORTANCE_LOW));
+        if (news.isEmpty()) {
+            manager.cancel("shop", 7);
+            return;
+        }
+        manager.notify("shop", 7, new Notification.Builder(this, "news")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Shop")
+                .setContentText(news)
+                .setSubText("News")
+                .setTicker("News of the shop")
+                .setStyle(new Notification.BigTextStyle().setBigContentTitle("The shop").bigText(news + " and more"))
+                .build());
     }
 
     private int mostFingers;

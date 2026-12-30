@@ -16,7 +16,7 @@ mod wire;
 use std::fmt::Write;
 
 pub use agent::act;
-pub use client::{Ending, attach, check};
+pub use client::{Ending, Variables, attach, check, check_here};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
 pub use plugin::{describe, installed};

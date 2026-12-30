@@ -10,7 +10,8 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, find, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, settings,
+    to_json,
 };
 use serde::Deserialize;
 use tokio::{sync::RwLock, time::Instant};
@@ -60,6 +61,16 @@ impl Plugin for Desktop {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("app", "A program, or on a Mac a folder that ends in `.app`"),
+            ("args", "What it is started with"),
+            ("env", "Added to its environment"),
+            ("shown", "Whether its windows are on the screen"),
+            ("display", "On Linux, what it shows its windows on: `x11` or `wayland`"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

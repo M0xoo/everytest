@@ -140,6 +140,15 @@ for (const [what, from, to, said] of [
   });
 }
 
+for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0']]) {
+  test(`our own ${name} passes the checks for all others, with a number as an option`, async ({ project }) => {
+    const checked = await project.run([everytest, 'plugin', 'check', name, ...options]);
+    expect(checked.stdout).toContain(`✓ says which options it has (${options[0].split('=')[0]}`);
+    expect(checked.said).not.toContain('✗');
+    expect(checked.exitCode).toBe(0);
+  });
+}
+
 test('plugin check says which checks it could not see waiting', async ({ project }) => {
   await set(project);
   project.edit('tools/notes.mjs', 'const end = Date.now() + timeout;', "if (!name) throw failure('invalid', 'it needs a name');\n      const end = Date.now() + timeout;");

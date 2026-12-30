@@ -55,6 +55,10 @@ use windows::{Watch, keep_downloads};
 /// A page that takes longer to leave is replaced instead.
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How many sessions in a row make up for one more tab to share. The first page in it takes up to 100 ms longer, and each
+/// session after that begins some 10 ms sooner, as it need not wait until the last one's tab is reset.
+const WORTH_A_TAB: usize = 20;
+
 type PageId = u64;
 
 /// A blank context with one tab, set up before anyone asks for it.
@@ -84,18 +88,22 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
 struct Spares {
     ready: VecDeque<JoinHandle<Result<Prepared>>>,
     forecast: Forecast,
+    /// Whether the sessions to come use the same tabs again and again.
+    is_shared: bool,
 }
 
 impl Default for Spares {
     fn default() -> Self {
-        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0, config: None } }
+        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0, config: None }, is_shared: false }
     }
 }
 
 impl Spares {
     fn stock(&mut self, cdp: &Arc<Cdp>) {
+        let Forecast { sessions, at_once, .. } = self.forecast;
         // A quick test can end before the next session is ready, so there is one more behind it.
-        while self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
+        let has_one_more = !self.is_shared || sessions >= at_once * WORTH_A_TAB;
+        while self.ready.len() < sessions.min(at_once + usize::from(has_one_more)) {
             self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp), None)));
         }
     }
@@ -782,6 +790,7 @@ impl Plugin for Chromium {
             }
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
+            spares.is_shared = !config.isolate;
             spares.stock(&cdp);
         }
         // It has started once it answers.
@@ -1254,6 +1263,19 @@ mod tests {
         let mut known: Vec<_> = pages.open.iter().map(|(id, page)| (*id, page.target.as_str())).collect();
         known.sort_unstable();
         assert_eq!(known, [(0, "tab"), (1, "worker")]);
+    }
+
+    /// How many tabs are made ready for `sessions` in turn, four at once.
+    fn tabs_for(sessions: usize, is_shared: bool) -> usize {
+        let mut spares = Spares { forecast: Forecast { sessions, at_once: 4, config: None }, is_shared, ..Spares::default() };
+        spares.stock(&Cdp::new().0);
+        spares.ready.len()
+    }
+
+    #[tokio::test]
+    async fn one_more_shared_tab_is_made_only_if_enough_sessions_use_it() {
+        assert_eq!((tabs_for(24, true), tabs_for(80, true)), (4, 5));
+        assert_eq!(tabs_for(24, false), 5);
     }
 
     /// Opens a session that shares its tab while the last tab is `used` and a spare one is ready, and says in which it is.

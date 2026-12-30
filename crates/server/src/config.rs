@@ -24,13 +24,26 @@ struct File {
     on: String,
     #[serde(default = "keep_runs")]
     keep_runs: u32,
-    store: Chosen,
+    storage: Chosen,
+    files: Option<Chosen>,
     sign_in: BTreeMap<String, Chosen>,
     #[serde(default)]
     ci: BTreeMap<String, Chosen>,
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
+    #[serde(default)]
+    clock: Clock,
+}
+
+/// Who sees to what has to happen without anybody asking, such as ending a machine whose run went silent.
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Clock {
+    #[default]
+    Own,
+    /// Something calls `POST /v1/clock` about once a minute, as the server only goes on while it answers.
+    Outside,
 }
 
 fn on() -> String {
@@ -61,11 +74,14 @@ pub struct Config {
     pub on: String,
     /// For how many days.
     pub keep_runs: u32,
-    pub store: Chosen,
+    pub storage: Chosen,
+    /// Where files are, if not in the storage.
+    pub files: Option<Chosen>,
     pub sign_in: BTreeMap<String, Chosen>,
     pub ci: BTreeMap<String, Chosen>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
+    pub clock: Clock,
 }
 
 pub fn read(file: &Path) -> Result<Config> {
@@ -79,7 +95,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, store, sign_in, ci, machines, limits } =
+    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if sign_in.is_empty() {
         return Err(": `sign-in` has to name at least one way to sign in".into());
@@ -104,7 +120,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `tell` has to begin with https://".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci, machines, limits })
+    Ok(Config { directory, listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock })
 }
 
 /// Whether nobody on the way can read what is sent there.
@@ -125,15 +141,15 @@ mod tests {
     const TEXT: &str = "
 listen: 127.0.0.1:4300
 address: https://tests.acme.com
-store: { plugin: store, file: everytest.db }
+storage: { plugin: storage, file: everytest.db }
 sign-in:
-  github: { plugin: oauth, title: GitHub, service: github, client-id: abc, client-secret-env: GITHUB_SECRET }
+  github: { plugin: oauth, title: GitHub, service: github, client-id: abc, client-secret: { secret: GITHUB_SECRET } }
 ";
 
     #[test]
     fn reads_the_plugins_and_what_they_get() {
         let config = parse(TEXT, PathBuf::new()).unwrap();
-        assert_eq!((config.store.plugin.as_str(), &config.store.options["file"]), ("store", &"everytest.db".into()));
+        assert_eq!((config.storage.plugin.as_str(), &config.storage.options["file"]), ("storage", &"everytest.db".into()));
         assert_eq!(config.sign_in["github"].title.as_deref(), Some("GitHub"));
         assert_eq!(config.sign_in["github"].options.len(), 3);
     }

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
 import { Follower } from './follow.mjs';
-import { type Server, type Somebody, bring, enter, expect, test as base } from './team';
+import { type Server, type Somebody, bring, enter, expect, onDisk, serve, test as base } from './team';
 
 const TYPED = 'marked horse 4711';
 /** What such a picture begins with. */
@@ -65,12 +65,6 @@ async function ran(server: Server, key: string, id: string, tests: Record<string
   const text = lines(found(...Object.keys(tests)), ...each, finished(!Object.values(tests).some(Boolean)));
   expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, text)).toMatchObject({ status: 200 });
   return run;
-}
-
-/** Everything that the server has on disk. */
-function onDisk(server: Server): string {
-  const files = readdirSync(server.folder).filter(name => name.startsWith('everytest.db'));
-  return files.map(name => readFileSync(join(server.folder, name), 'latin1')).join('\n');
 }
 
 test('a run with a key is on the server as it is on disk, without passwords and names of folders', async ({ server, person, request, project }) => {
@@ -195,7 +189,7 @@ test('lines are taken once and in order, and only from a key of that project', a
   }
   expect((await send(server, other, 'POST', `${events}2`, lines(ended('a')))).status).toBe(404);
   expect((await send(server, other, 'PUT', `/runs/${run}/pictures/1.png`, PNG)).status).toBe(404);
-  expect((await send(server, key, 'GET', `/runs/${run}`)).status).toBe(403);
+  expect((await send(server, key, 'GET', `/runs/${run}`)).status).toBe(200);
 
   const { body: keys } = await rosa.ask('GET', `/accounts/${rosa.account}/keys`);
   expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/keys/${keys.find(key => key.project === 'shop').id}`)).status).toBe(200);
@@ -208,7 +202,7 @@ test('whoever follows a run gets its events as they come', async ({ server, pers
   const key = await keyFor(rosa, rosa.account, 'shop');
   const run = await begin(server, key, 'a1');
   await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a'), began('a')));
-  const follower = new Follower(`${server.address}/v1/runs/${run}/events?from=1`, rosa.token);
+  const follower = new Follower(`${server.address}/v1/runs/${run}`, 1, rosa.token);
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a')), ended: false });
   await send(server, key, 'POST', `/runs/${run}/events?from=2`, lines(ended('a')));
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a'), ended('a')), ended: false });
@@ -244,6 +238,85 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
   const rest = await rosa.ask('GET', `/accounts/${rosa.account}/runs?limit=2&before=${body.runs[1].started}`);
   expect(rest.body).toMatchObject({ more: false, runs: [{ number: 2 }, { number: 1 }] });
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
+});
+
+test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-large');
+  const key = await keyFor(rosa, 'rosa-large', 'shop');
+  const names = Array.from({ length: 300 }, (_, number) => `test ${number}`);
+  const errors = Object.fromEntries(names.map(name => [name, `large-mark ${name} ${'x'.repeat(2000)}`]));
+  const run = await ran(server, key, 'large', errors);
+  const events = await request.get(`${server.address}/v1/runs/${run}/events?from=1`, { headers: { authorization: `Bearer ${rosa.token}` } });
+  expect((await events.text()).split('\n')).toHaveLength(602);
+  const { body } = await rosa.ask('GET', '/accounts/rosa-large/fixes');
+  expect(body.fixes).toHaveLength(300);
+  expect(body.fixes.map((fix: { error: string }) => fix.error).sort()).toEqual(Object.values(errors).sort());
+  expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
+  expect(onDisk(server)).not.toContain('large-mark');
+});
+
+test('the largest part that is taken is there as it came', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-largest');
+  const key = await keyFor(rosa, 'rosa-largest', 'shop');
+  const run = await begin(server, key, 'a');
+  // Quotes take the most room, as they are written twice.
+  const line = `${JSON.stringify({ event: 'made-up', text: '"'.repeat((1 << 21) - 100) })}\n`;
+  expect(line.length).toBeGreaterThan((4 << 20) - 1000);
+  expect((await send(server, key, 'POST', `/runs/${run}/events?from=0`, line)).body).toMatchObject({ lines: 1 });
+  expect((await send(server, key, 'POST', `/runs/${run}/events?from=1`, '{"event":"finished","passed":true,"duration":9}\n')).status).toBe(200);
+  const events = await request.get(`${server.address}/v1/runs/${run}/events?from=0`, { headers: { authorization: `Bearer ${rosa.token}` } });
+  expect((await events.text()).startsWith(line)).toBe(true);
+});
+
+test('a storage that ends is started again', async ({ shape, person, request, terminal }) => {
+  test.skip(shape === 'calls', 'every request has a new one there');
+  const server = await serve(shape);
+  const rosa = await enter(server, person, request, 'rosa');
+  await terminal.exec(['pkill', '-9', '-P', String((server as any).pid())]);
+  await expect.poll(async () => (await rosa.ask('GET', '/me')).status).toBe(200);
+  await server.end();
+});
+
+test('a key and the command read the runs of its project, and no others', async ({ server, person, request, terminal }) => {
+  const rosa = await enter(server, person, request, 'rosa-reads');
+  const [key, office] = [await keyFor(rosa, 'rosa-reads', 'shop'), await keyFor(rosa, 'rosa-reads', 'office')];
+  const run = await ran(server, key, 'read', { pays: 'the button is \u001b[31mgone', leaves: undefined });
+  await ran(server, office, 'other', { a: undefined });
+  const get = async (key: string, path: string) => {
+    const answer = await request.get(`${server.address}/v1${path}`, { headers: { authorization: `Bearer ${key}` } });
+    return { status: answer.status(), text: await answer.text() };
+  };
+  const list = await get(key, '/accounts/rosa-reads/runs');
+  expect(JSON.parse(list.text).runs.map((run: { project: string }) => run.project)).toEqual(['shop']);
+  expect((await get(key, '/accounts/rosa-reads/runs?project=office')).status).toBe(403);
+  for (const path of [`/runs/${run}`, `/runs/${run}/text`, `/runs/${run}/events?from=0`]) {
+    expect([(await get(key, path)).status, (await get(office, path)).status], path).toEqual([200, 404]);
+  }
+  const show = (address: string, env: object) =>
+    terminal.exec([process.env.EVERYTEST_UNDER_TEST!, 'show', address], { env: { HOME: server.folder, XDG_CONFIG_HOME: server.folder, EVERYTEST_KEY: key, ...env } as any });
+  const address = `${server.address}/runs/${run}`;
+  const { exitCode, stdout, stderr } = await show(address, { EVERYTEST_SERVER: server.address });
+  expect(exitCode, stderr).toBe(0);
+  expect(stdout).toContain('2 of 2 tests ran, 1 failed');
+  expect(stdout).toContain('the button is [31mgone');
+  expect(stdout).toContain('again: everytest check ');
+  // The key goes nowhere else, whoever wrote the address.
+  const elsewhere = await show(address, { EVERYTEST_SERVER: 'https://tests.example.com' });
+  expect(elsewhere.exitCode).toBe(1);
+  expect(elsewhere.stderr).toContain('nothing here opens');
+});
+
+test('files can be somewhere else than all the rest', async ({ shape, person, request }) => {
+  const server = await serve(shape, 'files: { plugin: storage, file: files.sqlite }\n');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa', 'shop');
+  const run = await begin(server, key, 'a');
+  const picture = Buffer.concat([PNG, Buffer.from('elsewhere-mark')]);
+  expect((await send(server, key, 'PUT', `/runs/${run}/pictures/1.png`, picture)).status).toBe(200);
+  const got = await request.get(`${server.address}/v1/runs/${run}/pictures/1.png`, { headers: { authorization: `Bearer ${rosa.token}` } });
+  expect(await got.body()).toEqual(picture);
+  expect(onDisk(server)).not.toContain('elsewhere-mark');
+  await server.end();
 });
 
 test('only people of the account see its runs, and only owners remove them', async ({ server, person, request }) => {

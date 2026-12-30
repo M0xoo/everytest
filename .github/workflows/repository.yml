@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: repository-${{ github.event.pull_request.number || github.run_id }}
+  group: repository-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 # Of a draft, only the secrets: those are public from the first push.
 jobs:

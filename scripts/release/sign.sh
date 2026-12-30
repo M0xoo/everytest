@@ -2,7 +2,8 @@
 # Signs the programs of Mac archives with the Developer ID and has Apple notarize them:
 # `sign.sh target/dist/everytest-macos-arm64.tar.gz …`.
 #
-#   SIGN_IDENTITY     the certificate; the only "Developer ID Application" of the keychain if not set
+#   SIGN_IDENTITY     the SHA-1 of the certificate; if not set, the "Developer ID Application" of the login keychain, or of
+#                     the first other one that has any
 #   NOTARY_PROFILE    what `xcrun notarytool store-credentials` saved, or
 #   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER    the file of an App Store Connect key, its id and its issuer
 #
@@ -14,8 +15,23 @@ notarize=1
 [ $# -gt 0 ] || { echo "which archives?" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 
-identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*\([0-9A-F]\{40\}\) "Developer ID Application.*/\1/p')}
+certificates() { security find-identity -v -p codesigning "$1" 2>/dev/null | sed -n 's/.*\([0-9A-F]\{40\}\) "Developer ID Application.*/\1/p' | sort -u; }
+# Asks macOS without opening anything: codesign would wait for somebody to type the password into a window.
+locked() {
+  osascript -l JavaScript -e 'ObjC.import("Security"); function run([file]) { const chain = Ref(), state = Ref();
+    return !$.SecKeychainOpen(file, chain) && !$.SecKeychainGetStatus(chain[0], state) && !(state[0] & 1); }' "$1" | grep -q true
+}
+identity=${SIGN_IDENTITY:-} keychain=
+while read -r file; do
+  found=$(certificates "$file")
+  [ -n "$found" ] || continue
+  case $found in *"$identity"*) keychain=$file identity=${identity:-$found}; break ;; esac
+done <<EOF
+$HOME/Library/Keychains/login.keychain-db
+$(security list-keychains | sed 's/^ *"\(.*\)"$/\1/')
+EOF
 [ "$(printf '%s' "$identity" | grep -c .)" = 1 ] || { echo "there must be one Developer ID Application certificate; or set SIGN_IDENTITY" >&2; exit 1; }
+[ -z "$keychain" ] || ! locked "$keychain" || { echo "the keychain with the certificate is locked: security unlock-keychain '$keychain'" >&2; exit 1; }
 if [ -n "$notarize" ]; then
   if [ -n "${NOTARY_PROFILE:-}" ]; then
     set -- "$@" -- --keychain-profile "$NOTARY_PROFILE"
@@ -34,7 +50,10 @@ while [ "$1" != -- ]; do
   tar -xzf "$1" -C "$work/programs"
   name=$(basename "$1" .tar.gz)
   for program in "$work/programs/$name"/everytest*; do
-    codesign --force --options runtime --timestamp --sign "$identity" "$program" 2>/dev/null
+    codesign --force --options runtime --timestamp --sign "$identity" "$program" 2>"$work/said" || {
+      cat "$work/said" >&2
+      exit 1
+    }
     codesign --verify --strict "$program"
   done
   "$here/pack.sh" "$work/programs/$name"

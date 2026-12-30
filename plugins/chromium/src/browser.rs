@@ -109,6 +109,8 @@ pub struct Launch {
     pub number: Option<u64>,
     /// Others use it too, and what they do in it is none of our business.
     pub is_public: bool,
+    /// Tells it from others that are started the same way.
+    start: Option<u64>,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
@@ -243,6 +245,9 @@ struct Process {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
+/// How long an app made with Electron may take to end when its own code is over. macOS may hold it for 15 seconds.
+const LAST_BREATH: Duration = Duration::from_secs(2);
+
 /// How long a browser may take to open the port it was given.
 const OPENING: Duration = Duration::from_secs(5);
 
@@ -324,11 +329,17 @@ impl Browser {
         let Some(Process { child, profile, is_kept }) = &self.process else { return self.cdp.hang_up() };
         let mut child = child.lock().await;
         if *is_kept {
-            match &self.main {
-                Some(main) => main.quit().await,
-                None => drop(self.cdp.send(None, "Browser.close", json!({}))),
-            }
-            let _ = timeout(FAREWELL, child.wait()).await;
+            let patience = match &self.main {
+                Some(main) => {
+                    let _ = timeout(FAREWELL, main.quit()).await;
+                    LAST_BREATH
+                }
+                None => {
+                    drop(self.cdp.send(None, "Browser.close", json!({})));
+                    FAREWELL
+                }
+            };
+            let _ = timeout(patience, child.wait()).await;
         }
         // Killing it fails only when it is already gone.
         let _ = child.kill().await;

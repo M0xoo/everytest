@@ -32,3 +32,13 @@ test('answers a file chooser', async ({ page }, info) => {
   await chooser.setFiles([buffer('x.txt', 'chosen')]);
   await expect(page.locator('#out')).toContainText('change x.txt:text/plain:chosen;');
 });
+test('reads numbers of any length from a buffer', () => {
+  const bytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0xfe, 0xff, 0x01]);
+  expect([1, 2, 3, 4, 5, 6].map((length) => bytes.readUIntBE(0, length))).toEqual([26, 6725, 1721823, 440786851, 112841434110, 28887407132415]);
+  expect([bytes.readUIntLE(1, 3), bytes.readIntLE(1, 3), bytes.readIntBE(4, 2), bytes.readIntBE(5, 2)]).toEqual([10739525, -6037691, -257, -255]);
+  expect(() => bytes.readUIntBE(5, 3)).toThrow(RangeError);
+  expect(() => bytes.readUIntBE(0, 7)).toThrow(RangeError);
+});
+test('counts the bits before the first one that is set', () => {
+  expect([0, 1, 0x42, 0x80000000, 2 ** 32, -1, 3.9, NaN, '16'].map((number: any) => Math.clz32(number))).toEqual([32, 31, 25, 0, 32, 0, 30, 32, 27]);
+});

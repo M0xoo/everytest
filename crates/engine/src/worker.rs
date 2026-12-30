@@ -71,7 +71,7 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
-    CarriedOn(CarriedOn),
+    CarriedOn(Box<CarriedOn>),
     GlobalDone {
         env: HashMap<String, String>,
     },
@@ -110,6 +110,8 @@ pub enum ToWorker {
         grep_invert: Option<String>,
         only_listed: Option<Vec<Listed>>,
         not_listed: Vec<Listed>,
+        /// Scripts that are not here, but on the computer that started the run.
+        kept_back: Vec<PathBuf>,
     },
     Run {
         project: usize,
@@ -318,6 +320,9 @@ pub struct LoadError {
     pub failure: Failure,
 }
 
+/// Why a test file that was not sent makes the run fail.
+pub const KEPT_BACK: &str = "Git ignores this file, so it stayed on your computer and its tests cannot run here.\nSend it with `git add -f`, or copy it to the machine once";
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Failure {
     pub message: String,
@@ -357,6 +362,10 @@ pub struct CarriedOn {
     pub result: Option<TestResult>,
     /// Milliseconds of steps that were not run again.
     pub saved: f64,
+    /// Whether it stopped at the same step, and can be tried once more.
+    pub stuck: bool,
+    /// How many steps were done again, if the app was taken for the one that changed.
+    pub repeated: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

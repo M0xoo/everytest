@@ -3,6 +3,7 @@
 use std::{ffi::OsStr, fs, path::Path, path::PathBuf};
 
 use super::value::Regex;
+use crate::formats;
 
 /// Every script below a directory, in the order of their paths.
 pub fn scripts(directory: &Path, leaves_out_ignored: bool) -> Vec<PathBuf> {
@@ -67,7 +68,7 @@ impl Search {
             let status = self.status(status, &path, is_folder);
             if is_folder && status != Status::Ignored {
                 self.visit(&path, status);
-            } else if !is_folder && status == Status::Taken && is_script(&path) {
+            } else if !is_folder && status == Status::Taken && (is_script(&path) || formats::translated(&path).is_some()) {
                 self.found.push(path);
             }
         }

@@ -8,7 +8,10 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_engine::{Error, Result};
+use everytest_engine::{
+    Error, Result,
+    plugin::{Event, Plugin, locate},
+};
 use everytest_protocol::{
     Method, PluginError, SessionId,
     connection::{self, Data, Start, Target},
@@ -16,7 +19,6 @@ use everytest_protocol::{
     from_json,
     storage::{self, Change, Entry, LIST, List, READ, Read, WRITE, Write},
 };
-use everytest_remote::plugin::{Event, Plugin, locate};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use tokio::{
@@ -67,6 +69,8 @@ fn hide(secrets: &[String], text: &str) -> String {
 impl Running {
     async fn start(name: &str, program: &Path, target: &Target, secrets: &[String]) -> Result<Self> {
         let plugin = Plugin::start(program, name).await?;
+        let accepted = plugin.manifest.accepts(target.options.keys());
+        accepted.map_err(|error| Error::Setup(format!("the plugin {name}: {}", error.message)))?;
         let opened = plugin.open(target).await;
         let failed = |error: PluginError| hide(secrets, &format!("the plugin {name} does not start: {error}"));
         let (session, _) = opened.map_err(|error| Error::Setup(failed(error)))?;

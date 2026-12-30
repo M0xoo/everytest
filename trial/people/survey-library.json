@@ -1,0 +1,20 @@
+{
+  "repo": "surveyjs/survey-library",
+  "commit": "d8f9c02f80462dd6a1e42df2a8d35ad282b48d7b",
+  "folder": "packages/survey-react-ui",
+  "projects": [
+    "e2e"
+  ],
+  "env": {
+    "env": "react"
+  },
+  "testEnv": {
+    "CI": ""
+  },
+  "install": [
+    "cd ../.. && npm install --ignore-scripts --no-audit --no-fund",
+    "cd ../survey-core && npm install --no-audit --no-fund && npm run build:all",
+    "npm install --no-audit --no-fund",
+    "npm run build"
+  ]
+}

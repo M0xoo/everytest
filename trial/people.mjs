@@ -11,9 +11,10 @@ const checkout = resolve('project');
 const folder = join(checkout, recipe.folder ?? '');
 mkdirSync(checkout, { recursive: true });
 const env = { ...process.env, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0', ...recipe.env };
+const testEnv = { ...env, ...recipe.testEnv };
 const programs = [];
 for (let at = folder; at.startsWith(checkout); at = dirname(at)) programs.push(join(at, 'node_modules/.bin'));
-env.PATH = [...programs, env.PATH].join(':');
+env.PATH = testEnv.PATH = [...programs, env.PATH].join(':');
 const run = (command, cwd) => {
   if (spawnSync('bash', ['-ec', command], { cwd, env, stdio: ['ignore', 'inherit', 'inherit'] }).status) throw new Error(`${command} failed`);
 };
@@ -21,7 +22,7 @@ run(`git init -q . && git fetch -q --depth=1 https://github.com/${recipe.repo} $
 for (const command of recipe.install) run(command, folder);
 run('playwright install --with-deps chromium', folder);
 for (const { command, url } of recipe.start ?? []) {
-  spawn('bash', ['-c', command], { cwd: folder, env, stdio: 'ignore', detached: true }).unref();
+  spawn('bash', ['-c', command], { cwd: folder, env: testEnv, stdio: 'ignore', detached: true }).unref();
   const end = Date.now() + 180_000;
   while (!(await fetch(url).then((answer) => answer.ok, () => false))) {
     if (Date.now() > end) throw new Error(`${command} does not answer at ${url}`);
@@ -40,14 +41,14 @@ const inside = { playwright: [], everytest: [] };
 const verdicts = new Map();
 console.log(`MACHINE ${cpus().length} x ${cpus()[0].model}`);
 for (const tool of Object.keys(tools)) console.log(`VERSION ${spawnSync(tools[tool][0], ['--version'], { cwd: folder, env, encoding: 'utf8' }).stdout.trim()}`);
-// The first round warms the project's own server and its caches, and does not count.
-for (let round = 0; round <= Number(rounds); round++) {
+// The first round warms the project's own server and its caches, and does not count. Without it (COLD), EveryTest goes first.
+for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
   for (const tool of round % 2 ? ['everytest', 'playwright'] : ['playwright', 'everytest']) {
     rmSync(report, { force: true });
     const [command, ...before] = tools[tool];
     const args = [...before, ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
-    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 30 * 60_000, killSignal: 'SIGINT', env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
+    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 50 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;
     if (!existsSync(report)) {
       console.log(`ROUND ${round} ${tool}: no report, ended with ${status}\n${(stdout + stderr).slice(-3000)}`);
@@ -56,7 +57,8 @@ for (let round = 0; round <= Number(rounds); round++) {
     const json = JSON.parse(readFileSync(report, 'utf8'));
     const counts = {};
     let sum = 0;
-    for (const { spec, name } of all(json)) for (const test of spec.tests) {
+    for (const { spec, name: title } of all(json)) for (const test of spec.tests) {
+      const name = `[${test.projectName}] ${title}`;
       const last = test.results.at(-1);
       const verdict = test.status === 'skipped' ? 'skipped' : test.status === 'expected' ? 'passed' : (last?.status ?? 'did not run');
       counts[verdict] = (counts[verdict] ?? 0) + 1;

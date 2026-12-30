@@ -11,8 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: 20d17ec1b1642972f1bfb4ae4e02654c92c0deb0 }
-          - { name: ours, commit: 81fca1cfe51f845006d42055356b66a75af75184 }
+          - { name: ours, commit: 9aa89ed5f90dc86d858c4a519aa600ca4a37c92f }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,18 +31,38 @@ jobs:
           name: built-${{ matrix.name }}
           path: built-${{ matrix.name }}.tar
           retention-days: 3
-  dev:
+  people:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 150
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         include:
-          - { what: suite.mjs, project: epic-stack, rounds: 5, half: 1 }
-          - { what: suite.mjs, project: epic-stack, rounds: 5, half: 2 }
-          - { what: rounds.mjs, project: epic-stack, rounds: 10 }
-          - { what: rounds.mjs, project: quill, rounds: 10 }
+          - { project: next-intl, node: 26.15.1, shard: '', rounds: 3 }
+          - { project: survey-library, node: 22, shard: '', rounds: 1 }
+          - { project: documenso-api, node: 24, shard: '', rounds: 1 }
+          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '1/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '3/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '4/4', rounds: 1 }
+          - { project: etherpad, node: 26.15.1, shard: '', rounds: 1 }
+          - { project: mdx-editor, node: 24, shard: '', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '1/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '2/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '3/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '4/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '5/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '6/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '7/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '8/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '9/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '10/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '11/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '12/12', rounds: 1 }
+    name: ${{ matrix.project }} ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,5 +77,8 @@ jobs:
       - run: for file in built-*.tar; do tar -xf "$file"; done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
-      - run: node trial/${{ matrix.what }} trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright main=built/main/everytest ours=built/ours/everytest
+          node-version: ${{ matrix.node }}
+      - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/ours/everytest
+        env:
+          SHARD: ${{ matrix.shard }}
+          COLD: ${{ matrix.rounds == 1 && '1' || '' }}

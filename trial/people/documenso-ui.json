@@ -1,0 +1,36 @@
+{
+  "repo": "documenso/documenso",
+  "commit": "1af80278910157ec04783552cfeafd2ce017fbad",
+  "folder": "packages/app-tests",
+  "projects": [
+    "ui"
+  ],
+  "env": {
+    "HUSKY": "0"
+  },
+  "testEnv": {
+    "CI": "",
+    "NODE_ENV": "test",
+    "NODE_OPTIONS": "--import tsx",
+    "NEXT_PRIVATE_LOGGER_FILE_PATH": "./logs.json",
+    "NEXT_PRIVATE_SIGNING_LOCAL_FILE_PATH": "./example/cert.p12",
+    "DANGEROUS_BYPASS_RATE_LIMITS": "true",
+    "NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS": "127.0.0.1"
+  },
+  "install": [
+    "cd ../.. && cp .env.example .env",
+    "corepack enable npm",
+    "cd ../.. && npm ci --no-audit",
+    "cd ../.. && npm run prisma:generate",
+    "cd ../.. && npm run build -w @documenso/remix",
+    "cd ../.. && npm run dx:up",
+    "cd ../.. && npm run prisma:migrate-dev",
+    "cd ../.. && npm run prisma:seed"
+  ],
+  "start": [
+    {
+      "command": "cd ../.. && npm run start -w @documenso/remix",
+      "url": "http://localhost:3000"
+    }
+  ]
+}

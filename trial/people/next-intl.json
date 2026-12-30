@@ -1,0 +1,19 @@
+{
+  "repo": "amannn/next-intl",
+  "commit": "c77af0fe980178c3a6644662b078b30b8532886a",
+  "folder": "examples/example-app-router-playground",
+  "projects": [
+    "chromium"
+  ],
+  "env": {
+    "NEXT_PUBLIC_USE_CASE": "main",
+    "NEXT_TELEMETRY_DISABLED": "1",
+    "TURBO_TELEMETRY_DISABLED": "1"
+  },
+  "install": [
+    "npm install -g pnpm@12.21.0",
+    "cd ../.. && pnpm install --frozen-lockfile",
+    "cd ../.. && pnpm build-packages",
+    "pnpm build"
+  ]
+}

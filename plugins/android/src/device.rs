@@ -354,7 +354,7 @@ impl Device {
     }
 
     /// Installs an app unless the device has exactly that, and answers its package.
-    pub async fn install(&self, file: &Path, grants: bool) -> Result<String> {
+    pub async fn install(&self, file: &Path) -> Result<String> {
         let content = tokio::fs::read(file).await;
         let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
         let digest = hash(&content);
@@ -375,8 +375,7 @@ impl Device {
             if self.is_real() {
                 self.claim(&package).await?;
             }
-            let grants = if grants { "-g " } else { "" };
-            let said = self.adb.run(&format!("pm install -r -t -d {grants}{kept}")).await?;
+            let said = self.adb.run(&format!("pm install -r -t -d {kept}")).await?;
             if said.code != 0 {
                 let why = (said.stdout + &said.stderr).trim().to_owned();
                 let why = explained(&why).unwrap_or(why);

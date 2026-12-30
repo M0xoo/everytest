@@ -19,9 +19,10 @@ const READY_WITHIN: Duration = Duration::from_secs(5);
 
 /// A program of the Android SDK.
 pub fn tool(folder: &str, name: &str) -> PathBuf {
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default();
     let named = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].into_iter().filter_map(env::var_os).map(PathBuf::from);
-    let usual = [home.join("Library/Android/sdk"), home.join("Android/Sdk")];
+    let usual = ["Library/Android/sdk", "Android/Sdk", "AppData/Local/Android/Sdk"].map(|folder| home.join(folder));
+    let name = &format!("{name}{}", env::consts::EXE_SUFFIX);
     let found = named.chain(usual).map(|sdk| sdk.join(folder).join(name)).find(|tool| tool.is_file());
     found.unwrap_or_else(|| name.into())
 }

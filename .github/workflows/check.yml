@@ -8,7 +8,8 @@ permissions:
   contents: read
 concurrency:
   # a push to main has a group of its own: nothing cancels it, waiting or running
-  group: check-${{ github.event.pull_request.number || github.run_id }}
+  # and so has a draft: its run may start after the one of the same commit marked ready, and must not cancel that
+  group: check-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 # A draft runs only lint, test and build. Caches come from main alone: those of every pull request
 # together are more than GitHub keeps, and push out the ones that all can use.
@@ -200,17 +201,40 @@ jobs:
           name: programs
       - run: tar -xzf programs.tar.gz
       - run: node selftest/run.mjs
+  # an emulator that adb reaches over the network, which EveryTest takes for somebody's phone
+  phones:
+    if: ${{ !github.event.pull_request.draft }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - uses: ./.github/actions/virtual-device
+      - run: node selftest/run.mjs android
+        env:
+          EVERYTEST_ANDROID_DEVICE: localhost:5555
   # The rule for main asks for this one: green only if all of them are. GitHub takes a job that was
   # skipped for a green one, so this one always runs, and is red for a draft.
   check:
     if: always()
-    needs: [lint, test, build, suites, cypress, selftest, android]
+    needs: [lint, test, build, suites, cypress, selftest, phones, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success success success success"
+          test "$RESULTS" = "success success success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:
@@ -239,7 +263,9 @@ jobs:
           # the emulator wants 7 GB for it, and the runner has 6 left
           sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
           mkdir -p "$ANDROID_AVD_HOME"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          # a download can arrive broken
+          install() { "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null; }
+          install || install
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
           # the processor draws the screen: the same layout, in a quarter of the pixels
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
@@ -248,3 +274,5 @@ jobs:
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android
+      - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
+        working-directory: plugins/android/tests/permissions

@@ -23,3 +23,14 @@ for (const [manager, add, run, version] of [
     expect(exitCode).toBe(0);
   });
 }
+
+test('starts leave the store of pnpm as it is', async ({ home }) => {
+  test.skip((await home.run('pnpm --version')).exitCode !== 0, 'pnpm is not on this computer');
+  const added = await home.run('echo "registry=$npm_config_registry" >.npmrc; pnpm add -D everytest');
+  expect(added.exitCode, added.stdout + added.stderr).toBe(0);
+  const store = `find "$(pnpm store path)" -path '*/files/*' -type f -exec cksum {} + | sort`;
+  const before = (await home.run(store)).stdout;
+  expect(before).not.toBe('');
+  for (let start = 0; start < 2; start++) expect((await home.run('node_modules/.bin/everytest --version')).stdout).toMatch(/^everytest \d/);
+  expect((await home.run(store)).stdout).toBe(before);
+});

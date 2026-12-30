@@ -183,13 +183,37 @@ def is_nothing(said, time):
     return said.get(time) == said.get(f"before the {time}")
 
 
+def ways(test, rounds):
+    """What each tool did in all rounds: for each moment the different states, and how often there was each."""
+    found = {}
+    for name in PORTS:
+        for key in dict.fromkeys(key for tests in rounds for key in tests[name][test]["said"]):
+            states = found.setdefault(key, {}).setdefault(name, [])
+            for tests in rounds:
+                state = tests[name][test]["said"].get(key)
+                known = next((known for known in states if is_same(known[0], state)), None)
+                if known:
+                    known[1] += 1
+                else:
+                    states.append([state, 1])
+    return found
+
+
 def varies(test, rounds):
-    """Whether Appium alone does not do the same in each round, and EveryTest does one of the things that it does."""
-    keys = set().union(*(tests[name][test]["said"] for tests in rounds for name in tests))
-    done = {name: {key: [tests[name][test]["said"].get(key) for tests in rounds] for key in keys} for name in PORTS}
-    is_one_of = lambda state, states: any(is_same(state, other) for other in states)
-    parts = [key for key in keys if not all(is_same(done["Appium"][key][0], state) for state in done["Appium"][key])]
-    return bool(parts) and all(is_one_of(state, done["Appium"][key]) for key in keys for state in done["EveryTest"][key])
+    """Whether Appium alone does not do the same in each round, and EveryTest always does one and the same of the things that it does."""
+    found = ways(test, rounds).values()
+    is_steady = all(len(did.get("EveryTest", [])) == 1 for did in found)
+    is_one_of = lambda did: any(is_same(did["EveryTest"][0][0], state) for state, _ in did.get("Appium", []))
+    return is_steady and any(len(did.get("Appium", [])) > 1 for did in found) and all(map(is_one_of, found))
+
+
+def all_ways(test, rounds):
+    """The moments at which not everything was the same, for people to read."""
+    parting = {key: did for key, did in ways(test, rounds).items() if len(did) < 2 or max(map(len, did.values())) > 1 or not is_same(did["Appium"][0][0], did["EveryTest"][0][0])}
+    return "".join(
+        f"\n    {key}, {name}, {count} of {len(rounds)}: {json.dumps(state, ensure_ascii=False)[:1200]}"
+        for key, did in parting.items() for name, states in did.items() for state, count in states
+    )
 
 
 def without_leftovers(one, other):
@@ -299,10 +323,12 @@ def main():
         ("Different", different),
         ("The same verdict only", same_verdict),
         ("Appium itself fails while the screen moves, and EveryTest does not", stumbles),
-        ("Appium itself does not do the same each time, and EveryTest does one of the things it does", unsteady),
+        ("Appium itself does not do the same each time, and EveryTest always does the same one of the things it does", unsteady),
     ]:
         if tests:
             print(f"\n{title}:\n" + "\n".join(f"  {test}: {why}" for test, why in tests.items()))
+            if looks and tests in (same_verdict, unsteady):
+                print("".join(f"\n  {test}, every time:{all_ways(test, [found for found in rounds + looks if all(test in found[name] for name in PORTS)])}" for test in tests))
     changing = [test for test in changing if test not in alone]
     good = lambda tests: len([test for test in tests if not any(test in bad for bad in (different, same_verdict, stumbles, unsteady))])
     moving = [test for test in changing if test.startswith(MOVING)]

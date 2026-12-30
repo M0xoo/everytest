@@ -634,6 +634,8 @@
 
   const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
 
+  /** Has everything that waits look again. */
+  const waiting = new Set();
   const NOTHING_MATCHES = 'no element matches';
   const UNCHANGED = 'nothing changed any more';
   /** What the last attempt ran into: the kind of phase, and what was in the way. */
@@ -695,10 +697,12 @@
         observer.disconnect();
         clearInterval(interval);
         clearTimeout(timer);
+        waiting.delete(wake);
         for (const name of WAKE_EVENTS) removeEventListener(name, wake, true);
       };
       observer.observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
       for (const name of WAKE_EVENTS) addEventListener(name, wake, true);
+      waiting.add(wake);
       check();
     });
   }
@@ -751,15 +755,20 @@
     });
   }
 
-  /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
-  function whenDrawn(then) {
+  /** Calls `then` when the page is about to be drawn, after what its scripts do for that. */
+  function beforeDrawing(then) {
     let isOver = false;
     const once = () => {
       if (!isOver) then();
       isOver = true;
     };
-    requestAnimationFrame(() => setTimeout(once));
+    requestAnimationFrame(once);
     setTimeout(once, self === top ? 1000 : 100); // a frame of another site is not drawn while it is out of sight
+  }
+
+  /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
+  function whenDrawn(then) {
+    beforeDrawing(() => setTimeout(then));
   }
 
   /** The page was waited for once already, and went on loading. */
@@ -797,16 +806,24 @@
 
   // --- pointer actions ---
 
-  /** Where elements with a running animation were when we last looked. */
+  /** Changes of these leave an element where it is. */
+  const STILL = /^(opacity|boxShadow|textShadow|fill|stroke|(background|outline).*|.*Color|color)$/;
+
+  function moves(animation) {
+    if (animation.playState !== 'running' || !Number.isFinite(animation.effect?.getComputedTiming().endTime)) return false;
+    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...animation.effect.getKeyframes());
+    return Object.keys(changed).some((property) => !STILL.test(property));
+  }
+
+  /** Where an element that an animation runs on was last. */
   const places = new WeakMap();
 
   /** An element still being moved by an animation would be missed. */
   function isMoving(element) {
     for (let node = element; node; node = parentOf(node)) {
-      const running = node.getAnimations().find((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+      const running = node.getAnimations().find(moves);
       if (!running) continue;
-      const { x, y, width, height } = element.getBoundingClientRect();
-      const place = `${x} ${y} ${width} ${height}`;
+      const place = placeOf(element);
       const hasMoved = place !== (places.get(element) ?? place);
       places.set(element, place);
       const name = running.transitionProperty ?? running.animationName ?? 'an animation';
@@ -814,6 +831,42 @@
       hindrance = hasMoved ? ['still', name] : ['notice', name];
       return true;
     }
+    return false;
+  }
+
+  function placeOf(element) {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return `${x} ${y} ${width} ${height}`;
+  }
+
+  /** The elements being looked at, with where they stood still. */
+  const looks = new WeakMap();
+
+  /**
+   * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
+   * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   */
+  function stoodStill(element) {
+    const known = looks.get(element);
+    hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
+    if (known) return known.place === placeOf(element);
+    const look = {};
+    looks.set(element, look);
+    const compare = (before) =>
+      beforeDrawing(() => {
+        const place = placeOf(element);
+        if (place === before) {
+          look.place = place;
+          for (const wake of waiting) wake();
+          setTimeout(() => looks.delete(element));
+        } else if (before === undefined || waiting.size > 0) {
+          look.hasMoved = before !== undefined;
+          compare(place);
+        } else {
+          looks.delete(element);
+        }
+      });
+    compare();
     return false;
   }
 
@@ -884,7 +937,7 @@
     return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
   }
 
-  function aimAt({ target, position, force, enabled }) {
+  function aimAt({ target, position, force, enabled }, isFirstLook) {
     const element = one(target);
     if (!element) return 'no element matches';
     if (force) {
@@ -897,9 +950,13 @@
     if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
+    const isStill = stoodStill(element);
+    const unsure = hindrance;
     const hit = hitTest(point);
     hindrance = ['covered', hit && nameless(hit)];
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
+    hindrance = unsure;
+    if (!isStill && !isFirstLook) return `${describe(element)} is still moving`;
     return { element, point };
   }
 
@@ -934,7 +991,11 @@
       here = place();
       hit = hitTest(here);
     }
+    const inPicture = () => new Promise((resolve) => beforeDrawing(() => resolve(placeOf(owner))));
+    const places = inPicture().then(async (first) => [first, await inPicture()]);
     if (isForeign) await settleFor(owner);
+    const [first, second] = await places;
+    if (first !== second || second !== placeOf(owner)) return { Err: `${describe(owner)} is still moving` };
     if (hit !== owner) return { Err: `${describe(owner)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}` };
     return { Ok: here };
   }
@@ -1570,20 +1631,25 @@
     aim: async (wanted, timeout) => {
       const end = performance.now() + timeout;
       let attempts = 0;
+      let isFirstLook = true;
       const attempt = () => {
         attempts++;
-        const aimed = aimAt(wanted);
+        const aimed = aimAt(wanted, isFirstLook);
         if (typeof aimed === 'string') return aimed;
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
       };
       const found = await until(attempt, timeout);
+      if (!('ok' in found)) return found;
       // Many apps only listen to what they show once it is drawn.
-      if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
-      const before = [...(found.waits ?? []), ['notice', 'drawing', performance.now()]];
-      await new Promise(whenDrawn);
+      const waits = [...(found.waits ?? [])];
+      if (attempts > 1 || isTreeFresh) {
+        waits.push(['notice', 'drawing', performance.now()]);
+        await new Promise(whenDrawn);
+      }
+      isFirstLook = false;
       const again = await until(attempt, Math.max(end - performance.now(), 0));
-      return { ...again, waits: [...before, ...(again.waits ?? [])] };
+      return { ...again, waits: [...waits, ...(again.waits ?? [])] };
     },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
@@ -1623,7 +1689,7 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
-        if (isMoving(element)) return `${describe(element)} is still moving`;
+        if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
         return { value: null };
       }, timeout),
@@ -1676,7 +1742,7 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
-        if (isMoving(element)) return `${describe(element)} is still moving`;
+        if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         element.scrollIntoViewIfNeeded(true);
         const { x, y, width, height } = element.getBoundingClientRect();
         return { value: { x, y, width, height } };

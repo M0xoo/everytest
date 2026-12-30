@@ -517,14 +517,15 @@ impl<'a> Report<'a> {
         text.extend(result.views.iter().map(sight));
         let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let place = quoted(&format!("{}:{}", file.display(), test.line));
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
         let _ = write!(text, "\n    Run it again: everytest check {on}{place}");
         if result.kept {
-            for option in self.again.iter().flatten() {
-                let _ = write!(text, " {}", quoted(option));
-            }
+            let again =
+                self.again.as_ref().and_then(|again| again.iter().map(|word| self.repeated(word)).collect::<Option<String>>());
+            text.push_str(again.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
-            text.push_str(if self.again.is_some() {
+            text.push_str(if again.is_some() {
                 ": this command carries on from there."
             } else {
                 ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
@@ -536,6 +537,12 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// An option for the command line, unless it would show a secret.
+    fn repeated(&self, word: &str) -> Option<String> {
+        let is_secret = self.cleaned(word.to_owned()) != word;
+        quoted(word, cfg!(windows)).filter(|_| !is_secret).map(|word| format!(" {word}"))
     }
 
     fn cleaned(&self, mut said: String) -> String {
@@ -753,16 +760,17 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
     }
 }
 
-/// A word as a shell has to be given it.
-fn quoted(word: &str) -> String {
-    let is_safe = |c: char| c.is_alphanumeric() || "_-.,:/=@%+\\".contains(c);
-    if !word.is_empty() && word.chars().all(|c| is_safe(c) && (c != '\\' || cfg!(windows))) {
-        word.to_owned()
-    } else if cfg!(windows) {
-        format!("\"{word}\"")
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
+/// A word as a shell has to be given it. `None` if PowerShell and cmd would need different ones.
+fn quoted(word: &str, on_windows: bool) -> Option<String> {
+    let harmless = if on_windows { r"_-.:/=+\" } else { "_-.,:/=@%+" };
+    if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || harmless.contains(c)) {
+        return Some(word.to_owned());
     }
+    if !on_windows {
+        return Some(format!("'{}'", word.replace('\'', r"'\''")));
+    }
+    let is_same_in_both = !word.contains(['"', '$', '`', '%', '“', '”', '„']) && !word.ends_with('\\');
+    is_same_in_both.then(|| format!("\"{word}\""))
 }
 
 fn indent(text: &str, by: usize) -> String {
@@ -784,4 +792,25 @@ fn milliseconds(value: f64) -> String {
 
 fn seconds(duration: Duration) -> String {
     format!("{:.2}s", duration.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn quotes_for_the_shell_of_the_system() {
+        let all = |on_windows| {
+            let words = ["a.spec.ts:3", "html,list", "my config.ts", "Ada's phone", "$HOME", r"some folder\", ""];
+            words.map(|word| quoted(word, on_windows).unwrap_or_else(|| "none".into()))
+        };
+        assert_eq!(
+            all(false),
+            ["a.spec.ts:3", "html,list", "'my config.ts'", r"'Ada'\''s phone'", "'$HOME'", r"'some folder\'", "''"]
+        );
+        assert_eq!(
+            all(true),
+            ["a.spec.ts:3", r#""html,list""#, r#""my config.ts""#, r#""Ada's phone""#, "none", "none", r#""""#]
+        );
+    }
 }

@@ -496,6 +496,16 @@ test('the command of the report has the other options of the run, as a shell nee
   expect(second.exitCode).toBe(0);
 });
 
+test('a secret in the options stays hidden', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  const secret = `word-${Date.now()}`;
+  project.env.SHOP_PASSWORD = secret;
+  const { said } = await project.checkAgain('--continue=always', `--output=${secret}`);
+  expect(said).toContain('Run it again: everytest check a.spec.ts:2\n');
+  expect(said).toContain('To carry on from there, repeat what you ran, with all its options. The command above starts over.');
+  expect(said).not.toContain(secret);
+});
+
 test('a variable for flows is not repeated, as it may be a secret', async ({ project }) => {
   project.write({ 'a.spec.ts': STOPS });
   const { stdout } = await project.checkAgain('--continue=always', '--env', 'WORD=hidden');

@@ -40,8 +40,15 @@
     "mcp"
   ] },
   { "title": "Extend", "pages": [
+    "extend",
     "write-a-plugin",
     "write-a-connection",
+    "write-a-storage",
+    "write-a-sign-in",
+    "write-a-ci",
+    "write-a-report",
+    "secrets",
+    "write-a-format",
     "protocol"
   ] }
 ]

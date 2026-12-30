@@ -125,3 +125,10 @@ test('the page opens for somebody at the terminal, as in Playwright', async ({ p
   await check('always', 'GOOD=1 PLAYWRIGHT_HTML_OPEN=always');
   await expect.poll(() => project.read('opened')).toBe(`${page}\n${page}\n`);
 });
+
+test('our page passes the checks of every report', async ({ project }) => {
+  const { stdout, exitCode } = await project.run([everytest, 'plugin', 'check', 'html', 'outputFolder=out']);
+  expect(stdout).not.toContain('✗');
+  expect(exitCode).toBe(0);
+  expect(project.read('out/data/1')).toBe('hello');
+});

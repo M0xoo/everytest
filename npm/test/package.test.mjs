@@ -38,7 +38,7 @@ test('its types fit what plugins and Playwright do', () => {
 
 test('every action of a plugin has a type', () => {
   const types = readFileSync(join(installed, 'plugins.d.ts'), 'utf8');
-  const folders = ['crates/app-sdk/src', ...['android', 'database', 'desktop', 'ios', 'terminal'].map((name) => `plugins/${name}/src`)];
+  const folders = ['crates/app-sdk/src', ...['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal'].map((name) => `plugins/${name}/src`)];
   for (const folder of folders) {
     const files = readdirSync(join(root, folder), { recursive: true })
       .filter((file) => file.endsWith('.rs'))

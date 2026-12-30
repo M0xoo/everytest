@@ -85,7 +85,7 @@ pub async fn check(
                     if let Err(error) = ended {
                         eprintln!("  ! {error}");
                     }
-                    eprintln!("  The tests ended without this computer: {}", sending.page.unwrap_or_default());
+                    eprintln!("  The tests ended without this computer: {}", sending.page.as_deref().unwrap_or_default());
                     Ok(if state == State::Passed { Ending::Passed } else { Ending::Failed })
                 }
                 (_, ended) => ended,

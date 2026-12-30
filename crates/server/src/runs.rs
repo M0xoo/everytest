@@ -242,6 +242,14 @@ fn backwards(time: u64) -> String {
     format!("{:015}", 999_999_999_999_999_u64.saturating_sub(time))
 }
 
+#[derive(Serialize, Deserialize)]
+struct Leaving {}
+
+/// A run that is removed, until all that belongs to it is gone too.
+fn leaving_key(id: &str) -> String {
+    format!("leaving/{id}")
+}
+
 fn place_key(id: &str) -> String {
     format!("run-of/{id}")
 }
@@ -334,6 +342,10 @@ impl Accounts {
         loop {
             if let Some(known) = self.known(&id).await? {
                 return Ok(Begun { id, lines: known.run.value.lines, page });
+            }
+            // One that was removed had the same name, and nothing of it may get into this one.
+            if self.store.read::<Leaving>(leaving_key(&id)).await?.is_some() {
+                self.clear(&id).await?;
             }
             // Writing it too, a run cannot begin in a project that is deleted at the same moment.
             let project = touched_project(&self.store, &key.account, &key.project).await?;
@@ -798,6 +810,9 @@ impl Accounts {
     async fn forget(&self, id: &str) -> Result<(), PluginError> {
         while let Some(Known { account, key, place, run }) = self.known(id).await? {
             let mut changes = vec![removed(key, run.version), removed(place_key(id), place.version)];
+            // If the server ends before the rest is gone, the next one finds it by this.
+            let left = self.store.read::<Leaving>(leaving_key(id)).await?;
+            changes.extend(left.is_none().then(|| new(leaving_key(id), &Leaving {}, None)));
             let newest = newest_key(&account, &run.value.project, run.value.branch.as_deref());
             if let Some(found) = self.store.read::<Newest>(newest.clone()).await?.filter(|newest| newest.value.run == id) {
                 changes.push(removed(newest, found.version));
@@ -806,6 +821,19 @@ impl Accounts {
                 break;
             }
         }
+        self.clear(id).await
+    }
+
+    /// Goes on with what [`Self::forget`] could not finish.
+    pub async fn clear_rest(&self) -> Result<(), PluginError> {
+        for (id, _) in self.store.list::<Leaving>("leaving/").await? {
+            self.clear(&id).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes what belongs to a run that is gone itself.
+    async fn clear(&self, id: &str) -> Result<(), PluginError> {
         // Nobody writes them any more, so it goes on until there are none.
         loop {
             let lines = self.store.page::<serde::de::IgnoredAny>(&format!("events/{id}/"), None, AT_ONCE).await?;
@@ -815,7 +843,11 @@ impl Accounts {
             let changes = lines.into_iter().map(|(from, lines)| removed(format!("events/{id}/{from}"), lines.version));
             self.store.write(changes.collect()).await?;
         }
-        self.store.drop(file_name(id, "")).await
+        self.store.drop(file_name(id, "")).await?;
+        if let Some(left) = self.store.read::<Leaving>(leaving_key(id)).await? {
+            self.store.write(vec![removed(leaving_key(id), left.version)]).await?;
+        }
+        Ok(())
     }
 
     /// Removes the runs of an account, or only those of one of its projects.

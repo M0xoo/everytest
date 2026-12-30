@@ -46,6 +46,8 @@ const server = createServer((from, to) => {
     to.writeHead(502).end();
   });
 });
+// Longer than the runner keeps a connection, which would send a request on one that is just being closed.
+server.keepAliveTimeout = 120_000;
 const config = readFileSync('server.yml', 'utf8');
 const port = Number(config.match(/listen: 127\.0\.0\.1:(\d+)/)[1]);
 const here = `http://127.0.0.1:${port}`;

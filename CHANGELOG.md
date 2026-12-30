@@ -17,12 +17,20 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
 - Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
 - Tests of Linux apps made with GTK, Qt or a web view, on X11 and on Wayland, on a display of their own that nobody sees.
-- Tests of SQLite databases.
+- Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
+- Tests of what an app keeps in Redis or Valkey, with an empty database for every test.
+- Tests of what an app keeps in MongoDB, with a database for every test.
+- Tests of what an app sends through RabbitMQ, with a virtual host for every test.
+- Tests of what an app sends through Kafka, with a broker without topics for every test.
+- Tests of the mails an app sends, with a mail server for every test that delivers nothing.
+- Tests of the files an app keeps in S3 or a server that speaks like it, with a bucket for every test.
 - Maestro's flows run as they are, on Android.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
+- `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
+  ports of their own. `everytest sandbox` checks the file and shows what would run.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a
   service of your own. With a key, `everytest check` sends its run there while it goes on;
   jobs of GitHub Actions and GitLab need none.
@@ -43,7 +51,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `blob`. Reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
-- An MCP server and a skill for coding agents.
+- An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
   what happens in a run.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in

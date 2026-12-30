@@ -29,6 +29,7 @@ use crate::{
     limits::{Going, Left, Month, Part, Spent, Used, left, millionths, minutes, most},
     runs::{Kept, Known, SILENCE, clock},
     secret::random,
+    shells::Shells,
     store::{Found, Opened, Store, changed, new, removed},
     teams::milliseconds,
 };
@@ -53,9 +54,10 @@ const AGAIN: u64 = 2_000;
 const FAILS: u32 = 3;
 
 pub struct Machines {
-    opened: Opened,
+    pub opened: Opened,
     pub offer: Offer,
     owner: String,
+    pub shells: Shells,
 }
 
 impl Machines {
@@ -71,7 +73,7 @@ impl Machines {
             }
             store.write(vec![new(OWNER.into(), &random()?, None)]).await.map_err(unread)?;
         };
-        Ok(Self { opened, offer, owner })
+        Ok(Self { opened, offer, owner, shells: Shells::default() })
     }
 
     async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<bool, PluginError> {
@@ -222,8 +224,25 @@ impl Accounts {
     }
 
     async fn is_over(&self, going: &Going) -> Result<bool, PluginError> {
-        let state = self.known(&going.run).await?.map(|known| known.run.value.state());
-        Ok(state != Some(State::Running) || clock() >= going.deadline())
+        let Some(run) = self.known(&going.run).await?.map(|known| known.run.value) else { return Ok(true) };
+        let is_needed = match run.state() {
+            State::Running => true,
+            // Whoever began it may still fetch what the tests left there.
+            State::Passed | State::Failed => !run.is_let_go && run.heard + SILENCE >= clock(),
+            _ => false,
+        };
+        Ok(!is_needed || clock() >= going.deadline())
+    }
+
+    /// Whether this machine can be used by now.
+    pub async fn is_on(&self, name: &str) -> Result<bool, PluginError> {
+        let this = Month::at(now());
+        for month in [this.before(), this] {
+            if let Some(going) = self.spent(month).await?.1.going.get(name) {
+                return Ok(going.is_on);
+            }
+        }
+        Ok(false)
     }
 
     /// Starts machines that are written down already. One that does not start costs its run no minutes.

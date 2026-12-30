@@ -254,12 +254,17 @@ a.run:hover { background: var(--stage); }
 .lengths em { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* the tests of a run over time */
-.times { padding: 16px 18px; }
-.lane { position: relative; height: 24px; margin-bottom: 4px; }
-.lane a { position: absolute; inset-block: 0; min-width: 3px; border-radius: 3px; background: var(--bar); box-shadow: inset 0 0 0 .5px var(--panel); }
-.lane a:hover { background: var(--soft); }
-.lane .on { background: var(--yellow); }
-.lane .bad { background: var(--red); }
+.times { padding: 0 18px 16px; }
+.times > .ticks { position: sticky; top: 0; z-index: 1; height: 32px; padding-top: 10px; margin-left: 252px; background: var(--panel); }
+.lane { margin-bottom: 10px; }
+.lane > small { display: block; padding: 4px 8px; }
+.lane a { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 12px; align-items: center; min-height: 26px; padding-left: 8px; border-radius: 5px; }
+.lane a:hover { background: var(--up); }
+.lane a > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.span { position: relative; height: 14px; }
+.span i { position: absolute; inset-block: 0; min-width: 3px; border-radius: 3px; background: var(--bar); }
+.span .on { background: var(--yellow); }
+.span .bad { background: var(--red); }
 
 /* projects, keys, people and machines */
 .body { padding: 16px; }
@@ -344,6 +349,10 @@ body:has(.alone) { display: grid; place-items: center; }
   .bar .how { margin: 0; }
   .lengths a { grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
   .lengths i { display: none; }
+  /* The name stands above the bar. */
+  .times > .ticks { margin-left: 8px; }
+  .lane a { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 4px 0 8px 8px; }
+  .span { height: 8px; }
   .lengths small { grid-row: 2; }
   .of-run .rest { flex-direction: row; margin: 0; }
   .file, .slash { display: none; }

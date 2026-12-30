@@ -194,7 +194,7 @@ export async function run(server, me, id) {
     return [notice, player.parts];
   }
 
-  /** When each test ran, a line for each worker. */
+  /** When each test ran, those of each worker together. */
   function times() {
     const tries = all().flatMap(test => test.tries.map((one, at) => ({ test, one, isLast: at === test.tries.length - 1 }))).sort((a, b) => a.one.at - b.one.at);
     if (!tries.length) return middle('dash', 'No test ran');
@@ -204,11 +204,11 @@ export async function run(server, me, id) {
     const block = ({ test, one, isLast }) => {
       const goesOn = isLast && test.status === 'running';
       const words = `${name(test)}, ${isLast ? SAID[test.status] : 'failed, and ran again'}${goesOn ? '' : `, ${long(one.duration)}`}`;
-      const bar = link({ test: test.id }, { class: isLast && !isBad(test) ? goesOn && 'on' : 'bad', title: words, 'aria-label': words }, () => pick(test));
+      const bar = h('i', { class: isLast && !isBad(test) ? goesOn && 'on' : 'bad' });
       bars.push({ bar, one, goesOn });
-      return bar;
+      return link({ test: test.id }, { title: words, 'aria-label': words }, () => pick(test), h('span', {}, test.titles.at(-1)), h('span', { class: 'span' }, bar));
     };
-    const lanes = workers.map((worker, at) => h('div', { class: 'lane', role: 'group', 'aria-label': `Worker ${at + 1}` }, tries.filter(({ one }) => one.worker === worker).map(block)));
+    const lanes = workers.map((worker, at) => h('div', { class: 'lane', role: 'group', 'aria-label': `Worker ${at + 1}` }, workers.length > 1 && h('small', { 'aria-hidden': 'true' }, `Worker ${at + 1}`), tries.filter(({ one }) => one.worker === worker).map(block)));
     let scale;
     const set = length => {
       const next = ticks(length);

@@ -220,12 +220,13 @@ test('a run in which all pass says so, and lists its tests', async ({ pages, pag
   await expect(headline(page)).toHaveText('adds a mug');
 });
 
-test('shows when each test ran, a line for each worker', async ({ pages, page }) => {
+test('shows when each test ran, and which it is, for each worker', async ({ pages, page }) => {
   await pages.open('/runs/r_214');
   await page.getByRole('link', { name: 'Tests over time' }).click();
   await expect(page.locator('.lane')).toHaveCount(2);
   await expect(page.locator('.lane a')).toHaveCount(14);
   await expect(page.locator('.lane .bad')).toHaveCount(4);
+  for (const name of ['places an order', 'rounds a price']) await expect(page.locator('.lane').getByText(name, { exact: true })).toBeVisible();
   await expect(page.getByRole('slider')).toHaveCount(0);
   await page.reload();
   await page.locator('.lane').getByRole('link', { name: 'shop › removes a mug, passed' }).click();

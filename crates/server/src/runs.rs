@@ -25,7 +25,7 @@ use crate::{
     projects::{no_project, touched_project},
     secret::{hash, random},
     store::{Found, Large, changed, new, removed},
-    story::{Reason, Story, has_failed},
+    story::{Reason, Story},
 };
 
 /// How much one run may take, events and pictures together.
@@ -142,9 +142,9 @@ impl Kept {
                     self.failed = self.failed.saturating_sub(1);
                 }
             }
-            Event::Ended { status, .. } => {
+            Event::Ended { is_failure, .. } => {
                 self.done += 1;
-                self.failed += usize::from(has_failed(status));
+                self.failed += usize::from(*is_failure);
             }
             Event::Finished { passed, duration, .. } => {
                 self.state = if *passed { State::Passed } else { State::Failed };
@@ -301,7 +301,14 @@ fn short(text: String) -> String {
 
 fn events(text: &str) -> impl Iterator<Item = Event> {
     // A newer command may tell of something that is not known here.
-    text.lines().filter_map(|line| serde_json::from_str(line).ok())
+    text.lines().filter_map(|line| {
+        let mut event: Event = serde_json::from_str(line).ok()?;
+        if let Event::Ended { status, is_failure, .. } = &mut event {
+            // An older one tells only how the test ended.
+            *is_failure |= !line.contains("\"is_failure\":") && matches!(&**status, "failed" | "timedOut");
+        }
+        Some(event)
+    })
 }
 
 impl Accounts {

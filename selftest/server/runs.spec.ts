@@ -211,6 +211,21 @@ test('whoever follows a run gets its events as they come', async ({ server, pers
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a'), ended('a'), finished(true)), ended: true });
 });
 
+test('a test that is set aside, or fails as it says it should, is nothing to fix', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-aside');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1');
+  const told = (test: string, more: object) => [began(test), { ...ended(test, 'no'), is_failure: false, ...more }];
+  const story = [found('aside', 'meant', 'broken'), ...told('aside', { is_aside: true }), ...told('meant', {}), ...told('broken', { is_failure: true })];
+  const add = (from: number, ...events: object[]) => send(server, key, 'POST', `/runs/${run}/events?from=${from}`, lines(...events));
+  expect((await add(0, ...story)).status).toBe(200);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ done: 3, failed: 1 });
+  expect((await add(story.length, finished(false))).status).toBe(200);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ done: 3, failed: 1 });
+  const { fixes } = (await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body;
+  expect(fixes.map((fix: any) => fix.titles)).toEqual([['broken']]);
+});
+
 test('what is to fix comes from the newest run of a branch', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-fixes');
   const key = await keyFor(rosa, rosa.account, 'shop');

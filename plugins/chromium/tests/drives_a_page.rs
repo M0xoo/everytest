@@ -239,6 +239,35 @@ fn a_click_waits_for_a_frame_that_a_script_moves() {
     assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the frame was still moving");
 }
 
+#[test]
+fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
+    let html = "<button>Pay</button><p id=o>-</p><script>onload = () => import('/late.js')</script>";
+    let script = "document.querySelector('button').onclick = () => o.textContent = 'heard'";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || {
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let is_script = request.contains("/late.js");
+                if is_script {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                let (kind, body) = if is_script { ("text/javascript", script) } else { ("text/html", html) };
+                let head = "HTTP/1.1 200 OK\r\nconnection: close";
+                let _ = write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard", "the page did not listen yet");
+}
+
 /// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
 fn click_while(html: &str, begin: &str) {
     let mut plugin = Plugin::start();

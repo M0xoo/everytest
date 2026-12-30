@@ -363,17 +363,23 @@
     'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
   ]);
 
+  /** What adds its content to the name of an element around it. Others, such as a group of tree items, are left out. */
+  const ADDS_CONTENT = new Set([
+    ...NAMED_BY_CONTENT, '', 'caption', 'code', 'contentinfo', 'definition', 'deletion', 'emphasis', 'insertion', 'list', 'listitem', 'mark',
+    'none', 'paragraph', 'presentation', 'region', 'rowgroup', 'section', 'strong', 'subscript', 'superscript', 'table', 'term', 'time',
+  ]);
+
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
-  /** What an element adds to the name of `owner`; `naming` collects those that add something. */
-  function partOf(element, owner, naming) {
-    const text = nameOf(element, true, owner, naming);
+  /** What an element adds to the name of `owner`, as a `label` or its `content`; `naming` collects those that add something. */
+  function partOf(element, owner, naming, nested = 'label') {
+    const text = nameOf(element, nested, owner, naming);
     if (normalize(text)) naming?.add(element);
     return text;
   }
 
-  function contentName(element, owner, naming) {
+  function contentName(element, owner, naming, nested) {
     const parts = [];
     const pseudo = (which) => {
       const content = getComputedStyle(element, which).content;
@@ -384,7 +390,7 @@
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
       else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
         const block = !getComputedStyle(node).display.startsWith('inline');
-        const text = partOf(node, owner, naming);
+        const text = partOf(node, owner, naming, nested);
         parts.push(block ? ` ${text} ` : text);
       }
     }
@@ -398,7 +404,7 @@
    */
   function descriptionOf(element) {
     const described = referenced(element, 'aria-describedby');
-    if (described.length) return normalize(described.map((part) => nameOf(part, true, element)).join(' '));
+    if (described.length) return normalize(described.map((part) => nameOf(part, 'label', element)).join(' '));
     const description = normalize(element.getAttribute('aria-description'));
     return description || (normalize(element.title) === nameOf(element) ? '' : normalize(element.title));
   }
@@ -414,7 +420,7 @@
   function ownNameOf(element, naming) {
     const label = normalize(element.getAttribute('aria-label'));
     if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
-    return normalize(contentName(element, element, naming)) || normalize(element.title);
+    return normalize(contentName(element, element, naming, 'label')) || normalize(element.title);
   }
 
   /** What a field adds to the name of what it stands in: its value, whatever it is called itself. Undefined for what is no field. */
@@ -438,7 +444,7 @@
     return role === 'menu' ? '' : undefined;
   }
 
-  function nameOf(element, nested = false, owner = element, naming = undefined) {
+  function nameOf(element, nested = undefined, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
@@ -462,8 +468,8 @@
       const child = [...element.children].find((item) => item.nodeName.toLowerCase() === caption);
       if (child) return normalize(child.textContent);
     }
-    if (nested || tag === 'SUMMARY' || NAMED_BY_CONTENT.has(roleOf(element))) {
-      const text = contentName(element, owner, naming);
+    if (nested === 'label' || tag === 'SUMMARY' || (nested ? ADDS_CONTENT : NAMED_BY_CONTENT).has(roleOf(element) ?? '')) {
+      const text = contentName(element, owner, naming, nested ?? 'content');
       if (normalize(text)) return nested ? text : normalize(text);
     }
     return normalize(element.title || element.getAttribute('placeholder'));
@@ -1295,7 +1301,7 @@
     const isOneText = element.childNodes.length === 1 && element.firstChild.nodeType === Node.TEXT_NODE;
     if (role === 'generic' && style.display === 'inline' && isOneText) return null;
     const naming = new Set();
-    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, false, element, naming);
+    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, undefined, element, naming);
     const item = { role, name, states: {}, props: {}, children: [], element, naming };
     if (!isFrame) for (const state of Object.keys(STATES)) item.states[state] = stateOf(element, role, state);
     if (role === 'link' && element.hasAttribute('href')) {

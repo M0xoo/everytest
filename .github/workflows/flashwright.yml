@@ -1,0 +1,38 @@
+name: Why the app runs slower under us
+on:
+  push:
+    branches: [app-slower-trial]
+    paths: [.github/workflows/flashwright.yml]
+permissions:
+  contents: read
+concurrency:
+  group: flashwright-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: cargo build --release --locked
+      - run: node bench/flashwright.mjs "$RUNNER_TEMP/bench" target/release/everytest --rounds "$ROUNDS" --time "$GITHUB_WORKSPACE/compat/time" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # -o pipefail: a failed comparison fails the step
+        env:
+          ROUNDS: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: flashwright-${{ matrix.machine }}
+          path: |
+            ${{ runner.temp }}/bench/flashwright.json
+            ${{ runner.temp }}/bench/time
+          retention-days: 14

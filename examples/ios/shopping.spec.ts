@@ -27,6 +27,15 @@ test('marks what is urgent', async ({ ios }) => {
   await expect(ios.getByText('Eggs!')).toBeVisible();
 });
 
+test('ends writing with Enter', async ({ ios }) => {
+  const field = ios.getByPlaceholder('What to buy');
+  await field.fill('Eggs');
+  await expect(field).toBeFocused();
+  await field.press('Enter');
+  await expect(field).not.toBeFocused();
+  await expect(field).toHaveValue('Eggs');
+});
+
 test('scrolls to what is further down', async ({ ios }) => {
   await ios.getByPlaceholder('What to buy').tap();
   // Lists only have the rows that are near.

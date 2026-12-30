@@ -37,12 +37,12 @@ jobs:
         env:
           MACS: ${{ github.ref_type == 'tag' || inputs.macs == true }}
         run: |
-          kind=linux
-          [ "$MACS" = false ] || kind=
+          without=macos
+          [ "$MACS" = false ] || without=
           {
             echo "version=$(node scripts/release/workspace.mjs version)"
             echo "macs=$MACS"
-            echo "matrix=$(node scripts/release/workspace.mjs matrix $kind)"
+            echo "matrix=$(node scripts/release/workspace.mjs matrix $without)"
           } >>"$GITHUB_OUTPUT"
       - name: The tag, Cargo.toml and CHANGELOG.md agree
         if: github.ref_type == 'tag'
@@ -51,6 +51,13 @@ jobs:
         run: |
           [ "$GITHUB_REF_NAME" = "v$VERSION" ] || { echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml has $VERSION"; exit 1; }
           node scripts/release/workspace.mjs notes "$VERSION"
+      - name: The comparison with others is no draft any more
+        run: |
+          [ "$(node -p 'Boolean(require("./site/src/compare.json").draft)')" = true ] || exit 0
+          why='site/src/compare.json still says "draft": true: its rows are not proven yet'
+          [ "$GITHUB_REF_TYPE" = tag ] || { echo "::warning::$why, and a release would stop here"; exit 0; }
+          echo "::error::$why. Set it to false in a pull request, then tag again."
+          exit 1
 
   build:
     needs: plan
@@ -155,7 +162,7 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{built-linux-*,signed-macos}'
+          pattern: '{built-linux-*,built-windows-*,signed-macos}'
           merge-multiple: true
           path: target/dist
       - run: scripts/release/checksums.sh
@@ -211,10 +218,15 @@ jobs:
       - run: npm install --global pnpm yarn bun
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes zsh fish
-      - run: tar -xzf "target/dist/everytest-$SYSTEM.tar.gz" -C "$RUNNER_TEMP"
+      # The tar of Git for Windows cannot read a path such as D:\a, but cd can.
+      - run: cd "$RUNNER_TEMP" && tar -xzf "$OLDPWD/target/dist/everytest-$SYSTEM.tar.gz"
       - run: node scripts/release/start-programs.mjs "$RUNNER_TEMP/everytest-$SYSTEM"
-      - run: '"$RUNNER_TEMP/everytest-$SYSTEM/everytest" check'
+      - if: runner.os != 'Windows'
+        run: '"$RUNNER_TEMP/everytest-$SYSTEM/everytest" check'
         working-directory: selftest/install
+      # There is no plugin for terminals on Windows yet, which the others are tried with.
+      - if: runner.os == 'Windows'
+        run: node --test selftest/install/windows.mjs
       - name: On Alpine, with musl and without curl
         if: runner.os == 'Linux'
         run: |
@@ -247,7 +259,7 @@ jobs:
           draft=$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null) ||
             gh release create "v$VERSION" --draft --verify-tag --title "EveryTest $VERSION" --notes-file target/dist/notes.md "${kind[@]}"
           [ "$draft" != false ] || { echo "::error::v$VERSION is out already"; exit 1; }
-          gh release upload "v$VERSION" --clobber target/dist/*.tar.gz target/dist/SHA256SUMS target/dist/everytest.rb install.sh
+          gh release upload "v$VERSION" --clobber target/dist/*.tar.gz target/dist/SHA256SUMS target/dist/everytest.rb install.sh install.ps1
 
   # A rehearsal goes on there too, without what others would see.
   publish:

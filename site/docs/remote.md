@@ -71,7 +71,9 @@ Files live in `~/everytest` on the machine. Install packages there once: they ar
 
 Other accounts on the machine cannot read `~/everytest`. Everybody who uses the same account can.
 
-Reports, traces, pictures and new snapshots come back. Reports have the paths of your computer, traces those of the machine. A file that you changed in the meantime is not overwritten.
+Reports, traces, pictures and new snapshots come back. Reports have the paths of your computer, traces those of the machine. A file that you changed in the meantime is not overwritten. The output names the files of your project that tests changed.
+
+Your own config says which folders are for results, and not the machine: anything else that Git ignores here stays as it is, and so do Git's own files and everything outside of the project.
 
 ## When the connection breaks
 

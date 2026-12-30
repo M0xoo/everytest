@@ -25,6 +25,7 @@
   { "title": "Run and fix", "pages": [
     "command-line",
     "failures",
+    "prove",
     "carry-on",
     "everytest-yml",
     "studio",

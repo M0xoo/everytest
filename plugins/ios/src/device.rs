@@ -45,6 +45,8 @@ const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
 const TAKES_A_LINK: &str = "UIOpenURLAction";
 /// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
 const RECEIVED: &str = "Received action(s)";
+const PROMPT_GOES_WITHIN: Duration = Duration::from_secs(1);
+const REFUSED_WITHIN: Duration = Duration::from_secs(10);
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
@@ -346,6 +348,23 @@ impl Device {
         let Some(button) = button else { return Ok(false) };
         self.touch(&Finger::tap(*button)).await?;
         Ok(true)
+    }
+
+    /// Says no to every question of the system, until none is left.
+    pub async fn refuse_prompts(&self) -> Result<()> {
+        let end = Instant::now() + REFUSED_WITHIN;
+        while self.answer_prompt(Answer::No).await? && Instant::now() < end {
+            // The system hears the answer once the question is gone. A second tap would hit what is behind it.
+            let gone = Instant::now() + PROMPT_GOES_WITHIN;
+            while self.is_asked().await? && Instant::now() < gone {
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn is_asked(&self) -> Result<bool> {
+        Ok(!screen::buttons_of_alert(&self.see().await?["root"]).is_empty())
     }
 
     /// Lets an app open links like `url` without a question. If that fails, the system asks.

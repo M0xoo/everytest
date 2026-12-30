@@ -592,8 +592,8 @@ impl Driver for Device {
 
     async fn film(&self, shot: Shot) -> Result<()> {
         self.end_film(None).await?;
-        // One whose test was killed may still be there.
-        let notes = format!("remember film '[ ! -e {FILM}.pid ] || kill -INT $(cat {FILM}.pid)'");
+        // One whose test was killed may still be there, or have gone with its connection.
+        let notes = format!("remember film '[ ! -e {FILM}.pid ] || kill -INT $(cat {FILM}.pid) || ! kill -0 $(cat {FILM}.pid)'");
         settings::change(&self.adb, &notes, &format!("rm -f {FILM} {FILM}.pid")).await?;
         let size = self.adb.shell("wm size").await?;
         let (width, height) = film_size(&size, shot).ok_or_else(|| PluginError::internal(format!("no size in {size:?}")))?;

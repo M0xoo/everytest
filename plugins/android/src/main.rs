@@ -391,7 +391,9 @@ impl Phone {
             }
             "setColorScheme" => {
                 let night = if either("dark", "light")? { "yes" } else { "no" };
-                let notes = r#"was=$(cmd uimode night); remember night "cmd uimode night ${was##* }""#;
+                // The command writes both settings, also where there were none.
+                let notes = r#"was=$(cmd uimode night); remember night "cmd uimode night ${was##* }"
+                    setting secure ui_night_mode; setting secure ui_night_mode_custom_type"#;
                 settings::change(adb, notes, &format!("cmd uimode night {night}")).await?;
             }
             "setOffline" => {

@@ -1,8 +1,13 @@
 // Every example is run, or at least read where it needs a phone.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { CATALOG, FILES, SKILL, blocks, expect, read, steady, test } from './docs';
 
 /** What needs a phone, or an app that only its author has. */
 const PHONES = /\b(androidOptions|iosOptions|desktopOptions)\b/;
+/** What a config names plugins for, and what `plugin new` calls it. */
+const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', reporter: 'report' };
 const at = ({ file, line }) => `${file}:${line}`;
 
 for (const file of FILES) {
@@ -37,7 +42,13 @@ for (const file of FILES) {
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
       const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron/.test(code);
-      const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
+      const [, key, plugin] = (isConfig && /^ {2}(\w+): .*'(\.\/tools\/[\w-]+\.mjs)'/m.exec(code)) || [];
+      if (plugin) {
+        expect((await shop.run(['everytest', 'plugin', 'new', KINDS[key], plugin])).exitCode).toBe(0);
+        const sha256 = createHash('sha256').update(readFileSync(join(shop.folder, plugin))).digest('hex');
+        shop.write('everytest.lock', JSON.stringify({ programs: { [plugin]: { sha256 } } }));
+      }
+      const { exitCode, said } = await shop.run(['everytest', 'check', ...(needsMore ? ['--list'] : ['--continue', 'never'])], plugin && { env: { CI: '1' } });
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
     });

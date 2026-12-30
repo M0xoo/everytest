@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Error, Filter, KEEP_AFTER, Options, Output,
+    Error, Filter, KEEP_AFTER, Options, Output, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -81,8 +81,15 @@ const PAGES: &[(&str, &str)] = pages![
     "server",
     "skill",
     "mcp",
+    "extend",
     "write-a-plugin",
     "write-a-connection",
+    "write-a-report",
+    "secrets",
+    "write-a-format",
+    "write-a-storage",
+    "write-a-sign-in",
+    "write-a-ci",
     "protocol",
 ];
 
@@ -191,8 +198,15 @@ struct ReadDocs {
     /// - server
     /// - skill
     /// - mcp
+    /// - extend
     /// - write-a-plugin
     /// - write-a-connection
+    /// - write-a-report
+    /// - secrets
+    /// - write-a-format
+    /// - write-a-storage
+    /// - write-a-sign-in
+    /// - write-a-ci
     /// - protocol
     ///
     /// Or the name of an installed plugin: what it can do. `list_plugins` has them all.
@@ -337,7 +351,7 @@ impl Server {
     )]
     async fn read_docs(&self, Parameters(asked): Parameters<ReadDocs>) -> CallToolResult {
         let page = PAGES.iter().find(|(name, _)| *name == asked.page).map(|(_, text)| *text);
-        let plugins = remote::installed();
+        let plugins = plugin::installed();
         let manifest = match plugins.get(&asked.page) {
             Some(program) => Some(about(&asked.page, program).await),
             None => None,
@@ -368,7 +382,7 @@ impl Server {
         annotations(title = "List plugins", read_only_hint = true, open_world_hint = false)
     )]
     async fn list_plugins(&self) -> CallToolResult {
-        let asked: Vec<_> = remote::installed()
+        let asked: Vec<_> = plugin::installed()
             .into_iter()
             .map(|(name, program)| {
                 tokio::spawn(async move {
@@ -387,8 +401,9 @@ impl Server {
             text += &line.await.unwrap_or_default();
         }
         if text.is_empty() {
-            text += "no plugin is installed";
+            text += "no plugin is installed\n";
         }
+        text += "\nThe config of a project can name more, under `plugins`, `formats`, `secrets` and `reporter`.";
         CallToolResult::success(vec![ContentBlock::text(text)])
     }
 }
@@ -425,7 +440,7 @@ impl Server {
 
 /// What a plugin says about itself, or why it says nothing.
 async fn about(name: &str, program: &Path) -> std::result::Result<Manifest, String> {
-    remote::describe(program, name).await.map_err(|error| error.to_string())
+    plugin::describe(program, name).await.map_err(|error| error.to_string())
 }
 
 /// What a test can use it for, in a few words.

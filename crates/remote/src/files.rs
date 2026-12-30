@@ -6,6 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
 
@@ -226,11 +227,17 @@ pub fn write(root: &Path, path: &str, kind: Kind, content: &[u8]) -> io::Result<
         let _ = fs::remove_file(&full);
         return link(&String::from_utf8_lossy(content), &full);
     }
+    // Another run may write the same file right now.
+    static DRAFTS: AtomicU64 = AtomicU64::new(0);
     let mut draft = full.clone().into_os_string();
-    draft.push(".everytest-draft");
-    fs::write(&draft, content)?;
-    set_program(Path::new(&draft), kind == Kind::Program)?;
-    fs::rename(&draft, &full)
+    draft.push(format!(".{}-{}.everytest-draft", std::process::id(), DRAFTS.fetch_add(1, Ordering::Relaxed)));
+    let written = fs::write(&draft, content)
+        .and_then(|()| set_program(Path::new(&draft), kind == Kind::Program))
+        .and_then(|()| fs::rename(&draft, &full));
+    if written.is_err() {
+        let _ = fs::remove_file(&draft);
+    }
+    written
 }
 
 #[cfg(unix)]
@@ -351,6 +358,20 @@ mod tests {
         }
         write(&root, "in/a", Kind::File, b"x").unwrap();
         assert_eq!(fs::read(root.join("in/a")).unwrap(), b"x");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn writes_a_file_for_two_runs_at_once() {
+        let root = std::env::temp_dir().join(format!("everytest-at-once-{}", std::process::id()));
+        let writes = || (0..500).try_for_each(|_| write(&root, "a", Kind::File, b"x"));
+        std::thread::scope(|scope| {
+            let runs = [scope.spawn(writes), scope.spawn(writes)];
+            for run in runs {
+                run.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,14 +1,19 @@
 set -u
-cd "$GITHUB_WORKSPACE/trial/shell"
-end=$((SECONDS + 1500)); n=0
-while [ $SECONDS -lt $end ]; do
-  for one in main mend; do
-    "$RUNNER_TEMP/$one/everytest" check --no-session --workers=4 --fully-parallel --repeat-each=50 --reporter=line > out.txt 2>&1
-    grep -aE 'LATE|CLOSE|^ *[0-9]+ +[0-9]+ .*chrom' out.txt | sed "s/^ */$one: /" >> all.txt; n=$((n + 1))
-    echo "$one: $(tail -1 out.txt), over 1.5 s: $(grep -a CLOSE out.txt | awk '$2 > 1500' | wc -l) of $(grep -ac CLOSE out.txt)"
-  done
+root=$GITHUB_WORKSPACE; tool=$root/target/release/everytest
+mkdir -p "$RUNNER_TEMP/watch"; cd "$RUNNER_TEMP/watch"
+bash "$root/trial/shell/watch.sh" & watcher=$!
+(cd "$root/trial/shell" && "$tool" check --no-session hold.spec.ts); sleep 14
+cat seen-*.txt; grep -q -- '-- [1-9][0-9]* calls' seen-*.txt && grep -q 'Thread_' seen-*.txt || { echo "the watcher sees nothing"; exit 1; }
+mkdir control; mv seen-* fs-* sample-* control
+cd "$root/compat/playwright/conformance/features"
+end=$((SECONDS + 1800)); n=0; red=0
+while [ $SECONDS -lt $end ] && [ $red -lt 3 ]; do
+  n=$((n + 1)); "$tool" check --no-session --reporter=list > "$RUNNER_TEMP/out.txt" 2>&1
+  times=$(grep -aE '[✓✗] persistent' "$RUNNER_TEMP/out.txt" | grep -oE '[0-9.]+m?s$' | tr '\n' ' ')
+  echo "round $n: $(grep -aE '[0-9]+ passed' "$RUNNER_TEMP/out.txt" | tail -1), persistent $times"
+  [ $n = 1 ] && ! grep -qE '1[0-9][0-9] passed' "$RUNNER_TEMP/out.txt" && { tail -40 "$RUNNER_TEMP/out.txt"; exit 1; }
+  grep -aqE '✗ persistent' "$RUNNER_TEMP/out.txt" && { red=$((red + 1)); grep -aE '✗ persistent' -A22 "$RUNNER_TEMP/out.txt" | tail -24; }
 done
-for one in main mend; do echo "SUM $one: $(grep -a "^$one: CLOSE" all.txt | awk '$3 > 1500' | wc -l) of $(grep -ac "^$one: CLOSE" all.txt) over 1.5 s; locked before: $(grep -a "^$one: CLOSE" all.txt | grep -c 'before true')"; done
-grep -aE 'LATE' -A3 all.txt | head -60; grep -a CLOSE all.txt | awk '$3 > 1500' | head -40
-for one in $(ls /tmp/late-*.txt 2>/dev/null | head -4); do echo "=== $one"; grep -A45 'Call graph' "$one" | cut -c1-170; done
-[ "$(grep -ac CLOSE all.txt)" -gt 200 ]
+sleep 16; kill $watcher; cd "$RUNNER_TEMP/watch"
+echo "SUM $n rounds, $red with a red stored profile, $(ls seen-*.txt 2> /dev/null | wc -l) browsers older than 4 s"
+for one in $(ls seen-*.txt 2> /dev/null | head -8); do cat "$one"; done

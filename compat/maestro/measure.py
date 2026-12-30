@@ -100,7 +100,8 @@ def forget(options, pictures):
 def run_round(options, number):
     runs = []
     for group, flows, alone in groups(options):
-        order = list(TOOLS)[:: 1 if number % 2 == 0 else -1]
+        # Where Maestro is the first on a new iPhone, no app there gets dark any more, with either tool.
+        order = list(TOOLS)[:: 1 if number % 2 else -1]
         for tool in order:
             took, found, before = 0, {}, in_gallery(options)
             # Maestro only finds the media of a flow in the folder that it is given.

@@ -1,7 +1,7 @@
 param([int]$Minutes, [int]$Job)
 $plugin = (Resolve-Path ../../../target/release/everytest-desktop.exe).Path
 $env:APP = (Resolve-Path build/Notes.exe).Path
-$ways = @("other steady", "same steady", "alone steady", "leak steady", "other restart", "same restart", "alone restart", "early restart", "leak restart")
+$ways = @("plain chooses", "early chooses", "menus chooses", "leak chooses", "plain ends", "early ends", "menus ends", "leak ends")
 $sum = @{}
 $end = (Get-Date).AddMinutes($Minutes); $n = $Job * 2
 while ((Get-Date) -lt $end) {
@@ -9,7 +9,7 @@ while ((Get-Date) -lt $end) {
   $env:HAMMER, $env:STATE = $way.Split(" ")
   $lines = & $plugin 2>&1 | ForEach-Object { "$_" }
   $code = $LASTEXITCODE
-  $last = ($lines | Select-String "looks," | Select-Object -Last 1)
+  $last = ($lines | Select-String "starts," | Select-Object -Last 1)
   $done = [bool]($lines | Select-String "HAMMER DONE")
   "$way -> code $code, done $done, $last $(($lines | Select-String 'panicked' | Select-Object -Last 1))"
   if (-not $sum[$way]) { $sum[$way] = @(0, 0) }

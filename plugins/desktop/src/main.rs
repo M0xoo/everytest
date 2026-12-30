@@ -38,12 +38,12 @@ fn main() -> std::io::Result<()> {
     keys::learn();
     #[cfg(windows)]
     windows::get_ready()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     #[cfg(windows)]
-    if let (Ok(mode), Ok(state), Ok(app)) = (std::env::var("HAMMER"), std::env::var("STATE"), std::env::var("APP")) {
-        windows::app::hammer(&mode, &state, std::path::Path::new(&app));
+    if let (Ok(state), Ok(app)) = (std::env::var("STATE"), std::env::var("APP")) {
+        runtime.block_on(windows::app::hammer(&state, std::path::Path::new(&app)));
         windows::leave(Ok(()));
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let served = runtime.block_on(everytest_plugin_sdk::serve(session::Desktop));
     #[cfg(windows)]
     windows::leave(served);

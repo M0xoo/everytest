@@ -626,7 +626,9 @@ impl Driver for App {
             sleep(SHORT_PAUSE).await;
         };
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
-        *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
+        let new = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
+        let old = std::mem::replace(&mut *self.seen.lock().unwrap(), new);
+        let_go(old);
         Ok(screen)
     }
 
@@ -781,92 +783,89 @@ impl Driver for App {
     }
 }
 
-/// Trial: looks at many apps at once and lets go of what it found, in one of several ways.
-pub fn hammer(mode: &str, state: &str, app: &std::path::Path) {
-    use std::{
-        collections::HashMap,
-        mem,
-        sync::{RwLock, atomic::AtomicUsize, mpsc},
-        thread,
-        time::Instant as Now,
-    };
-    static LOOKS: AtomicUsize = AtomicUsize::new(0);
-    static ELEMENTS: AtomicUsize = AtomicUsize::new(0);
+/// Trial: how elements are let go of. `leak` never does, `early` does before the app ends, `menus` never does for looks with a menu.
+fn way() -> &'static str {
+    static WAY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("HAMMER").unwrap_or_default());
+    &WAY
+}
+
+fn let_go(old: Seen<Node>) {
+    let has_menu = old.screen.elements.iter().any(|element| element.role == "menuitem");
+    if way() == "leak" || (way() == "menus" && has_menu) {
+        std::mem::forget(old);
+    }
+}
+
+/// Trial: does what the test with the context menu does, in eight apps at once.
+pub async fn hammer(state: &str, path: &std::path::Path) {
+    use std::sync::atomic::AtomicUsize;
     static STARTS: AtomicUsize = AtomicUsize::new(0);
-    static ALONE: RwLock<()> = RwLock::new(());
-    let end = Now::now() + Duration::from_secs(45);
-    let (mode, state): (&'static str, &'static str) = (mode.to_owned().leak(), state.to_owned().leak());
-    let app: &'static std::path::Path = Box::leak(app.to_owned().into_boxed_path());
-    let drop_now = move |old: Vec<Node>| match mode {
-        "leak" => mem::forget(old),
-        "alone" => {
-            let _nobody_looks = ALONE.write().unwrap();
-            drop(old);
+    static MENUS: AtomicUsize = AtomicUsize::new(0);
+    static MISSED: AtomicUsize = AtomicUsize::new(0);
+    async fn find(app: &App, role: &str, name: &str) -> Option<usize> {
+        for _ in 0..200 {
+            let screen = app.look().await.ok()?;
+            let is_it = |element: &Element| element.role == role && (element.label == name || element.text == name);
+            if let Some(found) = screen.elements.iter().position(is_it) {
+                return Some(found);
+            }
+            sleep(PAUSE).await;
         }
-        _ => drop(old),
-    };
-    let users: Vec<_> = (0..8)
-        .map(|user| {
-            thread::spawn(move || {
-                let (to_other, dropping) = mpsc::channel::<Vec<Node>>();
-                let other = thread::spawn(move || dropping.into_iter().for_each(drop_now));
-                let let_go = |old: Vec<Node>| {
-                    if matches!(mode, "same" | "leak") {
-                        drop_now(old);
-                    } else {
-                        let _ = to_other.send(old);
-                    }
-                };
-                let log = std::env::temp_dir().join(format!("hammer-{}-{user}.log", std::process::id()));
-                while Now::now() < end {
-                    let env = HashMap::new();
-                    let folder = app.parent().unwrap();
-                    let start = Start { app, args: &[], env: &env, directory: folder, log: &log };
-                    let process = Process::start(&start).unwrap();
-                    STARTS.fetch_add(1, Ordering::Relaxed);
-                    let began = Now::now();
-                    while windows_of(&process).is_empty() && began.elapsed() < Duration::from_secs(20) {
-                        thread::sleep(PAUSE);
-                    }
-                    let mut before: Vec<Node> = Vec::new();
-                    let mut looks = 0;
-                    while Now::now() < end && (state == "steady" || looks < 12) {
-                        let windows = windows_of(&process);
-                        let mut look = Look { windows: windows.clone(), ..Look::default() };
-                        for window in windows {
-                            let _looking = (mode == "alone").then(|| ALONE.read().unwrap());
-                            if let Ok(Some(node)) = Node::of(window) {
-                                look.take_in(node, None, None, 0);
-                            }
-                        }
-                        looks += 1;
-                        LOOKS.fetch_add(1, Ordering::Relaxed);
-                        ELEMENTS.fetch_add(look.seen.len(), Ordering::Relaxed);
-                        let_go(mem::replace(&mut before, look.seen));
-                    }
-                    if mode == "early" {
-                        drop(mem::take(&mut before));
-                    }
-                    process.kill();
-                    let began = Now::now();
-                    while process.ended().is_none() && began.elapsed() < Duration::from_secs(5) {
-                        thread::sleep(SHORT_PAUSE);
-                    }
-                    let_go(before);
+        None
+    }
+    async fn go(app: &App, chooses: bool) -> Option<()> {
+        for name in ["Idea 3", "Idea 5"] {
+            let row = find(app, "option", name).await?;
+            let seen = app.last_seen();
+            let middle = seen.screen.elements[row].area.middle();
+            let nodes = seen.at(middle, Some(row));
+            app.act(move || window_around(&nodes).map(|window| window.click(middle, 2))).await.ok()?;
+        }
+        let row = find(app, "option", "Idea 5").await?;
+        app.open_menu(row).await.ok()?;
+        let item = find(app, "menuitem", "Copy note").await?;
+        MENUS.fetch_add(1, Ordering::Relaxed);
+        if chooses {
+            let node = app.last_seen().nodes[item].clone();
+            app.act(move || node.invoke()).await.ok()?;
+            for _ in 0..3 {
+                app.look().await.ok()?;
+            }
+        }
+        Some(())
+    }
+    let end = Instant::now() + Duration::from_secs(45);
+    let chooses = state == "chooses";
+    let mut users = tokio::task::JoinSet::new();
+    for user in 0..8 {
+        let path = path.to_owned();
+        users.spawn(async move {
+            let log = std::env::temp_dir().join(format!("hammer-{}-{user}.log", std::process::id()));
+            while Instant::now() < end {
+                let env = std::collections::HashMap::new();
+                let start = Start { app: &path, args: &[], env: &env, directory: path.parent().unwrap(), log: &log };
+                let Ok(app) = App::start(start).await else { continue };
+                STARTS.fetch_add(1, Ordering::Relaxed);
+                if go(&app, chooses).await.is_none() {
+                    MISSED.fetch_add(1, Ordering::Relaxed);
                 }
-                drop(to_other);
-                let _ = other.join();
-            })
-        })
-        .collect();
+                if way() == "early" {
+                    drop(std::mem::take(&mut *app.seen.lock().unwrap()));
+                }
+                app.stop().await;
+                let_go(std::mem::take(&mut *app.seen.lock().unwrap()));
+            }
+        });
+    }
     let say = || {
         let of = |count: &AtomicUsize| count.load(Ordering::Relaxed);
-        println!("HAMMER {mode} {state}: {} looks, {} elements, {} starts", of(&LOOKS), of(&ELEMENTS), of(&STARTS));
+        println!("HAMMER {} {state}: {} starts, {} menus, {} missed", way(), of(&STARTS), of(&MENUS), of(&MISSED));
     };
-    while users.iter().any(|user| !user.is_finished()) {
-        thread::sleep(Duration::from_secs(3));
+    while tokio::time::timeout(Duration::from_secs(2), users.join_next()).await.is_ok_and(|user| user.is_some())
+        || !users.is_empty()
+    {
         say();
     }
-    let panicked = users.into_iter().filter_map(|user| user.join().err()).count();
-    println!("HAMMER DONE, {panicked} threads panicked");
+    say();
+    println!("HAMMER DONE");
 }

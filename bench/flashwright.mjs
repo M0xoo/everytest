@@ -206,16 +206,23 @@ const isShared = (name) => name === 'EveryTest, shared' || name === 'Flashwright
 if (options.time) {
   must('node', [join(options.time, 'relay.mjs'), 'install', shell.replace(/.chromium-.*/, '')], root);
   server = await serve(join(here, 'todomvc/serve.mjs'));
-  for (let round = 1; round <= 10; round++) for (const name of TIMED) {
-    const folder = join(root, 'time', isShared(name) ? 'shared' : 'new', `${name.toLowerCase().replaceAll(/[^a-z]+/g, '_')}-${round}`);
+  const record = async (name, folder, more = {}) => {
     mkdirSync(folder, { recursive: true });
-    // Flashwright talks to the browser in CBOR, which relay.mjs cannot read; only here it is asked for JSON.
-    const { said } = await run(name, ['-j', '1', '--reporter=json'], { env: { TIME_FOLDER: folder, FLASHWRIGHT_CDP_JSON: '1' }, isJson: true });
+    const { said } = await run(name, ['-j', '1', '--reporter=json'], { env: { TIME_FOLDER: folder, FLASHWRIGHT_CDP_JSON: '1', ...more }, isJson: true });
     writeFileSync(join(folder, 'report.json'), said);
     const count = (end) => readdirSync(folder).filter((file) => file.endsWith(end)).length;
     for (let tries = 0; tries < 100 && count('.done') < count('.said'); tries++) await sleep(200);
     if (!count('.said')) throw new Error(`${name}: nothing was recorded`);
+  };
+  const label = (name) => name.toLowerCase().replaceAll(/[^a-z]+/g, '_');
+  const place = (kind, name, end) => join(root, kind, isShared(name) ? 'shared' : 'new', `${label(name)}${end}`);
+  const argsOf = (name) => { const at = place('time', name, '-1'); return join(at, readdirSync(at).find((file) => file.endsWith('.args'))); };
+  const theirs = (name) => TIMED.find((other) => other.startsWith('Flashwright') && isShared(other) === isShared(name));
+  for (let round = 1; round <= 12; round++) {
+    for (const name of TIMED) await record(name, place('time', name, `-${round}`));
+    for (const name of TIMED.filter((one) => one.startsWith('EveryTest'))) await record(name, place('time', name, `_flags-${round}`), { TIME_ARGS_OF: argsOf(theirs(name)) });
   }
+  for (const round of [1, 2]) for (const name of TIMED) await record(name, place('all', name, `-${round}`), { TIME_ALL: '1' });
   await stop(server);
   for (const kind of ['new', 'shared']) {
     console.log(`\nthe app's time, ${kind === 'new' ? 'a new context for each test' : 'one context for all tests'}, 1 worker\n`);

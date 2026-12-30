@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { NAMES } from './split.mjs';
 
 const PROGRAMS = ['chrome-headless-shell', 'headless_shell', 'chrome'];
-const CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'loading', 'blink.user_timing'];
+const CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'loading', 'blink.user_timing', ...(process.env.TIME_ALL ? ['v8', 'blink', 'navigation', 'disabled-by-default-v8.compile', 'toplevel'] : [])];
 /** Tools count from one. */
 const OWN = 2_000_000_000;
 const now = () => Number(process.hrtime.bigint() / 1000n);
@@ -56,6 +56,12 @@ function relay(program, args) {
   const said = createWriteStream(`${name}.said`);
   const trace = createWriteStream(`${name}.trace`);
   const write = (stream, value) => stream.write(`${JSON.stringify(value)}\n`);
+  const asked = args;
+  if (process.env.TIME_ARGS_OF) {
+    const isPlace = (arg) => arg.startsWith('--user-data-dir');
+    args = [...JSON.parse(readFileSync(process.env.TIME_ARGS_OF, 'utf8')).used.filter((arg) => !isPlace(arg)), ...asked.filter(isPlace)];
+  }
+  writeFileSync(`${name}.args`, JSON.stringify({ asked, used: args }));
   write(said, { wall: performance.timeOrigin + performance.now(), at: now() });
 
   const browser = spawn(program, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });

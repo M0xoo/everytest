@@ -54,7 +54,8 @@ const FLAGS: &[&str] = &[
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--disable-sync",
-    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding",
+    // Reading scripts on another thread as they arrive costs small ones more than it saves.
+    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding,ScriptStreaming",
 ];
 
 const HEADLESS_FLAGS: &[&str] = &[

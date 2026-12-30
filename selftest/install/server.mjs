@@ -40,7 +40,7 @@ createServer((request, response) => {
   const file = join(dist, path.startsWith('/everytest/-/') ? 'npm' : '', basename(path));
   const known = /^(\/cut)?\/(latest\/download|download\/(?:v[^/]+|preview)|everytest\/-)\/[^/]+$/.test(path) && existsSync(file);
   if (!known) return response.writeHead(404).end();
-  if (path === '/download/preview/SHA256SUMS') response.write('# This is a preview.\n');
+  if (path === '/download/preview/SHA256SUMS') response.write('# This is a preview of commit 1234abcd of today.\n');
   const bytes = readFileSync(file);
   response.end(cut && file.endsWith('.gz') ? bytes.subarray(0, bytes.length / 2) : bytes);
 }).listen(port);

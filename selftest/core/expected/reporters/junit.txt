@@ -1,5 +1,5 @@
-<testsuites id="" name="" tests="18" failures="4" skipped="4" errors="2" time="">
-<testsuite name="ends.spec.ts" timestamp="" hostname="one" tests="12" failures="2" skipped="4" time="" errors="2">
+<testsuites id="" name="" tests="19" failures="4" skipped="4" errors="2" time="">
+<testsuite name="ends.spec.ts" timestamp="" hostname="one" tests="13" failures="2" skipped="4" time="" errors="2">
 <testcase name="is skipped" classname="ends.spec.ts">
 <properties>
 <property name="skip" value="">
@@ -81,6 +81,12 @@ to stderr
 </properties>
 <skipped>
 </skipped>
+</testcase>
+<testcase name="fails, then skips itself" classname="ends.spec.ts" time="">
+<properties>
+<property name="skip" value="">
+</property>
+</properties>
 </testcase>
 </testsuite>
 <testsuite name="shared.spec.ts" timestamp="" hostname="one" tests="3" failures="1" skipped="0" time="" errors="0">

@@ -5,10 +5,11 @@ import { apiCall, current, perform, refuse, strictApi, timeLeft } from './curren
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
 import { loaded } from './loader.mjs';
-import { Finders, isCharacter, Locator, parseSelector, pattern } from './locator.mjs';
+import { Documents, Frame } from './frames.mjs';
+import { Finders, isCharacter, join, Locator } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
-import { inPage, pack, unpack, untilInPage } from './values.mjs';
+import { inPage, pack, unpack } from './values.mjs';
 
 const PLUGIN = 'chromium';
 
@@ -135,7 +136,7 @@ class Mouse {
 /** What has to be watched for an event to be told. */
 const TOPICS = {
   request: 'network', response: 'network', requestfinished: 'network', requestfailed: 'network', console: 'console', pageerror: 'console',
-  dialog: 'dialog', filechooser: 'filechooser', close: null,
+  dialog: 'dialog', filechooser: 'filechooser', close: null, frameattached: null, framenavigated: null, framedetached: null,
 };
 function topicOf(name, event) {
   if (!(event in TOPICS)) throw new Error(`the event "${event}" of a ${name} is not supported by EveryTest yet`);
@@ -260,7 +261,7 @@ class CDPSession extends Emitter(Object) {
 /** Events of a page that its context tells, too. */
 const SHARED = ['console', 'dialog', 'request', 'requestfailed', 'requestfinished', 'response'];
 
-export class Page extends Emitter(Finders(Object)) {
+export class Page extends Emitter(Documents(Finders(Object))) {
   _name = 'page';
   #topics = new Set();
   /** Watching has begun once this settles; what the test does next waits for it. */
@@ -274,6 +275,8 @@ export class Page extends Emitter(Finders(Object)) {
   #id;
   #closed = false;
   #sessions = new Map();
+  /** The same frame is always the same object for the test. The main one has no id. */
+  #frames = new Map();
 
   constructor(context, id) {
     super();
@@ -291,7 +294,7 @@ export class Page extends Emitter(Finders(Object)) {
   }
 
   /** Straight to the plugin: these belong to no step of the test. */
-  #ask(action, params) {
+  _ask(action, params) {
     return this.#context._ask(action, { ...params, page: this.#id });
   }
   #prepare(asked) {
@@ -303,7 +306,7 @@ export class Page extends Emitter(Finders(Object)) {
     const topic = topicOf('page', event);
     if (!topic || this.#topics.has(topic)) return;
     this.#topics.add(topic);
-    this.#prepare(this.#ask('watch', { topic }));
+    this.#prepare(this._ask('watch', { topic }));
   }
   _tell(event, value) {
     if (!SHARED.includes(event)) return this._emit(event, value);
@@ -313,7 +316,7 @@ export class Page extends Emitter(Finders(Object)) {
   /** What the plugin tells about this page. */
   _hear(event, data) {
     if (event === 'route') {
-      const decide = (id, decision) => this.#ask('decide_request', { id, decision });
+      const decide = (id, decision) => this._ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
@@ -322,7 +325,7 @@ export class Page extends Emitter(Finders(Object)) {
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
     if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
     if (event !== 'dialog') return;
-    const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
+    const dialog = new Dialog(this._api, data, (accept, text) => this._ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
   }
 
@@ -349,18 +352,18 @@ export class Page extends Emitter(Finders(Object)) {
   }
   /** Answers every request with an empty document, to reach what an origin stores without the site itself. */
   async _useOrigin(origin, fn, argument) {
-    await this.#ask('hold_requests', { patterns: ['*'] });
+    await this._ask('hold_requests', { patterns: ['*'] });
     this.#routes.add('', () => true, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
     await this._call('goto', { url: origin });
     const result = await this._call('evaluate', { function: inPage(fn), argument: pack(argument) });
     this.#routes.clear();
-    await this.#ask('hold_requests', { patterns: [] });
+    await this._ask('hold_requests', { patterns: [] });
     return unpack(result);
   }
 
   _holdRequests() {
     if (current.journal) current.journal.cannotRepeat = true;
-    return this.#prepare(this.#ask('hold_requests', { patterns: [...this.#routes.patterns, ...this.#context._routes.patterns] }));
+    return this.#prepare(this._ask('hold_requests', { patterns: [...this.#routes.patterns, ...this.#context._routes.patterns] }));
   }
   route(url, handler, options) {
     this.#routes.add(url, urlMatcher(url, this.#context.options.baseURL), handler, options);
@@ -388,7 +391,7 @@ export class Page extends Emitter(Finders(Object)) {
   }
 
   _find(parts, title) {
-    return new Locator(this, parts, title);
+    return new Locator(this, join([], parts), title);
   }
   async _call(action, params, timeout, around) {
     const { test } = current;
@@ -421,43 +424,58 @@ export class Page extends Emitter(Finders(Object)) {
     this._defaults.navigation = timeout;
   }
 
-  async goto(url, { waitUntil, referer, timeout = this._defaults.navigation } = {}) {
-    const headers = Object.entries({ ...this.#context._headers, ...this.#headers });
-    const header = headers.findLast(([name]) => name.toLowerCase() === 'referer')?.[1];
-    if (referer !== undefined && header !== undefined && referer !== header) throw new Error('"referer" is already specified as extra HTTP header');
-    const address = resolveUrl(url, this.#context.options.baseURL);
-    return this.#navigate(`page.goto('${url}')`, 'goto', { url: address, referrer: referer ?? header, until: waitUntil }, timeout);
-  }
   reload({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
+    return this._navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
   }
   goBack({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.goBack()', 'traverse', { delta: -1, until: waitUntil }, timeout);
+    return this._navigate('page.goBack()', 'traverse', { delta: -1, until: waitUntil }, timeout);
   }
   goForward({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.goForward()', 'traverse', { delta: 1, until: waitUntil }, timeout);
+    return this._navigate('page.goForward()', 'traverse', { delta: 1, until: waitUntil }, timeout);
   }
   /** Answers with the response that brought the document, or null if nothing was asked of a server. */
-  #navigate(title, action, params, timeout) {
+  _navigate(title, action, params, timeout, frame) {
     return apiCall(title, () => {
       this._expect('response');
       return this._call(action, params, timeout, async (navigate) => {
-        this.#traffic.forgetDocument();
+        this.#traffic.forgetDocument(frame);
         await navigate();
-        return this.#traffic.document();
+        return this.#traffic.document(frame);
       });
     });
   }
-  waitForLoadState(until = 'load', { timeout = this._defaults.navigation } = {}) {
-    return apiCall(`page.waitForLoadState('${until}')`, () => this._call('wait_for_load', { until }, timeout));
+  /** Where a frame of this page is to go, and from where. */
+  _way(url, referer) {
+    const headers = Object.entries({ ...this.#context._headers, ...this.#headers });
+    const header = headers.findLast(([name]) => name.toLowerCase() === 'referer')?.[1];
+    if (referer !== undefined && header !== undefined && referer !== header) throw new Error('"referer" is already specified as extra HTTP header');
+    return { url: resolveUrl(url, this._baseURL), referrer: referer ?? header };
   }
-  waitForURL(url, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
-    if (typeof url === 'function') throw new Error('page.waitForURL() with a function is not supported by EveryTest yet');
-    const expected = pattern(urlPattern(url, this.#context.options.baseURL));
-    return apiCall(`page.waitForURL('${url}')`, async () => {
-      await this._call('expect', { matcher: 'toHaveURL', expected, not: false }, timeout);
-      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
-    });
+  get _baseURL() {
+    return this.#context.options.baseURL;
+  }
+
+  /** The frame with that id, or the main one. */
+  _frame(id) {
+    const key = id ?? undefined;
+    if (!this.#frames.has(key)) this.#frames.set(key, new Frame(this, key)._api);
+    return this.#frames.get(key);
+  }
+  /** What is known of its frames, except the main one. */
+  get _known() {
+    return this.#context._framesOf(this.#id);
+  }
+  mainFrame() {
+    return this._frame();
+  }
+  frames() {
+    return [this._frame(), ...[...this._known.keys()].map((id) => this._frame(id))];
+  }
+  frame(wanted) {
+    const { name, url } = typeof wanted === 'string' ? { name: wanted } : wanted;
+    if (name === undefined && url === undefined) throw new Error('page.frame(): Either name or url matcher should be specified');
+    const matches = url === undefined ? () => true : urlMatcher(url, this._baseURL);
+    return this.frames().find((frame) => (name === undefined || frame.name() === name) && matches(frame.url())) ?? null;
   }
   async _openSession() {
     // What it changes in the browser is not part of the steps a later attempt remembers.
@@ -475,64 +493,13 @@ export class Page extends Emitter(Finders(Object)) {
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
-  dragAndDrop(source, target, { strict, ...options } = {}) {
-    const [from, to] = [source, target].map((selector) => (strict ? this.locator(selector) : this.locator(selector).first()));
-    return from.dragTo(to, options);
-  }
-  waitForSelector(selector, options) {
-    return this.locator(selector).first().waitFor(options);
-  }
-
   /** The address as of the last call; it is read without a round trip, as in Playwright. */
   url() {
     return this.#context._urls.get(this.#id) ?? 'about:blank';
   }
-  title() {
-    return apiCall('page.title()', () => this._call('title', {}));
-  }
-  content() {
-    return apiCall('page.content()', () => this._call('content', {}));
-  }
-  setContent(html, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
-    const replace = (text) => {
-      window.stop();
-      document.open();
-      document.write(text);
-      document.close();
-    };
-    return apiCall('page.setContent()', async () => {
-      await this._call('evaluate', { function: inPage(replace), argument: pack(html) }, timeout);
-      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
-    });
-  }
-  async evaluate(fn, argument) {
-    return unpack(await apiCall('page.evaluate()', () => this._call('evaluate', { function: inPage(fn), argument: pack(argument) })));
-  }
-  $eval(selector, fn, argument) {
-    return this.locator(selector).first().evaluate(fn, argument);
-  }
-  $$eval(selector, fn, argument) {
-    return this.locator(selector).evaluateAll(fn, argument);
-  }
-  async waitForFunction(fn, argument, { timeout = this._defaults.action, polling } = {}) {
-    const asked = { function: untilInPage(fn, polling), argument: pack(argument) };
-    const value = unpack(await apiCall('page.waitForFunction()', () => this._call('wait_for_function', asked, timeout)));
-    return strictApi({ jsonValue: async () => value, dispose: async () => {}, toString: () => String(value) }, 'jsHandle');
-  }
   async addInitScript(script, argument) {
     const source = await initScript(script, argument);
     return apiCall('page.addInitScript()', () => this._call('add_init_script', { source }));
-  }
-  addStyleTag(tag) {
-    return this.#addTag('addStyleTag', 'style', tag);
-  }
-  addScriptTag(tag) {
-    return this.#addTag('addScriptTag', 'script', tag);
-  }
-  async #addTag(name, kind, { url, path, content, type }) {
-    const text = path ? await readFile(path, 'utf8') : content;
-    const asked = { function: inPage(insertTag), argument: pack({ kind, url, text, type }) };
-    await apiCall(`page.${name}()`, () => this._call('evaluate', asked));
   }
   emulateMedia(options = {}) {
     // Only what is mentioned changes.
@@ -571,19 +538,6 @@ export class Page extends Emitter(Finders(Object)) {
   }
 }
 
-// The older style, where the page takes the selector itself.
-const DELEGATED = [
-  'blur', 'check', 'click', 'dblclick', 'dispatchEvent', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
-  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'setInputFiles', 'tap', 'textContent', 'type', 'uncheck',
-];
-for (const name of DELEGATED) {
-  Page.prototype[name] = function (selector, ...args) {
-    parseSelector(selector);
-    const locator = this.locator(selector);
-    return (args.at(-1)?.strict ? locator : locator.first())[name](...args);
-  };
-}
-
 /** What the plugin has to know to take a picture. */
 async function pictureFrom({ type, scale, caret, animations, style = '', stylePath = [], mask = [], quality, fullPage, clip, omitBackground, maskColor, ...rest }, path) {
   refuse('screenshot()', rest);
@@ -603,17 +557,6 @@ async function initScript(script, argument) {
 }
 
 // These run in the page.
-const insertTag = ({ kind, url, text, type }) =>
-  new Promise((resolve, reject) => {
-    const tag = document.createElement(kind === 'style' && url ? 'link' : kind);
-    if (url) Object.assign(tag, kind === 'style' ? { rel: 'stylesheet', href: url } : { src: url });
-    else tag.append(text);
-    if (type) tag.type = type;
-    tag.onload = () => resolve();
-    tag.onerror = () => reject(new Error(`could not load ${url ?? 'it'}`));
-    document.head.append(tag);
-    if (!url) resolve();
-  });
 const expectMultiple = (input) => {
   if (!input.multiple && !input.webkitdirectory) throw new Error('Non-multiple file input can only accept single file');
 };
@@ -682,6 +625,7 @@ export class BrowserContext extends Emitter(Object) {
   #granted = new Map();
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
+  static #frames = new Map();
   /** By session too: the origins its pages have shown. */
   static #origins = new Map();
   errors = [];
@@ -709,6 +653,7 @@ export class BrowserContext extends Emitter(Object) {
     this._headers = options.extraHTTPHeaders ?? {};
     if (!BrowserContext.#urls.has(session)) {
       BrowserContext.#urls.set(session, new Map());
+      BrowserContext.#frames.set(session, new Map());
       BrowserContext.#origins.set(session, new Set());
     }
     this._urls = BrowserContext.#urls.get(session);
@@ -718,11 +663,31 @@ export class BrowserContext extends Emitter(Object) {
         this._urls.set(data.page, data.url);
         if (/^https?:/.test(data.url)) BrowserContext.#origins.get(session)?.add(new URL(data.url).origin);
         current.journal?.loaded();
-      } else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
+        const page = this.#pageOf(data);
+        page?._emit('framenavigated', page.mainFrame());
+      } else if (event === 'frame' || event === 'frame_gone') this.#follow(event, data);
+      else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
       else [...this.#pages, ...this.#services].find((page) => page._id === data.page)?._hear(event, data.data);
     });
     this._api = strictApi(this, 'context');
     return this._api;
+  }
+
+  #pageOf(data) {
+    return this.#pages.find((page) => page._id === data.page);
+  }
+  _framesOf(page) {
+    const known = BrowserContext.#frames.get(this.#session);
+    if (!known.has(page)) known.set(page, new Map());
+    return known.get(page);
+  }
+  #follow(event, { page: id, frame, ...told }) {
+    const known = this._framesOf(id);
+    const isNew = !known.has(frame);
+    if (event === 'frame') known.set(frame, told);
+    else known.delete(frame);
+    const page = this.#pageOf({ page: id });
+    page?._emit(event === 'frame_gone' ? 'framedetached' : isNew ? 'frameattached' : 'framenavigated', page._frame(frame));
   }
 
   /** `around` is given what sends the request, and its answer is the one that is kept. */
@@ -878,6 +843,7 @@ export class BrowserContext extends Emitter(Object) {
     await page._call('close_page', {});
     this.#pages = this.#pages.filter((other) => other !== page);
     this._urls.delete(page._id);
+    BrowserContext.#frames.get(this.#session).delete(page._id);
   }
 
   async newCDPSession(page) {

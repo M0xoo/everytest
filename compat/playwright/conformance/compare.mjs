@@ -64,7 +64,7 @@ const verdicts = new Map(
 const onlyNative =
   process.env.EVERYTEST_RUNTIME === 'node'
     ? [
-        'aria.spec.ts › writes what is on the page', 'frames.spec.ts', 'handles.spec.ts', 'info.spec.ts',
+        'aria.spec.ts › writes what is on the page', 'info.spec.ts',
         'matchers.spec.ts › properties of elements', 'matchers.spec.ts › classes', 'matchers.spec.ts › chosen options',
         'matchers.spec.ts › descriptions and complaints', 'pictures.spec.ts', 'slow.spec.ts › waits after what it does, not after what it reads',
         'time.spec.ts › counts a browser that the test starts itself', 'windows.spec.ts',

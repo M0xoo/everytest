@@ -204,11 +204,7 @@ impl Accounts {
                 }
                 Ok(Going { url: command.into(), cookie: None })
             }
-            (Then::Page { url, .. }, Ok(person)) => {
-                let token = format!("{SESSION_TOKEN}{}", random()?);
-                self.store.write(vec![signed_in(&token, person)]).await?;
-                Ok(Going { url, cookie: Some(self.cookie(SESSION, &token, "/", SIGNED_IN_FOR)) })
-            }
+            (Then::Page { url, .. }, Ok(person)) => Ok(Going { url, cookie: Some(self.session(person).await?) }),
             (Then::Page { .. }, Err(reason)) => {
                 let mut page = self.page("/sign-in");
                 page.query_pairs_mut().append_pair("error", &reason);
@@ -217,8 +213,22 @@ impl Accounts {
         }
     }
 
+    /// Signs in a browser, and answers its cookie.
+    pub async fn session(&self, person: String) -> Result<String, Refused> {
+        let token = format!("{SESSION_TOKEN}{}", random()?);
+        self.store.write(vec![signed_in(&token, person)]).await?;
+        Ok(self.cookie(SESSION, &token, "/", SIGNED_IN_FOR))
+    }
+
+    /// Signs in the command, and answers its token.
+    pub async fn command_token(&self, person: String) -> Result<String, Refused> {
+        let token = format!("{TOKEN}{}", random()?);
+        self.store.write(vec![signed_in(&token, person)]).await?;
+        Ok(token)
+    }
+
     /// The account of somebody whom the service knows, made when they come for the first time.
-    async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
+    pub async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
         let key = format!("login/{way}/{}", person.id);
         loop {
             let connected = Connected { way: way.to_owned(), name: person.name.clone(), since: person.since };

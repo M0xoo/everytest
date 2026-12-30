@@ -47,15 +47,18 @@ function settingsOf({ contextOptions, ...options }) {
 /** Built-in fixtures that take whole groups of options, which their parameters cannot spell out. */
 const NEEDS = { context: ['browser', 'contextOptions', ...CONTEXT_OPTIONS], request: REQUEST_OPTIONS };
 
+const INHERITED = {};
+
 function definition(name, declared, previous) {
   const [value, settings] = Array.isArray(declared) && declared.length === 2 && typeof declared[1] === 'object' && declared[1] !== null &&
     ['option', 'auto', 'scope', 'timeout', 'title', 'box'].some((key) => key in declared[1])
     ? declared
-    : [declared, {}];
+    : [declared, INHERITED];
   return {
     name, value, previous,
     scope: settings.scope ?? previous?.scope ?? 'test',
     auto: settings.auto ?? previous?.auto ?? false,
+    timeout: settings === INHERITED ? previous?.timeout : settings.timeout,
     option: settings.option ?? previous?.option ?? false,
     needs: typeof value === 'function' ? ((!previous && NEEDS[name]) || parameterNames(value)) : [],
   };
@@ -196,7 +199,7 @@ export class FixturePool {
 
     const live = { sources };
     const released = new Promise((resolve) => (live.release = resolve));
-    await new Promise((ready, failed) => {
+    const setUp = () => new Promise((ready, failed) => {
       const use = (value) => {
         live.value = value;
         ready();
@@ -207,6 +210,8 @@ export class FixturePool {
       });
       live.finished.catch(failed);
     });
+    const own = item.timeout ?? (item.scope === 'worker' ? current.project?.timeout : undefined);
+    await (own === undefined || !current.test ? setUp() : current.test.apart(item.name, own, setUp));
     this.#live.set(item, [...(this.#live.get(item) ?? []), live]);
     this.#order.push(live);
     return live.value;

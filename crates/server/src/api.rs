@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use everytest_protocol::machines::Wants;
 use serde::{Deserialize, Serialize};
 
 use crate::story::Reason;
 
+/// How much one request can have, in bytes. Many a place that runs functions takes no more.
+pub const LARGEST: usize = 4 << 20;
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
 /// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
@@ -17,6 +20,8 @@ pub const SIGNED_IN: &str = "/v1/signed-in/";
 pub const TOKENS: &str = "/v1/tokens";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
+/// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
+pub const CLOCK: &str = "/v1/clock";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +280,8 @@ pub struct JobKey {
     pub key: String,
 }
 
+/// `POST /v1/runs/{id}/token` answers a [`JobKey`] that can only tell what happens in this run.
+///
 /// Asked with a key: `POST /v1/runs` begins a run, or goes on with the one that has this id already.
 #[derive(Serialize, Deserialize)]
 pub struct NewRun {
@@ -285,9 +292,12 @@ pub struct NewRun {
     pub person: Option<String>,
     pub agent: Option<String>,
     pub ci: Option<String>,
-    /// Whether it wants a machine of the server.
+    /// How many machines of the server it wants, if any.
     #[serde(default)]
-    pub machine: bool,
+    pub machines: u32,
+    /// What they have to be like.
+    #[serde(default)]
+    pub wants: Wants,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -391,7 +401,7 @@ pub struct Share {
 /// What one run gets.
 #[derive(Serialize)]
 pub struct Bounds {
-    /// How many go on at once.
+    /// How many machines they have at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs: Option<usize>,
     pub minutes: u32,

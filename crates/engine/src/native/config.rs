@@ -216,7 +216,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     };
     let plugins = config.field("plugins").to_json().unwrap_or_else(|| serde_json::json!({}));
     let plugins = serde_json::from_value(plugins)
-        .map_err(|_| Stop::error("`plugins` in the config has a program for each name: { mail: './tools/mail.mjs' }"))?;
+        .map_err(|_| Stop::error("`plugins` in the config has a program for each name: { notes: './tools/notes.mjs' }"))?;
     let test_dir = config.field("testDir");
     let usual = Value::object(usual_address(config, environment));
     let shared = Value::object(merged(&usual, &config.field("use")));

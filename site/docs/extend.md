@@ -9,7 +9,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 
 | What it adds | How it is named | Guide |
 |---|---|---|
-| Something to test, such as a database, a device or a queue | `plugins: { mail: './tools/mail.mjs' }`, and a test asks for `mail` | [Write a plugin](/docs/write-a-plugin/) |
+| Something to test, such as a database, a device or a queue | `plugins: { notes: './tools/notes.mjs' }`, and a test asks for `notes` | [Write a plugin](/docs/write-a-plugin/) |
 | A report of what happens in a run | `reporter: [{ plugin: './tools/report.mjs' }]` | [Write a report](/docs/write-a-report/) |
 | Another format of test files | `formats: ['./tools/cases.mjs']` | [Write a format](/docs/write-a-format/) |
 | Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
@@ -23,15 +23,15 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 Each one has an example to start from, and checks that tell you what is missing:
 
 ```sh
-everytest plugin new fixture tools/mail.mjs
-everytest plugin check ./tools/mail.mjs
+everytest plugin new fixture tools/notes.mjs
+everytest plugin check ./tools/notes.mjs
 ```
 
 Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci` for the others.
 
 ## What is the same for all of them
 
-- **Where it is.** A path such as `./tools/mail.mjs`, or a name such as `mail`: that is a program called `everytest-mail`, next to `everytest` or on your `PATH`.
+- **Where it is.** A path such as `./tools/notes.mjs`, or a name such as `notes`: that is a program called `everytest-notes`, next to `everytest` or on your `PATH`.
 - **Its options.** `hello` lists them. EveryTest refuses any other and names the one that was meant.
 - **Trust.** EveryTest asks once before it runs a program that a file of your project names, and again when the program changed. CI only runs what is in `everytest.lock`. `server.yml` is different: whoever starts the server chose its plugins, so it does not ask.
 - **Versions.** A plugin you write today works with later versions of EveryTest. [How that works](/docs/protocol/)

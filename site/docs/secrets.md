@@ -11,7 +11,7 @@ An option of a plugin that nobody should read is written as the name of a secret
 import { defineConfig } from 'everytest';
 
 export default defineConfig({
-  use: { mailOptions: { user: 'shop', password: { secret: 'MAIL_PASSWORD' } } },
+  use: { notesOptions: { user: 'shop', password: { secret: 'NOTES_PASSWORD' } } },
 });
 ```
 
@@ -49,7 +49,7 @@ It only starts when a secret is wanted, and each one is asked for once in a run.
 `hello` has `"kinds": ["secrets"]` and the action `get`. `open` gets `directory`, the folder of the config, and `options`. Then each secret is a call:
 
 ```json
-{ "id": 3, "method": "call", "session": 2, "action": "get", "params": { "name": "MAIL_PASSWORD" } }
+{ "id": 3, "method": "call", "session": 2, "action": "get", "params": { "name": "NOTES_PASSWORD" } }
 ```
 
 ```json

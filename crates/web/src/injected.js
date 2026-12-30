@@ -419,6 +419,8 @@
   function valueInName(element, owner, naming) {
     const role = roleOf(element);
     const tag = element.nodeName.toUpperCase();
+    // Names end up in reports, and a password must not.
+    if (role === 'textbox' && element.type === 'password') return '';
     if (role === 'textbox') return ['INPUT', 'TEXTAREA'].includes(tag) ? element.value : element.textContent;
     if (role === 'combobox' || role === 'listbox') {
       if (tag === 'SELECT') return [...element.selectedOptions].map((option) => partOf(option, owner, naming)).join(' ');
@@ -446,7 +448,7 @@
     if (label) return label;
 
     const tag = element.nodeName.toUpperCase();
-    if (nested && tag === 'INPUT') return ['checkbox', 'radio', 'password'].includes(element.type) ? '' : element.value;
+    if (nested && tag === 'INPUT') return ['checkbox', 'radio'].includes(element.type) ? '' : element.value;
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }

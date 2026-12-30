@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use everytest_engine::{Error, Options, Output, Result, describe};
-use everytest_remote::{Ending, Tells, Variables, settings};
+use everytest_engine::{Error, Options, Output, Result, describe, trust::settings};
+use everytest_remote::{Ending, Tells, Variables};
 use reqwest::Method;
 use tokio::{signal, sync::watch, time::sleep};
 
@@ -81,8 +81,13 @@ pub async fn check(
                     eprintln!("  It goes on without this computer: {}", sending.page.unwrap_or_default());
                     return Ok(Ending::Lost);
                 }
-                (Some(State::Passed), Ok(Ending::Lost) | Err(_)) => Ok(Ending::Passed),
-                (Some(State::Failed), Ok(Ending::Lost) | Err(_)) => Ok(Ending::Failed),
+                (Some(state @ (State::Passed | State::Failed)), ended @ (Ok(Ending::Lost) | Err(_))) => {
+                    if let Err(error) = ended {
+                        eprintln!("  ! {error}");
+                    }
+                    eprintln!("  The tests ended without this computer: {}", sending.page.as_deref().unwrap_or_default());
+                    Ok(if state == State::Passed { Ending::Passed } else { Ending::Failed })
+                }
                 (_, ended) => ended,
             },
         },

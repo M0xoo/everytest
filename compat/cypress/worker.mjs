@@ -90,7 +90,7 @@ const givenFor = (file, resumed = null) => {
 };
 
 const openTab = async (heard) => {
-  tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
+  tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed }, heard);
   if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
 };
 

@@ -619,6 +619,29 @@ describe('contains inside', () => {
   }
 });
 
+describe('contains with a selector', () => {
+  const PAGES = {
+    'boxes in each other': ['div', '<div id="a"><div id="b"><div id="c">one</div></div></div>'],
+    'boxes with words between': ['div', '<div id="a">one<div id="b">two <div id="c">one</div></div></div>'],
+    'a word in a button': ['span', '<button id="a"><span id="b">one</span></button>'],
+    'words in a word in a button': ['span, i', '<button id="a"><span id="b"><i id="c">one</i></span></button>'],
+    'a link in a button': ['button, a', '<button id="a"><a id="b" href="#"><i id="c">one</i></a></button>'],
+    'a button in a link': ['*', '<a id="a" href="#"><button id="b"><i id="c">one</i></button></a>'],
+    'a box around a button': ['div, button', '<div id="a"><button id="b"><div id="c">one</div></button></div>'],
+    'a class': ['.k', '<div id="a" class="k"><p id="b" class="k">one</p></div><p id="c" class="k">one</p>'],
+  };
+  for (const [name, [selector, body]] of Object.entries(PAGES)) {
+    it(name, () => {
+      show(`<section id="s">${body}</section>`);
+      const id = (way) => ($found) => { note(way, $found.toArray().map((one) => one.id)); };
+      cy.contains(selector, 'one').then(id('the page'));
+      cy.get('#s').contains(selector, 'one').then(id('inside'));
+      cy.get('#s').contains(selector, /^one$/).then(id('an expression'));
+      cy.get('#a').contains(selector, 'one').then(id('inside the first'));
+    });
+  }
+});
+
 describe('a field that has the focus once it can be used', () => {
   const page = (later) => `<input id="x" disabled><input id="y"><script>
     log = [];

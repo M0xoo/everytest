@@ -216,6 +216,10 @@ struct CheckArgs {
     /// Milliseconds the whole run may take
     #[arg(long, value_name = "MS")]
     global_timeout: Option<u32>,
+    /// Milliseconds that loading a file, the global setup and the global teardown may take each, instead of 30 minutes; 0
+    /// for as long as they want
+    #[arg(long, value_name = "MS")]
+    stage_timeout: Option<u32>,
     /// Stop after this many failures
     #[arg(long)]
     max_failures: Option<usize>,
@@ -504,6 +508,7 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
 fn options(args: CheckArgs, directory: &Path) -> Options {
     let mut options = Options {
         overrides: overrides(&args, directory),
+        stage_timeout: args.stage_timeout,
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,

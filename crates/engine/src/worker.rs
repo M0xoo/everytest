@@ -60,6 +60,7 @@ pub enum FromWorker {
     Call(Call),
     Ready(Box<Config>),
     Collected(Collected),
+    Doing(Doing),
     Begin {
         index: TestIndex,
     },
@@ -80,6 +81,15 @@ pub enum FromWorker {
     Untranslatable {
         reasons: Vec<String>,
     },
+}
+
+/// What a worker is busy with until it says something else.
+#[derive(Debug, Deserialize)]
+pub struct Doing {
+    /// Which limit is exceeded when the time is up. Without a limit, what the work is, or nothing if it may take for ever.
+    pub what: String,
+    /// The milliseconds it still has.
+    pub left: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -523,6 +533,8 @@ impl FromWorker {
 pub enum Notice {
     Message(Box<FromWorker>),
     Exited,
+    /// It had to be given up, for this reason.
+    Stuck(String),
 }
 
 pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
@@ -623,9 +635,8 @@ impl Worker {
         if let Body::Process { process, .. } = &mut self.body { matches!(process.try_wait(), Ok(Some(_))) } else { false }
     }
 
-    /// Lets the worker clean up, then waits until it is gone and everything it printed has arrived.
-    pub async fn stop(self) {
-        let _ = self.outbox.send(ToWorker::Stop {});
+    /// Waits until a worker that has cleaned up is gone and everything it printed has arrived.
+    pub async fn gone(self) {
         match self.body {
             Body::Thread(done) => drop(done.await),
             Body::Process { mut process, mut printing } => {

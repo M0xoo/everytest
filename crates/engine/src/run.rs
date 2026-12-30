@@ -30,7 +30,7 @@ use crate::{
     },
     web_server::{Running, WebServer},
     worker::{
-        BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
+        BROWSER, CarriedOn, Collected, Config, Doing, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
         TestIndex, TestResult, ToWorker, Turn, Worker, WorkerId,
     },
 };
@@ -91,6 +91,9 @@ pub struct Options {
     pub list: bool,
     /// A part of a config that replaces what the config and its projects say.
     pub overrides: serde_json::Value,
+    /// Milliseconds that loading a file, the global setup and the global teardown may take each. Zero is no limit.
+    #[serde(default)]
+    pub stage_timeout: Option<u32>,
     /// Keeps a single test that fails after this many milliseconds, so that the next run can carry on from there.
     pub keep_after: Option<u32>,
     /// Does the test in this file and waits. The same run again does what the file says by then, with the same fixtures.
@@ -117,6 +120,9 @@ pub struct Options {
     #[serde(default)]
     pub tells_where: bool,
 }
+
+/// How long a stage may take that belongs to no test, if nobody says anything.
+const STAGE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 impl Options {
     /// The same, for all tests.
@@ -229,6 +235,8 @@ impl Engine {
                 next: 0,
                 run: None,
                 servers: Vec::new(),
+                until: None,
+                longest: Some(STAGE_TIMEOUT),
             },
             kept: None,
         })
@@ -528,8 +536,10 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
     let is_cypress = runtime::is_cypress(&directory, options.config.as_deref());
+    crew.longest = options.stage_timeout.map_or(Some(STAGE_TIMEOUT), |ms| (ms > 0).then(|| Duration::from_millis(ms.into())));
     let mut first = crew.hire(if is_cypress || asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
+    crew.until = None;
     let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
         crew.dismiss(first).await;
@@ -553,6 +563,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
     idle.push(first);
+    let limit = Duration::from_millis(config.global_timeout);
+    crew.until = (!limit.is_zero()).then(|| (Instant::now() + limit, limit));
 
     let projects = projects_named(&options.projects, &config.projects)?;
     if !options.list && options.live.is_none() {
@@ -1028,13 +1040,14 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
         let (worker, notice) = next?;
         let message = match notice {
             Notice::Message(message) => *message,
-            Notice::Exited => {
+            ended @ (Notice::Exited | Notice::Stuck(_)) => {
                 let place = crew.place(worker);
-                crew.workers.remove(&worker);
+                crew.abort(worker);
                 starting.remove(&worker);
                 idle.retain(|idle| *idle != worker);
                 if let Some(mut assignment) = busy.remove(&worker) {
-                    let (result, remaining) = assignment.crashed(console.of(worker).take());
+                    let why = if let Notice::Stuck(why) = ended { Some(why) } else { None };
+                    let (result, remaining) = assignment.crashed(why, console.of(worker).take());
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
@@ -1135,7 +1148,11 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 schedule.finish(Some(assignment.rest(&known)));
                 crew.send(worker, ToWorker::Stop {});
             }
-            FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } | FromWorker::CarriedOn(_) => {}
+            FromWorker::Call(_)
+            | FromWorker::Doing(_)
+            | FromWorker::Collected(_)
+            | FromWorker::GlobalDone { .. }
+            | FromWorker::CarriedOn(_) => {}
         }
     }
     if options.live.is_some() && kept.is_some() {
@@ -1206,11 +1223,11 @@ impl Assignment {
     }
 
     /// The result of the test that took its worker down, and the tests it kept from running.
-    fn crashed(&mut self, said: Vec<Output>) -> (TestResult, Vec<Turn>) {
+    fn crashed(&mut self, why: Option<String>, said: Vec<Output>) -> (TestResult, Vec<Turn>) {
         let turn = self.running.and_then(|index| self.turn(index)).unwrap_or(self.group.tests[0]);
         self.failed = Some(turn);
         let index = turn.index;
-        let message = "the worker process stopped while this test was running".to_owned();
+        let message = why.unwrap_or_else(|| "the worker process stopped while this test was running".to_owned());
         let failure = crate::worker::Failure { message, location: None, snippet: None };
         let result = TestResult { errors: vec![failure], ..untold(index, Status::Failed, said) };
         let remaining = self.group.tests.iter().copied().skip_while(|other| *other != turn).skip(1).collect();
@@ -1275,6 +1292,10 @@ struct Crew {
     run: Option<Run>,
     /// What the current or kept run started.
     servers: Vec<Running>,
+    /// When what is not a test has to be done, and the limit that says so.
+    until: Option<(Instant, Duration)>,
+    /// How long anything may take that has no limit of its own.
+    longest: Option<Duration>,
 }
 
 struct Hired {
@@ -1284,6 +1305,63 @@ struct Hired {
     parallel_index: Option<usize>,
     /// Never repeated within a run.
     index: usize,
+    doing: Option<Busy>,
+}
+
+/// What a worker does right now.
+struct Busy {
+    what: String,
+    since: Instant,
+    /// Once it has to be done.
+    until: Option<Instant>,
+    is_told: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Late {
+    Stuck(String),
+    Long(String),
+}
+
+impl Busy {
+    /// Whoever sets no limit wants none, and then there is nothing to say.
+    fn of(doing: &Doing) -> Option<Self> {
+        (!doing.what.is_empty()).then(|| Self::new(doing))
+    }
+
+    fn new(Doing { what, left }: &Doing) -> Self {
+        let since = Instant::now();
+        Self { what: what.clone(), since, until: left.map(|left| since + Duration::from_millis(left)), is_told: false }
+    }
+
+    fn without_limit(what: &str) -> Self {
+        Self::new(&Doing { what: what.to_owned(), left: None })
+    }
+
+    /// What there is to say about the time it takes, once.
+    fn late(&mut self, longest: Option<Duration>) -> Option<Late> {
+        /// Workers end what is late themselves, unless its code never waits.
+        const NOTICES_WITHIN: Duration = Duration::from_secs(5);
+        const LONG: Duration = Duration::from_secs(30);
+        let what = &self.what;
+        match self.until {
+            Some(until) if until.elapsed() >= NOTICES_WITHIN => {
+                let late = NOTICES_WITHIN.as_secs();
+                Some(Late::Stuck(format!(
+                    "{what}, and {late} s later its code still did not wait for anything: is it an endless loop?"
+                )))
+            }
+            None if longest.is_some_and(|longest| self.since.elapsed() >= longest) => {
+                let limit = longest.unwrap_or_default().as_secs_f64();
+                Some(Late::Stuck(format!("{what} took longer than {limit} s. --stage-timeout sets another limit")))
+            }
+            None if !self.is_told && self.since.elapsed() >= LONG => {
+                self.is_told = true;
+                Some(Late::Long(format!("{what} takes longer than {} s", LONG.as_secs())))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What every worker of the current run starts from.
@@ -1339,7 +1417,16 @@ impl Crew {
         };
         let _ = worker.outbox.send(ToWorker::Start(start));
         run.started += 1;
-        self.workers.insert(id, Hired { worker, runtime, parallel_index: Some(parallel_index), index: run.started });
+        self.workers.insert(
+            id,
+            Hired {
+                worker,
+                runtime,
+                parallel_index: Some(parallel_index),
+                index: run.started,
+                doing: Some(Busy::without_limit("Loading the config")),
+            },
+        );
         run.most_at_once = run.most_at_once.max(self.workers.len());
         run.most_in_node = run.most_in_node.max(self.workers.values().filter(|hired| hired.runtime == Runtime::Node).count());
         Ok(id)
@@ -1366,9 +1453,27 @@ impl Crew {
     }
 
     async fn dismiss(&mut self, worker: WorkerId) {
-        if let Some(hired) = self.workers.remove(&worker) {
-            hired.worker.stop().await;
+        self.leave(&[worker]).await;
+    }
+
+    /// Lets workers clean up, and waits until they are gone.
+    async fn leave(&mut self, workers: &[WorkerId]) {
+        workers.iter().for_each(|worker| self.send(*worker, ToWorker::Stop {}));
+        let mut leaving = JoinSet::new();
+        while workers.iter().any(|worker| self.workers.contains_key(worker)) {
+            match self.next().await {
+                Ok((worker, Notice::Exited)) => {
+                    leaving.extend(self.workers.remove(&worker).map(|hired| hired.worker.gone()));
+                }
+                Ok((worker, Notice::Stuck(why))) => {
+                    self.launcher.console.error_line(format_args!("  ! {why}"));
+                    self.abort(worker);
+                }
+                Ok((_, Notice::Message(_))) => {}
+                Err(_) => workers.iter().for_each(|worker| drop(self.workers.remove(worker))),
+            }
         }
+        leaving.join_all().await;
     }
 
     /// The config, or why a worker cannot read it.
@@ -1434,8 +1539,16 @@ impl Crew {
     async fn next(&mut self) -> Result<(WorkerId, Notice)> {
         let check = std::time::Duration::from_secs(1);
         loop {
+            if let Some((worker, why)) = self.stuck() {
+                return Ok((worker, Notice::Stuck(why)));
+            }
             match tokio::time::timeout(check, self.notices.recv()).await {
-                Ok(Some((id, notice))) if self.workers.contains_key(&id) => return Ok((id, notice)),
+                Ok(Some((id, notice))) if let Some(hired) = self.workers.get_mut(&id) => {
+                    hired.doing = match &notice {
+                        Notice::Message(message) if let FromWorker::Doing(doing) = &**message => Busy::of(doing),
+                        _ => return Ok((id, notice)),
+                    };
+                }
                 // One that was never used, or belonged to an earlier run.
                 Ok(Some((id, _))) => self.waiting.retain(|(waiting, _)| *waiting != id),
                 Ok(None) => return Err(Error::Setup("every worker is gone".into())),
@@ -1448,12 +1561,44 @@ impl Crew {
         }
     }
 
+    /// A worker that did not even notice that its time is up. Says as well what takes long and has no limit.
+    fn stuck(&mut self) -> Option<(WorkerId, String)> {
+        for (worker, hired) in &mut self.workers {
+            match hired.doing.as_mut().and_then(|doing| doing.late(self.longest)) {
+                Some(Late::Stuck(why)) => return Some((*worker, why)),
+                Some(Late::Long(what)) => self.launcher.console.error_line(format_args!("  ! {what}")),
+                None => {}
+            }
+        }
+        None
+    }
+
     /// Waits for one kind of message from a worker, while no other has anything to say.
     async fn expect<T>(&mut self, worker: WorkerId, pick: impl Fn(FromWorker) -> Option<T>) -> Result<T> {
         loop {
-            match self.next().await? {
+            let next = match self.until {
+                None => self.next().await,
+                Some((until, limit)) => match timeout_at(until.into(), self.next()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        let doing = self.workers.get_mut(&worker).and_then(|hired| hired.doing.take());
+                        // It would not hear that it should stop.
+                        self.abort(worker);
+                        let doing = doing.map(|doing| format!(": {} did not end", doing.what)).unwrap_or_default();
+                        let limit = limit.as_secs_f64();
+                        return Err(Error::Setup(format!("the run took longer than its globalTimeout of {limit} s{doing}")));
+                    }
+                },
+            };
+            match next? {
                 (from, Notice::Exited) if from == worker => return Err(Error::Setup("the worker stopped unexpectedly".into())),
                 (from, Notice::Exited) => drop(self.workers.remove(&from)),
+                (from, Notice::Stuck(why)) => {
+                    self.abort(from);
+                    if from == worker {
+                        return Err(Error::Setup(why));
+                    }
+                }
                 (from, Notice::Message(message)) => {
                     if let FromWorker::Broken(failure) = &*message {
                         return Err(Error::Setup(describe(failure, &self.launcher.directory)));
@@ -1468,7 +1613,15 @@ impl Crew {
 
     /// Runs the global setup or teardown; what it sets in the environment is there for later workers.
     async fn global(&mut self, worker: WorkerId, stage: Stage) -> Result<std::result::Result<(), Vec<String>>> {
+        let (what, is_last) = if let Stage::Setup = stage { ("The global setup", false) } else { ("The global teardown", true) };
+        if let Some((until, limit)) = self.until.as_mut().filter(|_| is_last) {
+            // It follows a run that may have used all of it.
+            *until = Instant::now() + *limit;
+        }
         self.send(worker, ToWorker::Global { stage });
+        if let Some(hired) = self.workers.get_mut(&worker) {
+            hired.doing = Some(Busy::without_limit(what));
+        }
         let done = self.expect(worker, |message| match message {
             FromWorker::GlobalDone { env } => Some(Ok(env)),
             FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
@@ -1487,9 +1640,7 @@ impl Crew {
 
     /// Ends a kept run the way it would have ended otherwise.
     async fn let_go(&mut self, kept: Kept) {
-        if let Some(hired) = self.workers.remove(&kept.worker) {
-            hired.worker.stop().await;
-        }
+        self.leave(&[kept.worker]).await;
         if let Some(global) = kept.global
             && let Err(error) = self.global(global, Stage::Teardown).await
         {
@@ -1516,8 +1667,7 @@ impl Crew {
 
     /// Stops the workers, then the servers. The next run may need their ports at once.
     async fn stop(&mut self) {
-        let stopping: JoinSet<()> = self.workers.drain().map(|(_, hired)| hired.worker.stop()).collect();
-        stopping.join_all().await;
+        self.leave(&self.workers.keys().copied().collect::<Vec<_>>()).await;
         let stopping: JoinSet<()> = self.servers.drain(..).map(Running::stop).collect();
         stopping.join_all().await;
     }
@@ -1538,6 +1688,29 @@ mod tests {
         assert_eq!(worker_count(Some("3")).unwrap(), 3);
         assert!(worker_count(Some("1%")).unwrap() >= 1);
         assert!(worker_count(Some("many")).is_err());
+    }
+
+    #[test]
+    fn says_once_what_takes_long_without_a_limit() {
+        let mut loading = Busy::without_limit("Loading a.spec.ts");
+        assert_eq!(loading.late(Some(STAGE_TIMEOUT)), None);
+        loading.since -= Duration::from_secs(30);
+        assert_eq!(loading.late(Some(STAGE_TIMEOUT)), Some(Late::Long("Loading a.spec.ts takes longer than 30 s".into())));
+        assert_eq!(loading.late(Some(STAGE_TIMEOUT)), None);
+        loading.since -= STAGE_TIMEOUT;
+        assert_eq!(loading.late(None), None);
+        assert!(matches!(loading.late(Some(STAGE_TIMEOUT)), Some(Late::Stuck(why)) if why.contains("took longer than 1800 s")));
+    }
+
+    #[test]
+    fn a_worker_has_time_to_notice_its_limit() {
+        let mut test = Busy::new(&Doing { what: "Test timeout of 1000ms exceeded".into(), left: Some(1000) });
+        test.until = test.until.map(|until| until - Duration::from_secs(5));
+        assert_eq!(test.late(None), None);
+        test.until = test.until.map(|until| until - Duration::from_secs(1));
+        assert!(
+            matches!(test.late(None), Some(Late::Stuck(why)) if why.starts_with("Test timeout of 1000ms exceeded, and 5 s later"))
+        );
     }
 
     #[test]

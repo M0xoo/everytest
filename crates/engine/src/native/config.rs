@@ -405,10 +405,12 @@ impl Config {
 
 /// The project as tests see it.
 pub fn describe(project: &Project) -> Value {
-    let fields: [(&str, Value); 7] = [
+    let fields: [(&str, Value); 9] = [
         ("repeatEach", f64::from(project.rounds).into()),
         ("name", project.name.as_str().into()),
         ("testDir", project.test_dir.display().to_string().into()),
+        ("outputDir", project.output_dir.display().to_string().into()),
+        ("snapshotDir", project.snapshot_dir.display().to_string().into()),
         ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),
         ("retries", f64::from(project.retries).into()),
         ("metadata", project.metadata.clone()),

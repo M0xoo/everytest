@@ -226,9 +226,13 @@
 
   function textOf(element) {
     if (element instanceof HTMLInputElement && ['submit', 'button', 'reset'].includes(element.type)) return element.value;
-    if (!element.shadowRoot) return element.textContent;
-    return [...element.shadowRoot.childNodes, ...element.childNodes]
-      .map((node) => (node.nodeType === Node.TEXT_NODE ? node.data : node.nodeType === Node.ELEMENT_NODE ? textOf(node) : ''))
+    const isPlain = !element.firstElementChild || !element.querySelector('script, style, noscript, head');
+    if (!element.shadowRoot && isPlain) return element.textContent;
+    return [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]
+      .map((node) => {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        return node.nodeType === Node.ELEMENT_NODE && !SILENT.has(node.nodeName) ? textOf(node) : '';
+      })
       .join('');
   }
 
@@ -611,6 +615,7 @@
   const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
 
   const NOTHING_MATCHES = 'no element matches';
+  const UNCHANGED = 'nothing changed any more';
   /** What the last attempt ran into: the kind of phase, and what was in the way. */
   let hindrance = [];
 
@@ -641,7 +646,7 @@
           const value = result.value ?? null;
           const found = isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value };
           // What no event announced came about at some time since we last looked.
-          if (waits.length) found.waits = [...waits, ['notice', null, woken || looked]];
+          if (waits.length) found.waits = [...naming(waits, woken || looked), ['notice', null, woken || looked]];
           return resolve(found);
         }
         reason = result;
@@ -678,6 +683,54 @@
     });
   }
 
+  /** Says which request the page waited for: the last one that was answered right before the wait was over. */
+  function naming(waits, end) {
+    const [, , began] = waits[0];
+    if (end - began < 50) return waits;
+    let last;
+    for (const entry of performance.getEntriesByType('resource')) {
+      const isRequest = entry.initiatorType === 'fetch' || entry.initiatorType === 'xmlhttprequest';
+      if (isRequest && entry.responseEnd > began && entry.responseEnd <= end && !(last?.responseEnd > entry.responseEnd)) last = entry;
+    }
+    if (!last || end - last.responseEnd > 100) return waits;
+    const answered = last.responseEnd;
+    const since = Math.max(began, last.startTime);
+    const { origin, pathname } = new URL(last.name);
+    const request = ['request', origin === location.origin ? pathname : origin + pathname, since];
+    const before = waits.filter(([, , at]) => at < since);
+    const after = waits.filter(([, , at]) => at > answered);
+    const [kind, detail] = waits.findLast(([, , at]) => at <= answered);
+    return [...before, request, [kind, detail, answered], ...after];
+  }
+
+  /** The document and the shadow roots in it. */
+  function rootsIn(root) {
+    const inner = [...root.querySelectorAll('*')].flatMap((element) => (element.shadowRoot ? rootsIn(element.shadowRoot) : []));
+    return [root, ...inner];
+  }
+
+  /** Waits until `timeout` is over, and says since when nothing has changed. */
+  function rest(timeout) {
+    const began = performance.now();
+    let last = began;
+    const change = () => (last = performance.now());
+    const roots = rootsIn(document);
+    const observer = new MutationObserver(change);
+    for (const root of roots) observer.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
+    for (const name of WAKE_EVENTS) addEventListener(name, change, true);
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        observer.disconnect();
+        for (const name of WAKE_EVENTS) removeEventListener(name, change, true);
+        for (const { responseEnd } of performance.getEntriesByType('resource')) last = Math.max(last, responseEnd);
+        // What goes on in there is not seen from here.
+        const isBlind = document.querySelector('iframe, frame, canvas, video') || rootsIn(document).length !== roots.length;
+        const isMoving = document.getAnimations().some((animation) => animation.playState === 'running');
+        resolve({ ok: null, waits: isBlind || isMoving ? [] : [['sleep', UNCHANGED, last]] });
+      }, timeout);
+    });
+  }
+
   /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
   function whenDrawn(then) {
     let isOver = false;
@@ -686,7 +739,7 @@
       isOver = true;
     };
     requestAnimationFrame(() => setTimeout(once));
-    setTimeout(once, 100); // a page in the background is not drawn
+    setTimeout(once, self === top ? 1000 : 100); // a frame of another site is not drawn while it is out of sight
   }
 
   /** The page was waited for once already, and went on loading. */
@@ -1788,6 +1841,7 @@
       };
     },
     title: () => ({ ok: document.title }),
+    rest: (_, timeout) => rest(timeout),
     content: () => ({ ok: (document.doctype ? `<!DOCTYPE ${document.doctype.name}>` : '') + document.documentElement.outerHTML }),
   };
 

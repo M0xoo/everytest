@@ -21,6 +21,8 @@ test('writes a note', async ({ desktop }) => {
 
 EveryTest starts your app hidden, and uses it through what it tells assistive technology. On a Mac, a menu that a button opens is still on the screen for a moment.
 
+On a Mac and on Windows, several apps can be tested at once while you keep working: the mouse, the keyboard and the window in front stay yours.
+
 ## Menus and shortcuts
 
 ```ts

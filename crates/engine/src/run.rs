@@ -10,24 +10,37 @@ use std::{
 };
 
 use everytest_protocol::Json;
+use everytest_protocol::event::RUNS;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, event, node,
+    Error, Event, Result, event,
+    ground::Ground,
+    node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
     runtime,
     schedule::{Group, Schedule},
-    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
+    secrets::Secrets,
+    selection::{
+        changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, weighs_without_skipped,
+    },
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
         TestIndex, TestResult, ToWorker, Turn, Worker, WorkerId,
     },
 };
+
+/// Hides the secrets that a run gets.
+fn begin_mask(console: &Console, options: &Options, has_kept: bool) {
+    let mut mask = console.mask();
+    mask.begin(has_kept, &options.env);
+    options.ground.secrets.iter().filter_map(|name| options.env.get(name)).for_each(|value| mask.add(value));
+}
 
 /// A part of a path, and optionally one line in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +91,9 @@ pub struct Options {
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
     pub changed: Option<Vec<PathBuf>>,
+    /// Scripts that were not sent to where the tests run, as Git ignores them.
+    #[serde(default)]
+    pub kept_back: Vec<PathBuf>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -89,6 +105,9 @@ pub struct Options {
     pub live: Option<PathBuf>,
     /// The environment tests see.
     pub env: HashMap<String, String>,
+    /// What has to be there before them.
+    #[serde(default)]
+    pub ground: Ground,
     pub color: bool,
     /// Whether somebody is at the terminal, to open a report for.
     #[serde(default)]
@@ -142,6 +161,12 @@ struct Kept {
     worker: WorkerId,
     /// The worker that did the global setup.
     global: Option<WorkerId>,
+    /// The files of its servers when it stopped. A clock would not do: the time of a file can be a little behind it.
+    files: HashMap<PathBuf, (SystemTime, u64)>,
+    /// When it began. The servers wrote what is newer, so that says nothing about a change.
+    began: SystemTime,
+    /// What its setup was done for.
+    basis: Vec<Option<String>>,
 }
 
 /// Variables that differ from one command or terminal window to the next without meaning anything to a test.
@@ -175,6 +200,7 @@ impl Kept {
             let mut options = if is_by_place { options.anywhere() } else { options.clone() };
             options.color = false;
             options.interactive = false;
+            options.kept_back = Vec::new();
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -240,11 +266,17 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
-        console.mask().begin(self.kept.is_some(), &options.env);
-        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        let values = options.ground.secrets.iter().filter_map(|name| Some((name.as_str(), options.env.get(name)?.as_str())));
+        let (secrets, short) = Secrets::new(values);
+        console.keep(secrets);
+        begin_mask(&console, &options, self.kept.is_some());
+        let has_basis = |kept: &Kept| kept.basis == options.ground.basis();
+        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options) && has_basis(kept));
         if !goes_on && let Some(kept) = self.kept.take() {
             console.leave(&options);
-            if kept.options.live.is_none() && options.keep_after.is_some() {
+            if kept.is_for(&options) {
+                console.error_line("  This run is from the start, as the files that the setup depends on have changed.");
+            } else if kept.options.live.is_none() && options.keep_after.is_some() {
                 console.error_line(format_args!(
                     "  This run is from the start, and {}:{} no longer waits: only what was run then, in the same way and with the \
                      same options, carries on from there.",
@@ -253,19 +285,23 @@ impl Engine {
                 ));
             }
             self.crew.let_go(kept).await;
-            console.mask().begin(false, &options.env);
+            begin_mask(&console, &options, false);
         }
         let directory = &self.crew.launcher.directory;
         let config = options.config.as_ref().map(|config| directory.join(config));
         let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
         console.begin(root, &options, goes_on).await;
-        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        for name in short {
+            console.error_line(format_args!("  ! {name} is too short to be hidden in what this run prints and leaves"));
+        }
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| console.cleaned(error));
+        console.clean(self.leaves());
         console.finish(&outcome, self.kept.is_some()).await;
         console.connect(None);
         outcome
     }
 
-    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
+    async fn run_or_carry_on(&mut self, mut options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         let mut has_passed_from_there = false;
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
@@ -280,6 +316,8 @@ impl Engine {
             }
             self.crew.let_go(kept).await;
         }
+        let asked = options.clone();
+        options.ground.settle(&mut options.env)?;
         // Files may have come or gone, and with them where imports lead.
         self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
@@ -295,9 +333,15 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let passed = match run(&mut self.crew, options).await {
+        let outcome = match options.ground.set_up(&options.env, &self.crew.launcher.console).await {
+            Ok(()) => run(&mut self.crew, options).await,
+            Err(error) => Err(error),
+        };
+        let passed = match outcome {
             Ok(Outcome::Kept(kept)) => {
-                self.kept = Some(*kept);
+                // The next run asks with the same words, not with the ports of this one.
+                let basis = asked.ground.basis();
+                self.kept = Some(Kept { options: asked, basis, ..*kept });
                 Ok(false)
             }
             Ok(Outcome::Finished(passed)) => {
@@ -355,17 +399,66 @@ enum Went {
 async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Went> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
-    crew.send(kept.worker, ToWorker::CarryOn {});
-    let attempt =
-        crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let has_changed = kept.config.web_servers.iter().any(|server| {
+        server.files(&kept.test.file).is_none_or(|files| {
+            files.iter().any(|(path, now)| kept.files.get(path).is_none_or(|before| before != now && before.0 <= kept.began))
+        })
+    });
+    let mut has_restarted = false;
+    let mut has_test_changed = false;
+    let mut is_further = false;
+    let attempt = loop {
+        console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
+        crew.send(kept.worker, ToWorker::CarryOn {});
+        let attempt = crew
+            .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(*attempt) } else { None })
+            .await;
+        match &attempt {
+            // The worker knows the changed test by now, so next it takes the app for what changed.
+            Ok(CarriedOn { stuck: true, repeated: None, .. }) => has_test_changed = true,
+            // It failed on the page from before the app changed, which says nothing about the app.
+            Ok(CarriedOn { result: Some(result), repeated: None, .. })
+                if has_changed && options.live.is_none() && result.kept && result.status == Status::Failed =>
+            {
+                is_further = true;
+            }
+            Ok(CarriedOn { stuck: true, .. }) if has_changed && !has_restarted && !crew.servers.is_empty() => {
+                let commands: Vec<_> = crew.servers.iter().map(|server| format!("`{}`", server.command())).collect();
+                console.line(format_args!("  It stopped at the same step again, so {} is restarted.", commands.join(" and ")));
+                match crew.restart_servers(options.color).await {
+                    Ok(true) => has_restarted = true,
+                    Ok(false) => {
+                        break Err(Error::Setup("the server was restarted, and gives the tests other variables now".into()));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
+            _ => break attempt,
+        }
+    };
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
             console.line(live(&result, &kept.config.root));
             return Ok(Went::Further);
         }
-        Ok(CarriedOn { result: Some(result), saved, .. }) => {
-            console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
+        // Steps done twice can be what makes a later one fail, so only a run from the start can tell.
+        Ok(CarriedOn { result: Some(result), repeated, .. })
+            if result.status == Status::Failed && repeated.map_or(has_changed, |steps| steps > 0) =>
+        {
+            let problem = match repeated {
+                None => "it fails further on, and the app has changed too".to_owned(),
+                Some(1) => "it fails further on, after 1 step was done again".to_owned(),
+                Some(steps) => format!("it fails further on, after {steps} steps were done again"),
+            };
+            if has_restarted { format!("the server was restarted, and {problem}") } else { problem }
+        }
+        Ok(CarriedOn { result: Some(result), saved, repeated, .. }) => {
+            let how = match repeated {
+                None => "from where the test stopped".to_owned(),
+                Some(1) => "with the app as it is now, and 1 step done again".to_owned(),
+                Some(steps) => format!("with the app as it is now, and {steps} steps done again"),
+            };
+            console.line(format_args!("  Carried on {how}, which saved {:.1}s:", saved / 1000.0));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
             let tests = std::slice::from_ref(&kept.test);
             let reporters = Reporters::read(
@@ -395,10 +488,28 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             }
             "it cannot be carried on again".to_owned()
         }
-        Ok(CarriedOn { problem, .. }) => problem.unwrap_or_default(),
+        Ok(CarriedOn { problem, stuck, .. }) => {
+            for server in kept.config.web_servers.iter().filter(|_| stuck && has_changed) {
+                if let Some(url) = server.url().filter(|_| !crew.servers.iter().any(|running| running.is(server))) {
+                    console.line(format_args!(
+                        "  The server at {url} was already running, so it was not restarted. If it does not show changes by itself, restart it."
+                    ));
+                }
+            }
+            let is_same = !has_changed && !has_test_changed && !kept.config.web_servers.is_empty();
+            match problem.unwrap_or_default() {
+                problem if has_restarted => format!("the server was restarted, and {problem}"),
+                problem if stuck && is_same => format!("{problem}, and no file has changed since"),
+                // Why it could not be tried another way matters less.
+                _ if has_test_changed => "it stopped at the same step again".to_owned(),
+                _ if is_further && !stuck => "it fails further on, and the app has changed too".to_owned(),
+                problem => problem,
+            }
+        }
         Err(error) => error.to_string(),
     };
-    console.line(format_args!("  Starting over: {problem}."));
+    let end = if problem.ends_with('?') { "" } else { "." };
+    console.line(format_args!("  Starting over: {problem}{end}"));
     Ok(Went::Nowhere)
 }
 
@@ -421,6 +532,7 @@ struct Wanted {
     filters: Vec<Filter>,
     grep: Option<String>,
     grep_invert: Option<String>,
+    kept_back: Vec<PathBuf>,
 }
 
 /// Reads the config and finds the tests. Node does what our own runtime cannot.
@@ -449,7 +561,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
             explain("Node runs the tests, as EveryTest cannot read their config yet:", &reasons, &directory, &console);
         }
     }
-    let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    let mut config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
     if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
@@ -465,16 +577,25 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     if let Some(run) = &mut crew.run {
         run.leaves = leaves(&config, &reporters);
+        if options.tells_where {
+            run.leaves.push(directory.join(RUNS));
+        }
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers, &console, options.color) };
+    let servers = if options.list {
+        JoinSet::new()
+    } else {
+        config.web_servers.splice(0..0, options.ground.web_servers(&options.env));
+        start_servers(&config.web_servers, &console, options)
+    };
     let mut finder = Finder { crew, idle, first, asked, for_node: HashSet::new() };
     let wanted = Wanted {
         projects,
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
+        kept_back: options.kept_back.clone(),
     };
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
@@ -574,12 +695,12 @@ impl Finder<'_> {
             if options.no_deps { BTreeSet::new() } else { needed(&given, projects) }
         };
         let workers = worker_count(config.workers.as_deref())?;
-        divide(&mut tests, workers);
         if let Some(shard) = config.shard {
             let everywhere = needed(&tests);
             tests.retain(|test| !everywhere.contains(&test.project));
-            keep_shard(&mut tests, shard)?;
+            keep_shard(&mut tests, shard, weighs_without_skipped(&config.root))?;
         }
+        divide(&mut tests, workers);
         is_all &= tests.len() == found;
 
         // What others depend on runs in full.
@@ -588,7 +709,8 @@ impl Finder<'_> {
         let is_wanted = |test: &Test| test.round == 0 || !needed.contains(&test.project);
         if !needed.is_empty() && !(is_all && needed.is_subset(&asked_for)) {
             tests.retain(|test| !needed.contains(&test.project));
-            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None };
+            let kept_back = options.kept_back.clone();
+            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None, kept_back };
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
@@ -705,6 +827,7 @@ fn explain(title: &str, reasons: &[String], directory: &Path, console: &Console)
 }
 
 async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
+    let began = SystemTime::now();
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
@@ -729,7 +852,7 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     if let Some(Err(error)) = failed.into_iter().next() {
         return Err(error);
     }
-    let told: Vec<_> = crew.servers.iter().flat_map(|server| server.told.clone()).collect();
+    let told = crew.told();
     if !told.is_empty() {
         // Workers that are there already do not know what the servers said.
         for worker in idle.drain(..) {
@@ -754,7 +877,8 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     };
     let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
-        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global })));
+        let files = config.web_servers.iter().filter_map(|server| server.files(&test.file)).flatten().collect();
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, files, began, basis: Vec::new() })));
     }
     if let Some(global) = global {
         crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
@@ -769,8 +893,9 @@ fn only_goal<'a>(tests: &'a [Test], projects: &[Project]) -> Option<&'a Test> {
     goals.next().filter(|_| goals.next().is_none())
 }
 
-fn start_servers(servers: &[WebServer], console: &Console, color: bool) -> JoinSet<Result<Option<Running>>> {
-    servers.iter().cloned().map(|server| server.start(console.clone(), color)).collect()
+fn start_servers(servers: &[WebServer], console: &Console, options: &Options) -> JoinSet<Result<Option<Running>>> {
+    let on = options.env.get("EVERYTEST_ON");
+    servers.iter().cloned().map(|server| server.start(console.clone(), options.color, on.cloned())).collect()
 }
 
 /// The tests found, without those for browsers that are not driven yet.
@@ -833,6 +958,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
     let count = worker_count(config.workers.as_deref())?.min(schedule.width());
+    report.workers = count;
     let known: Known = tests.iter().map(|test| ((test.project, test.file.as_path(), test.index), test)).collect();
 
     let mut plugins: BTreeMap<&Need, usize> = BTreeMap::new();
@@ -1029,6 +1155,11 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     }
     if options.live.is_some() && kept.is_some() {
         return Ok((true, kept));
+    }
+    for server in &mut crew.servers {
+        if let Some(complaint) = server.complaint().await {
+            console.error_line(format_args!("  ! {complaint}"));
+        }
     }
     Ok((report.finish(started.elapsed(), config.fail_on_flaky_tests)?, kept))
 }
@@ -1266,8 +1397,8 @@ impl Crew {
     }
 
     async fn collect(&mut self, worker: WorkerId, wanted: Wanted) -> Result<Collected> {
-        let Wanted { projects, filters, grep, grep_invert } = wanted;
-        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert });
+        let Wanted { projects, filters, grep, grep_invert, kept_back } = wanted;
+        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, kept_back });
         self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 
@@ -1380,6 +1511,22 @@ impl Crew {
             self.launcher.console.error_line(format_args!("  ! {error}"));
         }
         self.stop().await;
+    }
+
+    /// Answers whether what the servers print gives the tests the same variables as before.
+    async fn restart_servers(&mut self, color: bool) -> Result<bool> {
+        let console = &self.launcher.console;
+        let before = self.told();
+        let restarting: JoinSet<_> = self.servers.drain(..).map(|server| server.restart(console.clone(), color)).collect();
+        for restarted in restarting.join_all().await {
+            self.servers.extend(restarted?);
+        }
+        Ok(self.told() == before)
+    }
+
+    /// The variables that what the servers printed gives to the tests.
+    fn told(&self) -> HashMap<String, String> {
+        self.servers.iter().flat_map(|server| server.told.clone()).collect()
     }
 
     /// Stops the workers, then the servers. The next run may need their ports at once.

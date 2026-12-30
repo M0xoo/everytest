@@ -30,3 +30,7 @@ test.describe.serial('one after the other', () => {
   test('stops', () => expect('a').toContain('b'));
   test('never runs', () => {});
 });
+test('fails, then skips itself', ({}, info) => {
+  test.skip(info.retry > 0);
+  expect(1).toBe(2);
+});

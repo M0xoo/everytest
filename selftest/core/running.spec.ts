@@ -257,6 +257,46 @@ test('counts', () => expect(twice(2)).toBe(4));`,
   }
 });
 
+const LIMIT = 'Test timeout of 500ms exceeded.';
+/** How each test ends whose time is up, and what it says first. Each as Playwright has it. */
+const LIMITS = [
+  ['a call', `await page.locator('#nowhere').click();`, 'timedOut', LIMIT],
+  ['a call that is caught', `await page.locator('#nowhere').click().catch(() => {});`, 'timedOut', LIMIT],
+  ['a call with a limit of its own', `await page.locator('#nowhere').click({ timeout: 50 });`, 'failed', '#nowhere'],
+  ['a check', `await expect(page.locator('#nowhere')).toBeVisible();`, 'timedOut', LIMIT],
+  ['a check of values', `await expect.poll(() => 1).toBe(2);`, 'failed', 'expect(received)'],
+  ['nothing', `await new Promise(() => {});`, 'timedOut', LIMIT],
+  ['nothing, after a soft check', `expect.soft(1).toBe(2); await new Promise(() => {});`, 'failed', 'expect(received)'],
+  ['meant to fail', `test.fail(); await new Promise(() => {});`, 'timedOut', LIMIT],
+  ['late, without having waited', `const end = Date.now() + 510; while (Date.now() < end);`, 'passed', undefined],
+  ['late, then it throws', `const end = Date.now() + 510; while (Date.now() < end); throw new Error('mine');`, 'failed', 'mine'],
+] as const;
+for (const runtime of ['native', 'node']) {
+  test(`a test whose time is up: ${runtime}`, async ({ project }) => {
+    const tests = LIMITS.map(([title, body]) => `test('${title}', async ({ page }) => { test.setTimeout(500); ${body} });`);
+    project.write({ 'a.spec.ts': `import { test, expect } from '@playwright/test';\n${tests.join('\n')}` });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { stdout } = await project.check('--reporter=json');
+    const results = JSON.parse(stdout).suites[0].specs.map((spec) => [spec.title, spec.tests[0].status, spec.tests[0].results[0]]);
+    expect(results.map(([title, , { status }]) => [title, status])).toEqual(LIMITS.map(([title, , status]) => [title, status]));
+    results.forEach(([, , { errors }], at) => expect(errors[0]?.message.includes(LIMITS[at][3])).toBe(LIMITS[at][3] && true));
+    expect(results.filter(([, verdict]) => verdict === 'expected').map(([title]) => title)).toEqual(['late, without having waited']);
+  });
+}
+
+test('a test whose time is up, and a timer that is ahead of the clock', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test } from '@playwright/test';
+const { setTimeout } = globalThis;
+globalThis.setTimeout = ((run: () => void, ms: number) => setTimeout(run, ms - 20)) as any;
+test('waits', async () => { test.setTimeout(300); await new Promise(() => {}); });`,
+  });
+  project.env.EVERYTEST_RUNTIME = 'node';
+  const { said } = await project.check();
+  expect(said).toContain('Test timeout of 300ms exceeded.');
+  expect(said).not.toContain('thrown: undefined');
+});
+
 test('many files are read ahead by several workers, and each stays itself', async ({ project }) => {
   const names = Array.from({ length: 40 }, (_, i) => `${i + 10}.spec.ts`);
   const text = (name: string) => `import { test } from 'everytest';\ntest('is ${name}', () => {});`;
@@ -292,3 +332,30 @@ test('a session sees where a name of the tsconfig leads now', async ({ project }
   project.write({ 'tsconfig.json': paths('two') });
   expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is two');
 });
+
+for (const runtime of [null, 'node']) {
+  test(`a session has the variables of each run, and those of the config${runtime ? ' in Node' : ''}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    project.write({
+      'everytest.config.ts': `process.env.FROM_CONFIG = \`config \${process.env.NAME}\`;
+export default { globalSetup: './setup.ts', webServer: { command: 'node server.mjs', port: Number(process.env.PORT), timeout: 5000, env: { ADDED: 'yes' } } };`,
+      'setup.ts': 'export default () => { process.env.FROM_SETUP = `setup ${process.env.NAME}`; };',
+      'server.mjs': `import { createServer } from 'node:http';
+const { NAME, FROM_CONFIG, ADDED, PORT } = process.env;
+createServer((_, response) => response.end(\`server \${NAME}, \${FROM_CONFIG}, \${ADDED}\`)).listen(PORT);`,
+      // Node has no terminal.
+      'a.spec.ts': `import { test } from 'everytest';
+test('says', async ({ request${runtime ? '' : ', terminal'} }) => {
+  const served = await (await request.get(\`http://localhost:\${process.env.PORT}/\`)).text();
+  const seen = ${runtime ? "''" : `(await terminal.exec(['sh', '-c', 'echo "terminal \${NAME-undefined}; "'])).stdout.trimEnd() + ' '`};
+  console.log(\`test \${process.env.NAME}; \${process.env.FROM_SETUP}; \${seen}\${served}\`);
+});`,
+    });
+    for (const NAME of ['first', 'second', null]) {
+      const { said } = await project.run([everytest, 'check'], { NAME, PORT: String(await freePort()) });
+      const name = NAME ?? 'undefined';
+      const terminal = runtime ? '' : `terminal ${name}; `;
+      expect(said).toContain(`test ${name}; setup ${name}; ${terminal}server ${name}, config ${name}, yes\n`);
+    }
+  });
+}

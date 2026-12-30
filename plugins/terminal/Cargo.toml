@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Command line programs in a terminal, for EveryTest"
 
+[package.metadata.everytest]
+systems = ["linux", "macos"]
+
 [dependencies]
 base64.workspace = true
 everytest-plugin-sdk.workspace = true

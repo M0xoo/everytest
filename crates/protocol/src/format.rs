@@ -234,8 +234,6 @@ pub struct CarriedOn {
     /// Why it says nothing about the test, which then runs from the start.
     pub problem: Option<String>,
     pub result: Option<Ended>,
-    /// Milliseconds of steps that were not run again.
-    pub saved: f64,
     /// Whether it stopped at the same step again, and can be asked again, also after the app was started again.
     pub stuck: bool,
 }

@@ -21,6 +21,7 @@ use tokio::{
 
 use crate::{
     Error, Filter, Result,
+    aside::Aside,
     door::{self, Door},
     event::Area,
     format_worker, formats, native, node,
@@ -313,6 +314,16 @@ pub struct Test {
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
+    /// What the project says of it, which no worker knows.
+    #[serde(skip)]
+    pub aside: Option<Aside>,
+}
+
+impl Test {
+    /// Whether it may fail without failing the run.
+    pub fn is_aside(&self) -> bool {
+        self.aside.as_ref().is_some_and(|aside| !aside.is_over)
+    }
 }
 
 fn passed() -> String {
@@ -372,8 +383,6 @@ pub struct CarriedOn {
     /// Why it says nothing about the test, which has to run from the start.
     pub problem: Option<String>,
     pub result: Option<TestResult>,
-    /// Milliseconds of steps that were not run again.
-    pub saved: f64,
     /// Whether it stopped at the same step, and can be tried once more.
     pub stuck: bool,
     /// How many steps were done again, if the app was taken for the one that changed.

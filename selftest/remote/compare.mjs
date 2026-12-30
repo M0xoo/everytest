@@ -13,11 +13,25 @@ const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
 const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
+/** A suite takes about a minute. One that stands still says where, and does not use up the time of the whole job. */
+const LIMIT = 5 * 60_000;
+
 async function run(command, args, cwd, env = {}) {
   const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env } });
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', text => (said += text));
-  const code = await new Promise(done => child.on('close', done));
+  const over = new Promise(done => child.on('close', done));
+  const limit = setTimeout(() => {
+    const running = execFileSync('ps', ['-axww', '-o', 'pid,ppid,etime,command'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n');
+    // Not the many processes that a browser has.
+    const ours = running.filter(line => /everytest|worker\.mjs|ssh/.test(line) && !line.includes('--type=')).map(line => line.slice(0, 300));
+    // The tests that are missing in what it said are those that did not end.
+    console.log(`stands still after ${LIMIT / 1000} s: ${command} ${args.join(' ')}\nwhat runs:\n${ours.join('\n')}\nwhat it said:\n${said}`);
+    child.kill();
+    process.exit(1);
+  }, LIMIT);
+  const code = await over;
+  clearTimeout(limit);
   return { said, code };
 }
 
@@ -150,7 +164,7 @@ async function checked(folder, all, side, on) {
   cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
   await run('git', ['init', '-q'], project);
   const began = performance.now();
-  const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
+  const { said, code } = await run(everytest, ['check', ...on, '--reporter=list,json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
   const seconds = ((performance.now() - began) / 1000).toFixed(1);
   const report = join(project, 'report.json');
   if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);

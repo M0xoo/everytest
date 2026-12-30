@@ -82,6 +82,7 @@ struct Going {
 struct Tried {
     status: String,
     is_failure: bool,
+    is_aside: bool,
     shown: Value,
 }
 
@@ -148,7 +149,9 @@ impl Page {
             }
             Event::Seen { test, view } => self.going(test).views.extend(views(&view)),
             Event::Printed { text, test: Some(test), .. } => self.going(test).printed += &text,
-            Event::Ended { test, status, is_failure, duration, errors, page_errors, annotations, attachments, .. } => {
+            Event::Ended {
+                test, status, is_failure, is_aside, duration, errors, page_errors, annotations, attachments, ..
+            } => {
                 let notes = annotations.into_iter().map(|note| match note.description {
                     Some(text) => format!("{}: {text}", note.kind),
                     None => note.kind,
@@ -169,7 +172,7 @@ impl Page {
                     "views": if status == "skipped" { Vec::new() } else { views },
                     "output": printed,
                 });
-                self.tried.entry(test).or_default().push(Tried { status, is_failure, shown });
+                self.tried.entry(test).or_default().push(Tried { status, is_failure, is_aside, shown });
             }
             Event::Finished { duration, .. } => return self.write(duration),
             _ => {}
@@ -264,8 +267,10 @@ fn verdict(tried: &[Tried]) -> &'static str {
     match tried.iter().rfind(|tried| tried.status != "interrupted") {
         None => "did_not_run",
         Some(last) if last.is_failure => "failed",
+        Some(last) if last.is_aside => "set_aside",
+        // One that skips itself on a retry has failed, too.
+        Some(_) if tried.iter().any(|tried| tried.is_failure || tried.is_aside) => "flaky",
         Some(last) if last.status == "skipped" => "skipped",
-        Some(_) if tried.iter().any(|tried| tried.is_failure) => "flaky",
         Some(_) => "passed",
     }
 }
@@ -401,8 +406,9 @@ mod tests {
     fn says_what_came_of_a_test() {
         let tried = |all: &[(&str, bool)]| {
             let tried = |(status, is_failure): &(&str, bool)| Tried {
-                status: (*status).to_owned(),
+                status: status.trim_start_matches("aside ").to_owned(),
                 is_failure: *is_failure,
+                is_aside: status.starts_with("aside "),
                 shown: Value::Null,
             };
             verdict(&all.iter().map(tried).collect::<Vec<_>>())
@@ -413,6 +419,9 @@ mod tests {
         // One that should fail, and does.
         assert_eq!(tried(&[("failed", false)]), "passed");
         assert_eq!(tried(&[("skipped", false)]), "skipped");
+        assert_eq!(tried(&[("failed", true), ("skipped", false)]), "flaky");
+        assert_eq!(tried(&[("aside failed", false), ("aside failed", false)]), "set_aside");
+        assert_eq!(tried(&[("aside failed", false), ("passed", false)]), "flaky");
     }
 
     #[test]

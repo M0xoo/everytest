@@ -272,6 +272,7 @@ const isolate = async (test) => {
   time.restore();
   Object.keys(root.ctx).forEach((name) => delete root.ctx[name]);
   keyboard.letGo();
+  forgetFields();
   mouse.over = null;
   const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
   if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));

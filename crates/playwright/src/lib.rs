@@ -2,6 +2,7 @@
 
 mod for_node;
 mod jsx;
+pub mod outline;
 mod plain;
 mod translate;
 

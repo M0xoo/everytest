@@ -283,7 +283,9 @@ impl Seen {
             }
             "-android predicate string" => {
                 let predicate = predicate::read(value)?;
-                self.matching(around, |node| predicate.fits(node))
+                let told = self.told(around.unwrap_or(0));
+                let found = (1..told.nodes.len()).filter(|node| predicate.fits(&told.nodes[*node])).collect();
+                self.known_again(&told, found)
             }
             "-android class chain" => {
                 let told = self.told(0);
@@ -433,7 +435,7 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         "fingerprint" => (&["fingerprintId"], &[]),
         "replaceElementValue" => (&["elementId", ELEMENT, "text"], &[]),
         "listApps" => (&["user"], &[]),
-        "scroll" => (&["strategy", "selector", "maxSwipes"], &[]),
+        "scroll" => (&["strategy", "selector"], &["maxSwipes", "elementId", "direction", "fromStart"]),
         "pullFile" => (&["remotePath", "path"], &[]),
         "pushFile" => (&["remotePath", "path"], &["payload", "data"]),
         "setClipboard" => (&["content", "contentType", "label"], &[]),

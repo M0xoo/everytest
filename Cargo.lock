@@ -962,6 +962,7 @@ dependencies = [
  "everytest-maestro",
  "everytest-protocol",
  "everytest-remote",
+ "everytest-sandbox",
  "everytest-server",
  "rmcp",
  "serde",
@@ -1114,6 +1115,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
+ "sha2 0.11.3",
  "thiserror",
  "tokio",
  "url",
@@ -1306,6 +1308,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "everytest-sandbox"
+version = "0.0.1"
+dependencies = [
+ "everytest-engine",
+ "everytest-maestro",
 ]
 
 [[package]]

@@ -327,24 +327,33 @@ export interface Rows {
 export interface Database {
   /** One more of these, with options of its own; it ends with the test. */
   newSession(options?: DatabaseOptions): Promise<Database>;
-  /** Run one statement, with a value for each `?` in it; answers how many rows it changed. */
+  /** Run one statement, with a value for each `?` or `$1` in it; answers how many rows it changed. */
   run(sql: string, ...values: unknown[]): Promise<number>;
   /** Run all statements of a file. */
   runFile(path: string): Promise<void>;
   /** Add a row, or a list of them, to a table. */
   insert(table: string, rows: Record<string, unknown> | Record<string, unknown>[]): Promise<void>;
-  /** The rows that a statement answers, with a value for each `?` in it. */
+  /** The rows that a statement answers, with a value for each `?` or `$1` in it. */
   query(sql: string, ...values: unknown[]): Rows;
   /** The rows of a table, or those with `{ column: value }`. */
   table(name: string, where?: Record<string, unknown>): Rows;
+  /** Where the database is, for the app to connect to. */
+  address(): Promise<string>;
 }
 
 export type DatabaseOptions = {
-  /** The file it is in. Without one, every test has a database of its own in memory. */
+  /** The SQLite file it is in. Without a file, a url or a server, every test has an SQLite database of its own in memory. */
   file?: string;
+  /** The address of the one database that all tests use. */
+  url?: string;
+  /**
+   * Where every test gets a database of its own: the address of a server, an image to start one from, or `postgres`, `mysql` or
+   * `mariadb` for the one that is installed.
+   */
+  server?: string;
   /** Files with statements that run when the test begins. */
   setup?: string[];
-  /** Whether all that is in the file from before is deleted first. */
+  /** Whether all that is in the file or at the url from before is deleted first. */
   fresh?: boolean;
 };
 

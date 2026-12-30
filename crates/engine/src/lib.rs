@@ -1,5 +1,6 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
+mod aside;
 mod door;
 mod event;
 pub mod for_node;

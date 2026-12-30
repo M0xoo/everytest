@@ -173,6 +173,20 @@ fn for_html(mut options: Map<String, Value>, env: &HashMap<String, String>, dire
     options
 }
 
+/// Where reports of plugins go, as far as their options tell without asking them.
+pub fn places(plugins: &[Chosen], root: &Path) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    for Chosen { name, options } in plugins {
+        let given = |option: &str| options.get(option).and_then(Value::as_str);
+        places.extend(["file", "folder", "outputFile"].iter().filter_map(|option| given(option)).map(|place| root.join(place)));
+        let folder = given("outputFolder").or_else(|| (name == "html").then_some("playwright-report"));
+        if let Some(folder) = folder.map(|folder| root.join(folder)) {
+            places.extend([folder.join("index.html"), folder]);
+        }
+    }
+    places
+}
+
 /// Paths in the environment start where the command runs, and those in the config next to it.
 fn output_file(
     format: Format,
@@ -253,6 +267,15 @@ mod tests {
             [("open".to_owned(), json!("always"))]
         );
         assert_eq!(read(&json!("html"), &[]).screen, Screen::List);
+    }
+
+    #[test]
+    fn knows_the_places_of_plugins() {
+        let given = json!(["html", { "plugin": "./list.mjs", "file": "all.md", "title": "Shop" }, { "plugin": "slack" }]);
+        let places = super::places(&read(&given, &[("PLAYWRIGHT_HTML_REPORT", "page")]).plugins, Path::new("/project"));
+        assert_eq!(places, ["/here/page/index.html", "/here/page", "/project/all.md"].map(PathBuf::from));
+        let usual = super::places(&read(&json!("html"), &[]).plugins, Path::new("/project"));
+        assert_eq!(usual[1], Path::new("/project/playwright-report"));
     }
 
     #[test]

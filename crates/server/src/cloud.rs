@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use everytest_engine::{Error, Options, Output, Result, describe};
-use everytest_remote::{Ending, Tells, Variables, settings};
+use everytest_engine::{Error, Options, Output, Result, describe, trust::settings};
+use everytest_remote::{Ending, Tells, Variables};
 use reqwest::Method;
 use tokio::{signal, sync::watch, time::sleep};
 

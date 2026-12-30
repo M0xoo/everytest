@@ -248,7 +248,9 @@
       found.push(element);
       return true;
     };
-    for (const child of root instanceof Document ? [root.documentElement] : childrenOf(root)) visit(child);
+    if (root instanceof Document) visit(root.documentElement);
+    else if (root instanceof Element) visit(root);
+    else for (const child of childrenOf(root)) visit(child);
     return found.sort(documentOrder);
   }
 
@@ -486,7 +488,11 @@
     return element.getAttribute('aria-checked') === 'true';
   }
 
-  const controlOf = (element) => element.closest('label')?.control ?? element;
+  /** What takes the input meant for an element: the field of the label around it, unless it takes input itself. */
+  function controlOf(element) {
+    if (element.isContentEditable || element.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]')) return element;
+    return element.closest('label')?.control ?? element;
+  }
 
   // --- locators: a list of parts, each narrowing the last ---
 

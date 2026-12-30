@@ -525,8 +525,9 @@ async fn perform(driver: &impl Driver, action: &str, usage: &Usage, directory: &
             // What is there may be something else after the first.
             for _ in 0..first["times"].as_u64().unwrap_or(1) {
                 sleep_until(next).await;
-                next = Instant::now() + after("apart");
+                let begun = Instant::now();
                 touch(driver, &finger, end).await?;
+                next = (begun + after("apart")).max(Instant::now() + after("rest"));
             }
         }
         "drag" => {

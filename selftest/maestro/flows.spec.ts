@@ -133,6 +133,8 @@ test('two taps are as far apart as with Maestro, and further when a flow says so
   await on(page, '- doubleTapOn: Press\n- assertVisible: Far\n', info, check);
   const slow = '- tapOn:\n    text: Press\n    repeat: 2\n    delay: 1500\n- assertVisible: Far\n';
   await on(page.replace('515', '1450'), slow, info, check);
+  const isSlowAtFirst = `<script>onmousedown = () => { const end = performance.now() + (last ? 0 : 200); while (performance.now() < end); }</script>`;
+  await on(page + isSlowAtFirst, '- doubleTapOn: Press\n- assertVisible: Far\n', info, check);
 });
 
 test('a page hears of every key, as from a keyboard', async ({ check }, info) => {

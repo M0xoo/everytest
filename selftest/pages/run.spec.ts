@@ -98,7 +98,7 @@ test('on a phone the reason is above the screen, and the failures are turned one
   await expect(headline(page)).toHaveText('pays with a saved card');
   await expect(page.getByRole('button', { name: 'The next test' })).toBeFocused();
   // The rest of the account is behind one line.
-  await page.getByRole('link', { name: /back to all runs/ }).click();
+  await page.getByRole('link', { name: /back to the runs/ }).click();
   await expect(page.locator('.switch summary')).toHaveText('Tinmug / All runs');
   await expect(page.getByRole('link', { name: 'Team' })).toBeHidden();
   await page.locator('.switch summary').click();
@@ -360,7 +360,21 @@ test('a run that waits says for what, and then that it did not start', async ({ 
   await expect(middle(page, 'Waits for a machine')).toBeVisible();
   await expect(page.getByText('Acme has 2 going on already, which is as many as it may have at once.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copy: everytest check' })).toHaveCount(0);
+  await expect(page.getByText('It starts by itself when there is room.')).toBeVisible();
+  await expect(page.locator('.ahead').getByRole('link', { name: 'Run 215' })).toHaveAttribute('href', '/runs/r_215');
   state = 'refused';
   await expect(middle(page, 'Not started')).toBeVisible();
   await expect(page.getByText('There are no machines today.')).toBeVisible();
+});
+
+test('a run that nothing was heard of says what can be done', async ({ pages, page }) => {
+  await page.route('**/v1/runs/r_149', async route => {
+    const answer = await route.fetch();
+    await route.fulfill({ json: { ...(await answer.json()), tests: 0, done: 0, why: 'nothing was heard of it for a minute' } });
+  });
+  await page.route('**/v1/runs/r_149/events*', route => route.fulfill({ body: '' }));
+  await pages.open('/runs/r_149');
+  await expect(middle(page, 'Stopped')).toBeVisible();
+  await expect(page.getByText('Nothing was heard of it for a minute.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy: everytest check' })).toBeVisible();
 });

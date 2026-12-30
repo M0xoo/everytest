@@ -29,7 +29,7 @@ export async function keys(server, me, account, places) {
     say(said);
   }
 
-  const project = ({ id, minutes }, keys) => h('li', {}, h('p', {}, h('b', {}, id)), h('span', {}, minutes !== undefined && `${count(minutes, 'minute')} a month`), h('span', {}, count(keys.filter(key => key.project === id).length, 'key')),
+  const project = ({ id, minutes }, keys) => h('li', {}, h('p', {}, h('b', {}, id)), h('span', {}, minutes !== undefined && `${count(minutes, 'minute')} a month`), h('span', {}, isMember && count(keys.filter(key => key.project === id).length, 'key')),
     isOwner && h('button', { class: 'link', 'aria-label': `Delete ${id}`, onclick: () => sure(`Delete ${id}?`, 'This cannot be taken back.', 'Delete', async () => {
       await ask(`${path}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await gone(`${id} is deleted`);

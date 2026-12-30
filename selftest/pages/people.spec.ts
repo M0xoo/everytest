@@ -51,6 +51,20 @@ test('invites somebody, who joins with the link once', async ({ visit }) => {
   await owner.getByLabel('Who', { exact: true }).fill('ben@example.com');
   await expect(owner.locator('select[name=how]')).toHaveValue('mail');
   await expect(owner.getByText('Their e-mail address.')).toBeVisible();
+  const make = owner.getByRole('button', { name: 'Make the link' });
+  const refuses = async (why: string) => {
+    await make.click();
+    await expect.poll(() => owner.getByLabel('Who', { exact: true }).evaluate((field: any) => field.validationMessage)).toContain(why);
+    await expect(title(owner)).toHaveText('1 person, 1 invited');
+  };
+  await owner.locator('select[name=how]').selectOption('stand-in');
+  await refuses('choose “anything, by mail”');
+  await owner.getByLabel('Who', { exact: true }).fill('page-ben');
+  await refuses('page-ben is invited already.');
+  await owner.locator('select[name=how]').selectOption('mail');
+  await refuses('This is not an e-mail address.');
+  await owner.getByLabel('Who', { exact: true }).fill('page-ines');
+  await expect(owner.getByText('page-ines is in the team already')).toBeVisible();
 
   const wrong = await visit('page-eve', path(link));
   await wrong.getByRole('button', { name: 'Join as page-eve' }).click();

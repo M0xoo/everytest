@@ -1,5 +1,5 @@
 // A run, while it goes on and afterwards. It opens on the first test that failed.
-import { $, $$, ask, command, count, date, h, hour, icon, long, middle, PHONE, runsOf, sentence, show, sure, when } from './page.js';
+import { $, $$, ask, command, count, date, h, hour, icon, listLeft, long, middle, PHONE, runsOf, sentence, show, sure, when } from './page.js';
 import { cause, follow, name, place, reason, Recording } from './recording.js';
 import { replay, ticks } from './replay.js';
 import { called } from './runs.js';
@@ -158,15 +158,21 @@ export async function run(server, me, id) {
       held && h('div', { class: 'tools' }, h('span', {}, `The machine waits until ${hour(held.until)}`), h('button', { class: 'button', onclick: () => dialog.showModal() }, `Carry on from ${from}`)), dialog];
   }
 
+  /** The runs of the account that go on, which one that waits is behind. */
+  let before = [];
+  const ahead = () => [h('p', {}, before.length ? 'It starts by itself when there is room. These go on now:' : 'It starts by itself when there is room.'),
+    before.length > 0 && h('ul', { class: 'ahead' }, before.map(run => h('li', {}, h('a', { href: `/runs/${encodeURIComponent(run.id)}` }, `Run ${run.number}`), ` ${run.project}`)))];
+
   /** What there is to say about a run that has no test to show. */
   function nothing() {
     const why = about.why && h('p', {}, sentence(about.why));
     const total = recording.tests.size || about.tests;
     if (!isRead && about.tests > 0 && !isOn() && about.state !== 'refused') return null;
-    if (about.state === 'waiting') return middle('clock', 'Waits for a machine', why);
+    if (about.state === 'waiting') return middle('clock', called(about), why, ahead());
     if (about.state === 'refused') return middle('warn', 'Not started', why, h('p', {}, h('a', { href: `/${account.id}/machines` }, 'What is used, and what one run gets')), h('p', {}, 'Run it on your own computer:'), command('everytest check'));
     if (about.state === 'running') return middle('dot', total ? 'Running' : 'Starts');
-    if (about.state === 'stopped') return middle('warn', 'Stopped', why ?? h('p', {}, 'It ended before all of its tests did.'), total > 0 && h('p', {}, `${recording.done.length} of ${count(total, 'test')} ran.`));
+    if (about.state === 'stopped') return middle('warn', 'Stopped', why ?? h('p', {}, 'It ended before all of its tests did.'), total > 0 && h('p', {}, `${recording.done.length} of ${count(total, 'test')} ran.`),
+      /^nothing was heard/.test(about.why) && [h('p', {}, 'The computer with the tests went off or lost its network, or the command was ended there. Run it again:'), command('everytest check')]);
     if (recording.problem) return middle('cross', about.state === 'failed' ? 'Failed' : 'No test ran', h('p', {}, recording.problem));
     if (!total) return middle('warn', 'No test ran', h('p', {}, 'Look at which files and names the command was given.'));
     if (about.state === 'passed') return lengths(total);
@@ -258,10 +264,10 @@ export async function run(server, me, id) {
       if (PHONE.matches) isTurned = Boolean(link && chosen);
       else link?.scrollIntoView({ block: 'nearest' });
     }
-    part(last, 'last', isTimes, () => [link({ [TIMES]: '' }, { 'aria-current': isTimes && 'page' }, () => { isTimes = true; turn({ [TIMES]: '' }); }, 'Tests over time'), h('a', { href: runsOf(account, about.project) }, about.project)]);
+    part(last, 'last', isTimes, () => [link({ [TIMES]: '' }, { 'aria-current': isTimes && 'page' }, () => { isTimes = true; turn({ [TIMES]: '' }); }, 'Tests over time'), h('a', { href: runsOf(account, about.project) }, `Runs of ${about.project}`)]);
     part(bar, 'bar', [isTimes, state, picked?.id, picked?.status], top);
     const live = picked?.status === 'running' && [now().steps.map(step => step.duration), now().frames.length];
-    part(body, 'body', isTimes ? [TIMES, recording.length, recording.tries, state] : picked ? [picked.id, picked.status, picked.tries.length, live, about.why, problem] : [state, recording.length, isRead], one);
+    part(body, 'body', isTimes ? [TIMES, recording.length, recording.tries, state] : picked ? [picked.id, picked.status, picked.tries.length, live, about.why, problem] : [state, recording.length, isRead, before.map(run => run.id)], one);
     // On a phone the list is above what it opens.
     if (isTurned) bar.scrollIntoView({ block: 'start' });
     document.title = `${isTimes ? 'Tests over time' : picked ? picked.titles.at(-1) : `Run ${about.number}`} · EveryTest`;
@@ -269,10 +275,11 @@ export async function run(server, me, id) {
 
   async function refresh() {
     about = await ask(path);
+    if (about.state === 'waiting') before = (await ask(`/accounts/${account.id}/runs?limit=20`)).runs.filter(run => run.state === 'running');
     draw();
   }
 
-  show(`Run ${about.number}`, h('header', { class: 'side of-run' }, h('div', { class: 'brand' }, h('a', { class: 'back', href: runsOf(account), 'aria-label': `Run ${about.number}, back to all runs` }, icon('left'), `Run ${about.number}`)), summary, finder, tests, last), main);
+  show(`Run ${about.number}`, h('header', { class: 'side of-run' }, h('div', { class: 'brand' }, h('a', { class: 'back', href: listLeft(account), 'aria-label': `Run ${about.number}, back to the runs` }, icon('left'), `Run ${about.number}`)), summary, finder, tests, last), main);
   addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || $('dialog[open]')) return;
     if (event.target.closest('input:not([type=range]), select, textarea') || (event.key === ' ' && event.target.closest('button, a, summary'))) return;
@@ -293,8 +300,8 @@ export async function run(server, me, id) {
   let later;
   const heard = () => { later ??= requestAnimationFrame(() => { later = undefined; isRead = true; draw(); }); };
   while (about.state === 'waiting') {
-    await new Promise(done => setTimeout(done, 3000));
     await refresh().catch(() => {});
+    if (about.state === 'waiting') await new Promise(done => setTimeout(done, 3000));
   }
   if (about.state === 'refused') return;
   await follow(`/v1${path}/events`, recording, heard, !isOn(), async () => {

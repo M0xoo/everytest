@@ -18,7 +18,9 @@ test('has the one command that sends a run, and makes the key for it', async ({ 
 
   // The key is gone, the project is not.
   await page.reload();
-  await expect(command(page)).toHaveCount(0);
+  await expect(command(page)).toHaveText(/^EVERYTEST_SERVER=\S+ EVERYTEST_KEY=YOUR_KEY everytest check$/);
+  await expect(page.getByText('This project has a key.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Make another key' })).toBeVisible();
   await expect(page.getByRole('combobox').locator('option')).toHaveText(['shop-web']);
   await page.getByRole('link', { name: 'Projects and keys' }).click();
   await expect(title(page)).toHaveText('1 project, 1 key');
@@ -31,6 +33,8 @@ test('a project that is made elsewhere can be chosen', async ({ visit, server })
   await makeProject(page, 'shop-api');
   await page.goto(`${server.address}/`);
   await expect(page.getByRole('combobox').locator('option')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Make its key' })).toBeVisible();
+  await expect(command(page)).toHaveCount(0);
 });
 
 test('a viewer gets nothing that they cannot do', async ({ visit, server }) => {

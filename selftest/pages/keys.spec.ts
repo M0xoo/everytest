@@ -106,6 +106,8 @@ test('members make keys, viewers see projects, and keys stop with whoever made t
 
   await member.reload();
   await expect(title(member)).toHaveText('1 project');
+  // Nobody told them how many keys there are.
+  await expect(member.getByRole('main')).not.toContainText(/\d keys?/);
   await expect(member.getByText('Members of the team make projects, and keys for them.')).toBeVisible();
   await expect(member.getByRole('button', { name: /Make the/ })).toHaveCount(0);
 });

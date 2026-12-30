@@ -140,13 +140,31 @@ export async function projectsOf(account) {
 /** The runs of an account, or of one of its projects. */
 export const runsOf = (account, project) => `/${account.id}${project === undefined ? '' : `?${new URLSearchParams({ project })}`}`;
 
+const listOf = account => `list of ${account.id}`;
+/** Keeps which runs somebody looks at in the address, and for the way back from one of them. */
+export function keepList(account, given) {
+  const kept = new URLSearchParams(Object.entries(given).filter(([, value]) => value));
+  history.replaceState(null, '', `${location.pathname}${kept.size ? `?${kept}` : ''}`);
+  sessionStorage.setItem(listOf(account), location.pathname + location.search);
+}
+/** The runs as somebody left them in this tab. */
+export const listLeft = account => sessionStorage.getItem(listOf(account)) ?? runsOf(account);
+
 /** From so many projects on they can be searched. */
 const MANY = 8;
 
+const fails = failing => failing > 0 && h('b', { title: `${count(failing, 'test')} ${failing === 1 ? 'fails' : 'fail'} in the newest runs of its branches` }, `${failing} failed`);
+/** Says again how many tests fail in each project, without moving a link. */
+export function recount(projects) {
+  for (const { id, failing } of projects) {
+    const link = $(`nav.projects [data-project="${CSS.escape(id)}"]`);
+    link?.replaceChildren(...[link.firstChild, fails(failing)].filter(Boolean));
+  }
+}
+
 /** Links to the runs of each project. `here` is the one that is open, or `''` for all of them. */
 export function projectLinks(account, projects, here) {
-  const link = (name, project, failing) => h('a', { href: runsOf(account, project), 'aria-current': here === (project ?? '') && 'page' },
-    h('span', {}, name), failing > 0 && h('b', { title: `${count(failing, 'test')} ${failing === 1 ? 'fails' : 'fail'} in the newest runs of its branches` }, `${failing} failed`));
+  const link = (name, project, failing) => h('a', { href: runsOf(account, project), 'data-project': project, 'aria-current': here === (project ?? '') && 'page' }, h('span', {}, name), fails(failing));
   const all = projects.map(({ id, failing }) => link(id, id, failing));
   const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
     for (const [at, { id }] of projects.entries()) all[at].hidden = !id.includes(event.target.value.trim().toLowerCase());

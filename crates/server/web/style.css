@@ -371,6 +371,8 @@ body:has(.alone) { display: grid; place-items: center; }
   .ticks span:nth-child(even) { display: none; }
   .table li { grid-template-columns: minmax(0, 1fr) auto; }
   .table button { grid-row: 1; }
+  .table .link, .choice button, .tools select, .tools .find { min-height: 40px; }
+  .table .link { padding-inline: 8px; margin-right: -8px; }
   .rest-of { grid-column: 1; }
   .fill label, .fill :is(input, select), .fill .button { width: 100%; }
 }

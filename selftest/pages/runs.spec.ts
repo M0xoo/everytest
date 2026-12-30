@@ -39,7 +39,7 @@ test('finds runs by their words, and those that failed', async ({ pages, page })
   // Also what did not start, was stopped or tested nothing.
   await page.getByRole('button', { name: 'Failed' }).click();
   await expect(rows(page)).toHaveCount(2);
-  await page.getByRole('button', { name: 'main' }).click();
+  await page.getByLabel('Branch').selectOption('main');
   await expect(rows(page)).toHaveCount(0);
   await expect(page.getByText('None of the last 4 runs is like this.')).toBeVisible();
   await page.getByRole('button', { name: 'All', exact: true }).click();
@@ -50,6 +50,44 @@ test('finds runs by their words, and those that failed', async ({ pages, page })
   await page.getByRole('searchbox').fill('A41C fix-agent');
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page)).toContainText('#215');
+});
+
+test('the list is as somebody left it, after a run and after a reload', async ({ pages, page }) => {
+  await pages.open('/acme?project=shop-web');
+  await page.getByRole('button', { name: 'Failed' }).click();
+  await page.getByLabel('Branch').selectOption('checkout-words');
+  await page.getByRole('searchbox').fill('mara');
+  const isAsLeft = async () => {
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page)).toContainText('#214');
+    await expect(title(page)).toHaveText('shop-web');
+    await expect(page.getByRole('button', { name: 'Failed' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByLabel('Branch')).toHaveValue('checkout-words');
+    await expect(page.getByRole('searchbox')).toHaveValue('mara');
+  };
+  await isAsLeft();
+  await page.reload();
+  await isAsLeft();
+  await rows(page).getByRole('link').click();
+  await expect(title(page)).toHaveText('places an order');
+  await page.getByRole('link', { name: 'Run 214, back to the runs' }).click();
+  await isAsLeft();
+});
+
+test('how many tests fail in a project changes with the list', async ({ pages, page }) => {
+  await pages.open('/acme');
+  const project = page.getByRole('navigation', { name: 'Projects' }).getByRole('link', { name: 'tinmug-cli' });
+  await expect(project).toHaveText('tinmug-cli');
+  await page.route(/accounts\/acme\/fixes/, async route => {
+    const said = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...said, projects: said.projects.map(one => ({ ...one, failing: one.id === 'tinmug-cli' ? 3 : 0 })) } });
+  });
+  await page.route(/accounts\/acme\/runs\?/, async route => {
+    const { runs, more } = await (await route.fetch()).json();
+    await route.fulfill({ json: { runs: [{ ...runs[2], id: 'r_217', number: 217, project: 'tinmug-cli', started: Date.now(), failed: 3 }, ...runs], more } });
+  });
+  await expect(project).toContainText('3 failed', { timeout: 15_000 });
+  await expect(page.getByRole('navigation', { name: 'Projects' }).getByRole('link', { name: 'shop-web' })).toHaveText('shop-web');
 });
 
 test('each project has its runs, and says how many tests fail', async ({ pages, page }) => {
@@ -95,6 +133,7 @@ test('the list goes on by itself, and keeps what somebody holds', async ({ pages
   });
   await expect(rows(page)).toHaveCount(5, { timeout: 15_000 });
   await expect(rows(page).nth(0)).toContainText('Waits for a machine');
+  await expect(rows(page).nth(0)).not.toContainText('no tests');
   await expect(rows(page).nth(2)).toContainText('12 of 14');
   await expect(page.getByRole('link', { name: /#214/ })).toBeFocused();
 });

@@ -23,7 +23,7 @@ function why(test, one, step) {
   return h('div', { class: 'why' }, h('p', {}, failure(about), ' ', h('code', {}, `${file}:${line}`)),
     about.title && about.title !== step?.title && h('code', {}, about.title),
     own.length > 0 && h('details', {}, h('summary', {}, 'The whole error'), h('pre', { tabindex: 0 }, own.join('\n\n'))),
-    h('div', { class: 'row' }, h('button', { class: 'button', onclick: () => copy(forAgent(test, one), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'),
+    h('div', { class: 'row' }, h('button', { class: 'button', title: 'C', onclick: () => copy(forAgent(test, one), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'),
       h('button', { class: 'button', onclick: () => copy(`${location.origin}${location.pathname}?${new URLSearchParams({ test: test.id })}`) }, icon('link'), 'Copy link')));
 }
 
@@ -113,7 +113,7 @@ export function replay(run, test, one, goesOn) {
     h('span', { class: step === failed && 'bad', title: `${plain(step.title)}, ${long(step.duration ?? 0)}`, style: { left: share(step.start), width: share(step.duration ?? (goesOn ? length - step.start : 0)) } }, step === failed && plain(step.title))),
   h('i', { class: 'head' }), time);
   const clock = h('output', {});
-  const play = h('button', { class: 'play', title: 'Space', 'aria-label': 'Play the replay', onclick: () => (playing ? stop() : start()) }, icon('play'));
+  const play = h('button', { class: 'play', title: 'Space. The keys ← and → go to the step before and the next one', 'aria-label': 'Play the replay', onclick: () => (playing ? stop() : start()) }, icon('play'));
 
   let now = 0;
   let playing = 0;

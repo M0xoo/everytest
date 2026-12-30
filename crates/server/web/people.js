@@ -89,15 +89,26 @@ export async function people(server, me, account, projects) {
   h('label', {}, 'Role', choice('member', { name: 'role' })),
   h('button', { class: 'button' }, 'Make the link'));
 
+  let all = [];
+  let invitations = [];
   const told = h('p', { class: 'soft hint' });
   /** What belongs into the first field, which depends on the second. */
   function hint() {
-    const { how } = form.elements;
+    const { how, who } = form.elements;
+    const said = who.value.trim();
+    const same = one => one.toLowerCase() === said.toLowerCase();
+    const isMail = /^[^\s@]+@[^\s@]+$/.test(said);
+    who.setCustomValidity(!said ? '' : invitations.some(one => one.how === how.value && same(one.who)) ? `${said} is invited already. To make a new link, take the old one back first.`
+      : how.value === 'mail' ? (isMail ? '' : 'This is not an e-mail address.') : isMail ? 'For an e-mail address, choose “anything, by mail”.' : '');
+    // Somebody else can have the same name at another way to sign in, so this only tells.
+    if (all.some(({ name }) => same(name))) return void (told.textContent = `${said} is in the team already, unless this is somebody else with the same name.`);
     told.textContent = how.value === 'mail' ? 'Their e-mail address. Whoever has the link can join, with any way to sign in.' : `Their user name at ${how.selectedOptions[0].textContent}, not their e-mail address. Only they can join.`;
   }
   hint();
 
-  function draw({ members: all, invitations }) {
+  function draw(now) {
+    ({ members: all, invitations = [] } = now);
+    hint();
     const owners = all.filter(member => member.role === 'owner');
     const role = all.find(member => member.id === me.id)?.role;
     const isOwner = role === 'owner';

@@ -22,7 +22,8 @@ A new certificate needs its SHA-1 in [check-signature.sh](check-signature.sh).
 ### The first release
 
 Its pull request also removes what says that there is none yet, and lets the start page of the site show the installer:
-`grep -rnE 'release is on its way|no release yet|Until the release' README.md CHANGELOG.md site/src site/docs`.
+`grep -rnE 'release is on its way|no release yet|Until the release' README.md CHANGELOG.md site/src site/docs install.sh install.ps1`.
+In the two installers, `preview` becomes `latest`.
 
 npm trusts a workflow only for a package that exists. So the job `npm` of `publish.yml` stops the first time, with everything else done and
 the release on GitHub still a draft. Publish one of the programs yourself, let npm trust the workflow, and start the job again,
@@ -36,6 +37,12 @@ npm publish release/npm/everytest-0.1.0-darwin-arm64.tgz --access public --tag d
 npm trust github everytest --file publish.yml --repo M0xoo/everytest --env npm --allow-publish
 gh run rerun "$run" --failed
 ```
+
+## A preview
+
+`scripts/release/preview.sh` puts what the newest green run of `release.yml` on `main` built on GitHub, as the pre-release
+`preview`, in place of the one before. It signs the Mac programs but does not have them notarized: `curl` does not ask for that, a
+browser does. Start that run with `gh workflow run release.yml`. `EVERYTEST_VERSION=preview` installs it.
 
 ## On your own Mac
 

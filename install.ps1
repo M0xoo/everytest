@@ -4,7 +4,7 @@
 #
 # These variables change what it does:
 #
-#   EVERYTEST_VERSION         the version to install, such as 0.1.0; the newest if not set
+#   EVERYTEST_VERSION         what to install: a version such as 0.1.0, `latest`, or `preview`, which is what you get if not set
 #   EVERYTEST_INSTALL         where to: the programs go into its folder `bin`; .everytest in your user folder if not set
 #   EVERYTEST_NO_MODIFY_PATH  set to 1 to leave your PATH alone
 #   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own
@@ -49,7 +49,13 @@ function Install-EveryTest {
     default { fail "there is no build for $processor processors yet" }
   }
   $downloads = if ($env:EVERYTEST_DOWNLOADS) { $env:EVERYTEST_DOWNLOADS } else { 'https://github.com/M0xoo/everytest/releases' }
-  $from = if ($env:EVERYTEST_VERSION) { "$downloads/download/v$($env:EVERYTEST_VERSION -replace '^v')" } else { "$downloads/latest/download" }
+  # Until the release there are only previews. Then this is `latest`.
+  $wanted = if ($env:EVERYTEST_VERSION) { $env:EVERYTEST_VERSION } else { 'preview' }
+  $from = switch ($wanted) {
+    'preview' { "$downloads/download/preview" }
+    'latest' { "$downloads/latest/download" }
+    default { "$downloads/download/v$($wanted -replace '^v')" }
+  }
   $install = if ($env:EVERYTEST_INSTALL) { $env:EVERYTEST_INSTALL } else { Join-Path $env:USERPROFILE '.everytest' }
   $bin = Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($install) 'bin'
 
@@ -69,6 +75,8 @@ function Install-EveryTest {
     if ($LASTEXITCODE) { fail "cannot unpack $name.tar.gz" }
     try { $version = & "$draft\$name\everytest.exe" --version } catch { fail "it does not run on this computer: $($_.Exception.Message)" }
     if ($LASTEXITCODE) { fail 'it does not run on this computer' }
+    # A preview says there which commit it is.
+    $about = @(Get-Content "$draft\SHA256SUMS") -match '^# ' -replace '^# '
 
     # `everytest` comes last: once it is new, so are its plugins. Windows lets a program that runs be moved, but not replaced.
     $null = New-Item -ItemType Directory "$draft\old"
@@ -86,6 +94,7 @@ function Install-EveryTest {
 
   $plugins = Get-ChildItem $bin -Filter 'everytest-*.exe' | ForEach-Object { $_.BaseName -replace '^everytest-' }
   Write-Host "Installed $version in $bin, with the plugins $($plugins -join ', ')"
+  $about | ForEach-Object { Write-Host $_ }
   $here = ($env:Path -split ';') -contains $bin
   if ($env:EVERYTEST_NO_MODIFY_PATH -eq '1') {
     if (-not $here) { Write-Host "Put this folder on your PATH: $bin" }

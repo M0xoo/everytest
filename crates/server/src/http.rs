@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
 use futures_util::{Stream, StreamExt};
-use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Frame, Incoming},
@@ -439,7 +439,16 @@ async fn part(request: Request<Incoming>) -> std::result::Result<Bytes, Refused>
 }
 
 async fn read(request: Request<Incoming>, largest: usize, patience: Duration) -> std::result::Result<Bytes, Refused> {
-    let read = tokio::time::timeout(patience, Limited::new(request.into_body(), largest).collect()).await;
-    let body = read.ok().and_then(std::result::Result::ok);
-    Ok(body.ok_or_else(|| Refused::invalid("the request is too large or too slow"))?.to_bytes())
+    let body = Limited::new(request.into_body(), largest).collect();
+    let Ok(body) = tokio::time::timeout(patience, body).await else {
+        let seconds = patience.as_secs();
+        return Err(Refused::invalid(format!("the request is too slow: it was not here after {seconds} seconds")));
+    };
+    match body {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(error) if error.is::<LengthLimitError>() => {
+            Err(Refused::invalid(format!("the request is too large: {largest} bytes are the most")))
+        }
+        Err(error) => Err(Refused::invalid(format!("the request broke off: {error}"))),
+    }
 }

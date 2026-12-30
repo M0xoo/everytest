@@ -319,6 +319,30 @@ describe('a field that was typed into', () => {
     cy.window().then((win) => { note('events', win.log); });
   });
 
+  it('sends its form', () => {
+    const say = `for (const type of ['click', 'submit']) document.addEventListener(type, (event) => {
+      log.push(['last', type, event.target.id, event.constructor.name, event.isTrusted, event.bubbles, event.cancelable, event.detail, event.submitter?.id].join(' '));
+      if (type === 'submit') event.preventDefault();
+    });`;
+    show(`<form id="f"><input id="i"><button id="s">s</button></form><form id="g"><input id="k"></form>${PAGE.slice(PAGE.indexOf('<script>')).replace('</script>', `f.addEventListener('click', (event) => log.push('form ' + event.target.id), true); ${say}</script>`)}`);
+    cy.get('#i').type('ab{enter}');
+    cy.window().then((win) => { note('by its button', win.log.splice(0)); });
+    cy.get('#k').type('ab{enter}');
+    cy.window().then((win) => { note('without one', win.log.splice(0)); });
+    cy.get('#s').focus().type('{enter}');
+    cy.window().then((win) => { note('by the button', win.log.splice(0)); });
+  });
+
+  if (Number.parseInt(Cypress.version, 10) >= 15) {
+    it('is left with the Tab key', () => {
+      show(PAGE);
+      cy.get('#i').type('ab');
+      cy.window().then((win) => { win.log.splice(0); });
+      cy.press('Tab');
+      cy.window().then((win) => { note('events', win.log); });
+    });
+  }
+
   it('goes when something else is pressed', () => {
     show(PAGE.replace('</script>', 'b.onclick = () => i.remove();</script>').replace('<button', '<button onmousedown="event.preventDefault()"'));
     cy.get('#i').type('ab');

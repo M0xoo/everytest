@@ -190,9 +190,16 @@ const activeOf = (doc) => {
   return activeElement ?? doc.body;
 };
 
+/** The click that a key makes. Only the element itself and what listens on the way to it hear it, and nothing can prevent it. */
+const clickByKey = (element) => send(element, 'PointerEvent', 'click', { view: null, bubbles: false, cancelable: false });
+const PRESSED_BY_ENTER = 'button, input:is([type="button"], [type="submit"], [type="reset"], [type="image"])';
+const PRESSED_BY_SPACE = `${PRESSED_BY_ENTER}, input:is([type="checkbox"], [type="radio"])`;
+
 class Typist {
-  constructor(doc) {
+  /** `aim` gets the keys, whatever has the focus. */
+  constructor(doc, aim) {
     this.doc = doc;
+    this.aim = aim;
     this.changed = false;
     /** Whether the browser itself made a click of the last key. */
     this.isClicked = false;
@@ -200,7 +207,7 @@ class Typist {
     this.holds = new Set();
   }
   get target() {
-    return activeOf(this.doc);
+    return this.aim ?? activeOf(this.doc);
   }
   event(type, { key, code, keyCode }, more) {
     const target = this.target;
@@ -242,7 +249,7 @@ class Typist {
   }
   act({ key, text }, isShortcut) {
     const { target } = this;
-    rememberField(target, true);
+    rememberField(target);
     const drop = (kind, edit) => change(target, kind, null, edit);
     if (key === 'Enter') {
       if (isTextField(target) && nameOf(target) === 'input') send(target, 'InputEvent', 'beforeinput', { inputType: 'insertLineBreak' });
@@ -251,7 +258,7 @@ class Typist {
       else if (isTextField(target)) {
         this.commit();
         submitBy(target);
-      } else if (!this.isClicked && target.matches('button, a[href], summary, input')) target.click();
+      } else if (!this.isClicked && target.matches(PRESSED_BY_ENTER)) clickByKey(target);
     } else if (key === 'Backspace') {
       this.changed = drop('deleteContentBackward', (value, start, end) => (start === end ? [value.slice(0, Math.max(0, start - 1)) + value.slice(end), Math.max(0, start - 1)] : [value.slice(0, start) + value.slice(end), start])) || this.changed;
     } else if (key === 'Delete') {
@@ -263,7 +270,7 @@ class Typist {
     this.isClicked = false;
     this.event('keyup', key);
     const { target } = this;
-    if (key.key === ' ' && !this.isClicked && target.matches?.('button, input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"], input[type="reset"]')) target.click();
+    if (key.key === ' ' && !this.isClicked && target.matches?.(PRESSED_BY_SPACE)) clickByKey(target);
   }
   /** What was typed counts as a change once it is left or sent. */
   commit() {
@@ -277,18 +284,14 @@ class Typist {
 
 /** Fields that were typed into, with the text they had when the focus came: leaving them is a change. */
 let pending = new WeakMap();
-const rememberField = (element, isNew) => {
-  if (!isTextField(element) || pending.has(element)) return;
-  pending.set(element, element.value);
-  // One that came while something was typed may go like that.
-  if (isNew) return;
-  element.addEventListener('blur', () => leave(element), { once: true, capture: true });
+const rememberField = (element) => {
+  if (isTextField(element) && !pending.has(element)) pending.set(element, element.value);
 };
 /** What one test typed is no change for the next. */
 const forgetFields = () => {
   pending = new WeakMap();
 };
-/** Says that a field was changed, before it loses the focus. */
+/** Says that a field was changed, before it loses the focus to a command or a script. One that goes or is hidden says nothing. */
 const leave = (element) => {
   if (!element || !pending.has(element)) return;
   const before = pending.get(element);
@@ -296,10 +299,10 @@ const leave = (element) => {
   if (before !== element.value) send(element, 'Event', 'change', { cancelable: false, composed: false });
 };
 
-const typeInto = async (command, text, options) => {
+const typeInto = async (command, text, options, aim) => {
   const steps = parseKeys(text, options.parseSpecialCharSequences !== false);
   const { document: doc } = page;
-  const typist = new Typist(doc);
+  const typist = new Typist(doc, aim);
   const delay = options.delay ?? setting('keystrokeDelay') ?? keyboard.delay ?? (isVersion(16) ? 0 : 10);
   if (typeof delay !== 'number' || delay < 0 || Number.isNaN(delay)) stop(`The \`cy.type()\` \`delay\` option must be 0 (zero) or a positive number. You passed: \`${delay}\``);
   for (const [index, step] of steps.entries()) {
@@ -338,8 +341,9 @@ const typed = async (command, subject, text, options) => {
   if (!isWhole && activeOf(doc) !== first && !(editableHost(first) && editableHost(first).contains(activeOf(doc)))) {
     const { element, target, point } = await ready(command, options, undefined, { mayBeReadonly: false });
     moveTo(options.force ? element : target, point);
-    press(options.force ? element : target, point, { isForced: Boolean(options.force) });
-    if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
+    let isTold = false;
+    press(options.force ? element : target, point, { isForced: Boolean(options.force), onFocus: (hasFocus) => { isTold = hasFocus; } });
+    if (options.force ? !isTold && !isDisabled(element) : !isInside(activeOf(doc), element)) focusByPress(element);
     // What is no field itself may give the focus to one inside.
     if (!options.force && !isTypeable(first) && [null, doc.body].includes(activeOf(doc))) {
       stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${shortHtml(first)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
@@ -357,7 +361,7 @@ const typed = async (command, subject, text, options) => {
     send(now, 'Event', 'input', { cancelable: false });
     send(now, 'Event', 'change', { cancelable: false, composed: false });
     pending.delete(now);
-  } else await typeInto(command, String(text), options);
+  } else await typeInto(command, String(text), options, options.force && now && !now.contains(activeOf(doc)) ? now : undefined);
   await settle();
 };
 

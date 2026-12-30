@@ -52,10 +52,12 @@ const sayFocus = (win) => {
     const { focus, blur } = prototype;
     prototype.blur = function () {
       const isIt = focused() === this;
+      if (isIt) leave(this);
       if (!hears(this, 'blur', () => blur.call(this)) && isIt) sayMoved(this, 'blur', 'focusout');
     };
     prototype.focus = function (...options) {
       const before = focused();
+      if (before && before !== this && isFocusable(this) && !this.matches(':disabled')) leave(before);
       if (hears(this, 'focus', () => focus.apply(this, options)) || before === this || focused() !== this) return;
       if (before) sayMoved(before, 'blur', 'focusout');
       sayMoved(this, 'focus', 'focusin');
@@ -225,15 +227,30 @@ const moveTo = (element, point, more = {}) => {
   send(element, 'MouseEvent', 'mousemove', init);
 };
 
+/** Answers whether it got it. */
 const focusOn = (element) => {
   const doc = element.ownerDocument;
   const { activeElement } = doc;
-  if (activeElement === element) return;
+  if (activeElement === element) return true;
   leave(activeElement);
+  let isHeard = false;
+  const hear = () => {
+    isHeard = true;
+  };
+  element.addEventListener('focus', hear, { capture: true, once: true });
   element.focus({ preventScroll: true });
+  element.removeEventListener('focus', hear, { capture: true });
+  return isHeard;
+};
+/** What is pressed and cannot have the focus, as something that is hidden by then, is told that it got it. */
+const focusByPress = (element) => {
+  const { activeElement, body } = element.ownerDocument;
+  if (focusOn(element)) return;
+  if (activeElement !== body) activeElement?.blur();
+  sayMoved(element, 'focus', 'focusin');
 };
 const focusableFrom = (element) => {
-  for (let one = element; one; one = parentOf(one)) if (isFocusable(one) && !one.matches(':disabled')) return one;
+  for (let one = element; one; one = parentOf(one)) if (isFocusable(one) && !isDisabled(one)) return one;
   return element.ownerDocument.body;
 };
 
@@ -258,7 +275,7 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
       if (['body', 'html'].includes(nameOf(focusable))) {
         leave(activeElement);
         activeElement?.blur?.();
-      } else focusOn(focusable);
+      } else focusByPress(focusable);
       hasFocus = true;
       placeCaret(element, activeElement);
     }
@@ -449,7 +466,10 @@ action('focus', async function (subject, options = {}) {
     const isThere = element.getRootNode().activeElement === element;
     focusOn(element);
     // It is said again of what has the focus already.
-    if (isThere) sayMoved(element, 'focus', 'focusin');
+    if (isThere) {
+      leave(element);
+      sayMoved(element, 'focus', 'focusin');
+    }
     if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
   await settle();

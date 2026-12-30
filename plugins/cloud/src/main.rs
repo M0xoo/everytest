@@ -15,7 +15,7 @@ use everytest_plugin_sdk::{
     serve, to_json,
 };
 use futures_util::StreamExt;
-use reqwest::{Client, RequestBuilder, Response, redirect::Policy};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use tokio::{
@@ -164,7 +164,10 @@ fn lost(error: reqwest::Error) -> PluginError {
 
 /// The answer to `request`. An error is `invalid` if it is of no use to ask again.
 async fn answered(request: RequestBuilder) -> Result<Response> {
-    let answer = request.send().await.map_err(lost)?;
+    accepted(request.send().await.map_err(lost)?).await
+}
+
+async fn accepted(answer: Response) -> Result<Response> {
     let status = answer.status();
     if status.is_success() {
         return Ok(answer);
@@ -183,7 +186,12 @@ impl Machine {
     /// How to get to the machine without the server, once it is on.
     async fn reach(&self) -> Result<Option<Reach>> {
         loop {
-            let answer = answered(self.post("reach").timeout(PATIENCE)).await?.bytes().await.map_err(lost)?;
+            let answer = self.post("reach").timeout(PATIENCE).send().await.map_err(lost)?;
+            // An older server does not know the question. If it is the run that it does not know, it says so next.
+            if answer.status() == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            let answer = accepted(answer).await?.bytes().await.map_err(lost)?;
             let OnMachine { is_on, reach } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
             if is_on {
                 return Ok(reach);

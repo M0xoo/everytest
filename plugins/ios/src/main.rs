@@ -185,7 +185,7 @@ impl Phone {
             running: Mutex::default(),
             is_closed: Mutex::default(),
         };
-        // What the test before left unanswered would be in the way of this one, and so would an answer that is on its way.
+        // What the test before left unanswered would be in the way of this one.
         device.refuse_prompts().await?;
         if let Some(app) = &phone.app {
             phone.bundle = Some(device.install(app, !options.keep_data, phone.grants).await?);

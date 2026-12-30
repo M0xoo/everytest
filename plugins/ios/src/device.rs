@@ -47,6 +47,7 @@ const TAKES_A_LINK: &str = "UIOpenURLAction";
 const RECEIVED: &str = "Received action(s)";
 const PROMPT_GOES_WITHIN: Duration = Duration::from_secs(1);
 const REFUSED_WITHIN: Duration = Duration::from_secs(10);
+const FORGOTTEN_WITHIN: Duration = Duration::from_secs(60);
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
@@ -324,8 +325,15 @@ impl Device {
             None => bundle_of(path).await?,
         };
         if clean {
+            let could_ask = known.is_some_and(|app| !app.grants);
+            if could_ask {
+                permissions::mark(&self.udid, &bundle).await?;
+            }
             // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
             simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+            if could_ask {
+                self.forget(&bundle).await?;
+            }
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
@@ -335,6 +343,22 @@ impl Device {
         }
         installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });
         Ok(bundle)
+    }
+
+    /// Waits until the system has dealt with the removal of an app. Until then an answer that it was given late would count
+    /// for the next installation, as it may hear one long after the question left the screen.
+    async fn forget(&self, bundle: &str) -> Result<()> {
+        let end = Instant::now() + FORGOTTEN_WITHIN;
+        while !permissions::are_forgotten(&self.udid, bundle).await? {
+            if Instant::now() >= end {
+                return Err(PluginError::timeout(format!(
+                    "the system still knows the permissions of {bundle}, which was removed"
+                )));
+            }
+            self.refuse_prompts().await?;
+            sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
     }
 
     /// Answers a question of the system with two buttons. Says whether there was one.
@@ -354,7 +378,7 @@ impl Device {
     pub async fn refuse_prompts(&self) -> Result<()> {
         let end = Instant::now() + REFUSED_WITHIN;
         while self.answer_prompt(Answer::No).await? && Instant::now() < end {
-            // The system hears the answer once the question is gone. A second tap would hit what is behind it.
+            // A second tap would hit what is behind it.
             let gone = Instant::now() + PROMPT_GOES_WITHIN;
             while self.is_asked().await? && Instant::now() < gone {
                 sleep(Duration::from_millis(50)).await;

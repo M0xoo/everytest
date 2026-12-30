@@ -30,16 +30,27 @@ const SERVICES: &[&str] = &[
 pub async fn grant_all(udid: &str, bundle: &str) -> Result<()> {
     // On newer versions of iOS it gives nothing but the place.
     simctl::run(&["privacy", udid, "grant", "all", bundle]).await?;
-    write(udid, &granting(bundle)).await
+    write(udid, &granting(bundle)).await.map(drop)
 }
 
 /// Takes all from an app that an earlier installation of it was given. The system may not have done so yet.
 pub async fn take_all(udid: &str, bundle: &str) -> Result<()> {
     simctl::run(&["privacy", udid, "reset", "location", bundle]).await?;
-    write(udid, &taking(bundle)).await
+    write(udid, &taking(bundle)).await.map(drop)
 }
 
-async fn write(udid: &str, statement: &str) -> Result<()> {
+/// Writes down something about an app, which the system deletes once it has dealt with the removal of the app.
+pub async fn mark(udid: &str, bundle: &str) -> Result<()> {
+    write(udid, &granting(bundle)).await.map(drop)
+}
+
+/// Whether nothing is written down about an app.
+pub async fn are_forgotten(udid: &str, bundle: &str) -> Result<bool> {
+    Ok(write(udid, &counting(bundle)).await?.trim() == "0")
+}
+
+/// Runs a statement where the system keeps its permissions, and answers what it said.
+async fn write(udid: &str, statement: &str) -> Result<String> {
     let home = env::var_os("HOME").map(PathBuf::from).ok_or_else(|| PluginError::internal("HOME is not set"))?;
     let known = home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data/Library/TCC/TCC.db");
     let mut command = Command::new("/usr/bin/sqlite3");
@@ -51,11 +62,15 @@ async fn write(udid: &str, statement: &str) -> Result<()> {
         let reason = String::from_utf8_lossy(&output.stderr);
         return Err(PluginError::internal(format!("the permissions cannot be written: {}", reason.trim())));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn taking(bundle: &str) -> String {
     format!("DELETE FROM access WHERE client = '{}'", bundle.replace('\'', "''"))
+}
+
+fn counting(bundle: &str) -> String {
+    format!("SELECT count(*) FROM access WHERE client = '{}'", bundle.replace('\'', "''"))
 }
 
 fn granting(bundle: &str) -> String {

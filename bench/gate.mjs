@@ -3,6 +3,7 @@
 //
 // The two run right after each other, first one ahead and then the other, so that what the machine does meanwhile hits
 // both. Each pair gives one ratio. A case fails when even the low end of what its true median may be is over the limit.
+// Put both on the disk in the same way: on Linux a copied program starts about 5 % faster than one unpacked by tar.
 import { realpathSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { median } from './board.mjs';

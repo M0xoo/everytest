@@ -7,6 +7,7 @@ use std::{
     io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 use clap::{Args, Parser, Subcommand};
@@ -52,6 +53,8 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Print what became of a run on the server that your team shares, and why, by the address of its page
+    Show { address: String },
     /// Check everytest.yml and show what a run would do, without starting anything
     Sandbox,
     /// Sign in to the server that your team shares, in the browser
@@ -280,8 +283,21 @@ impl CarryOn {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("  Error: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(act());
+    // On Windows a process that was left behind can keep what is read from it open forever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    code
+}
+
+async fn act() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
@@ -289,6 +305,7 @@ async fn main() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory),
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
@@ -456,6 +473,12 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
     });
     let outcome = engine.run(options, sender).await;
     let _ = printer.await;
+    // Windows cannot stop reading what they print, so the end of this process waits for them.
+    if cfg!(windows) {
+        for plugin in engine.end().await {
+            eprintln!("  ! the {plugin} plugin did not end after the run, so it was stopped");
+        }
+    }
     outcome
 }
 

@@ -26,3 +26,22 @@ test('starts', async ({ android }) => {});
     phone.kill();
   }
 });
+
+test('an app whose process Android took away is started again', async ({ project }) => {
+  const phone = spawn('node', [join(__dirname, 'suites/silent-phone.mjs'), 'killed']);
+  try {
+    const [port] = await once(phone.stdout, 'data');
+    project.env.ANDROID_ADB_SERVER_PORT = String(port).trim();
+    project.write({
+      'a.spec.ts': `import { test } from 'everytest';
+test.use({ androidOptions: { serial: 'emulator-5600-stand-in', package: 'org.example.shop' } });
+test('starts', async ({ android }) => {});
+`,
+    });
+    const { stdout, exitCode } = await project.check('-j1', '--timeout=20000');
+    expect(stdout).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  } finally {
+    phone.kill();
+  }
+});

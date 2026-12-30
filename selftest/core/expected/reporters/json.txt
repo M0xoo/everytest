@@ -27,7 +27,7 @@
  "errors": [],
  "stats": {
   "expected": 7,
-  "flaky": 1,
+  "flaky": 2,
   "skipped": 4,
   "unexpected": 6
  },
@@ -617,6 +617,85 @@
       }
      ],
      "title": "attaches"
+    },
+    {
+     "column": 1,
+     "file": "ends.spec.ts",
+     "id": "1e42e642dbe540381430-36061d248223e07f5f80",
+     "line": 33,
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "annotations": [
+        {
+         "location": {
+          "column": 8,
+          "file": "<project>/tests/ends.spec.ts",
+          "line": 34
+         },
+         "type": "skip"
+        }
+       ],
+       "expectedStatus": "skipped",
+       "projectId": "one",
+       "projectName": "one",
+       "results": [
+        {
+         "annotations": [],
+         "attachments": [],
+         "error": {
+          "location": {
+           "column": 13,
+           "file": "<project>/tests/ends.spec.ts",
+           "line": 35
+          },
+          "message": "expect(received).toBe(expected)"
+         },
+         "errorLocation": {
+          "column": 13,
+          "file": "<project>/tests/ends.spec.ts",
+          "line": 35
+         },
+         "errors": [
+          {
+           "location": {
+            "column": 13,
+            "file": "<project>/tests/ends.spec.ts",
+            "line": 35
+           },
+           "message": "expect(received).toBe(expected)"
+          }
+         ],
+         "retry": 0,
+         "status": "failed",
+         "stderr": [],
+         "stdout": []
+        },
+        {
+         "annotations": [
+          {
+           "location": {
+            "column": 8,
+            "file": "<project>/tests/ends.spec.ts",
+            "line": 34
+           },
+           "type": "skip"
+          }
+         ],
+         "attachments": [],
+         "errors": [],
+         "retry": 1,
+         "status": "skipped",
+         "stderr": [],
+         "stdout": []
+        }
+       ],
+       "status": "flaky",
+       "timeout": 30000
+      }
+     ],
+     "title": "fails, then skips itself"
     }
    ],
    "suites": [

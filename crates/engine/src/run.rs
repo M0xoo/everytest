@@ -117,31 +117,15 @@ pub struct Options {
     /// Whether to tell which folder that is.
     #[serde(default)]
     pub tells_where: bool,
+    /// What a command needs beside the place of a test to ask for the same. `None` if no command can.
+    #[serde(default)]
+    pub again: Option<Vec<String>>,
 }
 
 impl Options {
     /// The same, for all tests.
     fn anywhere(&self) -> Self {
         Self { filters: Vec::new(), grep: None, grep_invert: None, last_failed: false, only_changed: None, ..self.clone() }
-    }
-
-    /// Whether they only choose tests, so that a command with the place of a test asks for the same.
-    fn is_plain(&self) -> bool {
-        let plain = Self {
-            overrides: json!({}),
-            keep_after: if self.keeps_always() { self.keep_after } else { Some(KEEP_AFTER) },
-            env: self.env.clone(),
-            color: self.color,
-            interactive: self.interactive,
-            record: true,
-            ..Self::default()
-        };
-        self.anywhere() == plain
-    }
-
-    /// Whether a test waits however soon it stopped.
-    fn keeps_always(&self) -> bool {
-        self.keep_after == Some(0)
     }
 }
 
@@ -199,6 +183,7 @@ impl Kept {
             options.color = false;
             options.interactive = false;
             options.kept_back = Vec::new();
+            options.again = None;
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -473,8 +458,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             );
             let mut report =
                 Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
-            report.is_plain = options.is_plain();
-            report.keeps_always = options.keeps_always();
+            report.again.clone_from(&options.again);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -971,8 +955,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
-    report.is_plain = options.is_plain();
-    report.keeps_always = options.keeps_always();
+    report.again.clone_from(&options.again);
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
@@ -1572,21 +1555,6 @@ mod tests {
         assert_eq!(worker_count(Some("3")).unwrap(), 3);
         assert!(worker_count(Some("1%")).unwrap() >= 1);
         assert!(worker_count(Some("many")).is_err());
-    }
-
-    #[test]
-    fn a_terminal_is_no_option() {
-        let options = Options {
-            overrides: json!({}),
-            keep_after: Some(KEEP_AFTER),
-            interactive: true,
-            color: true,
-            record: true,
-            ..Options::default()
-        };
-        assert!(options.is_plain());
-        assert!(Options { keep_after: Some(0), ..options.clone() }.is_plain());
-        assert!(!Options { no_deps: true, ..options }.is_plain());
     }
 
     fn turn(index: TestIndex, attempt: u32) -> Turn {

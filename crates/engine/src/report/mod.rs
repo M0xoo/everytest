@@ -60,10 +60,8 @@ pub struct Report<'a> {
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
-    /// Whether the command that a failure names is all that was asked for.
-    pub is_plain: bool,
-    /// Whether that command needs `--continue always` to carry on.
-    pub keeps_always: bool,
+    /// The options with which the command that a failure names carries on.
+    pub again: Option<Vec<String>>,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -202,8 +200,7 @@ impl<'a> Report<'a> {
             entries,
             done: 0,
             workers: 1,
-            is_plain: false,
-            keeps_always: false,
+            again: None,
             stopped: None,
         }
     }
@@ -482,11 +479,14 @@ impl<'a> Report<'a> {
         text.extend(result.views.iter().map(sight));
         let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let always = if result.kept && self.is_plain && self.keeps_always { "--continue always " } else { "" };
-        let _ = write!(text, "\n    Run it again: everytest check {on}{always}{}:{}", file.display(), test.line);
+        let place = quoted(&format!("{}:{}", file.display(), test.line));
+        let _ = write!(text, "\n    Run it again: everytest check {on}{place}");
         if result.kept {
+            for option in self.again.iter().flatten() {
+                let _ = write!(text, " {}", quoted(option));
+            }
             text.push_str("\n    It waits where it stopped, for ten minutes");
-            text.push_str(if self.is_plain {
+            text.push_str(if self.again.is_some() {
                 ": this command carries on from there."
             } else {
                 ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
@@ -712,6 +712,18 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
     for step in steps {
         into.push((depth, step));
         flatten(&step.steps, depth + 1, into);
+    }
+}
+
+/// A word as a shell has to be given it.
+fn quoted(word: &str) -> String {
+    let is_safe = |c: char| c.is_alphanumeric() || "_-.,:/=@%+\\".contains(c);
+    if !word.is_empty() && word.chars().all(|c| is_safe(c) && (c != '\\' || cfg!(windows))) {
+        word.to_owned()
+    } else if cfg!(windows) {
+        format!("\"{word}\"")
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
     }
 }
 

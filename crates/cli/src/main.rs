@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
     Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
     profile::{Profile, Run, compare, trace},
@@ -285,8 +285,9 @@ impl CarryOn {
 #[tokio::main]
 async fn main() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
-    let passed = match Cli::parse().command {
-        Command::Check(args) => check(*args).await,
+    let given = Cli::command().get_matches();
+    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
+        Command::Check(args) => check(*args, again(&given)).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
@@ -386,12 +387,12 @@ fn profile(args: &ProfileArgs) -> Result<()> {
     Ok(())
 }
 
-async fn check(args: CheckArgs) -> Result<bool> {
+async fn check(args: CheckArgs, again: Option<Vec<String>>) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
-    let mut options = options(args, &directory);
+    let mut options = options(args, again, &directory);
     let given = prepare(&directory, &mut options)?;
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
@@ -501,7 +502,41 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
     all.into()
 }
 
-fn options(args: CheckArgs, directory: &Path) -> Options {
+/// The options that were given, for a command with the place of a test. `None` if it would not ask for the same.
+fn again(given: &ArgMatches) -> Option<Vec<String>> {
+    let command = Cli::command();
+    let (command, given) = (command.find_subcommand("check")?, given.subcommand_matches("check")?);
+    let mut all = Vec::new();
+    for option in command.get_arguments() {
+        let id = option.get_id().as_str();
+        if given.value_source(id) != Some(ValueSource::CommandLine) {
+            continue;
+        }
+        match id {
+            // The place says which test, and the report which machine.
+            "filters" | "grep" | "grep_invert" | "last_failed" | "only_changed" | "on" => continue,
+            // One test is in another part than it was among all, and a variable may be a secret.
+            "shard" | "env" => return None,
+            _ => {}
+        }
+        let name = option.get_long().map(|long| format!("--{long}")).or_else(|| Some(format!("-{}", option.get_short()?)))?;
+        if !option.get_action().takes_values() {
+            all.push(name);
+            continue;
+        }
+        for values in given.get_raw_occurrences(id)? {
+            all.push(name.clone());
+            let values: Option<Vec<_>> = values.map(|value| value.to_str().map(ToOwned::to_owned)).collect();
+            match option.get_value_delimiter() {
+                Some(delimiter) => all.push(values?.join(&delimiter.to_string())),
+                None => all.extend(values?),
+            }
+        }
+    }
+    Some(all)
+}
+
+fn options(args: CheckArgs, again: Option<Vec<String>>, directory: &Path) -> Options {
     let mut options = Options {
         overrides: overrides(&args, directory),
         config: args.config,
@@ -529,6 +564,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
             .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
+        again,
     };
     args.flows.apply(&mut options, directory);
     options

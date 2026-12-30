@@ -9,8 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result};
-use everytest_remote::settings;
+use everytest_engine::{Error, Result, trust::settings};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{

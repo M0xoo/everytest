@@ -5,9 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::html;
+use super::told::Chosen;
+use crate::plugin;
+
 use crate::worker::Shard;
 
 /// How tests are shown as they finish.
@@ -23,7 +25,6 @@ pub enum Screen {
 pub enum Format {
     Json,
     Junit,
-    Html,
     Blob,
 }
 
@@ -32,7 +33,6 @@ impl Format {
         match self {
             Self::Json => "JSON",
             Self::Junit => "JUNIT",
-            Self::Html => "HTML",
             Self::Blob => "BLOB",
         }
     }
@@ -63,22 +63,33 @@ pub struct Reporters {
     pub documents: Vec<Document>,
     /// Those that Playwright has to do once the run is over, with their options.
     pub elsewhere: Vec<(String, Value)>,
+    pub plugins: Vec<Chosen>,
 }
 
 impl Reporters {
     pub fn read(option: &Value, env: &HashMap<String, String>, root: &Path, directory: &Path, shard: Option<Shard>) -> Self {
+        let mut plugins = Vec::new();
         let given = match option {
+            Value::Object(one) => {
+                plugins.extend(chosen(one));
+                Vec::new()
+            }
             Value::String(name) => vec![(name.clone(), Value::Null)],
             Value::Array(all) => all
                 .iter()
                 .filter_map(|one| match one {
                     Value::String(name) => Some((name.clone(), Value::Null)),
+                    Value::Object(one) => {
+                        plugins.extend(chosen(one));
+                        None
+                    }
                     one => Some((one[0].as_str()?.to_owned(), one[1].clone())),
                 })
                 .collect(),
             _ => Vec::new(),
         };
-        let mut reporters = Self { screen: Screen::Nothing, github: false, documents: Vec::new(), elsewhere: Vec::new() };
+        let mut reporters =
+            Self { screen: Screen::Nothing, github: false, documents: Vec::new(), elsewhere: Vec::new(), plugins };
         let mut is_silent = false;
         for (name, options) in given {
             let format = match name.as_str() {
@@ -104,8 +115,18 @@ impl Reporters {
                 }
                 "json" => Format::Json,
                 "junit" => Format::Junit,
-                "html" => Format::Html,
+                "html" => {
+                    let options = for_html(options.as_object().cloned().unwrap_or_default(), env, directory);
+                    reporters.plugins.push(Chosen { name, options });
+                    continue;
+                }
                 "blob" => Format::Blob,
+                // Playwright's own can be files too, which are no programs.
+                _ if !name.contains(['/', '\\']) && plugin::locate(&name, root).is_some() => {
+                    let options = options.as_object().cloned().unwrap_or_default();
+                    reporters.plugins.push(Chosen { name, options });
+                    continue;
+                }
                 _ => {
                     reporters.elsewhere.push((name, options));
                     continue;
@@ -126,6 +147,32 @@ impl Reporters {
     }
 }
 
+/// A plugin as every file names it: `{ plugin: './tools/slack.mjs', channel: '#tests' }`.
+fn chosen(given: &Map<String, Value>) -> Option<Chosen> {
+    let name = given.get("plugin")?.as_str()?.to_owned();
+    let options = given.iter().filter(|(name, _)| *name != "plugin").map(|(name, value)| (name.clone(), value.clone()));
+    Some(Chosen { name, options: options.collect() })
+}
+
+/// The options of `html`, and what Playwright's variables say instead.
+fn for_html(mut options: Map<String, Value>, env: &HashMap<String, String>, directory: &Path) -> Map<String, Value> {
+    let given = |names: &[&str]| names.iter().filter_map(|name| env.get(*name)).find(|value| !value.is_empty());
+    if let Some(folder) = given(&["PLAYWRIGHT_HTML_OUTPUT_DIR", "PLAYWRIGHT_HTML_REPORT"]) {
+        options.insert("outputFolder".to_owned(), directory.join(folder).to_string_lossy().into());
+    }
+    if let Some(when) = given(&["PLAYWRIGHT_HTML_OPEN", "PW_TEST_HTML_REPORT_OPEN"])
+        && ["always", "never", "on-failure"].contains(&when.as_str())
+    {
+        options.insert("open".to_owned(), when.as_str().into());
+    }
+    for (name, option) in [("PLAYWRIGHT_HTML_TITLE", "title"), ("PLAYWRIGHT_HTML_ATTACHMENTS_BASE_URL", "attachmentsBaseURL")] {
+        if let Some(value) = given(&[name]) {
+            options.insert(option.to_owned(), value.as_str().into());
+        }
+    }
+    options
+}
+
 /// Paths in the environment start where the command runs, and those in the config next to it.
 fn output_file(
     format: Format,
@@ -137,12 +184,6 @@ fn output_file(
 ) -> Option<PathBuf> {
     let from_env = |what: &str| env.get(&format!("PLAYWRIGHT_{}_OUTPUT_{what}", format.name())).filter(|value| !value.is_empty());
     let from_options = |name: &str| options[name].as_str();
-    if format == Format::Html {
-        let from_env = html::from_env(env, &["PLAYWRIGHT_HTML_OUTPUT_DIR", "PLAYWRIGHT_HTML_REPORT"]);
-        let folder = from_env.map(|folder| directory.join(folder));
-        let folder = folder.unwrap_or_else(|| root.join(from_options("outputFolder").unwrap_or("playwright-report")));
-        return Some(folder.join("index.html"));
-    }
     if let Some(file) = from_env("FILE") {
         return Some(directory.join(file));
     }
@@ -182,23 +223,35 @@ mod tests {
     }
 
     #[test]
-    fn finds_where_to_write() {
-        let file = |options: Value, env: &[(&str, &str)]| read(&json!([["json", options]]), env).documents.remove(0).file;
-        assert_eq!(file(json!({}), &[]), None);
-        assert_eq!(file(json!({ "outputFile": "out/a.json" }), &[]), Some("/project/out/a.json".into()));
-        let env = [("PLAYWRIGHT_JSON_OUTPUT_FILE", "b.json")];
-        assert_eq!(file(json!({ "outputFile": "out/a.json" }), &env), Some("/here/b.json".into()));
-        assert_eq!(file(json!({}), &[("PLAYWRIGHT_JSON_OUTPUT_NAME", "c.json")]), Some("/project/c.json".into()));
+    fn knows_a_plugin_from_a_reporter_of_playwright() {
+        let ours = json!(["dot", { "plugin": "./tools/slack.mjs", "channel": "#tests" }, ["./reporter.ts", { "a": 1 }]]);
+        let given = read(&ours, &[]);
+        let options = Map::from_iter([("channel".to_owned(), "#tests".into())]);
+        assert_eq!(given.plugins, [Chosen { name: "./tools/slack.mjs".into(), options }]);
+        assert_eq!((given.screen, given.elsewhere), (Screen::Dot, vec![("./reporter.ts".to_owned(), json!({ "a": 1 }))]));
+        assert_eq!(read(&json!({ "plugin": "slack" }), &[]).plugins[0].name, "slack");
     }
 
     #[test]
-    fn puts_the_page_where_playwright_does() {
-        let file = |options: Value, env: &[(&str, &str)]| read(&json!([["html", options]]), env).documents.remove(0).file;
-        assert_eq!(file(Value::Null, &[]), Some("/project/playwright-report/index.html".into()));
-        assert_eq!(file(json!({ "outputFolder": "out" }), &[]), Some("/project/out/index.html".into()));
-        let env = [("PLAYWRIGHT_HTML_OUTPUT_DIR", "there")];
-        assert_eq!(file(json!({ "outputFolder": "out" }), &env), Some("/here/there/index.html".into()));
-        assert_eq!(file(Value::Null, &[("PLAYWRIGHT_HTML_REPORT", "old")]), Some("/here/old/index.html".into()));
+    fn finds_where_to_write() {
+        let options = |options: Value, env: &[(&str, &str)]| {
+            read(&json!([["html", options]]), env).plugins.remove(0).options.into_iter().collect::<Vec<_>>()
+        };
+        let folder = |folder: &str| vec![("outputFolder".to_owned(), json!(folder))];
+        let here = |folder: &str| vec![("outputFolder".to_owned(), json!(Path::new("/here").join(folder)))];
+        assert_eq!(options(Value::Null, &[]), []);
+        assert_eq!(options(json!({ "outputFolder": "out" }), &[]), folder("out"));
+        let env = [("PLAYWRIGHT_HTML_OUTPUT_DIR", "there"), ("PLAYWRIGHT_HTML_REPORT", "old")];
+        assert_eq!(options(json!({ "outputFolder": "out" }), &env), here("there"));
+        assert_eq!(options(Value::Null, &[("PLAYWRIGHT_HTML_REPORT", "old")]), here("old"));
+        assert_eq!(
+            options(json!({ "open": "always" }), &[("PLAYWRIGHT_HTML_OPEN", "never")]),
+            [("open".to_owned(), json!("never"))]
+        );
+        assert_eq!(
+            options(json!({ "open": "always" }), &[("PLAYWRIGHT_HTML_OPEN", "odd")]),
+            [("open".to_owned(), json!("always"))]
+        );
         assert_eq!(read(&json!("html"), &[]).screen, Screen::List);
     }
 

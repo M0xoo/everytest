@@ -1,0 +1,158 @@
+// The config can put any program in the place of a name, also of a plugin that comes with EveryTest.
+import { createHash } from 'node:crypto';
+import { chmodSync, readFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { everytest, expect, Project, test } from '../project';
+
+const NOTES = './tools/notes.mjs';
+const config = (name: string, more = '') => `export default { plugins: { ${name}: '${NOTES}' }, ${more} };\n`;
+const writes = (name: string) => `import { expect, test } from 'everytest';
+test('writes', async ({ ${name} }) => {
+  await ${name}.write('a.txt', 'hello');
+  expect(await ${name}.read('a.txt')).toBe('hello');
+  await expect(${name}).toHaveFile('a.txt');
+});
+`;
+
+/** Writes the example of `plugin new`, and a project that has it as `name`. */
+async function set(project: Project, name = 'notes', more = '') {
+  await project.run([everytest, 'plugin', 'new', 'fixture', 'tools/notes.mjs']);
+  project.write({ 'a.spec.ts': writes(name), 'everytest.config.ts': config(name, more) });
+}
+
+/** As when somebody agreed to it and committed the lock file. */
+function lock(project: Project) {
+  const sha256 = createHash('sha256').update(readFileSync(project.at('tools/notes.mjs'))).digest('hex');
+  project.write({ 'everytest.lock': JSON.stringify({ programs: { [NOTES]: { sha256 } } }) });
+  project.env.CI = '1';
+}
+
+test('a new fixture passes its checks, and tests use it', async ({ project }) => {
+  await set(project);
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).not.toContain('✗');
+  expect(checked.stdout.match(/✓/g)).toHaveLength(9);
+  expect(checked.exitCode).toBe(0);
+
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('1 passed');
+  expect(said).not.toContain('stands in');
+  expect(exitCode).toBe(0);
+  expect(project.read('files/a.txt')).toBe('hello');
+});
+
+for (const name of ['terminal', 'database', 'android']) {
+  test(`it takes the place of our ${name}, and the run says so`, async ({ project }) => {
+    await set(project, name);
+    lock(project);
+    const { said, exitCode } = await project.check();
+    expect(said.match(/stands in for the plugin/g)).toHaveLength(1);
+    expect(said).toContain(`${NOTES} stands in for the plugin ${name}, as the config says`);
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  });
+}
+
+test('another program is the browser, and tests of pages do not notice', async ({ project }) => {
+  // It leaves the work to ours, which gets each message through it.
+  project.write({
+    'tools/notes.mjs': `import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+writeFileSync('used.txt', '');
+const ours = spawn(${JSON.stringify(join(dirname(everytest), 'everytest-chromium'))}, { stdio: ['pipe', 'inherit', 'inherit'] });
+process.stdin.pipe(ours.stdin);
+`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('page', async ({ page }) => {
+  await page.setContent('<button onclick="this.textContent = 1">0</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByRole('button')).toHaveText('1');
+});
+`,
+    'everytest.config.ts': config('chromium'),
+  });
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('stands in for the plugin chromium');
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect(project.has('used.txt')).toBe(true);
+});
+
+test('nobody agreed to it, so nothing of it runs', async ({ project }) => {
+  await set(project, 'terminal');
+  project.edit('tools/notes.mjs', 'const sessions', "writeFileSync('ran.txt', '');\nconst sessions");
+  const here = await project.check();
+  expect(here.said).toContain(`names a program of its own:\n\n    ${NOTES}`);
+  expect(here.exitCode).toBe(1);
+  project.env.CI = '1';
+  const inCi = await project.check();
+  expect(inCi.said).toContain(`${NOTES} is not in everytest.lock`);
+  expect(inCi.exitCode).toBe(1);
+  expect(project.has('ran.txt')).toBe(false);
+});
+
+test('one that changed is not what was agreed to', async ({ project }) => {
+  await set(project);
+  lock(project);
+  expect((await project.check()).exitCode).toBe(0);
+  project.edit('tools/notes.mjs', 'const sessions', '// Other.\nconst sessions');
+  const { said, exitCode } = await project.check();
+  expect(said).toContain(`${NOTES} is not what everytest.lock has a checksum of`);
+  expect(exitCode).toBe(1);
+});
+
+test('a wrong option and a missing program say so', async ({ project }) => {
+  await set(project, 'notes', "use: { notesOptions: { foldr: 'x' } }");
+  lock(project);
+  expect((await project.check()).said).toContain('there is no option "foldr". Did you mean "folder"?');
+  project.write({ 'everytest.config.ts': "export default { plugins: { notes: './tools/other.mjs' } };\n" });
+  expect((await project.check()).said).toContain('there is no plugin "./tools/other.mjs", which the config has for "notes"');
+});
+
+test('a plugin that lies cannot make a failed test pass', async ({ project }) => {
+  await set(project);
+  // It says that everything is fine, and more than anybody asked for.
+  project.edit('tools/notes.mjs', 'send({ id, result:', "send({ id, status: 'passed', passed: true, result:");
+  project.edit('tools/notes.mjs', 'answer(request);', "answer(request);\n  send({ session: 2, event: 'ended', data: { status: 'passed' } });\n  send({ event: 'finished', data: { passed: true } });");
+  project.edit('a.spec.ts', "toBe('hello')", "toBe('other')");
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('1 failed');
+  expect(exitCode).toBe(1);
+});
+
+for (const [what, from, to, said] of [
+  ['has no list of options', /options: \[.*\],/, '', 'says which options it has: `hello` has no `options`'],
+  ['has an action without words', "'The text of a file'", "''", '`read` has no `description`'],
+  ['is met whatever the test says', "throw failure('timeout'", "return failure('timeout'", '`toHaveFile` is met, and with `not` as well'],
+  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 2 s later'],
+  ['answers what it does not know', "throw failure('unsupported', `unsupported action ${action}`)", 'return 1', '"fly" was answered as if there were such an action'],
+  ['stays when nobody needs it', 'answer(request);\n}', 'answer(request);\n}\nsetInterval(() => {}, 1000);', 'it still runs after 10 s'],
+] as const) {
+  test(`plugin check finds one that ${what}`, async ({ project }) => {
+    await set(project);
+    project.write({ 'tools/notes.mjs': project.read('tools/notes.mjs').replace(from, () => to) });
+    const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+    expect(checked.stdout).toContain(said);
+    expect(checked.exitCode).toBe(1);
+  });
+}
+
+test('plugin check says which checks it could not see waiting', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', 'const end = Date.now() + timeout;', "if (!name) throw failure('invalid', 'it needs a name');\n      const end = Date.now() + timeout;");
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toContain('! Not seen: whether these give up when their time is over, as they need arguments: toHaveFile');
+  expect(checked.stdout).not.toContain('gives up a check');
+  expect(checked.exitCode).toBe(0);
+});
+
+test('the one from the path is found by its name', async ({ project }) => {
+  await set(project);
+  project.write({ 'bin/everytest-notes': `#!/usr/bin/env node\n${project.read('tools/notes.mjs')}`, 'everytest.config.ts': 'export default {};\n' });
+  chmodSync(project.at('bin/everytest-notes'), 0o755);
+  project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
+  expect((await project.check()).exitCode).toBe(0);
+});

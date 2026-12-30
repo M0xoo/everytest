@@ -4,16 +4,15 @@
 //! which is all that CI goes by.
 
 use std::{
-    env, fs,
+    env, fmt, fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
-use everytest_engine::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::hash;
+use crate::{Error, Result, hash};
 
 pub const LOCK: &str = "everytest.lock";
 
@@ -32,11 +31,63 @@ struct Agreed {
     checksums: Vec<String>,
 }
 
+/// What a user has to agree to before a program runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Question {
+    name: String,
+    checksum: String,
+    what: String,
+}
+
+impl fmt::Display for Question {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}\n  It would run with your rights, so you have to agree first. Run the same command in a terminal to be asked",
+            self.what
+        )
+    }
+}
+
+impl Question {
+    /// Asks whoever sits at the terminal, and remembers a yes.
+    pub fn ask(self) -> Result<()> {
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Err(Error::Asks(self));
+        }
+        eprint!("  {}\n  It runs on this computer with your rights. Run it, now and from now on? [y/N] ", self.what);
+        let _ = io::stderr().flush();
+        let mut answer = String::new();
+        let _ = io::stdin().read_line(&mut answer);
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Err(Error::Setup(format!("{} was not run", self.name)));
+        }
+        let (store, mut agreed) = agreed()?;
+        agreed.checksums.push(self.checksum);
+        write(&store, &agreed)
+    }
+}
+
+/// What was agreed to on this computer, and where that is written.
+fn agreed() -> Result<(PathBuf, Agreed)> {
+    let store = store().ok_or_else(|| Error::Setup("there is no home directory to remember what you agreed to".into()))?;
+    let agreed = fs::read(&store).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    Ok((store, agreed))
+}
+
 /// Makes sure that the user agreed to run it, asking if there is someone to ask.
 pub fn agree(named: &Named<'_>) -> Result<()> {
+    match check(named, env::var_os("CI").is_some()) {
+        Err(Error::Asks(question)) => question.ask(),
+        checked => checked,
+    }
+}
+
+/// Whether it may run: it was agreed to on this computer, or is in the lock file where nobody can be asked.
+pub fn check(named: &Named<'_>, goes_by_lock: bool) -> Result<()> {
     let checksum = hash(named.content);
     let known = locked(named.by, named.name);
-    if env::var_os("CI").is_some() {
+    if goes_by_lock {
         return match known {
             Some(known) if known == checksum => Ok(()),
             Some(_) => Err(Error::Setup(format!(
@@ -49,29 +100,13 @@ pub fn agree(named: &Named<'_>) -> Result<()> {
             ))),
         };
     }
-    let store = store().ok_or_else(|| Error::Setup("there is no home directory to remember what you agreed to".into()))?;
-    let mut agreed: Agreed = fs::read(&store).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
-    if agreed.checksums.contains(&checksum) {
+    if agreed()?.1.checksums.contains(&checksum) {
         return Ok(());
     }
     let has_changed =
         if known.is_some_and(|known| known != checksum) { ", which is not the version in the lock file" } else { "" };
-    let what =
-        format!("{} names a program of its own to reach the machine{has_changed}:\n\n    {}\n", named.by.display(), named.name);
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        return Err(Error::Setup(format!(
-            "{what}\n  It would run with your rights, so you have to agree first. Run the same command in a terminal to be asked"
-        )));
-    }
-    eprint!("  {what}\n  It runs on this computer with your rights. Run it, now and from now on? [y/N] ");
-    let _ = io::stderr().flush();
-    let mut answer = String::new();
-    let _ = io::stdin().read_line(&mut answer);
-    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-        return Err(Error::Setup(format!("{} was not run", named.name)));
-    }
-    agreed.checksums.push(checksum);
-    write(&store, &agreed)
+    let what = format!("{} names a program of its own{has_changed}:\n\n    {}\n", named.by.display(), named.name);
+    Err(Error::Asks(Question { name: named.name.to_owned(), checksum, what }))
 }
 
 /// Writes what runs to the lock file.

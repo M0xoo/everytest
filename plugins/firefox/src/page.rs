@@ -29,6 +29,17 @@ use crate::{
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long nothing may be asked of the network before a page counts as idle.
 const QUIET: Duration = Duration::from_millis(500);
+/// The next document that a frame loads is told that somebody followed a link there.
+const COME_FROM: &str = "(page, [frame, referrer]) => {
+    const { NavigableManager } = ChromeUtils.importESModule('chrome://remote/content/shared/NavigableManager.sys.mjs');
+    const referrerInfo = Cc['@mozilla.org/referrer-info;1'].createInstance(Ci.nsIReferrerInfo);
+    referrerInfo.init(Ci.nsIReferrerInfo.UNSAFE_URL, true, Services.io.newURI(referrer));
+    const shown = NavigableManager.getBrowsingContextById(frame);
+    shown.loadURI = function (url, options) {
+        delete this.loadURI;
+        this.loadURI(url, { ...options, referrerInfo });
+    };
+}";
 /// No two files that are on their way have the same name.
 const CANCEL: &str = "async (page, name) => {
   const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs');
@@ -126,7 +137,7 @@ impl Page {
     pub async fn let_load(&self) -> Result<()> {
         self.waits.store(false, Ordering::Relaxed);
         let ready = "(page) => Services.obs.notifyObservers(null, 'everytest-ready', String(page.browserId))";
-        match self.make_room().await.and(self.chrome(ready, &Value::Null).await) {
+        match self.make_room().await.and(self.chrome(ready, &Value::Null).await.map(drop)) {
             // Some are only there until a download starts.
             Err(_) if self.tab.state.borrow().is_closed => Ok(()),
             done => done,
@@ -140,7 +151,7 @@ impl Page {
 
     /// Runs `function` in the browser's own window, for what the protocol has no words for. It is given the page as the
     /// browser itself knows it, then `argument`.
-    pub async fn chrome(&self, function: &str, argument: &Value) -> Result<()> {
+    pub async fn chrome(&self, function: &str, argument: &Value) -> Result<Value> {
         let window = self.chrome.get_or_try_init(|| async {
             let bidi = &self.tab.bidi;
             let ours: Tree = bidi.request("browsingContext.getTree", json!({ "root": self.tab.root, "maxDepth": 0 })).await?;
@@ -149,25 +160,29 @@ impl Page {
             let around = all.contexts.into_iter().find(|window| Some(&window.client_window) == ours.as_ref());
             around.map(|window| window.context).ok_or_else(|| PluginError::internal("the page has no window"))
         });
-        let declaration =
-            format!("async (given) => {{ await ({function})(gBrowser.selectedBrowser.browsingContext, JSON.parse(given)); }}");
+        let declaration = format!(
+            "async (given) => {{ return await ({function})(gBrowser.selectedBrowser.browsingContext, JSON.parse(given)); }}"
+        );
         let call = json!({
             "functionDeclaration": declaration, "awaitPromise": true, "target": { "context": window.await? },
             "arguments": [{ "type": "string", "value": argument.to_string() }],
         });
-        let answer: Value = self.tab.bidi.request("script.callFunction", call).await?;
+        let mut answer: Value = self.tab.bidi.request("script.callFunction", call).await?;
         match answer["exceptionDetails"]["text"].as_str() {
             Some(problem) => Err(PluginError::internal(problem)),
-            None => Ok(()),
+            None => Ok(answer["result"]["value"].take()),
         }
     }
 
     // --- navigation ---
 
-    pub async fn goto(&self, frame: &str, url: &str, until: LoadState, deadline: Instant) -> Result<()> {
+    pub async fn goto(&self, frame: &str, url: &str, referrer: Option<&str>, until: LoadState, deadline: Instant) -> Result<()> {
         let (scheme, rest) = url.split_once(':').unwrap_or_default();
         if matches!(scheme, "chrome" | "resource") || scheme == "about" && rest != "blank" {
             return Err(PluginError::invalid(format!("{url} is a page of the browser itself, which tests cannot open")));
+        }
+        if let Some(referrer) = referrer {
+            self.chrome(COME_FROM, &json!([frame, referrer])).await?;
         }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let asked =
@@ -280,14 +295,14 @@ impl Page {
 
     pub async fn cancel_download(&self, id: &str) -> Result<()> {
         let Some(name) = self.tab.state.borrow().downloads.get(id).cloned() else { return Ok(()) };
-        self.chrome(CANCEL, &name.into()).await
+        self.chrome(CANCEL, &name.into()).await.map(drop)
     }
 
     /// Makes the current document the only one in the history.
     pub async fn forget_history(&self) -> Result<()> {
         let purge =
             "({ sessionHistory }) => { if (sessionHistory.count > 1) sessionHistory.purgeHistory(sessionHistory.count - 1); }";
-        self.chrome(purge, &Value::Null).await
+        self.chrome(purge, &Value::Null).await.map(drop)
     }
 
     /// Runs `source` in every document from here on, before the page's own scripts.

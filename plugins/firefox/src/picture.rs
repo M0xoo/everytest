@@ -10,6 +10,18 @@ use tokio::time::Instant;
 
 use crate::page::Page;
 
+/// Takes the picture as the protocol does, which has no words for a scale or for no background.
+const DRAW: &str = "async (page, { place, scale, isClear, format }) => {
+    const color = isClear ? 'rgba(0, 0, 0, 0)' : 'rgb(255, 255, 255)';
+    const drawn = await page.currentWindowGlobal.drawSnapshot(new DOMRect(...place), scale, color);
+    const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+    [canvas.width, canvas.height] = [drawn.width, drawn.height];
+    canvas.getContext('2d').drawImage(drawn, 0, 0);
+    drawn.close();
+    const url = canvas.toDataURL(format.type, format.quality);
+    return url.slice(url.indexOf(',') + 1);
+}";
+
 impl Page {
     pub async fn take_picture(&self, picture: &Picture, deadline: Instant) -> Result<Json> {
         let frames: Vec<String> = self.tab.state.borrow().frames.keys().cloned().collect();
@@ -65,17 +77,20 @@ impl Page {
             };
             self.inject_at::<(), _>(target, "mask", argument, deadline).await?;
         }
-        if picture.omit_background && picture.r#type != Format::Jpeg {
-            return Err(PluginError::unsupported("omitBackground"));
-        }
-        if picture.css_scale && *self.dots.lock().unwrap() != 1.0 {
-            return Err(PluginError::unsupported("scale: 'css'"));
-        }
         let format = match picture.r#type {
             Format::Png => json!({ "type": "image/png" }),
             Format::Jpeg => json!({ "type": "image/jpeg", "quality": f64::from(picture.quality.unwrap_or(80)) / 100.0 }),
             Format::Webp => json!({ "type": "image/webp", "quality": f64::from(picture.quality.unwrap_or(100)) / 100.0 }),
         };
+        let is_clear = picture.omit_background && picture.r#type != Format::Jpeg;
+        let dots = *self.dots.lock().unwrap();
+        if is_clear || picture.css_scale && dots != 1.0 {
+            let seen = if origin == "viewport" { extent.seen } else { Point::default() };
+            let place = [area.from.x + seen.x, area.from.y + seen.y, area.width, area.height];
+            let scale = if picture.css_scale { 1.0 } else { dots };
+            let asked = json!({ "place": place, "scale": scale, "isClear": is_clear, "format": format });
+            return to_json(&json!({ "data": self.chrome(DRAW, &asked).await? }));
+        }
         let clip = json!({ "type": "box", "x": area.from.x, "y": area.from.y, "width": area.width, "height": area.height });
         self.send("browsingContext.captureScreenshot", json!({ "origin": origin, "format": format, "clip": clip })).await
     }

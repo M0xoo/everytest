@@ -32,6 +32,9 @@ pub type Way = ((f64, f64), (f64, f64));
 /// How often a finger that moves says where it is.
 const STEP: f64 = 10.0;
 
+/// How much of a long rest a finger still slows down for.
+const SLOWING: f64 = 150.0;
+
 /// A gesture, which the helper on the device plays.
 #[derive(Debug, Default, PartialEq)]
 pub struct Gesture(Vec<Event>);
@@ -68,7 +71,11 @@ impl Gesture {
         let mut gesture = Self::default();
         for (finger, (from, to)) in fingers.iter().enumerate() {
             gesture.add(finger, Kind::Down, *from, 0.0);
-            gesture.glide(finger, *from, *to, held, takes);
+            if rests > SLOWING {
+                gesture.slow_down(finger, *from, *to, held, takes);
+            } else {
+                gesture.glide(finger, *from, *to, held, takes);
+            }
             // Android guesses where a finger will be, and keeps to its guess until the finger is somewhere else.
             let end = (to.0, to.1 + 0.01);
             if rests > 0.0 {
@@ -77,6 +84,23 @@ impl Gesture {
             gesture.add(finger, Kind::Up, end, held + takes + rests);
         }
         gesture.sorted()
+    }
+
+    /// Like `glide`, but slower and slower at the end. Of a finger that stops at once Android guesses that it goes on, for
+    /// up to 8 ms, and then takes that back: a list that was at its start is not there any more.
+    fn slow_down(&mut self, finger: usize, from: (f64, f64), to: (f64, f64), begin: f64, takes: f64) {
+        /// What is left of the way goes down to a third in this time.
+        const SLOWS: f64 = 30.0;
+        let slows = SLOWS.min(takes);
+        let end = takes + SLOWING;
+        let steps = (end / STEP).ceil();
+        for step in 1..=steps as u32 {
+            let when = end * f64::from(step) / steps;
+            let left = 1.0 - when / takes;
+            let left = if left > slows / takes { left } else { slows / takes * ((takes - slows - when) / slows).exp() };
+            let part = if f64::from(step) < steps { 1.0 - left } else { 1.0 };
+            self.add(finger, Kind::Move, (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part), begin + when);
+        }
     }
 
     fn sorted(mut self) -> Self {
@@ -217,6 +241,26 @@ mod tests {
         assert_eq!(across(&area, "up", 0.5).unwrap(), ((270.0, 1069.0), (270.0, 810.0)));
         assert_eq!(across(&area, "down", 1.0).unwrap(), ((270.0, 550.0), (270.0, 1069.0)));
         assert_eq!(across(&area, "left", 0.5).unwrap(), ((539.0, 810.0), (270.0, 810.0)));
+    }
+
+    #[test]
+    fn stops_without_a_guess_beyond_the_end() {
+        for takes in [131.0, 500.0] {
+            let way = ((270.0, 557.0), (270.0, 1072.0));
+            let moves: Vec<_> =
+                Gesture::slide(&[way], 0.0, takes, 285.0).0.into_iter().filter(|event| event.kind == Kind::Move).collect();
+            // A slow app only hears of some of them.
+            for each in 1..5 {
+                for first in 0..each {
+                    let heard: Vec<_> = moves.iter().skip(first).step_by(each).collect();
+                    for pair in heard.windows(2) {
+                        let (time, way) = (pair[1].when - pair[0].when, pair[1].at.1 - pair[0].at.1);
+                        let guess = pair[1].at.1 + way / time * (time / 2.0).min(8.0);
+                        assert!(way >= 0.0 && guess < 1072.5, "{guess} at {} of {takes}, every {each}", pair[1].when);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

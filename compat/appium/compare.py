@@ -268,7 +268,7 @@ def main():
     stumbles = {test: why for test, why in stumbles.items() if test not in different}
     compared = [test for test in changing if test not in different and test not in stumbles]
     same_verdict = {test: why for test in compared if (why := unproven(test, rounds, swallowed))}
-    unsteady = {test: why for test, why in same_verdict.items() if test.startswith(MOVING) and varies(test, rounds)}
+    unsteady = {test: why for test, why in same_verdict.items() if varies(test, rounds)}
     same_verdict = {test: why for test, why in same_verdict.items() if test not in unsteady}
     for title, tests in [
         ("Different", different),

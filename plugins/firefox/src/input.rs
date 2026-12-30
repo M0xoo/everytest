@@ -26,9 +26,9 @@ pub struct Held {
 }
 
 /// How long a page may take to draw before keys go on without it.
-const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
+const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long it may also take to load the fonts of what it shows.
-const FONTS_TIMEOUT: Duration = Duration::from_millis(600);
+const FONTS_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
 

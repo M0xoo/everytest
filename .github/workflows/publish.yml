@@ -66,7 +66,7 @@ jobs:
           gh run download "$run" --name release --dir files/built
           rm -r files/built/npm
           mkdir files/draft
-          cp files/built/everytest-*.tar.gz install.sh files/draft
+          cp files/built/everytest-*.tar.gz install.sh install.ps1 files/draft
           SIGN_IDENTITY=- scripts/release/sign.sh --no-notarize files/draft/everytest-macos-*.tar.gz
           export EVERYTEST_DIST=$PWD/files/draft
           scripts/release/checksums.sh
@@ -110,9 +110,9 @@ jobs:
               ! scripts/release/check-signature.sh "files/draft/$mac" || { echo "::error::it accepts programs that we did not sign"; exit 1; }
               scripts/release/same-programs.sh "files/draft/$mac" "files/built/$mac"
             fi
-            cmp "files/draft/everytest-linux-$system.tar.gz" "files/built/everytest-linux-$system.tar.gz"
+            for os in linux windows; do cmp "files/draft/everytest-$os-$system.tar.gz" "files/built/everytest-$os-$system.tar.gz"; done
           done
-          cmp files/draft/install.sh install.sh
+          for file in install.sh install.ps1; do cmp "files/draft/$file" "$file"; done
           mkdir -p target/dist
           cp files/draft/everytest-*.tar.gz target/dist
           scripts/release/checksums.sh
@@ -183,7 +183,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
-          cmp dist/install.sh ../install.sh
+          for file in install.sh install.ps1; do cmp "dist/$file" "../$file"; done
         working-directory: site
 
   publish:

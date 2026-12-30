@@ -2,6 +2,8 @@
 
 use std::{
     cell::{Cell, RefCell},
+    future::poll_fn,
+    pin::pin,
     rc::Rc,
     time::Duration,
 };
@@ -26,6 +28,7 @@ use super::{
 use crate::{
     Event,
     output::Console,
+    secrets::without_passwords,
     worker::{Location, Step},
 };
 
@@ -174,15 +177,21 @@ pub fn note_answer(world: &World, method: Method, began: Instant, phases: Vec<Ph
     if phases.is_empty() {
         return timeline.note(method.phase(), None, began, total);
     }
-    // It has a clock of its own. The way there takes about as long as the way back.
-    let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);
     let start = tenths(began.saturating_duration_since(timeline.began));
-    let asked = start + ((tenths(total) - taken) / 2.0).max(0.0);
-    let round = |time: f64| (time * 10.0).round() / 10.0;
-    let moved = phases.into_iter().map(|phase| Phase { at: round(asked + phase.at), ..phase });
-    timeline.phases.borrow_mut().extend(moved);
+    timeline.phases.borrow_mut().extend(placed(phases, start, tenths(total)));
     // Last, as the first of two that are the same counts.
     timeline.note(phase::ENGINE, None, began, total);
+}
+
+/// Where the phases of an answer belong that was asked for at `start` and took `total`.
+fn placed(phases: Vec<Phase>, start: f64, total: f64) -> impl Iterator<Item = Phase> {
+    // The plugin has a clock of its own. The way there takes about as long as the way back.
+    let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);
+    let asked = start + ((total - taken) / 2.0).max(0.0);
+    let round = |time: f64| (time * 10.0).round() / 10.0;
+    // By that clock it can take longer than the answer did, and of two phases that begin together the shorter one counts.
+    let fit = move |phase: &Phase| round(phase.ms.min(total - phase.at).max(0.0));
+    phases.into_iter().map(move |phase| Phase { at: round(asked + phase.at), ms: fit(&phase), ..phase })
 }
 
 /// The number of the step that is going on.
@@ -266,7 +275,7 @@ pub async fn record_typing<T>(
     let call = world.tracers.next_call();
     let place = world.calling.borrow().clone();
     let entry = Rc::new(Entry {
-        title: title(),
+        title: without_passwords(&title()).into_owned(),
         kind,
         place: place.clone(),
         start: tenths(test.started.elapsed()),
@@ -334,6 +343,33 @@ pub struct LastCall {
     pub target: Option<serde_json::Value>,
 }
 
+/// A fixture with time of its own, for which the test's clock stands still.
+struct Slot {
+    name: Name,
+    began: Instant,
+    limit: Duration,
+}
+
+/// Lets the clock go on that ran before, however the fixture ends.
+struct Turn<'a> {
+    test: &'a RunningTest,
+    began: Instant,
+    before: Option<Slot>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let spent = self.began.elapsed();
+        let mut before = self.before.take();
+        match &mut before {
+            Some(slot) => slot.began += spent,
+            None => self.test.apart.set(self.test.apart.get() + spent),
+        }
+        self.test.slot.replace(before);
+        self.test.changed.notify_waiters();
+    }
+}
+
 pub struct RunningTest {
     /// What Playwright calls it.
     pub id: String,
@@ -341,8 +377,13 @@ pub struct RunningTest {
     pub timeline: Rc<Timeline>,
     pub started: Instant,
     limit: Cell<Duration>,
+    slot: RefCell<Option<Slot>>,
+    /// What the fixtures with time of their own took.
+    apart: Cell<Duration>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
+    /// Says that the test's time ended while it was waiting for something.
+    out_of_time: RefCell<Option<Stop>>,
     /// The fixture that is being set up for it.
     pub setting_up: RefCell<Option<Name>>,
     pub soft_errors: RefCell<Vec<Stop>>,
@@ -369,8 +410,11 @@ impl RunningTest {
             timeline: Timeline::new(started, 0),
             started,
             limit: Cell::new(limit),
+            slot: RefCell::default(),
+            apart: Cell::default(),
             changed: Notify::new(),
             given_up: RefCell::default(),
+            out_of_time: RefCell::default(),
             setting_up: RefCell::default(),
             soft_errors: RefCell::default(),
             should_fail: Cell::default(),
@@ -407,21 +451,38 @@ impl RunningTest {
         self.limit.get()
     }
 
-    /// Counts from the beginning of the test. Zero is no limit.
+    /// Counts from the beginning of the test, or of the fixture that has time of its own. Zero is no limit.
     pub fn set_limit(&self, limit: Duration) {
-        self.limit.set(limit);
-        self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
+        if let Some(slot) = &mut *self.slot.borrow_mut() {
+            slot.limit = limit;
+        } else {
+            self.limit.set(limit);
+            self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
+        }
         self.changed.notify_waiters();
     }
 
     /// Gives what cleans up its own time. The test still says how long it had itself.
     pub fn allow_clean_up(&self, time: Duration) {
-        self.limit.set(self.started.elapsed() + time);
+        self.limit.set(self.started.elapsed().saturating_sub(self.apart.get()) + time);
         self.changed.notify_waiters();
     }
 
     fn deadline(&self) -> Option<Instant> {
-        (!self.limit.get().is_zero()).then(|| self.started + self.limit.get())
+        let (began, limit) = match &*self.slot.borrow() {
+            Some(slot) => (slot.began, slot.limit),
+            None => (self.started + self.apart.get(), self.limit.get()),
+        };
+        (!limit.is_zero()).then(|| began + limit)
+    }
+
+    /// Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit.
+    pub async fn apart<T>(&self, name: Name, limit: Duration, work: impl Future<Output = T>) -> T {
+        let began = Instant::now();
+        let before = self.slot.replace(Some(Slot { name, began, limit }));
+        let _turn = Turn { test: self, began, before };
+        self.changed.notify_waiters();
+        work.await
     }
 
     /// Stops waiting for the test.
@@ -444,17 +505,93 @@ impl RunningTest {
                 Some(deadline) => tokio::select! {
                     () = changed => {}
                     () = sleep_until(deadline + GRACE) => {
-                        let limit = self.limit.get().as_millis();
-                        let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
-                        return Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()));
+                        return self.time_is_up();
                     }
                 },
             }
         }
     }
 
+    fn time_is_up(&self) -> Stop {
+        let mut out_of_time = self.out_of_time.borrow_mut();
+        let stop = out_of_time.get_or_insert_with(|| {
+            if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
+                return Stop::error(format!("Fixture \"{name}\" timeout of {}ms exceeded during setup.", limit.as_millis()));
+            }
+            let limit = self.limit.get().as_millis();
+            let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
+            Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()))
+        });
+        stop.clone()
+    }
+
+    /// Does `work`, and notices when the test's time ends while it waits. One that is late without having waited is not
+    /// out of time, as in Playwright, and neither is one that `is_looping`.
+    pub async fn watch<T>(&self, work: impl Future<Output = T>, is_looping: &Cell<bool>) -> T {
+        // One that was given up in a loop left it set.
+        is_looping.set(false);
+        let mut work = pin!(work);
+        poll_fn(|context| {
+            if !is_looping.get() && self.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+                self.time_is_up();
+            }
+            work.as_mut().poll(context)
+        })
+        .await
+    }
+
+    /// Why the test is out of time, if it is.
+    pub fn take_out_of_time(&self) -> Option<Stop> {
+        self.out_of_time.take()
+    }
+
     /// What is left of the test's time.
     pub fn left(&self) -> Option<Duration> {
         self.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::sleep;
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn what_a_plugin_says_fits_into_its_answer() {
+        let of = |ms: f64, total: f64| {
+            let said = vec![Phase { kind: "request".into(), at: 0.0, ms, detail: None }];
+            placed(said, 0.1, total).map(|phase| (phase.at, phase.ms)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(500.0, 499.9), [(0.1, 499.9)]);
+        assert_eq!(of(500.0, 502.0), [(1.1, 500.0)]);
+    }
+
+    #[tokio::test]
+    async fn fixtures_with_time_of_their_own_take_none_of_the_test() {
+        let test = RunningTest::new(Value::default(), LIMIT);
+        let inner = test.apart("inner".into(), Duration::ZERO, sleep(LIMIT * 3));
+        let outer = async {
+            inner.await;
+            let left = test.left().unwrap();
+            assert!(left > LIMIT / 2 && left <= LIMIT, "{left:?}");
+        };
+        test.apart("outer".into(), LIMIT, outer).await;
+        let left = test.left().unwrap();
+        assert!(left > LIMIT / 2 && left <= LIMIT, "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_fixture_ends_at_its_own_limit_and_the_test_at_the_rest_of_its() {
+        let test = RunningTest::new(Value::default(), LIMIT * 2);
+        let stop = tokio::select! {
+            stop = test.over() => stop,
+            () = test.apart("slow".into(), LIMIT, std::future::pending()) => unreachable!(),
+        };
+        assert_eq!(stop.message(), "Fixture \"slow\" timeout of 200ms exceeded during setup.");
+        test.take_out_of_time();
+        assert_eq!(test.over().await.message(), "Test timeout of 400ms exceeded.");
     }
 }

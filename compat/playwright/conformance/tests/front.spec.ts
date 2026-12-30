@@ -15,9 +15,10 @@ test('brings a page to the front', async ({ page, context, request }) => {
   await page.goto('/form?first');
   const other = await context.newPage();
   await other.goto('/form?second');
-  await expect.poll(listed).toEqual(['second', 'first']);
+  // It says so a moment after it did it.
+  await expect.poll(listed, { timeout: 5_000 }).toEqual(['second', 'first']);
   await page.bringToFront();
-  expect(await listed()).toEqual(['first', 'second']);
+  await expect.poll(listed, { timeout: 5_000 }).toEqual(['first', 'second']);
   await other.bringToFront();
-  expect(await listed()).toEqual(['second', 'first']);
+  await expect.poll(listed, { timeout: 5_000 }).toEqual(['second', 'first']);
 });

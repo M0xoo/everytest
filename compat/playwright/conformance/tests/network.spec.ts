@@ -109,4 +109,13 @@ test.describe('network', () => {
     await page.locator('#go').click();
     await page.waitForTimeout(100);
   });
+  test('is idle after the last answer, whatever a stream of events does', async ({ page }) => {
+    await page.addInitScript(() => {
+      new EventSource('/api/events');
+      fetch('/api/late').then((answer) => answer.text()).then((text) => { document.title = text; });
+    });
+    await page.goto('/network');
+    await page.waitForLoadState('networkidle');
+    expect(await page.title()).toBe('late');
+  });
 });

@@ -8,6 +8,7 @@ const PLUGIN = JSON.stringify(join(__dirname, 'machines.mjs'));
 
 interface Shop {
   home: string;
+  env: Record<string, string | null>;
   write(files: Record<string, string>): void;
   read(name: string): string;
   has(name: string): boolean;
@@ -33,9 +34,10 @@ const test = base.extend<{ cloud: Server & { stop(): Promise<void>; start(): Pro
     const [project, home] = ['shop', 'home'].map(name => join(folder, name));
     for (const path of [project, home]) mkdirSync(path);
     const agents = { CLAUDECODE: null, CURSOR_AGENT: null, GEMINI_CLI: null };
-    const env = { ...agents, HOME: home, XDG_CACHE_HOME: join(home, '.cache'), XDG_CONFIG_HOME: join(home, '.config'), NO_COLOR: '1', CI: '1', EVERYTEST_SERVER: cloud.address };
+    const env: Shop['env'] = { ...agents, HOME: home, XDG_CACHE_HOME: join(home, '.cache'), XDG_CONFIG_HOME: join(home, '.config'), NO_COLOR: '1', CI: '1', EVERYTEST_SERVER: cloud.address };
     await use({
       home,
+      env,
       write: files => Object.entries(files).forEach(([name, text]) => writeFileSync(join(project, name), text)),
       read: name => readFileSync(join(project, name), 'utf8'),
       has: name => existsSync(join(project, name)),
@@ -112,6 +114,22 @@ test('a test that fails there fails here, and is among what is to fix', async ({
   expect(stdout).toContain('1 failed');
   expect(await theRun(rosa)).toMatchObject({ state: 'failed', tests: 1, failed: 1 });
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body.fixes).toMatchObject([{ titles: ['adds'], tests: 1 }]);
+});
+
+test('a secret of everytest.yml goes there, and is shown nowhere', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  shop.env.SHOP_WORD = `word-${Date.now()}`;
+  shop.write({
+    'everytest.yml': 'sandbox:\n  secrets: [SHOP_WORD]\n',
+    'a.spec.ts': "import { test, expect } from 'everytest';\ntest('has it', async () => { expect(process.env.SHOP_WORD).toBe('none'); });\n",
+  });
+  const { exitCode, stdout, stderr } = await shop.check(key);
+  expect(exitCode, stdout + stderr).toBe(1);
+  expect(stdout).toContain('•••');
+  const fixes = await rosa.ask('GET', `/accounts/${rosa.account}/fixes`);
+  expect(fixes.body.fixes).toMatchObject([{ titles: ['has it'] }]);
+  expect(stdout + stderr + JSON.stringify(fixes.body)).not.toContain(shop.env.SHOP_WORD);
 });
 
 test('without a machine nothing runs, and the reason is no failed test', async ({ cloud, shop, person, request }) => {

@@ -19,6 +19,7 @@ everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 everytest-service-sdk = { path = "crates/service-sdk" }
 everytest-remote = { path = "crates/remote" }
+everytest-sandbox = { path = "crates/sandbox" }
 everytest-server = { path = "crates/server" }
 everytest-web = { path = "crates/web" }
 base64 = "0.23"

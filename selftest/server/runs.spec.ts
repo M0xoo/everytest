@@ -1,4 +1,5 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
@@ -189,7 +190,7 @@ test('lines are taken once and in order, and only from a key of that project', a
   }
   expect((await send(server, other, 'POST', `${events}2`, lines(ended('a')))).status).toBe(404);
   expect((await send(server, other, 'PUT', `/runs/${run}/pictures/1.png`, PNG)).status).toBe(404);
-  expect((await send(server, key, 'GET', `/runs/${run}`)).status).toBe(403);
+  expect((await send(server, key, 'GET', `/runs/${run}`)).status).toBe(200);
 
   const { body: keys } = await rosa.ask('GET', `/accounts/${rosa.account}/keys`);
   expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/keys/${keys.find(key => key.project === 'shop').id}`)).status).toBe(200);
@@ -255,6 +256,28 @@ test('events and failures that are too large for an entry are there as they came
   expect(onDisk(server)).not.toContain('large-mark');
 });
 
+test('what is left of a run whose removal broke off goes when the server starts again', async ({ shape, person, request }) => {
+  const own = await serve(shape);
+  try {
+    const rosa = await enter(own, person, request, 'rosa');
+    const key = await keyFor(rosa, 'rosa', 'shop');
+    const run = await ran(own, key, 'broken-off', { pays: 'broken-off-mark' });
+    const change = (sql: string) =>
+      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec(process.argv[2])", join(own.folder, 'everytest.db'), sql]);
+    // It ends as if the server did, after the run itself and before its events.
+    change("CREATE TRIGGER broken BEFORE DELETE ON entries WHEN old.key LIKE 'events/%' BEGIN SELECT RAISE(ABORT, 'broken off'); END");
+    expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(500);
+    await own.stop();
+    change('DROP TRIGGER broken');
+    expect(onDisk(own)).toContain('broken-off-mark');
+    await own.start();
+    if (shape === 'calls') await request.post(`${own.address}/v1/clock`);
+    await expect.poll(() => onDisk(own)).not.toContain('broken-off-mark');
+  } finally {
+    await own.end();
+  }
+});
+
 test('the largest part that is taken is there as it came', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-largest');
   const key = await keyFor(rosa, 'rosa-largest', 'shop');
@@ -275,6 +298,35 @@ test('a storage that ends is started again', async ({ shape, person, request, te
   await terminal.exec(['pkill', '-9', '-P', String((server as any).pid())]);
   await expect.poll(async () => (await rosa.ask('GET', '/me')).status).toBe(200);
   await server.end();
+});
+
+test('a key and the command read the runs of its project, and no others', async ({ server, person, request, terminal }) => {
+  const rosa = await enter(server, person, request, 'rosa-reads');
+  const [key, office] = [await keyFor(rosa, 'rosa-reads', 'shop'), await keyFor(rosa, 'rosa-reads', 'office')];
+  const run = await ran(server, key, 'read', { pays: 'the button is \u001b[31mgone', leaves: undefined });
+  await ran(server, office, 'other', { a: undefined });
+  const get = async (key: string, path: string) => {
+    const answer = await request.get(`${server.address}/v1${path}`, { headers: { authorization: `Bearer ${key}` } });
+    return { status: answer.status(), text: await answer.text() };
+  };
+  const list = await get(key, '/accounts/rosa-reads/runs');
+  expect(JSON.parse(list.text).runs.map((run: { project: string }) => run.project)).toEqual(['shop']);
+  expect((await get(key, '/accounts/rosa-reads/runs?project=office')).status).toBe(403);
+  for (const path of [`/runs/${run}`, `/runs/${run}/text`, `/runs/${run}/events?from=0`]) {
+    expect([(await get(key, path)).status, (await get(office, path)).status], path).toEqual([200, 404]);
+  }
+  const show = (address: string, env: object) =>
+    terminal.exec([process.env.EVERYTEST_UNDER_TEST!, 'show', address], { env: { HOME: server.folder, XDG_CONFIG_HOME: server.folder, EVERYTEST_KEY: key, ...env } as any });
+  const address = `${server.address}/runs/${run}`;
+  const { exitCode, stdout, stderr } = await show(address, { EVERYTEST_SERVER: server.address });
+  expect(exitCode, stderr).toBe(0);
+  expect(stdout).toContain('2 of 2 tests ran, 1 failed');
+  expect(stdout).toContain('the button is [31mgone');
+  expect(stdout).toContain('again: everytest check ');
+  // The key goes nowhere else, whoever wrote the address.
+  const elsewhere = await show(address, { EVERYTEST_SERVER: 'https://tests.example.com' });
+  expect(elsewhere.exitCode).toBe(1);
+  expect(elsewhere.stderr).toContain('nothing here opens');
 });
 
 test('files can be somewhere else than all the rest', async ({ shape, person, request }) => {

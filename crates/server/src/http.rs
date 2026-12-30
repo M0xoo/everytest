@@ -10,8 +10,8 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Frame, Incoming},
     header::{
-        AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE,
-        X_CONTENT_TYPE_OPTIONS,
+        AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN,
+        REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -19,19 +19,20 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::net::TcpListener;
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS,
-        Way,
+        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
+        SIGNED_IN, TOKENS, Way,
     },
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
+    owner,
     projects::KEY,
-    runs::TELLER,
+    runs::{Reader, TELLER},
     store::{Opened, Store},
 };
 
@@ -99,14 +100,8 @@ pub async fn serve(config: &Path) -> Result<()> {
     let config = config::read(config)?;
     let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
-    let here = format!("http://{}", listener.local_addr().map_err(listening)?);
-    let address = match config.address {
-        Some(address) => address,
-        None if config.listen.ip().is_loopback() => Url::parse(&here).map_err(|error| Error::Setup(error.to_string()))?,
-        None => {
-            return Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into()));
-        }
-    };
+    let here = listener.local_addr().map_err(listening)?;
+    let address = config.reached_at(here)?;
     let store = Store::open(config.storage, config.files, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
@@ -124,9 +119,18 @@ pub async fn serve(config: &Path) -> Result<()> {
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
     let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
     if config.clock == Clock::Own {
+        let clearing = Arc::clone(&accounts);
+        tokio::spawn(async move {
+            if let Err(error) = clearing.clear_rest().await {
+                eprintln!("  ! what is left of removed runs is still there: {error}");
+            }
+        });
         tokio::spawn(Arc::clone(&accounts).tend());
     }
-    println!("  listening on {here}");
+    if accounts.ways.is_empty() {
+        println!("  only the owner can sign in so far, by the link of `everytest server link`");
+    }
+    println!("  listening on http://{here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
         () = stopped() => Ok(()),
@@ -195,6 +199,14 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
         }
     }
+    if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
+        return Ok(by_link(accounts, request.method(), secret).await.unwrap_or_else(|refused| {
+            // A person reads it, and not a program.
+            let mut answer = typed("text/plain; charset=utf-8", whole(refused.message));
+            *answer.status_mut() = refused.status;
+            answer
+        }));
+    }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {
             let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
@@ -204,7 +216,9 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
+            accounts.clear_rest().await?;
             accounts.tick(true).await?;
             Ok(json(StatusCode::OK, &()))
         }
@@ -231,6 +245,35 @@ async fn events(
     let text = part(request).await?;
     let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
     Ok(ok(&accounts.hear(key, id, from, text).await?))
+}
+
+/// The runs, for people and for keys.
+async fn reading(
+    accounts: &Arc<Accounts>,
+    reader: Reader,
+    parts: &[&str],
+    request: &Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    match parts {
+        ["accounts", account, "runs"] => {
+            let query = query(request);
+            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
+            let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
+            Ok(ok(&accounts.runs(&reader, account, number(&query, "before")?, limit, project).await?))
+        }
+        ["runs", id] => Ok(ok(&accounts.run(&reader, id).await?)),
+        ["runs", id, "text"] => Ok(typed("text/plain; charset=utf-8", whole(accounts.text(&reader, id).await?.into_bytes()))),
+        ["runs", id, "events"] => {
+            let from = number(&query(request), "from")?.unwrap_or_default();
+            Ok(lines(Arc::clone(accounts).follow(reader, (*id).to_owned(), from).await?))
+        }
+        ["runs", id, "pictures", name] => {
+            let bytes = accounts.picture(&reader, id, name).await?;
+            let kind = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            Ok(typed(kind, whole(bytes)))
+        }
+        _ => Err(Refused::not_found("there is no such address")),
+    }
 }
 
 /// What only somebody gets who is signed in.
@@ -269,6 +312,9 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("POST", ["runs", id, "shells", name]) => {
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
+            ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
+                reading(accounts, Reader::Project(key), &parts, &request).await
+            }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -282,26 +328,13 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
             Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
         }
+        ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
+            reading(accounts, Reader::Somebody(me), &parts, &request).await
+        }
         ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
-        ("GET", ["accounts", account, "runs"]) => {
-            let query = query(&request);
-            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
-            let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
-            Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
-        }
-        ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
         ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
         ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
-        ("GET", ["runs", id, "events"]) => {
-            let from = number(&query(&request), "from")?.unwrap_or_default();
-            Ok(lines(Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?))
-        }
-        ("GET", ["runs", id, "pictures", name]) => {
-            let bytes = accounts.picture(&me, id, name).await?;
-            let kind = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
-            Ok(typed(kind, whole(bytes)))
-        }
         ("GET", ["accounts", account, "members"]) => Ok(ok(&accounts.people(&me, account).await?)),
         ("PATCH", ["accounts", account, "members", person]) => {
             Ok(ok(&accounts.set_role(&me, account, person, body::<NewRole>(request).await?.role).await?))
@@ -352,6 +385,26 @@ fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
 /// A body that is there already.
 fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
     Full::new(bytes.into()).boxed_unsync()
+}
+
+/// The page that a link for the owner opens, and what its button does.
+async fn by_link(accounts: &Accounts, method: &Method, secret: &str) -> std::result::Result<Answer, Refused> {
+    match *method {
+        Method::GET => {
+            accounts.is_link(secret).await?;
+            let mut answer = typed("text/html; charset=utf-8", whole(owner::PAGE));
+            // Nobody can show it in a page of their own, to have the button pressed.
+            let policy =
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+            answer.headers_mut().insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+            Ok(answer)
+        }
+        Method::POST => {
+            let cookie = accounts.browser_by_link(secret).await?;
+            sent_to(&Going { url: accounts.page("/").into(), cookie: Some(cookie) })
+        }
+        _ => Err(Refused::not_found("a link is only to be opened")),
+    }
 }
 
 fn sent_to(going: &Going) -> std::result::Result<Answer, Refused> {

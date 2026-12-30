@@ -8,12 +8,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::mask::Mask;
 use tokio::process::Command;
 
-pub use everytest_protocol::event::{Area, Event, Listed, Problem, Run, Seen, Shown, VERSION};
+pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
 
-use crate::worker::{PageView, SubjectView, Test};
+use crate::worker::{PageView, Step, SubjectView, Test, TestResult};
 
 pub fn listed(test: &Test, project: &str) -> Listed {
     Listed {
@@ -23,6 +24,7 @@ pub fn listed(test: &Test, project: &str) -> Listed {
         line: test.line,
         titles: test.titles.clone(),
         plugins: test.plugins.iter().map(|need| need.plugin.clone()).collect(),
+        round: test.round,
     }
 }
 
@@ -35,6 +37,7 @@ pub fn of_page(page: &mut PageView) -> Seen {
         size: page.size.take(),
         lines: page.outline.clone(),
         areas: take(&mut page.areas),
+        missing: page.missing,
         similar: page.similar.clone(),
         similar_areas: take(&mut page.similar_areas),
     }
@@ -49,6 +52,36 @@ pub fn of_subject(subject: &mut SubjectView) -> Seen {
         areas: take(&mut subject.view.areas),
         ..Seen::default()
     }
+}
+
+/// What happened in a test whose worker only tells it at the end, in the order it did.
+pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
+    fn add(test: &str, steps: &[Step], parent: u64, last: &mut u64, events: &mut Vec<Event>) {
+        for step in steps {
+            *last += 1;
+            let number = *last;
+            events.push(Event::StepBegan {
+                test: test.to_owned(),
+                step: number,
+                parent,
+                title: step.title.clone(),
+                kind: step.kind.clone(),
+                start: step.start,
+                file: step.location.as_ref().map(|at| at.file.clone()),
+                line: step.location.as_ref().map(|at| at.line),
+            });
+            add(test, &step.steps, number, last, events);
+            if !step.unfinished {
+                let (duration, error, kept) = (step.duration, step.error.clone(), step.kept);
+                events.push(Event::StepEnded { test: test.to_owned(), step: number, duration, title: None, error, kept });
+            }
+        }
+    }
+    let mut events = Vec::new();
+    add(test, &result.steps, 0, &mut 0, &mut events);
+    let views = result.page.as_deref_mut().map(of_page).into_iter().chain(result.views.iter_mut().map(of_subject));
+    events.extend(views.map(|view| Event::Seen { test: test.to_owned(), view }));
+    events
 }
 
 /// What there is to say about a run of the project in `root` before it starts.
@@ -127,7 +160,10 @@ pub fn localize(event: &mut Event, root: &Path) {
     match event {
         Event::Found { tests } => tests.iter_mut().for_each(|test| localize(&mut test.file)),
         Event::StepBegan { file, .. } => file.iter_mut().for_each(localize),
-        Event::Ended { errors, .. } => errors.iter_mut().filter_map(|error| error.file.as_mut()).for_each(localize),
+        Event::Ended { errors, attachments, .. } => {
+            let files = attachments.iter_mut().filter_map(|attachment| attachment.path.as_mut());
+            errors.iter_mut().filter_map(|error| error.file.as_mut()).chain(files).for_each(localize);
+        }
         _ => {}
     }
 }
@@ -145,8 +181,19 @@ pub fn clean(event: &mut Event, mask: &Mask) {
             let Seen { title, url, lines, similar, .. } = view;
             [title].into_iter().chain(url).chain(lines).chain(similar).for_each(clean);
         }
-        Event::Ended { errors, page_errors, .. } => {
-            errors.iter_mut().map(|error| &mut error.message).chain(page_errors).for_each(clean);
+        Event::Ended { errors, page_errors, annotations, attachments, .. } => {
+            errors.iter_mut().flat_map(|error| [&mut error.message].into_iter().chain(&mut error.snippet)).for_each(clean);
+            page_errors.iter_mut().for_each(clean);
+            annotations.iter_mut().filter_map(|note| note.description.as_mut()).for_each(clean);
+            for attachment in attachments {
+                clean(&mut attachment.name);
+                if let Some(body) = &mut attachment.body
+                    && let Some(mut text) = BASE64_STANDARD.decode(&*body).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+                {
+                    clean(&mut text);
+                    *body = BASE64_STANDARD.encode(text);
+                }
+            }
         }
         Event::Finished { problem, .. } => problem.iter_mut().for_each(clean),
         _ => {}

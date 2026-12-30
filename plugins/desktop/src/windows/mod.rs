@@ -48,18 +48,28 @@ pub fn leave(served: io::Result<()>) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, process::Command, thread, time::Duration};
+    use std::{
+        env,
+        ffi::c_void,
+        process::Command,
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Duration,
+    };
 
     use super::leave;
 
     const LEAVES: &str = "EVERYTEST_TEST_LEAVES";
+    static NEVER_ENDS: AtomicBool = AtomicBool::new(false);
 
-    unsafe extern "C" {
-        fn atexit(work: extern "C" fn()) -> i32;
-    }
+    /// Windows calls what is listed here when a process ends, as it does with the cleanup of its libraries.
+    #[used]
+    #[unsafe(link_section = ".CRT$XLC")]
+    static CLEANUP: extern "system" fn(*mut c_void, u32, *mut c_void) = clean_up;
 
-    extern "C" fn never_ends() {
-        loop {
+    extern "system" fn clean_up(_: *mut c_void, reason: u32, _: *mut c_void) {
+        const PROCESS_ENDS: u32 = 0;
+        while reason == PROCESS_ENDS && NEVER_ENDS.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_secs(1));
         }
     }
@@ -67,8 +77,7 @@ mod tests {
     #[test]
     fn ends_although_a_library_never_finishes_its_cleanup() {
         if env::var_os(LEAVES).is_some() {
-            // SAFETY: what it is to call has no arguments and lives as long as the process.
-            unsafe { atexit(never_ends) };
+            NEVER_ENDS.store(true, Ordering::Relaxed);
             leave(Ok(()));
         }
         let name = "windows::tests::ends_although_a_library_never_finishes_its_cleanup";

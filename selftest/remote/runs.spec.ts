@@ -343,16 +343,17 @@ test.describe('a machine', () => {
     expect((await office.run(AFAR)).exitCode).toBe(0);
   });
 
-  for (const named of ['', process.execPath]) {
-    test(named ? 'may name another Node than its own' : 'may have a Node that is too old', async ({ office }) => {
+  for (const isNamed of [false, true]) {
+    test(isNamed ? 'may name another Node than its own' : 'may have a Node that is too old', async ({ office }) => {
       const old = join(office.folder, 'old');
       mkdirSync(old);
+      const node = (await office.here('node -p process.execPath')).trim();
       writeFileSync(join(old, 'node'), '#!/bin/sh\n[ "$1" = --version ] && echo v18.19.1 && exit\necho "node: bad option: $1" >&2\nexit 9\n', { mode: 0o755 });
-      const login = `export PATH='${old}':"$PATH" EVERYTEST_NODE='${named}'\n`;
+      const login = `export PATH='${old}':"$PATH" EVERYTEST_NODE='${isNamed ? node : ''}'\n`;
       for (const file of ['.zprofile', '.profile']) writeFileSync(join(home(office), file), login);
-      const { exitCode, stderr } = await office.run(AFAR, { EVERYTEST_RUNTIME: 'node', EVERYTEST_NODE: process.execPath });
-      expect(exitCode, stderr).toBe(named ? 0 : 1);
-      if (named) return;
+      const { exitCode, stderr } = await office.run(AFAR, { EVERYTEST_RUNTIME: 'node', EVERYTEST_NODE: node });
+      expect(exitCode, stderr).toBe(isNamed ? 0 : 1);
+      if (isNamed) return;
       expect(stderr).toContain('`node` is 18.19.1');
       expect(stderr).toContain('That is Node on box. EVERYTEST_NODE is not sent: set it there, in the profile of the login shell');
     });

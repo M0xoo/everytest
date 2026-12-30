@@ -141,12 +141,14 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
         fs::read(directory.join(LAST_RUN)).map_err(|source| Error::Io { context: "there is no last run here".into(), source })?;
     let run: Value = serde_json::from_slice(&text).map_err(|error| Error::Setup(format!("cannot read {LAST_RUN}: {error}")))?;
     let title = |test: &Value| test["title"].as_str().unwrap_or_default().to_owned();
-    let failed: Vec<_> = run["tests"]
+    let mut failed: Vec<_> = run["tests"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|test| matches!(test["verdict"].as_str(), Some("failed" | "flaky")))
+        .filter(|test| matches!(test["verdict"].as_str(), Some("failed" | "flaky" | "set_aside")))
         .collect();
+    // Those that fail the run come first.
+    failed.sort_by_key(|test| test["verdict"] == "set_aside");
     let is_wanted = |test: &&&Value| wanted.is_none_or(|wanted| title(test).contains(wanted));
     let Some(test) = failed.iter().find(is_wanted) else {
         let there = failed.iter().map(|test| format!("\n    {}", title(test))).collect::<String>();

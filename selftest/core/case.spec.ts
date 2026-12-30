@@ -59,6 +59,18 @@ test('tells a change that is not committed from one that is', async ({ work, pro
   expect(found.uncommitted).toEqual(['price.ts']);
 });
 
+test('knows a test that is set aside, after those that fail the run', async ({ work, project }) => {
+  await work.commit('dearer', {
+    'price.ts': 'export const price = () => 6;\n',
+    'everytest.aside.json': JSON.stringify([{ test: 'a.spec.ts › costs five', why: 'late', until: '2999-01-01' }]),
+  });
+  await project.check();
+  expect(await work.case()).toMatchObject({ file: 'a.spec.ts', line: 3, others: [] });
+  await work.commit('one more', { 'b.spec.ts': "import { test, expect } from '@playwright/test';\ntest('b', () => { expect(1).toBe(2); });\n" });
+  await project.check();
+  expect(await work.case()).toMatchObject({ file: 'b.spec.ts', line: 2, others: ['a.spec.ts:3 › costs five'] });
+});
+
 test('tells what fails at random from what always fails', async ({ work, project }) => {
   const folder = project.at('state');
   await work.commit('random', {

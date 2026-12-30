@@ -264,7 +264,7 @@ impl Runner {
             outcome.title = test["title"].as_str().unwrap_or_default().split(" (round ").next().unwrap_or_default().to_owned();
             match test["verdict"].as_str() {
                 Some("passed") => outcome.passed += 1,
-                Some("failed") => outcome.failed += 1,
+                Some("failed" | "set_aside") => outcome.failed += 1,
                 _ => outcome.skipped += 1,
             }
             let error =

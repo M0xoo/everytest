@@ -141,6 +141,19 @@ test('a check that sees nothing of the action needs a person', async ({ repair }
   expect(said).toContain('so its checks do not see what that does');
 });
 
+test('a test that is set aside has to pass all the same', async ({ repair, project }) => {
+  project.write({ 'everytest.aside.json': JSON.stringify([{ test: 'orders.spec.ts › orders', why: 'late', until: '2999-01-01' }]) });
+  await repair.app('>Order<', '>Buy<');
+  repair.spec("{ name: 'Order' }", "{ name: 'Pay' }");
+  const wrong = await repair.prove();
+  expect(wrong.said).toContain('orders.spec.ts:4 › orders fails 3 of 3 times');
+  expect(wrong.answer).toBe('refused');
+  repair.spec("{ name: 'Pay' }", "{ name: 'Buy' }");
+  const { answer, said, repaired } = await repair.prove();
+  expect(said).toBe('');
+  expect({ answer, repaired }).toEqual({ answer: 'proven', repaired: ['orders.spec.ts:4 › orders'] });
+});
+
 test('without a failure there is no repair', async ({ repair, project }) => {
   expect((await repair.prove()).answer).toBe('nothing');
   repair.spec("  await page.goto('/');\n  await fill", "  await page.goto('/?a');\n  await fill");

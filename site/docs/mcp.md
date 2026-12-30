@@ -38,7 +38,9 @@ It works in the folder it is started in. Every tool that runs something also tak
 | `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
 | `list_tests` | Lists tests with their files and lines |
 | `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
-| `read_docs` | Reads a page of these docs |
+| `list_plugins` | Lists the [plugins](/docs/write-a-plugin/) that are installed, and what each is for |
+| `profile_run` | Says what the time of the last run [went on](/docs/profile/) |
+| `read_docs` | Reads a page of these docs, or all that a plugin can do |
 
 ## Try steps before writing a test
 
@@ -55,5 +57,11 @@ The answer has what the code printed, what went wrong, and the page as text. The
 - `test_from` names a file that exports a `test` with your own fixtures.
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.
 - Variables do not last from one call to the next.
+
+## Plugins that others wrote
+
+A program called `everytest-notes` on your `PATH` is there for the agent like the plugins that come with EveryTest: `list_plugins`
+names it, `read_docs` with the page `notes` answers its actions with their descriptions, and `try_steps` with `["notes"]` uses it.
+So the descriptions in a plugin are all that an agent knows about it.
 
 What is open closes after ten minutes without a call, when `run_tests` runs in the same folder, or on `everytest stop`.

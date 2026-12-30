@@ -15,7 +15,7 @@ use everytest_protocol::{event::RUNS, mask::Mask};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, time::timeout};
 
-use crate::{Event, Options, Result, event, record::Record};
+use crate::{Error, Event, Options, Result, event, record::Record, secrets::Secrets};
 
 /// How long a run that is over waits until all of it is kept.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -26,6 +26,8 @@ pub enum Output {
     Out(String),
     Err(String),
     Event(Box<Event>),
+    /// The folder that this run is kept in, if [`Options::tells_where`].
+    Kept(PathBuf),
 }
 
 impl Output {
@@ -33,6 +35,7 @@ impl Output {
         match self {
             Self::Out(text) | Self::Err(text) => mask.clean(text),
             Self::Event(event) => event::clean(event, mask),
+            Self::Kept(_) => {}
         }
     }
 
@@ -42,6 +45,7 @@ impl Output {
             Self::Out(text) => print!("{text}"),
             Self::Err(text) => eprint!("{text}"),
             Self::Event(event) => println!("{}", serde_json::to_string(event).unwrap_or_default()),
+            Self::Kept(_) => {}
         }
     }
 }
@@ -57,6 +61,7 @@ pub struct Console {
 #[derive(Default)]
 struct Shared {
     reader: Mutex<Option<mpsc::UnboundedSender<Output>>>,
+    secrets: Mutex<Secrets>,
     /// Whether what tests print is left out.
     is_quiet: AtomicBool,
     /// Whether the reader wants events.
@@ -67,6 +72,8 @@ struct Shared {
     is_pictured: AtomicBool,
     /// Keeps the run.
     record: Mutex<Option<Record>>,
+    /// Where it does.
+    folder: Mutex<Option<PathBuf>>,
     /// What there is to say about the run, once that is known.
     known: Mutex<Arc<OnceLock<event::Run>>>,
     /// When the run began, and the root of its project.
@@ -83,6 +90,27 @@ impl Console {
         *self.shared.reader.lock().unwrap() = reader;
     }
 
+    /// From now on these are not printed.
+    pub fn keep(&self, secrets: Secrets) {
+        *self.shared.secrets.lock().unwrap() = secrets;
+    }
+
+    /// Hides the secrets in what a run left, and says where that did not work.
+    pub fn clean(&self, places: &[PathBuf]) {
+        let left = self.shared.secrets.lock().unwrap().hide_in(places);
+        for path in left {
+            self.error_line(format_args!("  ! {} may have a secret in it, and could not be cleaned", path.display()));
+        }
+    }
+
+    /// `error` without what nobody should read.
+    pub fn cleaned(&self, error: Error) -> Error {
+        let mut error = error.cleaned(&self.mask());
+        let (Error::Setup(said) | Error::Io { context: said, .. }) = &mut error;
+        *said = self.shared.secrets.lock().unwrap().hide(said).into_owned();
+        error
+    }
+
     /// What nobody should read. Everything that is written goes through it.
     pub fn mask(&self) -> MutexGuard<'_, Mask> {
         self.shared.mask.lock().unwrap()
@@ -95,6 +123,14 @@ impl Console {
 
     /// The same for what is made of clean parts, and a program is to read.
     pub fn send_document(&self, output: Output) {
+        let output = {
+            let secrets = self.shared.secrets.lock().unwrap();
+            match output {
+                Output::Out(text) => Output::Out(secrets.hide(&text).into_owned()),
+                Output::Err(text) => Output::Err(secrets.hide(&text).into_owned()),
+                output => output,
+            }
+        };
         if self.is_followed()
             && let Output::Out(text) | Output::Err(text) = &output
         {
@@ -141,9 +177,13 @@ impl Console {
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
+            *self.shared.folder.lock().unwrap() = None;
             *self.shared.known.lock().unwrap() = Arc::default();
         }
         let known = self.shared.known.lock().unwrap().clone();
+        if options.tells_where && goes_on {
+            self.tell_where();
+        }
         if let Some(run) = known.get() {
             if options.watch {
                 self.tell(Output::Event(Box::new(Event::Run(run.clone()))));
@@ -154,7 +194,15 @@ impl Console {
         let Some(run) = run else { return };
         let (told, asked) = channel();
         if is_kept && !goes_on {
-            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked));
+            let console = self.clone();
+            let tells_where = options.tells_where;
+            let begun = move |folder: &Path| {
+                *console.shared.folder.lock().unwrap() = Some(folder.to_owned());
+                if tells_where {
+                    console.tell_where();
+                }
+            };
+            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked, begun));
         }
         if options.watch {
             let run = run.await;
@@ -168,6 +216,13 @@ impl Console {
                 let _ = known.set(run.clone());
                 told.send(run)
             });
+        }
+    }
+
+    fn tell_where(&self) {
+        let folder = self.shared.folder.lock().unwrap().clone();
+        if let Some(folder) = folder {
+            self.tell(Output::Kept(folder));
         }
     }
 
@@ -225,6 +280,7 @@ impl Console {
     }
 
     fn share(&self, event: Event) {
+        let event = *self.shared.secrets.lock().unwrap().hide_event(Box::new(event));
         if self.is_watched() {
             self.tell(Output::Event(Box::new(event.clone())));
         }

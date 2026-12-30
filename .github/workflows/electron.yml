@@ -4,6 +4,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - crates/engine/src/native/electron.rs
+      - crates/web/**
       - plugins/chromium/**
       - examples/electron/**
       - compat/playwright/electron/**
@@ -12,7 +13,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: electron-${{ github.event.pull_request.number || github.run_id }}
+  group: electron-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 jobs:
   electron:
@@ -42,4 +43,8 @@ jobs:
           cargo build --release --locked -p everytest -p everytest-chromium
       # every test judged as Playwright judges it, with the same done to the app, and how long both take
       - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}node compare.mjs "$RUNNER_TEMP/bin/everytest" 5 "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/electron
+      # what only EveryTest does
+      - if: ${{ !cancelled() }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}"$RUNNER_TEMP/bin/everytest" check --no-session -c own.config.ts
         working-directory: compat/playwright/electron

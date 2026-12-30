@@ -8,21 +8,28 @@ triple=$(node scripts/release/workspace.mjs triple "$name")
 [ -n "$triple" ] || { echo "there is no archive for $name" >&2; exit 1; }
 programs=$(node scripts/release/workspace.mjs programs "${name%%-*}")
 
-build=build
+build=build exe='' flags=''
+# rustc and the linker of Windows know no paths such as /d/a.
+native() { if [ -n "$exe" ]; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 case $name in
   linux-*) build=zigbuild ;;
   macos-*) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
+  # Without this a computer needs the Visual C++ runtime, which a new one does not have.
+  windows-*) exe=.exe flags='-C target-feature=+crt-static' ;;
 esac
 # Where it was built is nobody's business.
-export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=everytest --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$HOME=home"
-export CFLAGS="${CFLAGS:-} -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=cargo -ffile-prefix-map=$PWD=everytest"
+here=$(native "$PWD") cargo=$(native "${CARGO_HOME:-$HOME/.cargo}") home=$(native "$HOME")
+export RUSTFLAGS="${RUSTFLAGS:-} $flags --remap-path-prefix=$here=everytest --remap-path-prefix=$cargo=cargo --remap-path-prefix=$home=home"
+[ -n "$exe" ] || export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$cargo=cargo -ffile-prefix-map=$here=everytest"
+# Such a build can get those for other systems from its release.
+export EVERYTEST_RELEASE=1
 # shellcheck disable=SC2046,SC2086 # one option per program
 cargo "$build" --release --locked --target "$triple" $(printf -- '-p %s ' $programs)
 
 folder=target/dist/everytest-$name
 rm -rf "$folder"
 mkdir -p "$folder"
-for program in $programs; do cp "target/$triple/release/$program" "$folder/"; done
+for program in $programs; do cp "target/$triple/release/$program$exe" "$folder/"; done
 for file in LICENSE NOTICE; do [ ! -f "$file" ] || cp "$file" "$folder/"; done
 node scripts/release/workspace.mjs licenses "$triple" >"$folder/THIRD-PARTY-LICENSES"
 scripts/release/pack.sh "$folder"

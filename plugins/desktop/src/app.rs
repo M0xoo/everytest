@@ -395,6 +395,12 @@ impl Look {
             is_scrollable: known.role == "AXScrollArea",
             ..Element::default()
         });
+        // Web pages say so as well as the field in them, once the app is in front.
+        let mut around = parent.filter(|_| is_focused);
+        while let Some(outer) = around {
+            self.screen.elements[outer].is_focused = false;
+            around = self.screen.elements[outer].parent;
+        }
         let narrows = matches!(&*known.role, "AXScrollArea" | "AXWindow" | "AXSheet") || is_menu;
         let clip = if narrows { area } else { clip };
         if known.children.len() >= ax::MOST_CHILDREN

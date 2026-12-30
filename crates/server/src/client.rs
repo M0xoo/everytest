@@ -22,7 +22,7 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{ABOUT, About, Claim, Refusal, SIGN_IN, TOKENS, Token},
+    api::{ABOUT, About, Allow, Claim, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
 };
@@ -33,7 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Where this user is signed in, by the address of the server.
 #[derive(Default, Serialize, Deserialize)]
-struct Known(BTreeMap<String, Entry>);
+pub struct Known(BTreeMap<String, Entry>);
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -41,13 +41,13 @@ struct Entry {
     token: String,
 }
 
-struct Server {
-    http: Client,
-    address: String,
+pub struct Server {
+    pub http: Client,
+    pub address: String,
 }
 
 impl Server {
-    fn at(address: &str) -> Result<Self> {
+    pub fn at(address: &str) -> Result<Self> {
         let wrong = |problem: &str| Error::Setup(format!("{address} {problem}"));
         let url = Url::parse(address).map_err(|_| wrong("is not the address of a server, such as https://tests.acme.com"))?;
         if !is_safe(&url) {
@@ -59,7 +59,7 @@ impl Server {
         Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http.request(method, format!("{}{path}", self.address))
     }
 
@@ -85,11 +85,13 @@ impl Server {
 }
 
 /// The server that is meant when only one is known.
-fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
+pub fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
     match (server, known.0.keys().collect::<Vec<_>>().as_slice()) {
         (Some(server), _) => Ok(server.to_owned()),
         (None, [only]) => Ok((*only).clone()),
-        (None, []) => Err(Error::Setup("say which server with --server, such as --server https://tests.acme.com".into())),
+        (None, []) => Err(Error::Setup(
+            "say which server with --server or EVERYTEST_SERVER, such as --server https://tests.acme.com".into(),
+        )),
         (None, several) => {
             let several: Vec<_> = several.iter().map(|server| server.as_str()).collect();
             Err(Error::Setup(format!("say which server with --server: {}", several.join(", "))))
@@ -147,6 +149,42 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Lets the CI jobs of a repository send runs to the account `to`, or to the only one that this user has.
+pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Me {
+        accounts: Vec<One>,
+    }
+    #[derive(Deserialize)]
+    struct One {
+        id: String,
+    }
+    let known = read(&file()?)?;
+    let server = Server::at(&chosen(server, &known)?)?;
+    let entry = known.0.get(&server.address);
+    let token =
+        &entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?.token;
+    let to = match to {
+        Some(to) => to,
+        None => {
+            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(token)).await?;
+            match me.accounts.as_slice() {
+                [only] => only.id.clone(),
+                several => {
+                    let several: Vec<_> = several.iter().map(|account| account.id.as_str()).collect();
+                    return Err(Error::Setup(format!("say for which account with --to: {}", several.join(", "))));
+                }
+            }
+        }
+    };
+    let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
+    let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
+    let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
+    let Repository { name, way, .. } = server.ask(request).await?;
+    println!("  CI jobs of {name} on {way} can send runs to {to}");
+    Ok(())
+}
+
 /// Opens a page in the browser. If that fails, the address is on the screen.
 fn show(page: &str) {
     let mut command = if cfg!(target_os = "macos") {
@@ -195,12 +233,12 @@ async fn hear(mut stream: TcpStream) -> Option<std::result::Result<String, Strin
     brought
 }
 
-fn file() -> Result<PathBuf> {
+pub fn file() -> Result<PathBuf> {
     let settings = settings().ok_or_else(|| Error::Setup("there is no home directory to keep your sign-in in".into()))?;
     Ok(settings.join("servers.json"))
 }
 
-fn read(file: &Path) -> Result<Known> {
+pub fn read(file: &Path) -> Result<Known> {
     let text = match fs::read(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Known::default()),
@@ -210,7 +248,7 @@ fn read(file: &Path) -> Result<Known> {
 }
 
 /// Writes a file that only this user can read, and never half of it.
-fn write(file: &Path, known: &Known) -> Result<()> {
+pub fn write(file: &Path, known: &impl Serialize) -> Result<()> {
     let draft = file.with_extension(std::process::id().to_string());
     let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| {
         let mut options = fs::OpenOptions::new();

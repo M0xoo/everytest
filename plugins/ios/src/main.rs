@@ -17,7 +17,7 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, phases, serve, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -149,7 +149,7 @@ impl Plugin for Ios {
             return to_json(&seen);
         }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
-            let answer = phone.answer(action, &usage).await;
+            let answer = phases::spend(phases::START, phone.answer(action, &usage)).await;
             phone.tell_remark();
             return to_json(&answer?);
         }

@@ -1,14 +1,18 @@
 //! Answers the requests.
 
-use std::{collections::BTreeMap, convert::Infallible, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use everytest_engine::{Error, Result};
-use everytest_protocol::{PluginError, sign_in};
-use http_body_util::{BodyExt, Full, Limited};
+use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
+use futures_util::{Stream, StreamExt};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
-    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE},
+    body::{Bytes, Frame, Incoming},
+    header::{
+        AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE,
+        X_CONTENT_TYPE_OPTIONS,
+    },
     server::conn::http1,
     service::service_fn,
 };
@@ -19,16 +23,23 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, Leaving, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
-    config,
+    api::{
+        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS,
+        Way,
+    },
+    config::{self, Clock},
+    jobs::JOB,
+    machines::Machines,
     projects::KEY,
+    runs::TELLER,
     store::{Opened, Store},
 };
 
-/// How large a request may be.
+/// How large a request may be that has no events and no picture.
 const LARGEST: usize = 64 * 1024;
 /// How long somebody may take to say what they want.
 const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
@@ -57,6 +68,11 @@ impl Refused {
         Self { status: StatusCode::NOT_FOUND, message: message.into() }
     }
 
+    /// It may be there again when it is asked for later.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::SERVICE_UNAVAILABLE, message: message.into() }
+    }
+
     /// Only who runs the server gets to know more.
     fn broken(problem: &impl std::fmt::Display) -> Self {
         eprintln!("  ! {problem}");
@@ -76,7 +92,7 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<Full<Bytes>>;
+type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Runs the server that the file `config` describes, until it is interrupted.
 pub async fn serve(config: &Path) -> Result<()> {
@@ -91,13 +107,25 @@ pub async fn serve(config: &Path) -> Result<()> {
             return Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into()));
         }
     };
-    let store = Store::open(config.store, &config.directory).await?;
+    let store = Store::open(config.storage, config.files, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
         ways.insert(name, (way, Opened::open(chosen, sign_in::KIND, &config.directory).await?));
     }
-    let accounts = Arc::new(Accounts { store, ways, address, on: config.on });
+    let mut ci = BTreeMap::new();
+    for (name, chosen) in config.ci {
+        ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
+    }
+    let machines = match config.machines {
+        Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
+        None => None,
+    };
+    let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
+    if config.clock == Clock::Own {
+        tokio::spawn(Arc::clone(&accounts).tend());
+    }
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -142,7 +170,7 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
     }
 }
 
-async fn answer(accounts: &Accounts, request: Request<Incoming>) -> Answer {
+async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer {
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
@@ -151,7 +179,7 @@ async fn answer(accounts: &Accounts, request: Request<Incoming>) -> Answer {
     answer
 }
 
-async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
+async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
     let path = request.uri().path().to_owned();
     if request.method() == Method::GET {
         if let Some(way) = path.strip_prefix(SIGN_IN) {
@@ -171,9 +199,16 @@ async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::
         ("GET", ABOUT) => {
             let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
             let on = accounts.on.clone();
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in }))
+            let minutes =
+                accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
+            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", CLOCK) if accounts.clock == Clock::Outside => {
+            accounts.tick(true).await?;
+            Ok(json(StatusCode::OK, &()))
+        }
+        ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
             let mut answer = json(StatusCode::OK, &());
@@ -186,18 +221,54 @@ async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::
     }
 }
 
+async fn events(
+    accounts: &Arc<Accounts>,
+    key: &KeyFor,
+    id: &str,
+    request: Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    let from = number(&query(&request), "from")?.unwrap_or_default();
+    let text = part(request).await?;
+    let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
+    Ok(ok(&accounts.hear(key, id, from, text).await?))
+}
+
 /// What only somebody gets who is signed in.
-async fn for_somebody(accounts: &Accounts, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
+async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
     let parts: Vec<_> = path.strip_prefix("/v1/").unwrap_or_default().split('/').collect();
-    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations") {
+    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs") {
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
-    if token.starts_with(KEY) {
-        let key = accounts.key(token).await?;
+    if token.starts_with(TELLER) {
+        let (key, its) = accounts.teller(token).await?;
+        return match (method.as_str(), parts.as_slice()) {
+            ("POST", ["runs", id, "events"]) if *id == its => events(accounts, &key, id, request).await,
+            ("PUT", ["runs", id, "pictures", name]) if *id == its => {
+                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            _ => Err(Refused::forbidden("this key can only tell what happens in one run")),
+        };
+    }
+    if token.starts_with(KEY) || token.starts_with(JOB) {
+        let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
         return match (method.as_str(), parts.as_slice()) {
             ("GET", ["key"]) => Ok(ok(&key)),
+            ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
+            ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
+            ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
+            ("PUT", ["runs", id, "pictures", name]) => {
+                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+            ("POST", ["runs", id, "shells"]) => {
+                let Start { command } = body(request).await?;
+                Ok(lines(accounts.shell(&key, id, command).await?))
+            }
+            ("POST", ["runs", id, "shells", name]) => {
+                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
+            }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -206,6 +277,31 @@ async fn for_somebody(accounts: &Accounts, request: Request<Incoming>, path: &st
         ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
         ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),
         ("DELETE", ["accounts", account]) => Ok(ok(&accounts.end_team(&me, account).await?)),
+        ("GET", ["accounts", account, "repositories"]) => Ok(ok(&accounts.repositories(&me, account).await?)),
+        ("POST", ["accounts", account, "repositories"]) => Ok(ok(&accounts.allow(&me, account, body(request).await?).await?)),
+        ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
+            Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
+        }
+        ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
+        ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
+        ("GET", ["accounts", account, "runs"]) => {
+            let query = query(&request);
+            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
+            let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
+            Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
+        }
+        ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
+        ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
+        ("GET", ["runs", id, "events"]) => {
+            let from = number(&query(&request), "from")?.unwrap_or_default();
+            Ok(lines(Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?))
+        }
+        ("GET", ["runs", id, "pictures", name]) => {
+            let bytes = accounts.picture(&me, id, name).await?;
+            let kind = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            Ok(typed(kind, whole(bytes)))
+        }
         ("GET", ["accounts", account, "members"]) => Ok(ok(&accounts.people(&me, account).await?)),
         ("PATCH", ["accounts", account, "members", person]) => {
             Ok(ok(&accounts.set_role(&me, account, person, body::<NewRole>(request).await?.role).await?))
@@ -234,14 +330,32 @@ fn ok(value: &impl Serialize) -> Answer {
 }
 
 fn json(status: StatusCode, value: &impl Serialize) -> Answer {
-    let mut answer = Response::new(Full::from(serde_json::to_vec(value).unwrap_or_default()));
+    let mut answer = typed("application/json", whole(serde_json::to_vec(value).unwrap_or_default()));
     *answer.status_mut() = status;
-    answer.headers_mut().insert(CONTENT_TYPE, "application/json".parse().expect("is a header"));
     answer
 }
 
+fn typed(kind: &'static str, body: UnsyncBoxBody<Bytes, Infallible>) -> Answer {
+    let mut answer = Response::new(body);
+    answer.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+    // What it is was said by whoever sent it, and no browser is to guess.
+    answer.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    answer
+}
+
+/// Lines that go out as they come.
+fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
+    let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
+    typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync())
+}
+
+/// A body that is there already.
+fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+    Full::new(bytes.into()).boxed_unsync()
+}
+
 fn sent_to(going: &Going) -> std::result::Result<Answer, Refused> {
-    let mut answer = Response::new(Full::default());
+    let mut answer = Response::new(whole(Bytes::new()));
     *answer.status_mut() = StatusCode::FOUND;
     answer.headers_mut().insert(LOCATION, going.url.parse().map_err(|error| Refused::broken(&error))?);
     if let Some(cookie) = &going.cookie {
@@ -258,6 +372,11 @@ fn take(answer: &mut Answer, cookie: &str) -> std::result::Result<(), Refused> {
 
 fn query(request: &Request<Incoming>) -> BTreeMap<String, String> {
     form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes()).into_owned().collect()
+}
+
+fn number<T: FromStr>(query: &BTreeMap<String, String>, name: &str) -> std::result::Result<Option<T>, Refused> {
+    let given = query.get(name).map(|given| given.parse());
+    given.transpose().map_err(|_| Refused::invalid(format!("`{name}` has to be a number")))
 }
 
 fn leaving(mut query: BTreeMap<String, String>) -> std::result::Result<Leaving, Refused> {
@@ -291,8 +410,26 @@ fn token<'a>(accounts: &Accounts, request: &'a Request<Incoming>) -> std::result
 }
 
 async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> std::result::Result<T, Refused> {
-    let read = tokio::time::timeout(PATIENCE, Limited::new(request.into_body(), LARGEST).collect()).await;
-    let body =
-        read.ok().and_then(std::result::Result::ok).ok_or_else(|| Refused::invalid("the request is too large or too slow"))?;
-    serde_json::from_slice(&body.to_bytes()).map_err(|error| Refused::invalid(format!("the request is wrong: {error}")))
+    let body = read(request, LARGEST, PATIENCE).await?;
+    serde_json::from_slice(&body).map_err(|error| Refused::invalid(format!("the request is wrong: {error}")))
+}
+
+/// Events or a picture of a run.
+async fn part(request: Request<Incoming>) -> std::result::Result<Bytes, Refused> {
+    read(request, api::LARGEST, PATIENCE_FOR_PART).await
+}
+
+async fn read(request: Request<Incoming>, largest: usize, patience: Duration) -> std::result::Result<Bytes, Refused> {
+    let body = Limited::new(request.into_body(), largest).collect();
+    let Ok(body) = tokio::time::timeout(patience, body).await else {
+        let seconds = patience.as_secs();
+        return Err(Refused::invalid(format!("the request is too slow: it was not here after {seconds} seconds")));
+    };
+    match body {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(error) if error.is::<LengthLimitError>() => {
+            Err(Refused::invalid(format!("the request is too large: {largest} bytes are the most")))
+        }
+        Err(error) => Err(Refused::invalid(format!("the request broke off: {error}"))),
+    }
 }

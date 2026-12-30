@@ -116,7 +116,8 @@ const test = base.extend<{ stranger: Client; client: Client }>({
 test('a client finds the tools', async ({ stranger }) => {
   expect((await stranger.greet()).serverInfo.name).toBe('everytest');
   const { result } = await stranger.ask('tools/list', {});
-  expect(result.tools.map((tool) => tool.name).sort()).toEqual(['list_plugins', 'list_tests', 'read_docs', 'run_tests', 'try_steps']);
+  const names = ['list_plugins', 'list_tests', 'profile_run', 'read_docs', 'run_tests', 'try_steps'];
+  expect(result.tools.map((tool) => tool.name).sort()).toEqual(names);
   for (const tool of result.tools) expect(tool.inputSchema.type).toBe('object');
 });
 

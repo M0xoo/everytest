@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, time::timeout};
 
 use crate::{
-    Event, Options, Result, event,
+    Error, Event, Options, Result, event,
     record::Record,
     report::{Known, Told},
+    secrets::Secrets,
 };
 
 /// How long a run that is over waits until all of it is kept.
@@ -66,6 +67,7 @@ pub struct Console {
 #[derive(Default)]
 struct Shared {
     reader: Mutex<Option<mpsc::UnboundedSender<Output>>>,
+    secrets: Mutex<Secrets>,
     /// Whether what tests print is left out.
     is_quiet: AtomicBool,
     /// Whether the reader wants events.
@@ -98,6 +100,28 @@ impl Console {
         *self.shared.reader.lock().unwrap() = reader;
     }
 
+    /// From now on these are not printed.
+    pub fn keep(&self, secrets: Secrets) {
+        *self.shared.secrets.lock().unwrap() = secrets;
+    }
+
+    /// Hides the secrets in what a run left, and says where that did not work.
+    pub fn clean(&self, places: &[PathBuf]) {
+        let left = self.shared.secrets.lock().unwrap().hide_in(places);
+        for path in left {
+            self.error_line(format_args!("  ! {} may have a secret in it, and could not be cleaned", path.display()));
+        }
+    }
+
+    /// `error` without what nobody should read.
+    pub fn cleaned(&self, error: Error) -> Error {
+        let mut error = error.cleaned(&self.mask());
+        if let Error::Setup(said) | Error::Io { context: said, .. } = &mut error {
+            *said = self.shared.secrets.lock().unwrap().hide(said).into_owned();
+        }
+        error
+    }
+
     /// What nobody should read. Everything that is written goes through it.
     pub fn mask(&self) -> MutexGuard<'_, Mask> {
         self.shared.mask.lock().unwrap()
@@ -110,6 +134,14 @@ impl Console {
 
     /// The same for what is made of clean parts, and a program is to read.
     pub fn send_document(&self, output: Output) {
+        let output = {
+            let secrets = self.shared.secrets.lock().unwrap();
+            match output {
+                Output::Out(text) => Output::Out(secrets.hide(&text).into_owned()),
+                Output::Err(text) => Output::Err(secrets.hide(&text).into_owned()),
+                output => output,
+            }
+        };
         if self.is_followed()
             && let Output::Out(text) | Output::Err(text) = &output
         {
@@ -300,6 +332,7 @@ impl Console {
     }
 
     fn share(&self, event: Event) {
+        let event = *self.shared.secrets.lock().unwrap().hide_event(Box::new(event));
         let reports = self.shared.reports.lock().unwrap();
         // Pictures are large, and nobody can blank what they show.
         if !reports.is_empty() && !matches!(event, Event::Screen { .. }) {

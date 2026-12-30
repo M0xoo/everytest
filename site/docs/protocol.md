@@ -57,6 +57,7 @@ The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` an
 | `options` | What the test set as `<name>Options`. `null` if it set nothing |
 | `directory` | The folder of the project |
 | `env` | All environment variables of the test. They can hold secrets, so do not write requests to a log |
+| `timeout` | How many milliseconds the test may take, or `null`. `open` may take longer while it waits for something others use, so end by this what comes after |
 
 ## What a call gets
 

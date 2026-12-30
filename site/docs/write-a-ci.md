@@ -11,7 +11,7 @@ A CI service can give each job a token that says which repository it belongs to.
 
 ```sh
 everytest plugin new ci tools/our-ci.mjs
-CI_KEY=anything everytest plugin check ./tools/our-ci.mjs key-env=CI_KEY
+everytest plugin check ./tools/our-ci.mjs key=anything
 ```
 
 The first command writes a plugin in JavaScript for a CI service that signs its tokens with a key. The second one checks it as far as that goes without a job: above all that it refuses a token that nobody signed. Then try it with a server and a real job.
@@ -24,10 +24,10 @@ Any other language works too: EveryTest runs your program and speaks in lines of
 ci:
   acme:
     plugin: ./tools/our-ci.mjs
-    key-env: CI_KEY
+    key: { secret: CI_KEY }
 ```
 
-This goes into `server.yml`. A path starts at the folder of that file, and without a path it is the name of a program `everytest-<name>`. All but `plugin` is yours, and comes to `open` as `options`. Keep keys out of the file: let an option name the variable that has it, as `key-env` does here.
+This goes into `server.yml`. A path starts at the folder of that file, and without a path it is the name of a program `everytest-<name>`. All but `plugin` is yours, and comes to `open` as `options`. `{ secret: NAME }` stands for the variable `NAME` of the server, so that no password is in the file. Your plugin gets the value.
 
 The job puts its token into the variable `EVERYTEST_ID_TOKEN`. An owner allows the repository once, with `everytest cloud allow`.
 
@@ -42,7 +42,7 @@ First comes `hello`. The answer says what your program is and which options it h
 ```
 
 ```json
-{ "id": 1, "result": { "name": "our-ci", "version": "1.0.0", "protocol": 1, "kinds": ["ci"], "options": [{ "name": "key-env", "description": "The variable with the key" }], "actions": [{ "name": "check", "description": "Which repository a job belongs to" }] } }
+{ "id": 1, "result": { "name": "our-ci", "version": "1.0.0", "protocol": 1, "kinds": ["ci"], "options": [{ "name": "key", "description": "The key that the service signs with" }], "actions": [{ "name": "check", "description": "Which repository a job belongs to" }] } }
 ```
 
 Then `open` has the folder of `server.yml` as `directory`, and the `options`. Answer with a number of your choice, which comes back as `session`.

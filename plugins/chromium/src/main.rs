@@ -55,8 +55,6 @@ use windows::{Watch, keep_downloads};
 /// A page that takes longer to leave is replaced instead.
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
-const WARM_UP: &str = include_str!("warm_up.js");
-
 type PageId = u64;
 
 /// A blank context with one tab, set up before anyone asks for it.
@@ -79,8 +77,6 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
     let created: Created = cdp.request(None, "Target.createBrowserContext", asked).await?;
     let context = ContextId(Some(created.browser_context_id));
     let page = Page::open(&cdp, &context).await?;
-    let warm_up = Call { function: WARM_UP.to_owned(), argument: RawValue::NULL, handles: Vec::new(), keep: false };
-    page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
     Ok(Prepared { context, page })
 }
 
@@ -717,6 +713,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("response_body", "The body of the answer to the request `id`"),
     ("answer_dialog", "Accept or dismiss the open dialog"),
     ("title", "The document title"),
+    ("rest", "Wait until `timeout` is over, and say since when the document has not changed"),
     ("content", "The document's HTML"),
     (
         "evaluate",
@@ -775,10 +772,10 @@ impl Plugin for Chromium {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         let desk = self.shared(&config.launch, 0);
         let cdp = desk.connection().await?;
-        for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
-            desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
-        }
-        {
+        if forecast.sessions > 0 {
+            for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
+                desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
+            }
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
             spares.stock(&cdp);
@@ -851,6 +848,7 @@ fn whole(action: &str) -> &'static str {
         | "set_files" | "tap" | "tap_at" => phases::INPUT,
         "evaluate" => phases::HANDLE,
         "wait_for_function" => phases::CONDITION,
+        "rest" => phases::SLEEP,
         "screenshot" | "pdf" | "trace" | "film" | "save_film" => phases::EVIDENCE,
         "new_page" | "begin_page" => phases::START,
         "close_page" => phases::CLOSE,
@@ -1009,7 +1007,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
-        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" | "rest" => {
             if matches!(action, "read" | "select" | "dispatch_event") {
                 page.let_draw().await;
             }

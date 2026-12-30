@@ -9,7 +9,7 @@ import { ended, expect, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
 const KEY = 'the-key-of-the-page';
-const PAGE = ['page=https://acme.com/sign-in', 'key-env=SIGN_IN_KEY'];
+const PAGE = ['page=https://acme.com/sign-in', `key=${KEY}`];
 
 /** Runs everytest in a folder of this test. */
 const test = base.extend<{ run: (...given: string[]) => Promise<{ said: string; exitCode: number }>; folder: string }>({
@@ -26,7 +26,7 @@ const test = base.extend<{ run: (...given: string[]) => Promise<{ said: string; 
 });
 
 test('new plugins pass their checks', async ({ run }) => {
-  for (const [kind, ...options] of [['store', 'file=check.json'], ['sign-in', ...PAGE], ['ci', 'key-env=SIGN_IN_KEY']]) {
+  for (const [kind, ...options] of [['storage', 'file=check.json'], ['files', 'folder=check'], ['sign-in', ...PAGE], ['ci', `key=${KEY}`]]) {
     expect((await run('plugin', 'new', kind, `${kind}.mjs`)).exitCode).toBe(0);
     const { said, exitCode } = await run('plugin', 'check', `./${kind}.mjs`, ...options);
     expect(said).toContain('✓ says which options it has');
@@ -36,8 +36,8 @@ test('new plugins pass their checks', async ({ run }) => {
 });
 
 test('ours pass the same checks', async ({ run }) => {
-  const github = ['service=github', 'client-id=everytest', 'client-secret-env=SIGN_IN_KEY'];
-  for (const [name, ...options] of [['store', 'file=check.db'], ['oauth', ...github], ['oidc', 'service=github']]) {
+  const github = ['service=github', 'client-id=everytest', 'client-secret=anything'];
+  for (const [name, ...options] of [['storage', 'file=check.db'], ['oauth', ...github], ['oidc', 'service=github']]) {
     const { said, exitCode } = await run('plugin', 'check', name, ...options);
     expect(said).not.toContain('✗');
     expect(exitCode).toBe(0);
@@ -46,11 +46,13 @@ test('ours pass the same checks', async ({ run }) => {
 
 const FAULTS: [kind: string, what: string, from: string, to: string, says: string][] = [
   ['ci', 'believes what nobody signed', 'given.length !== expected.length || !timingSafeEqual(given, expected)', 'false', '✗ refuses a token that nobody signed'],
-  ['store', 'does a part of the changes', 'some(({ key, version }) => versionOf(key) !== (version ?? null))) return false;', 'every(() => false)) return false;', '✗ does all changes or none'],
-  ['store', 'uses a version again', '++all.last', '(versionOf(key) ?? 0) + 1', '✗ never gives a key a version it had before'],
-  ['store', 'sorts by UTF-16', '.sort(byBytes)', '.sort()', '✗ lists in the order of the bytes'],
-  ['store', 'keeps what expired', '!(entry.expires <= Date.now() / 1000)', 'true', '✗ forgets what expired'],
-  ['store', 'forgets it all when it ends', "resolve(directory, options.file ?? 'everytest.json')", "resolve(directory, `${process.pid}.json`)", '✗ still knows it after it was started again'],
+  ['storage', 'does a part of the changes', 'some(({ key, version }) => versionOf(key) !== (version ?? null))) return false;', 'every(() => false)) return false;', '✗ does all changes or none'],
+  ['storage', 'uses a version again', '++all.last', '(versionOf(key) ?? 0) + 1', '✗ never gives a key a version it had before'],
+  ['storage', 'sorts by UTF-16', '.sort(byBytes)', '.sort()', '✗ lists a group in the order of the bytes'],
+  ['storage', 'keeps what expired', '!(entry.expires <= Date.now() / 1000)', 'true', '✗ forgets what expired'],
+  ['storage', 'forgets it all when it ends', "resolve(directory, options.file ?? 'everytest.json')", "resolve(directory, `${process.pid}.json`)", '✗ still knows it after it was started again'],
+  ['files', 'drops nothing', 'name.startsWith(prefix)', 'false', '✗ keeps files'],
+  ['files', 'forgets them when it ends', "options.folder ?? 'files'", 'String(process.pid)', '✗ still knows it'],
   ['sign-in', 'believes whoever comes back', "if (!id || !name || !proof) throw failure('invalid', 'the page did not say who you are');", "if (!proof) return { id: '7', name: 'ada' };", 'it signed in "ada", with no proof of who that is'],
   ['sign-in', 'has no page', 'url: url.href', "url: ''", '✗ says where the browser has to go'],
 ];
@@ -61,14 +63,14 @@ for (const [kind, what, from, to, says] of FAULTS) {
     const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');
     expect(code).toContain(from);
     writeFileSync(join(folder, 'ours.mjs'), code.replace(from, () => to));
-    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ store: ['file=check.json'], 'sign-in': PAGE, ci: ['key-env=SIGN_IN_KEY'] }[kind]!);
+    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ storage: ['file=check.json'], files: ['folder=check'], 'sign-in': PAGE, ci: [`key=${KEY}`] }[kind]!);
     expect(said).toContain(says);
     expect(exitCode).toBe(1);
   });
 }
 
 test('a server works the same with both in the place of ours', async ({ run, folder, person, request }) => {
-  await run('plugin', 'new', 'store', 'store.mjs');
+  await run('plugin', 'new', 'storage', 'storage.mjs');
   await run('plugin', 'new', 'sign-in', 'sign-in.mjs');
   // The page of the company, which knows who sits at the browser.
   const page = createServer((asked, response) => {
@@ -82,9 +84,9 @@ test('a server works the same with both in the place of ours', async ({ run, fol
   await new Promise<void>(resolve => page.listen(0, '127.0.0.1', resolve));
   const address = `http://127.0.0.1:${(page.address() as AddressInfo).port}/`;
   const config = (more = '') => `listen: 127.0.0.1:${port}
-store: { plugin: ./store.mjs, file: everytest.json${more} }
+storage: { plugin: ./storage.mjs, file: everytest.json${more} }
 sign-in:
-  acme: { plugin: ./sign-in.mjs, title: Acme, page: "${address}", key-env: SIGN_IN_KEY }
+  acme: { plugin: ./sign-in.mjs, title: Acme, page: "${address}", key: { secret: SIGN_IN_KEY } }
 `;
   const port = await freePort();
   writeFileSync(join(folder, 'server.yml'), config());

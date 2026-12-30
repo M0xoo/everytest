@@ -27,10 +27,10 @@ use tokio::{
 };
 
 use crate::{
-    Error, Event, Result, event,
+    Error, Event, Result, event, keeper,
     output::Console,
     plugin::{Plugin, content, is_ours, locate, received},
-    plugins, secrets,
+    plugins,
     trust::{self, Named},
 };
 
@@ -117,7 +117,7 @@ impl Told {
                 }
                 plugin.manifest.accepts(options.keys()).map_err(|error| error.message)?;
                 let mut options = options;
-                secrets::fill(&mut options, &env, |value| console.mask().add(value)).await?;
+                keeper::fill(&mut options, &env, |value| console.mask().add(value)).await?;
                 tell(&plugin, Target { directory: root.clone(), options }, inbox, (root, env), &known).await
             }
         });

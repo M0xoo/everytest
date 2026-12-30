@@ -14,7 +14,8 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | Another format of test files | `formats: ['./tools/cases.mjs']` | [Write a format](/docs/write-a-format/) |
 | Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
-| Where a server keeps what it knows | `store: { plugin: ./tools/our-store.mjs }` in `server.yml` | [Write a store](/docs/write-a-store/) |
+| Where a server keeps what it knows | `storage: { plugin: ./tools/our-storage.mjs }` in `server.yml` | [Write a storage](/docs/write-a-storage/) |
+| Where a server keeps pictures | `files: { plugin: ./tools/our-files.mjs }` in `server.yml` | [Only the files](/docs/write-a-storage/#only-the-files) |
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
 | Which CI jobs a server knows without a key | `ci: { acme: { plugin: ./tools/our-ci.mjs } }` in `server.yml` | [Write a way in for CI](/docs/write-a-ci/) |
 | Machines a server starts for runs | `machines` in `server.yml` | [Its messages](/docs/server/) can still change, so there is no example yet |
@@ -26,7 +27,7 @@ everytest plugin new fixture tools/mail.mjs
 everytest plugin check ./tools/mail.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `store`, `sign-in` or `ci` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci` for the others.
 
 ## What is the same for all of them
 
@@ -47,7 +48,7 @@ export default defineConfig({
 });
 ```
 
-This works with `terminal`, `android`, `ios`, `desktop`, `database`, `chromium` and the report `html`. Each run says which of them your program stands in for.
+This works with `terminal`, `android`, `ios`, `desktop`, `database`, `redis`, `mongodb`, `rabbitmq`, `kafka`, `mail`, `s3`, `chromium` and the report `html`. Each run says which of them your program stands in for.
 
 ### Another browser
 

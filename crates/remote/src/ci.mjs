@@ -29,7 +29,7 @@ const methods = {
     protocol: 1,
     kinds: ['ci'],
     options: [
-      { name: 'key-env', description: 'The variable with the key that the CI service signs with' },
+      { name: 'key', description: 'The key that the CI service signs with' },
     ],
     actions: [
       { name: 'check', kind: 'read', description: 'Which repository a job belongs to' },
@@ -37,8 +37,8 @@ const methods = {
   }),
 
   open({ id, params: { options } }) {
-    const key = process.env[options['key-env']];
-    if (!key) throw failure('invalid', '`key-env` has to name a variable that is set');
+    const { key } = options;
+    if (!key) throw failure('invalid', 'the option `key` is missing');
     services.set(id, { key });
     return id;
   },

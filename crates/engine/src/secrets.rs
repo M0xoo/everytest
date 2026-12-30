@@ -1,184 +1,289 @@
-//! Options of plugins that are secret: `{ secret: 'NAME' }` stands for a value that nobody writes down.
-//!
-//! The value is put in right before a plugin is opened, so that no trace, report or question ever has it.
+//! Keeps the values of secrets out of what a run prints and leaves.
 
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::BTreeSet,
+    fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
-    time::Duration,
 };
 
-use everytest_protocol::{
-    Method, SessionId,
-    connection::Target,
-    from_json,
-    secrets::{GET, KIND, Wanted},
-};
-use serde_json::{Map, Value};
-use tokio::{runtime::Handle, sync::Mutex, time::timeout};
+use base64::{Engine, prelude::BASE64_STANDARD as BASE64};
+use everytest_protocol::mask::HIDDEN;
+use serde_json::Value;
 
 use crate::{
-    Error, Result,
-    plugin::{Plugin, content, is_ours, locate},
-    report::Chosen,
-    trust::{self, Named},
+    Event,
+    zip::{self, Archive},
 };
 
-/// It may have to ask somebody for a password or a finger.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// The plugin that the config names. It only starts when a secret is wanted.
-struct Keeper {
-    chosen: Chosen,
-    root: PathBuf,
-    program: PathBuf,
-    /// Lives longer than the worker that asks first.
-    runtime: Handle,
-    asked: Mutex<Asked>,
-}
+/// Shorter values are part of too many other words.
+const SHORTEST: usize = 4;
 
 #[derive(Default)]
-struct Asked {
-    plugin: Option<(Plugin, SessionId)>,
-    known: HashMap<String, String>,
+pub struct Secrets {
+    /// Every way in which a value can be written, the longest first, as one can be a part of another.
+    written: Vec<String>,
 }
 
-/// Plugins are opened where nobody knows of a run, and there is one run at a time.
-static KEEPER: RwLock<Option<Arc<Keeper>>> = RwLock::new(None);
-
-/// Takes the plugin that knows the secrets of this run, once the user agreed to it. `by` is the config.
-pub fn keep(chosen: Option<Chosen>, by: &Path, root: &Path, goes_by_lock: bool) -> Result<()> {
-    let keeper = match chosen {
-        Some(chosen) => {
-            let name = &chosen.name;
-            let missing = || Error::Setup(format!("there is no plugin \"{name}\" for secrets"));
-            let program = locate(name, root).ok_or_else(missing)?;
-            if !is_ours(&program) {
-                let content = content(name, root, &program).map_err(Error::io(format!("cannot read {}", program.display())))?;
-                let named = Named { name, content: &content, by };
-                trust::check(&named, goes_by_lock)?;
-                if !goes_by_lock {
-                    trust::lock(&named, None)?;
+impl Secrets {
+    /// The secrets with these values, and the names of those that are too short to be hidden.
+    pub fn new<'v>(values: impl Iterator<Item = (&'v str, &'v str)>) -> (Self, Vec<String>) {
+        let mut written = BTreeSet::new();
+        let mut short = Vec::new();
+        for (name, value) in values {
+            if value.len() < SHORTEST {
+                short.push(name.to_owned());
+                continue;
+            }
+            // One with several lines is printed line by line.
+            for value in value.lines().filter(|line| line.len() >= SHORTEST).chain([value]) {
+                let json = serde_json::Value::from(value).to_string();
+                let json = json[1..json.len() - 1].to_owned();
+                // An archive keeps what a trace has as JSON, and in that a request with JSON of its own.
+                let twice = serde_json::Value::from(json.as_str()).to_string();
+                let address: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                let twice = twice[1..twice.len() - 1].to_owned();
+                // Folders are named after tests.
+                let words: Vec<_> =
+                    value.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+                let folder = words.join("-");
+                if folder.len() >= SHORTEST {
+                    written.insert(folder);
                 }
+                // As text of a page, in its attributes, and in reports in XML.
+                let page = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let attribute = page.replace('"', "&quot;");
+                written.extend([attribute.replace('\'', "&apos;"), attribute.replace('\'', "&#39;"), attribute, page]);
+                written.extend([value.to_owned(), json, twice, address.replace('+', "%20"), address]);
             }
-            let (root, runtime) = (root.to_owned(), Handle::current());
-            Some(Arc::new(Keeper { chosen, root, program, runtime, asked: Mutex::default() }))
         }
-        None => None,
-    };
-    *KEEPER.write().unwrap() = keeper;
-    Ok(())
-}
-
-impl Keeper {
-    async fn get(&self, name: &str) -> std::result::Result<String, String> {
-        let mut asked = self.asked.lock().await;
-        if let Some(known) = asked.known.get(name) {
-            return Ok(known.clone());
-        }
-        if asked.plugin.is_none() {
-            asked.plugin = Some(self.start().await?);
-        }
-        let Some((plugin, session)) = &asked.plugin else { return Err("it did not start".to_owned()) };
-        let answer = plugin.ask(Method::Call, Some(*session), Some(GET), &Wanted { name: name.to_owned() }).await;
-        let value: Option<String> = answer.and_then(|answer| from_json(answer.as_deref())).map_err(|error| error.message)?;
-        let value = value.ok_or_else(|| "it has none by this name".to_owned())?;
-        asked.known.insert(name.to_owned(), value.clone());
-        Ok(value)
+        let mut written: Vec<_> = written.into_iter().collect();
+        written.sort_by_key(|text| std::cmp::Reverse(text.len()));
+        (Self { written }, short)
     }
 
-    async fn start(&self) -> std::result::Result<(Plugin, SessionId), String> {
-        let plugin = Plugin::start(&self.program, &self.chosen.name).await.map_err(|error| error.to_string())?;
-        if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
-            return Err(format!("its `kinds` do not have \"{KIND}\""));
-        }
-        plugin.manifest.accepts(self.chosen.options.keys()).map_err(|error| error.message)?;
-        let target = Target { directory: self.root.clone(), options: self.chosen.options.clone() };
-        let (session, _) = plugin.open(&target).await.map_err(|error| error.message)?;
-        Ok((plugin, session))
-    }
-}
-
-/// The name in `{ "secret": "NAME" }`.
-fn wanted(value: &Value) -> Option<&str> {
-    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
-    fields.get("secret")?.as_str()
-}
-
-fn names(value: &Value, found: &mut Vec<String>) {
-    match value {
-        Value::Object(fields) => match wanted(value) {
-            Some(name) => found.push(name.to_owned()),
-            None => fields.values().for_each(|value| names(value, found)),
-        },
-        Value::Array(items) => items.iter().for_each(|value| names(value, found)),
-        _ => {}
-    }
-}
-
-fn put(value: &mut Value, known: &HashMap<String, String>) {
-    if let Some(secret) = wanted(value).and_then(|name| known.get(name)) {
-        *value = Value::String(secret.clone());
-        return;
-    }
-    match value {
-        Value::Object(fields) => fields.values_mut().for_each(|value| put(value, known)),
-        Value::Array(items) => items.iter_mut().for_each(|value| put(value, known)),
-        _ => {}
-    }
-}
-
-/// Puts the values in the place of the names. Each goes to `hide` before anyone else has it.
-///
-/// Without a plugin for secrets, a name is that of a variable in `env`.
-pub async fn fill(
-    options: &mut Map<String, Value>,
-    env: &HashMap<String, String>,
-    hide: impl Fn(&str),
-) -> std::result::Result<(), String> {
-    let mut wanted = Vec::new();
-    options.values().for_each(|value| names(value, &mut wanted));
-    let mut known = HashMap::new();
-    for name in wanted {
-        let keeper = KEEPER.read().unwrap().clone();
-        let value = match keeper {
-            Some(keeper) => {
-                let (runtime, asked) = (keeper.runtime.clone(), name.clone());
-                let answer = runtime.spawn(async move { timeout(PATIENCE, keeper.get(&asked)).await });
-                let answer = answer.await.map_err(|error| error.to_string())?;
-                let answer = answer.unwrap_or_else(|_| Err(format!("no answer in {} s", PATIENCE.as_secs())));
-                answer.map_err(|problem| format!("cannot get the secret \"{name}\": {problem}"))?
+    pub fn hide<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        let mut text = Cow::Borrowed(text);
+        for value in &self.written {
+            if text.contains(value.as_str()) {
+                text = Cow::Owned(text.replace(value.as_str(), HIDDEN));
             }
-            None => {
-                let missing = || format!("there is no secret \"{name}\": it is no variable of the environment");
-                env.get(&name).cloned().ok_or_else(missing)?
-            }
+        }
+        text
+    }
+
+    /// The same event without them, wherever in it they are.
+    pub fn hide_event(&self, event: Box<Event>) -> Box<Event> {
+        if self.written.is_empty() {
+            return event;
+        }
+        let Ok(mut value) = serde_json::to_value(&event) else { return event };
+        if self.hide_value(&mut value) { serde_json::from_value(value).unwrap_or(event) } else { event }
+    }
+
+    /// Whether there was one.
+    fn hide_value(&self, value: &mut Value) -> bool {
+        match value {
+            Value::String(text) => match self.hide(text) {
+                Cow::Owned(hidden) => {
+                    *text = hidden;
+                    true
+                }
+                Cow::Borrowed(_) => false,
+            },
+            Value::Array(items) => items.iter_mut().fold(false, |had, item| self.hide_value(item) | had),
+            Value::Object(fields) => fields.values_mut().fold(false, |had, field| self.hide_value(field) | had),
+            _ => false,
+        }
+    }
+
+    /// Hides them in files and folders, also in names. Answers what could not be cleaned.
+    pub fn hide_in(&self, places: &[PathBuf]) -> Vec<PathBuf> {
+        let mut left = Vec::new();
+        if !self.written.is_empty() {
+            places.iter().for_each(|place| self.clean(place, &mut left));
+        }
+        left
+    }
+
+    fn clean(&self, path: &Path, left: &mut Vec<PathBuf>) {
+        let Ok(about) = fs::symlink_metadata(path) else { return };
+        let cleaned = if about.is_dir() {
+            fs::read_dir(path).map(|entries| entries.flatten().for_each(|entry| self.clean(&entry.path(), left)))
+        } else if about.is_file() {
+            self.clean_file(path)
+        } else {
+            Ok(())
         };
-        hide(&value);
-        known.insert(name, value);
+        let renamed = path.file_name().and_then(|name| name.to_str()).map_or(Ok(()), |name| match self.hide(name) {
+            Cow::Owned(hidden) => fs::rename(path, path.with_file_name(hidden)),
+            Cow::Borrowed(_) => Ok(()),
+        });
+        if cleaned.and(renamed).is_err() {
+            left.push(path.to_owned());
+        }
     }
-    options.values_mut().for_each(|value| put(value, &known));
-    Ok(())
+
+    fn clean_file(&self, path: &Path) -> io::Result<()> {
+        let content = fs::read(path)?;
+        if let Some(hidden) = self.hide_bytes(&content)? {
+            fs::write(path, hidden)?;
+        }
+        Ok(())
+    }
+
+    /// Hides them in the archives that a page has in itself.
+    fn hide_inside<'t>(&self, page: &'t str) -> io::Result<Cow<'t, str>> {
+        let mut parts = page.split(ARCHIVE);
+        let mut new = parts.next().unwrap_or_default().to_owned();
+        let mut has_some = false;
+        for part in parts {
+            let is_code = |letter: char| letter.is_ascii_alphanumeric() || "+/=".contains(letter);
+            let (code, rest) = part.split_at(part.find(|letter| !is_code(letter)).unwrap_or(part.len()));
+            // What only talks of one has nothing in it.
+            let hidden = BASE64.decode(code).ok().map(|archive| self.hide_bytes(&archive)).transpose()?.flatten();
+            has_some |= hidden.is_some();
+            new.extend([ARCHIVE, &hidden.map_or_else(|| code.to_owned(), |hidden| BASE64.encode(hidden)), rest]);
+        }
+        Ok(if has_some { Cow::Owned(new) } else { Cow::Borrowed(page) })
+    }
+
+    /// `content` without them, or nothing if it has none.
+    fn hide_bytes(&self, content: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        if content.starts_with(b"PK\x03\x04") {
+            let files = zip::read(content).ok_or_else(|| io::Error::other("an archive that cannot be read"))?;
+            let mut archive = Archive::default();
+            let mut has_some = false;
+            for (name, content) in files {
+                let hidden = self.hide_bytes(&content)?;
+                let new = self.hide(&name);
+                has_some |= hidden.is_some() || new != name.as_str();
+                archive.add(&new, hidden.as_deref().unwrap_or(&content));
+            }
+            return Ok(has_some.then(|| archive.finish()));
+        }
+        if let Ok(text) = std::str::from_utf8(content) {
+            let text = self.hide_inside(text)?;
+            let hidden = self.hide(&text);
+            let has_some = matches!((&text, &hidden), (Cow::Owned(_), _) | (_, Cow::Owned(_)));
+            return Ok(has_some.then(|| hidden.into_owned().into_bytes()));
+        }
+        // The length of a part can be written down in a file that is no text, so it stays.
+        let mut hidden = None;
+        for value in &self.written {
+            let mut from = 0;
+            while let Some(at) = find(hidden.as_deref().unwrap_or(content), value.as_bytes(), from) {
+                hidden.get_or_insert_with(|| content.to_vec())[at..at + value.len()].fill(b'*');
+                from = at + value.len();
+            }
+        }
+        Ok(hidden)
+    }
+}
+
+/// How a page begins what it has of an archive, such as Playwright's report.
+const ARCHIVE: &str = "data:application/zip;base64,";
+
+fn find(content: &[u8], wanted: &[u8], from: usize) -> Option<usize> {
+    let first = *wanted.first()?;
+    let mut at = from;
+    loop {
+        at += content.get(at..)?.iter().position(|byte| *byte == first)?;
+        if content[at..].starts_with(wanted) {
+            return Some(at);
+        }
+        at += 1;
+    }
+}
+
+/// `text` with `***` for the password in every address, as in `postgres://ada:***@localhost/shop`.
+pub fn without_passwords(text: &str) -> Cow<'_, str> {
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        let end = after.find(|c: char| c.is_whitespace() || "/?#\"'`".contains(c)).unwrap_or(after.len());
+        let password = after[..end].rfind('@').and_then(|end| Some(after[..end].find(':')? + 1..end));
+        shown.push_str(before);
+        rest = after;
+        if let Some(password) = password.filter(|password| !password.is_empty()) {
+            shown.push_str(&after[..password.start]);
+            shown.push_str("***");
+            rest = &after[password.end..];
+        }
+    }
+    if shown.is_empty() {
+        return text.into();
+    }
+    (shown + rest).into()
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
-    #[tokio::test]
-    async fn puts_in_what_is_secret_and_nothing_else() {
-        let mut options =
-            json!({ "user": "me", "secret": "kept", "in": [{ "secret": "TOKEN" }], "not": { "secret": "TOKEN", "x": 1 } });
-        let hidden = std::sync::Mutex::new(Vec::new());
-        let env = HashMap::from([("TOKEN".to_owned(), "abc-123".to_owned())]);
-        fill(options.as_object_mut().unwrap(), &env, |value| hidden.lock().unwrap().push(value.to_owned())).await.unwrap();
-        assert_eq!(options, json!({ "user": "me", "secret": "kept", "in": ["abc-123"], "not": { "secret": "TOKEN", "x": 1 } }));
-        assert_eq!(*hidden.lock().unwrap(), ["abc-123"]);
-        let mut options = json!({ "password": { "secret": "OTHER" } });
-        let problem = fill(options.as_object_mut().unwrap(), &env, |_| {}).await.unwrap_err();
-        assert_eq!(problem, "there is no secret \"OTHER\": it is no variable of the environment");
+    const VALUE: &str = "p\"s's& wörd/47";
+
+    #[test]
+    fn hides_every_way_to_write_a_value() {
+        let (secrets, short) = Secrets::new([("LONG", VALUE), ("PIN", "123"), ("KEY", "first line\nsecond line")].into_iter());
+        assert_eq!(short, ["PIN"]);
+        let json = serde_json::json!({ "a": VALUE });
+        let nested = serde_json::json!({ "body": json.to_string() }).to_string();
+        let address = url::Url::parse_with_params("http://a/", [("q", VALUE)]).unwrap().to_string();
+        let xml = "<a b=\"p&quot;s&apos;s&amp; wörd/47\">".to_owned();
+        let page = "<p>p\"s's&amp; wörd/47</p>".to_owned();
+        let folder = "a-p-s-s-wörd-47-b".to_owned();
+        for text in [VALUE.to_owned(), json.to_string(), nested, address, "x second line".to_owned(), folder, xml, page] {
+            let hidden = secrets.hide(&text).into_owned();
+            assert!(hidden.contains(HIDDEN) && !hidden.contains("rd") && !hidden.contains("second"), "{text} became {hidden}");
+        }
+        assert_eq!(secrets.hide("nothing here, 123"), "nothing here, 123");
+    }
+
+    #[test]
+    fn hides_them_in_events() {
+        let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
+        let event = secrets.hide_event(Box::new(Event::Printed { text: "is token-4711".to_owned(), is_error: true, test: None }));
+        assert!(matches!(*event, Event::Printed { text, is_error: true, .. } if text == "is •••"));
+    }
+
+    #[test]
+    fn cleans_texts_archives_other_files_and_names() {
+        let folder = std::env::temp_dir().join(format!("everytest-secrets-{}", std::process::id()));
+        fs::create_dir_all(folder.join("token-4711")).unwrap();
+        fs::write(folder.join("token-4711/a.txt"), "is token-4711.").unwrap();
+        fs::write(folder.join("binary"), b"\xff\x00token-4711\xfe").unwrap();
+        fs::write(folder.join("same"), b"\xff\x00").unwrap();
+        fs::write(folder.join("broken.zip"), b"PK\x03\x04token-4711").unwrap();
+        let (mut inner, mut outer) = (Archive::default(), Archive::default());
+        inner.add("trace", b"token-4711");
+        outer.add("inner.zip", &inner.finish());
+        fs::write(folder.join("outer.zip"), outer.finish()).unwrap();
+        let page = |archive: &[u8]| format!("<b>{ARCHIVE}{}</b>, not {ARCHIVE}", BASE64.encode(archive));
+        fs::write(folder.join("index.html"), page(&fs::read(folder.join("outer.zip")).unwrap())).unwrap();
+        let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
+        assert_eq!(secrets.hide_in(std::slice::from_ref(&folder)), [folder.join("broken.zip")]);
+        assert_eq!(fs::read_to_string(folder.join("•••/a.txt")).unwrap(), "is •••.");
+        assert_eq!(fs::read(folder.join("binary")).unwrap(), b"\xff\x00**********\xfe");
+        assert_eq!(fs::read(folder.join("same")).unwrap(), b"\xff\x00");
+        let outer = zip::read(&fs::read(folder.join("outer.zip")).unwrap()).unwrap();
+        assert_eq!(zip::read(&outer[0].1).unwrap(), [("trace".to_owned(), HIDDEN.as_bytes().to_vec())]);
+        let clean = page(&fs::read(folder.join("outer.zip")).unwrap());
+        assert_eq!(fs::read_to_string(folder.join("index.html")).unwrap(), clean);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_passwords_in_addresses_are_hidden() {
+        let shown = |text| without_passwords(text).into_owned();
+        assert_eq!(
+            shown("run('app', { URL: 'postgres://ada:s@cret@db:5432/shop' })"),
+            "run('app', { URL: 'postgres://ada:***@db:5432/shop' })"
+        );
+        assert_eq!(shown("redis://:secret@one, amqp://ada:secret@two"), "redis://:***@one, amqp://ada:***@two");
+        for text in ["goto('http://localhost:3000/@ada')", "https://ada@example.com", "a: b@c", "x://"] {
+            assert_eq!(shown(text), text);
+        }
     }
 }

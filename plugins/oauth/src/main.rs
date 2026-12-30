@@ -1,6 +1,6 @@
 //! Signs people in with OAuth 2: GitHub, GitLab, Google, Microsoft, or a service that a company runs itself.
 
-use std::{env, time::Duration};
+use std::time::Duration;
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
@@ -25,7 +25,7 @@ struct OAuth {
 const OPTIONS: &[(&str, &str)] = &[
     ("service", "github, gitlab, google or microsoft; without it, the addresses are needed"),
     ("client-id", "What the service calls this server"),
-    ("client-secret-env", "The variable with the secret that the service gave out"),
+    ("client-secret", "The secret that the service gave out"),
     ("authorize-url", "Where people agree"),
     ("token-url", "Where a code is changed for a token"),
     ("person-url", "What tells who has the token"),
@@ -42,8 +42,7 @@ struct Service {
     #[serde(rename = "service")]
     _service: Option<String>,
     client_id: String,
-    /// The variable that has the secret, as the file is no place for it.
-    client_secret_env: String,
+    client_secret: String,
     authorize_url: Url,
     token_url: Url,
     /// Tells about the person who has the token.
@@ -68,7 +67,6 @@ fn name() -> String {
 
 struct Way {
     service: Service,
-    secret: String,
 }
 
 fn known(service: &str) -> Option<Value> {
@@ -175,7 +173,7 @@ impl Way {
             .append_pair("code", code)
             .append_pair("redirect_uri", &finish.back)
             .append_pair("client_id", &self.service.client_id)
-            .append_pair("client_secret", &self.secret)
+            .append_pair("client_secret", &self.service.client_secret)
             .append_pair("code_verifier", &finish.kept)
             .finish();
         let asked =
@@ -243,9 +241,7 @@ impl Plugin for OAuth {
 
     async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Way> {
         let service = read(from_json::<Target>(config)?.options)?;
-        let secret = env::var(&service.client_secret_env).ok().filter(|secret| !secret.is_empty());
-        let missing = || PluginError::invalid(format!("oauth: the variable {} is not set", service.client_secret_env));
-        Ok(Way { secret: secret.ok_or_else(missing)?, service })
+        Ok(Way { service })
     }
 
     async fn call(&self, way: &Way, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -278,10 +274,9 @@ mod tests {
     #[test]
     fn knows_the_services_and_lets_the_file_change_them() {
         for name in ["github", "gitlab", "google", "microsoft"] {
-            read(options(json!({ "service": name, "client-id": "a", "client-secret-env": "B" }))).unwrap();
+            read(options(json!({ "service": name, "client-id": "a", "client-secret": "B" }))).unwrap();
         }
-        let own =
-            json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "https://git.acme.com/t" });
+        let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "https://git.acme.com/t" });
         assert_eq!(read(options(own)).unwrap().token_url.as_str(), "https://git.acme.com/t");
     }
 
@@ -297,10 +292,9 @@ mod tests {
 
     #[test]
     fn refuses_what_would_send_a_secret_in_the_open() {
-        let own =
-            json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "http://git.acme.com/t" });
+        let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "http://git.acme.com/t" });
         assert!(read(options(own)).err().unwrap().message.contains("https://"));
-        let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret-env": "B" })));
+        let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret": "B" })));
         assert!(odd.err().unwrap().message.contains("gitea"));
     }
 }

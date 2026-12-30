@@ -27,7 +27,7 @@ pub struct Limits {
     pub minutes: Option<u32>,
     /// The same for somebody whose accounts at all services are new.
     pub start_minutes: Option<u32>,
-    /// How many runs of an account go on at once.
+    /// How many machines the runs of an account have at once.
     pub runs: Option<usize>,
     /// How many machines are on at once, for all accounts.
     pub machines: Option<usize>,
@@ -115,7 +115,7 @@ impl Month {
 pub struct Used {
     pub minutes: u32,
     pub parts: Vec<Part>,
-    /// What is set aside for the runs that go on.
+    /// What is set aside for the machines that are on, by their names.
     pub held: BTreeMap<String, Part>,
 }
 
@@ -130,9 +130,9 @@ pub struct Part {
 }
 
 impl Used {
-    /// Gives back what was set aside for a run, and counts what it used.
-    pub fn end(&mut self, run: &str, minutes: u32, is_known: bool) {
-        let Some(held) = self.held.remove(run) else { return };
+    /// Gives back what was set aside for a machine, and counts what it used.
+    pub fn end(&mut self, name: &str, minutes: u32, is_known: bool) {
+        let Some(held) = self.held.remove(name) else { return };
         self.minutes += minutes;
         if !is_known || minutes == 0 {
             return;
@@ -159,12 +159,14 @@ pub struct Spent {
     pub cost: u64,
     /// Of how much of the budget somebody was told already, in percent.
     pub told: u8,
+    /// The machines, by their names.
     pub going: BTreeMap<String, Going>,
 }
 
-/// A run that has a machine.
+/// A machine that a run has.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Going {
+    pub run: String,
     /// Where its account keeps what it used.
     pub used: String,
     /// In milliseconds since 1970.
@@ -173,6 +175,18 @@ pub struct Going {
     pub minutes: u32,
     /// The most that it can cost.
     pub most: u64,
+    pub is_on: bool,
+    /// How often it did not start.
+    pub failed: u32,
+    /// Until when somebody else looks after it, in milliseconds since 1970. Whoever does may stop at any moment.
+    pub busy: u64,
+}
+
+impl Going {
+    /// In milliseconds since 1970.
+    pub fn deadline(&self) -> u64 {
+        self.since + u64::from(self.minutes) * 60_000
+    }
 }
 
 impl Spent {

@@ -12,7 +12,8 @@ mod stream;
 mod wire;
 
 pub use agent::act;
-pub use client::{Ending, attach, check};
-use everytest_engine::{hash, plugin, secrets, trust};
+pub use client::{Ending, Variables, attach, check, check_here};
+use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
+pub use wire::{Telling, Tells};

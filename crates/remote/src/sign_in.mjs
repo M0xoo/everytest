@@ -33,7 +33,7 @@ const methods = {
     kinds: ['sign-in'],
     options: [
       { name: 'page', description: 'The address of the page that knows people' },
-      { name: 'key-env', description: 'The variable with the key that the page knows too' },
+      { name: 'key', description: 'The key that the page knows too' },
     ],
     actions: [
       { name: 'begin', kind: 'read', description: 'Where the browser has to go' },
@@ -43,8 +43,8 @@ const methods = {
 
   open({ id, params: { options } }) {
     if (!options.page) throw failure('invalid', 'the option `page` is missing');
-    const key = process.env[options['key-env']];
-    if (!key) throw failure('invalid', '`key-env` has to name a variable that is set');
+    const { key } = options;
+    if (!key) throw failure('invalid', 'the option `key` is missing');
     ways.set(id, { page: options.page, key });
     return id;
   },

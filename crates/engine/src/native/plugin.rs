@@ -26,7 +26,7 @@ use super::{
     steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{event::Shown, plugins, secrets, worker::SubjectView};
+use crate::{event::Shown, keeper, plugins, secrets::without_passwords, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -104,19 +104,20 @@ impl Connection {
         if let Some(serde_json::Value::Object(given)) = &mut options {
             let accepted = manifest.accepts(given.keys());
             accepted.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
-            let filled = secrets::fill(given, &env, |value| world.console.mask().add(value)).await;
+            let filled = keeper::fill(given, &env, |value| world.console.mask().add(value)).await;
             filled.map_err(|problem| Stop::error(format!("setting up the \"{name}\" fixture: {problem}")))?;
         }
         let app = options.as_ref().and_then(|options| options["app"].as_str());
         let app = app.map(|app| (app.to_owned(), newest(&world.directory.join(app))));
         let options = options.map(|options| everytest_protocol::to_json(&options)).transpose();
+        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
         let setup = json!(Setup {
             directory: world.directory.clone(),
             env,
             options: options.map_err(|error| failed("reading the options", &error))?,
+            timeout: limit.map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)),
         });
         // Waiting for a device that others use, or for one to start, says nothing about the test.
-        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
         let extend = |by| {
             if let (Some(test), Some(limit)) = (world.test(), limit) {
                 test.set_limit(limit + by);
@@ -312,7 +313,7 @@ impl Subject {
             let reply = perform(world, || key, action.kind != ActionKind::Act, None, call).await;
             let answer: Option<Json> = reply.unwrap_or_else(|_| Err(diverged())).map_err(|error| {
                 let name = if error.code == everytest_protocol::ErrorCode::Timeout { "TimeoutError" } else { "Error" };
-                Stop::named(name, format!("{}{separator}{}", title(), error.message))
+                Stop::named(name, &*without_passwords(&format!("{}{separator}{}", title(), error.message)))
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;

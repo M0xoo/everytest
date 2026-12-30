@@ -27,7 +27,7 @@ pub async fn examine(program: &Path, name: &str, directory: &Path, options: &Map
     let plugin = Plugin::start(program, name).await?;
     let given = (!options.is_empty()).then(|| to_json(options)).transpose();
     let options = given.map_err(|error| Error::Setup(error.to_string()))?;
-    let setup = Setup { directory: directory.to_owned(), env: env::vars().collect(), options };
+    let setup = Setup { directory: directory.to_owned(), env: env::vars().collect(), options, timeout: Some(30_000) };
     let mut checks = Checks { are_fine: true };
     checks.tell("says which options it has", options_of(&plugin.manifest));
     checks.tell("says what a test can do with it", actions(&plugin.manifest.actions));

@@ -247,7 +247,7 @@ pub fn read(file: &Path) -> Result<Known> {
 }
 
 /// Writes a file that only this user can read, and never half of it.
-fn write(file: &Path, known: &Known) -> Result<()> {
+pub fn write(file: &Path, known: &impl Serialize) -> Result<()> {
     let draft = file.with_extension(std::process::id().to_string());
     let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| {
         let mut options = fs::OpenOptions::new();

@@ -6,13 +6,12 @@ mod format;
 mod report;
 mod secrets;
 mod sign_in;
-mod store;
+mod storage;
 
 use std::{
-    cell::RefCell,
     env, fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -45,7 +44,8 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 8] = [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, store::KIND, sign_in::KIND, ci::KIND];
+const KINDS: [&str; 9] =
+    [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, storage::KIND, storage::FILES, sign_in::KIND, ci::KIND];
 
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
@@ -55,7 +55,8 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         fixture::KIND => include_str!("fixture.mjs"),
         secrets::KIND => include_str!("secrets.mjs"),
         format::KIND => include_str!("format.mjs"),
-        store::KIND => include_str!("store.mjs"),
+        storage::KIND => include_str!("storage.mjs"),
+        storage::FILES => include_str!("files.mjs"),
         sign_in::KIND => include_str!("sign_in.mjs"),
         ci::KIND => include_str!("ci.mjs"),
         _ => {
@@ -101,21 +102,30 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         println!("  The options of other plugins can say {{ secret: 'NAME' }} then.");
         return Ok(());
     }
-    if kind == store::KIND {
+    if kind == storage::KIND {
         println!(
             "  {shown} keeps what a server knows in a JSON file. Change `read` and `keep` in it, and see whether it still works:\n"
         );
         println!("    everytest plugin check {shown} file=check.json\n\n  Then name it in server.yml:\n");
-        println!("    store: {{ plugin: {shown}, file: everytest.json }}");
+        println!("    storage: {{ plugin: {shown}, file: everytest.json }}");
+        return Ok(());
+    }
+    if kind == storage::FILES {
+        println!(
+            "  {shown} keeps the pictures of a server in a folder. Change `keep`, `fetch` and `drop` in it, and see whether it \
+             still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
+        println!("    files: {{ plugin: {shown}, folder: files }}");
         return Ok(());
     }
     if kind == sign_in::KIND {
         println!(
             "  {shown} signs people in with a page of your own. Change `begin` and `finish` in it, and see whether it still works:\n"
         );
-        println!("    SIGN_IN_KEY=anything everytest plugin check {shown} page=https://acme.com/sign-in key-env=SIGN_IN_KEY\n");
+        println!("    everytest plugin check {shown} page=https://acme.com/sign-in key=anything\n");
         println!("  Then name it in server.yml:\n\n    sign-in:");
-        println!("      acme: {{ plugin: {shown}, page: https://acme.com/sign-in, key-env: SIGN_IN_KEY }}");
+        println!("      acme: {{ plugin: {shown}, page: https://acme.com/sign-in, key: {{ secret: SIGN_IN_KEY }} }}");
         return Ok(());
     }
     if kind == ci::KIND {
@@ -123,8 +133,8 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
             "  {shown} knows the jobs of a CI service that signs its tokens with a key. Change `check` in it, and see whether it \
              still refuses what it has to:\n"
         );
-        println!("    CI_KEY=anything everytest plugin check {shown} key-env=CI_KEY\n\n  Then name it in server.yml:\n");
-        println!("    ci:\n      acme: {{ plugin: {shown}, key-env: CI_KEY }}");
+        println!("    everytest plugin check {shown} key=anything\n\n  Then name it in server.yml:\n");
+        println!("    ci:\n      acme: {{ plugin: {shown}, key: {{ secret: CI_KEY }} }}");
         return Ok(());
     }
     if kind == report::KIND {
@@ -232,8 +242,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return format::examine(&program, name, &Target { directory, options }, files).await;
     } else if is(secrets::KIND) {
         return secrets::examine(&program, name, &Target { directory, options }).await;
-    } else if is(store::KIND) {
-        return store::examine(&program, name, &Target { directory, options }).await;
+    } else if is(storage::KIND) || is(storage::FILES) {
+        return storage::examine(&program, name, &Target { directory, options }).await;
     } else if is(sign_in::KIND) {
         return sign_in::examine(&program, name, &Target { directory, options }).await;
     } else if is(ci::KIND) {
@@ -498,14 +508,14 @@ async fn try_broken_run(machine: Machine, folder: &PathBuf) -> Checked {
     );
     let written = fs::create_dir_all(folder).and_then(|()| fs::write(folder.join("counts.spec.ts"), test));
     written.map_err(|error| error.to_string())?;
-    let said = RefCell::new(String::new());
+    let said = Mutex::new(String::new());
     let show = |output: Output| {
         if let Output::Out(text) | Output::Err(text) = output {
-            said.borrow_mut().push_str(&text);
+            said.lock().unwrap().push_str(&text);
         }
     };
     let ending = client::check_breaking(machine, folder, Options::default(), &show, &BREAKS).await;
-    let said = said.into_inner();
+    let said = said.into_inner().unwrap_or_default();
     let lines: Vec<_> = said.lines().filter_map(|line| line.trim().strip_prefix("line ")?.parse::<usize>().ok()).collect();
     match ending.map_err(|error| error.to_string())? {
         Ending::Passed if lines.iter().copied().eq(1..=LINES) => Ok(String::new()),

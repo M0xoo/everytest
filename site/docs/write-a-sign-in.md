@@ -11,7 +11,7 @@ People sign in to an [`everytest server`](/docs/server/) in their browser. The p
 
 ```sh
 everytest plugin new sign-in tools/our-sign-in.mjs
-SIGN_IN_KEY=anything everytest plugin check ./tools/our-sign-in.mjs page=https://acme.com/sign-in key-env=SIGN_IN_KEY
+everytest plugin check ./tools/our-sign-in.mjs page=https://acme.com/sign-in key=anything
 ```
 
 The first command writes a plugin in JavaScript for a page of your own that knows people already and signs what it says with a key. The second one checks it as far as that goes without a person: above all that nobody is signed in who brings no proof. Then try it with a server.
@@ -26,10 +26,10 @@ sign-in:
     plugin: ./tools/our-sign-in.mjs
     title: Acme
     page: https://acme.com/sign-in
-    key-env: SIGN_IN_KEY
+    key: { secret: SIGN_IN_KEY }
 ```
 
-That is a part of `server.yml`. `acme` is a name of your choice, and `title` is what people read. The rest are the options that your plugin gets when it is opened. Keep passwords out of the file: take the name of a variable as the option, and read that one.
+That is a part of `server.yml`. `acme` is a name of your choice, and `title` is what people read. The rest are the options that your plugin gets when it is opened. `{ secret: NAME }` stands for the variable `NAME` of the server, so that no password is in the file. Your plugin gets the value.
 
 ## The messages
 

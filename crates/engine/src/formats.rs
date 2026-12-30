@@ -27,10 +27,9 @@ use serde_json::{Map, Value, json};
 use tokio::{sync::Mutex, time::timeout};
 
 use crate::{
-    Error, Result, hash,
+    Error, Result, hash, keeper,
     plugin::{Plugin, content, is_ours, locate},
     report::Chosen,
-    secrets,
     trust::{self, Named},
 };
 
@@ -275,7 +274,7 @@ async fn start(
     }
     plugin.manifest.accepts(chosen.options.keys()).map_err(|error| failed(error.message))?;
     let mut options = chosen.options.clone();
-    secrets::fill(&mut options, env, hide).await.map_err(failed)?;
+    keeper::fill(&mut options, env, hide).await.map_err(failed)?;
     let runner = Runner { name: name.clone(), program: program.to_owned(), directory: root.to_owned(), options: options.clone() };
     let opened = timeout(PATIENCE, plugin.open(&Target { directory: root.to_owned(), options })).await;
     let opened = opened.map_err(|_| failed(format!("`open` was not answered in {} s", PATIENCE.as_secs())))?;

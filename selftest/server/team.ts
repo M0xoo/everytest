@@ -1,6 +1,6 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { freePort } from '../project';
@@ -12,6 +12,9 @@ if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the 
 
 export const SECRET = 'the-secret-of-the-stand-in';
 
+/** One server that goes on, or a new one for each request, as where only a function runs. */
+export type Shape = 'server' | 'calls';
+
 export interface Server {
   folder: string;
   address: string;
@@ -19,6 +22,20 @@ export interface Server {
   service: string;
   stop(): Promise<void>;
   start(): Promise<void>;
+  /** Starts another one with the same store. */
+  twin(): Promise<{ address: string; process: ChildProcess }>;
+}
+
+/** All that the store has on disk. A server that ends takes some of the files away, and what was in them is in the others then. */
+export function onDisk({ folder }: Server): string {
+  for (let tries = 0; ; tries++) {
+    const files = readdirSync(folder).filter(name => name.startsWith('everytest.db'));
+    try {
+      return files.map(name => readFileSync(join(folder, name), 'latin1')).join('\n');
+    } catch (error) {
+      if (tries === 100) throw error;
+    }
+  }
 }
 
 export interface Person {
@@ -55,7 +72,7 @@ export async function ended(child: ChildProcess) {
 }
 
 /** A server with a folder and a service of its own. `more` is what its server.yml has besides. */
-export async function serve(more = ''): Promise<Server & { end(): Promise<void> }> {
+export async function serve(shape: Shape, more = ''): Promise<Server & { end(): Promise<void> }> {
   const results = join(__dirname, '.everytest/servers');
   mkdirSync(results, { recursive: true });
   const folder = mkdtempSync(join(results, 'server-'));
@@ -63,13 +80,13 @@ export async function serve(more = ''): Promise<Server & { end(): Promise<void> 
   writeFileSync(
     join(folder, 'server.yml'),
     `listen: 127.0.0.1:${await freePort()}
-store: { plugin: store, file: everytest.db }
+storage: { plugin: storage, file: everytest.db }
 sign-in:
   stand-in:
     plugin: oauth
     title: The stand-in
     client-id: everytest
-    client-secret-env: STAND_IN_SECRET
+    client-secret: { secret: STAND_IN_SECRET }
     authorize-url: ${service.address}/authorize
     token-url: ${service.address}/token
     person-url: ${service.address}/person
@@ -81,7 +98,8 @@ ci:
   stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
 ${more}`,
   );
-  const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });
+  const command = shape === 'calls' ? ['node', join(__dirname, 'calls.mjs'), everytest] : [everytest, 'server'];
+  const start = () => started(command, folder, { STAND_IN_SECRET: SECRET });
   let running = await start().catch(async error => {
     await ended(service.process);
     throw error;
@@ -94,6 +112,12 @@ ${more}`,
     async start() {
       running = await start();
     },
+    pid: () => running.process.pid!,
+    twin() {
+      const config = readFileSync(join(folder, 'server.yml'), 'utf8');
+      writeFileSync(join(folder, 'twin.yml'), config.replace(/listen: .*/, 'listen: 127.0.0.1:0'));
+      return started([everytest, 'server', 'twin.yml'], folder, { STAND_IN_SECRET: SECRET });
+    },
     async end() {
       await ended(running.process);
       await ended(service.process);
@@ -101,10 +125,11 @@ ${more}`,
   };
 }
 
-export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({
+export const test = base.extend<{ person: (name: string) => Person }, { shape: Shape; server: Server }>({
+  shape: ['server', { option: true, scope: 'worker' }],
   server: [
-    async ({}, use) => {
-      const server = await serve();
+    async ({ shape }, use) => {
+      const server = await serve(shape);
       await use(server);
       await server.end();
     },

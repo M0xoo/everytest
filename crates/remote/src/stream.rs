@@ -23,7 +23,7 @@ use tokio::{
 use crate::{
     client::{Attempt, Trouble},
     machines::{Connection, Machine},
-    plugin::{Event, Plugin},
+    plugin::{Event, Plugin, apart, end},
 };
 
 /// How much is on its way inside of this process.
@@ -150,24 +150,6 @@ fn through_process(mut shell: Command, way: &str) -> Result<Stream> {
         }
     });
     Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { process } })
-}
-
-/// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
-pub fn apart(command: &mut Command) {
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
-}
-
-/// Ends a program that was started [`apart`], and what it started itself, such as the `ssh` to a jump host.
-pub fn end(process: &mut Child) {
-    #[cfg(unix)]
-    if let Some(id) = process.id().and_then(|id| i32::try_from(id).ok()) {
-        // SAFETY: only sends a signal. Nobody waited for the process yet, so the number is still its own.
-        unsafe { libc::kill(-id, libc::SIGKILL) };
-    }
-    let _ = process.start_kill();
 }
 
 #[cfg(unix)]

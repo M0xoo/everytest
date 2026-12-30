@@ -1106,6 +1106,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-html"
+version = "0.0.1"
+dependencies = [
+ "base64 0.23.1",
+ "everytest-plugin-sdk",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-ios"
 version = "0.0.1"
 dependencies = [
@@ -1315,6 +1325,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "regress",
  "reqwest",
  "serde",

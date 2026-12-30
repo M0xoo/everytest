@@ -283,7 +283,11 @@ class RunningTest {
     // Calls into the engine give up at the deadline and say why, so let them speak too.
     this.#timer = setTimeout(() => {
       this.checkTime();
-      this.#timer = setTimeout(() => this.#expire(this.outOfTime), 100);
+      this.#timer = setTimeout(() => {
+        // The first look came too early if the timer was ahead of the clock.
+        this.checkTime();
+        this.#expire(this.outOfTime);
+      }, 100);
     }, Math.max(0, this.deadline - now()));
   }
 
@@ -700,6 +704,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),

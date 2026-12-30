@@ -3,7 +3,7 @@
 use std::{process::Stdio, sync::Mutex as Held};
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
     from_json, serve, to_json,
 };
@@ -57,6 +57,10 @@ impl Plugin for Ssh {
 
     fn kinds(&self) -> Vec<String> {
         vec![KIND.to_owned()]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "host".to_owned(), description: "The machine, as `ssh` takes it".to_owned() }])
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {

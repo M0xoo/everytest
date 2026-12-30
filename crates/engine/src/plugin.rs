@@ -22,6 +22,7 @@ use tokio::{
     io::BufReader,
     process::{ChildStdout, Command},
     sync::{Notify, mpsc, oneshot},
+    task::JoinHandle,
     time::timeout,
 };
 
@@ -48,6 +49,8 @@ pub struct Plugin {
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
     crash: Arc<Notify>,
+    /// Whether it ended by itself, once nobody needs it any more.
+    ending: JoinHandle<bool>,
 }
 
 fn gone() -> PluginError {
@@ -169,7 +172,7 @@ impl Plugin {
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
         let crash = Arc::new(Notify::new());
         let crashes = Arc::clone(&crash);
-        tokio::spawn(async move {
+        let ending = tokio::spawn(async move {
             let serves = async move {
                 while let Some(request) = outgoing.recv().await {
                     if write_frame(&mut input, &request).await.is_err() {
@@ -189,6 +192,7 @@ impl Plugin {
             if !has_ended {
                 let _ = process.start_kill();
             }
+            has_ended
         });
         let waiting = Arc::new(Mutex::new(Waiting::default()));
         tokio::spawn(read(output, Arc::clone(&waiting), name.to_owned()));
@@ -205,6 +209,7 @@ impl Plugin {
             waiting,
             next: AtomicU64::new(1),
             crash,
+            ending,
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
@@ -258,10 +263,11 @@ impl Plugin {
 
     /// Closes its stdin, and answers whether it ends by itself.
     pub async fn hang_up(self, patience: Duration) -> bool {
-        let Self { requests, process, .. } = self;
+        let Self { requests, crash, ending, .. } = self;
         drop(requests);
-        let mut process = process.into_inner().unwrap();
-        timeout(patience, process.wait()).await.is_ok()
+        let has_ended = timeout(patience, ending).await.is_ok_and(|ended| ended.unwrap_or_default());
+        crash.notify_one();
+        has_ended
     }
 
     /// Asks for something nobody waits for.

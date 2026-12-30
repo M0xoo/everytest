@@ -9,7 +9,7 @@ use std::{
 };
 
 use everytest_protocol::{
-    ErrorCode, PluginError, SessionId,
+    ErrorCode, PluginError,
     connection::{DATA, ENDED, KIND, SAID},
 };
 use everytest_remote::plugin::Event;
@@ -26,6 +26,7 @@ use crate::{
     machines::Machines,
     runs::Kept,
     secret::random,
+    store::Joined,
 };
 
 /// How often something goes down, so that the other side notices when nothing comes any more.
@@ -41,22 +42,22 @@ pub struct Shells {
 
 struct Shell {
     run: String,
-    session: SessionId,
+    program: Joined,
 }
 
 /// Ends a program when whoever started it is gone.
 struct Open {
     accounts: Arc<Accounts>,
     name: String,
-    session: SessionId,
+    program: Joined,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
         if let Some(machines) = &self.accounts.machines {
             machines.shells.open.lock().unwrap().remove(&self.name);
-            machines.opened.disconnect(self.session);
         }
+        self.program.end();
     }
 }
 
@@ -101,10 +102,10 @@ impl Accounts {
         if !machines.opened.is_also(KIND) {
             return Err(Refused::invalid("the machines of this server cannot be reached: their plugin is no `connection`"));
         }
-        let (session, events) = machines.opened.connect(&machine, command).await.map_err(refused)?;
+        let (program, events) = machines.opened.connect(&machine, command).await.map_err(refused)?;
         let name = random()?;
-        let open = Open { accounts: Arc::clone(self), name: name.clone(), session };
-        machines.shells.open.lock().unwrap().insert(name.clone(), Shell { run: id.to_owned(), session });
+        let open = Open { accounts: Arc::clone(self), name: name.clone(), program: program.clone() };
+        machines.shells.open.lock().unwrap().insert(name.clone(), Shell { run: id.to_owned(), program });
         let (sender, lines) = mpsc::channel(1);
         tokio::spawn(async move {
             pass_down(name, events, sender).await;
@@ -115,9 +116,10 @@ impl Accounts {
 
     pub async fn write_to_shell(&self, key: &KeyFor, id: &str, name: &str, bytes: Vec<u8>) -> Result<(), Refused> {
         let (machines, _) = self.machine_of(key, id).await?;
-        let session = machines.shells.open.lock().unwrap().get(name).filter(|shell| shell.run == id).map(|shell| shell.session);
-        let session = session.ok_or_else(|| Refused::not_found("the connection to this machine is over"))?;
-        machines.opened.pass_on(session, bytes).await.map_err(refused)
+        let program =
+            machines.shells.open.lock().unwrap().get(name).filter(|shell| shell.run == id).map(|shell| shell.program.clone());
+        let program = program.ok_or_else(|| Refused::not_found("the connection to this machine is over"))?;
+        program.pass_on(bytes).await.map_err(refused)
     }
 }
 

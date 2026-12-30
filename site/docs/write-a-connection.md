@@ -140,7 +140,7 @@ A cable that was pulled out says nothing. You need not notice that: the program 
 
 ## A machine for each run
 
-A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](everytest-yml.md):
+A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/):
 
 ```yaml everytest.yml
 sandbox:

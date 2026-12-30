@@ -112,6 +112,7 @@ ${more}`,
     async start() {
       running = await start();
     },
+    pid: () => running.process.pid!,
     twin() {
       const config = readFileSync(join(folder, 'server.yml'), 'utf8');
       writeFileSync(join(folder, 'twin.yml'), config.replace(/listen: .*/, 'listen: 127.0.0.1:0'));

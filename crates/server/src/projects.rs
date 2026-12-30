@@ -130,14 +130,15 @@ impl Accounts {
     /// Removes a project, its keys and its runs.
     pub async fn end_project(&self, me: &str, account: &str, id: &str) -> Result<(), Refused> {
         loop {
-            self.enter(me, account, Role::Owner).await?;
+            let found = self.enter(me, account, Role::Owner).await?;
+            let held = changed(account_key(account), found.version, &found.value);
             let key = project_key(account, id);
             let project = self.store.read::<Kept>(key.clone()).await?.ok_or_else(|| no_project(account, id))?;
             let last = vec![removed(key, project.version)];
             let keys = self.without_keys(account, |key| key.project == id).await?;
             // Before the project, as one with the same name may come after it. A run that begins now makes the write fail.
             self.forget_runs(account, Some(id)).await?;
-            if self.store.remove(keys, last).await? {
+            if self.store.remove(keys, last, held).await? {
                 return Ok(());
             }
         }

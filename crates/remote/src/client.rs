@@ -32,7 +32,7 @@ use crate::{
     launch::{self, Agent},
     machines::{self, Connection, Machine},
     paths::Folders,
-    plugin::{Plugin, content, is_ours, locate},
+    plugin::{Held, Plugin, content, is_ours, locate},
     stream::{self, Ends, SANDBOX, Stream, Way, target},
     trust::{self, Named},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
@@ -1016,7 +1016,7 @@ async fn start_afar(way: &Way, on: &Machine, name: &str) -> Attempt<Plugin> {
     if let Some(problem) = problem {
         return Err(Error::Setup(format!("{} says: {problem}", on.name)).into());
     }
-    Ok(Plugin::over(reader, writer, Box::new(ends), name).await?)
+    Ok(Plugin::over(reader, writer, Held::Connection(Box::new(ends)), name).await?)
 }
 
 /// A connection to an agent.

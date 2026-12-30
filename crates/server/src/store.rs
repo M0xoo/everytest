@@ -3,6 +3,8 @@
 use std::{
     env,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -17,7 +19,10 @@ use everytest_protocol::{
 use everytest_remote::plugin::{Event, Plugin, locate};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::{
+    sync::{Mutex, mpsc::UnboundedReceiver},
+    time::timeout,
+};
 
 use crate::{config::Chosen, secret::random};
 
@@ -28,33 +33,75 @@ const CHANGES: usize = 100;
 /// How large something may be to be kept in an entry, in bytes of JSON. What is larger becomes a file.
 const LARGEST_ENTRY: usize = 64 << 10;
 
-/// A plugin with the one session that the server has of it.
+/// How long a plugin may take for an answer.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A plugin with the one session that the server has of it. If it ends, the next one who needs it starts it again.
 pub struct Opened {
+    name: String,
+    program: PathBuf,
+    target: Target,
+    kinds: Vec<String>,
+    /// What nobody may read in an error.
+    secrets: Vec<String>,
+    running: Mutex<Arc<Running>>,
+}
+
+struct Running {
     plugin: Plugin,
     session: SessionId,
-    directory: PathBuf,
+}
+
+/// A program on a machine. It belongs to the plugin as it runs now, and not to one that is started again.
+#[derive(Clone)]
+pub struct Joined {
+    running: Arc<Running>,
+    session: SessionId,
+}
+
+fn hide(secrets: &[String], text: &str) -> String {
+    secrets.iter().fold(text.to_owned(), |text, secret| text.replace(secret, "***"))
+}
+
+impl Running {
+    async fn start(name: &str, program: &Path, target: &Target, secrets: &[String]) -> Result<Self> {
+        let plugin = Plugin::start(program, name).await?;
+        let opened = plugin.open(target).await;
+        let failed = |error: PluginError| hide(secrets, &format!("the plugin {name} does not start: {error}"));
+        let (session, _) = opened.map_err(|error| Error::Setup(failed(error)))?;
+        Ok(Self { plugin, session })
+    }
 }
 
 impl Opened {
     pub async fn open(chosen: Chosen, kind: &str, directory: &Path) -> Result<Self> {
         let name = chosen.plugin;
         let program = locate(&name, directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
-        let plugin = Plugin::start(&program, &name).await?;
-        if !plugin.manifest.kinds.iter().any(|known| known == kind) {
-            return Err(Error::Setup(format!("the plugin {name} cannot be used here: its `kinds` do not have \"{kind}\"")));
-        }
-        let mut options = chosen.options;
+        let (mut options, mut secrets) = (chosen.options, Vec::new());
         for value in options.values_mut() {
-            reveal(value)?;
+            reveal(value, &mut secrets)?;
         }
         let target = Target { directory: directory.to_owned(), options };
-        let opened = plugin.open(&target).await;
-        let (session, _) = opened.map_err(|error| Error::Setup(format!("the plugin {name} does not start: {error}")))?;
-        Ok(Self { plugin, session, directory: directory.to_owned() })
+        let running = Running::start(&name, &program, &target, &secrets).await?;
+        let kinds = running.plugin.manifest.kinds.clone();
+        if !kinds.iter().any(|known| known == kind) {
+            return Err(Error::Setup(format!("the plugin {name} cannot be used here: its `kinds` do not have \"{kind}\"")));
+        }
+        Ok(Self { name, program, target, kinds, secrets, running: Mutex::new(Arc::new(running)) })
     }
 
     pub fn is_also(&self, kind: &str) -> bool {
-        self.plugin.manifest.kinds.iter().any(|known| known == kind)
+        self.kinds.iter().any(|known| known == kind)
+    }
+
+    async fn running(&self) -> std::result::Result<Arc<Running>, PluginError> {
+        let mut running = self.running.lock().await;
+        if running.plugin.has_ended() {
+            eprintln!("  ! the plugin {} ended; it is started again", self.name);
+            let again = Running::start(&self.name, &self.program, &self.target, &self.secrets).await;
+            *running = Arc::new(again.map_err(PluginError::internal)?);
+        }
+        Ok(Arc::clone(&running))
     }
 
     /// Starts `command` on a machine that this plugin has.
@@ -62,50 +109,65 @@ impl Opened {
         &self,
         machine: &str,
         command: String,
-    ) -> std::result::Result<(SessionId, UnboundedReceiver<Event>), PluginError> {
+    ) -> std::result::Result<(Joined, UnboundedReceiver<Event>), PluginError> {
         let options = Map::from_iter([("machine".to_owned(), machine.into())]);
-        let target = Target { directory: self.directory.clone(), options };
-        let (session, events) = self.plugin.open(&target).await?;
-        let started = self.plugin.ask(Method::Call, Some(session), Some(connection::START), &Start { command }).await;
+        let target = Target { directory: self.target.directory.clone(), options };
+        let running = self.running().await?;
+        let (session, events) = running.plugin.open(&target).await?;
+        let joined = Joined { running, session };
+        let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &Start { command }).await;
         if let Err(error) = started {
-            self.disconnect(session);
+            joined.end();
             return Err(error);
         }
-        Ok((session, events))
-    }
-
-    pub async fn pass_on(&self, session: SessionId, data: Vec<u8>) -> std::result::Result<(), PluginError> {
-        self.plugin.ask(Method::Call, Some(session), Some(connection::WRITE), &Data { data }).await.map(|_| ())
-    }
-
-    pub fn disconnect(&self, session: SessionId) {
-        self.plugin.tell(Method::Close, session);
+        Ok((joined, events))
     }
 
     pub async fn ask<T: DeserializeOwned>(&self, action: &str, params: &impl Serialize) -> std::result::Result<T, PluginError> {
-        let answer = self.plugin.ask(Method::Call, Some(self.session), Some(action), params).await?;
+        let running = self.running().await?;
+        let asked = running.plugin.ask(Method::Call, Some(running.session), Some(action), params);
+        let late = |_| PluginError::internal(format!("the plugin {} does not answer", self.name));
+        let answer = timeout(PATIENCE, asked).await.map_err(late)?.map_err(|mut error| {
+            error.message = hide(&self.secrets, &error.message);
+            error
+        })?;
         from_json(answer.as_deref())
     }
 }
 
+impl Joined {
+    pub async fn pass_on(&self, data: Vec<u8>) -> std::result::Result<(), PluginError> {
+        self.running.plugin.ask(Method::Call, Some(self.session), Some(connection::WRITE), &Data { data }).await.map(|_| ())
+    }
+
+    pub fn end(&self) {
+        self.running.plugin.tell(Method::Close, self.session);
+    }
+}
+
 /// Puts secrets where the file only names them, as `{ secret: NAME }`.
-fn reveal(value: &mut Value) -> Result<()> {
+fn reveal(value: &mut Value, secrets: &mut Vec<String>) -> Result<()> {
     match value {
         Value::Object(fields) => {
             if let (1, Some(Value::String(name))) = (fields.len(), fields.get("secret")) {
                 let secret = env::var(name).ok().filter(|secret| !secret.is_empty());
-                *value = secret.ok_or_else(|| Error::Setup(format!("the variable {name} is not set")))?.into();
+                let secret = secret.ok_or_else(|| Error::Setup(format!("the variable {name} is not set")))?;
+                secrets.push(secret.clone());
+                *value = secret.into();
                 return Ok(());
             }
-            fields.values_mut().try_for_each(reveal)
+            fields.values_mut().try_for_each(|value| reveal(value, secrets))
         }
-        Value::Array(values) => values.iter_mut().try_for_each(reveal),
+        Value::Array(values) => values.iter_mut().try_for_each(|value| reveal(value, secrets)),
         _ => Ok(()),
     }
 }
 
+/// How much longer a file is kept than its entry, in seconds.
+const SPARE: u64 = 24 * 60 * 60;
+
 /// Something that can be too large for an entry.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Large<T> {
     Here(T),
@@ -131,7 +193,7 @@ impl Store {
         let entries = Opened::open(storage, storage::KIND, directory).await?;
         let files = match files {
             Some(files) => Some(Opened::open(files, files::KIND, directory).await?),
-            None if entries.plugin.manifest.kinds.iter().any(|kind| kind == files::KIND) => None,
+            None if entries.is_also(files::KIND) => None,
             None => return Err(Error::Setup(format!("the plugin {name} keeps no files, so `files` has to name one that does"))),
         };
         Ok(Self { entries, files })
@@ -171,6 +233,13 @@ impl Store {
     ) -> std::result::Result<Vec<(String, Found<T>)>, PluginError> {
         let list = List { group: group.trim_end_matches('/').to_owned(), after: after.map(ToOwned::to_owned), limit };
         let entries: Vec<Entry> = self.entries.ask(LIST, &list).await?;
+        // One that mixes them up would show a team what another one has, or never come to an end.
+        let mut before = after;
+        for entry in &entries {
+            let name = entry.key.strip_prefix(group.trim_end_matches('/')).and_then(|rest| rest.strip_prefix('/'));
+            let name = name.filter(|name| before.is_none_or(|before| before < *name));
+            before = Some(name.ok_or_else(|| PluginError::internal(format!("the storage lists {} for {group}", entry.key)))?);
+        }
         let read = |Entry { key, value, version }| {
             let value = serde_json::from_value(value);
             let value = value.map_err(|error| PluginError::internal(format!("cannot read the entry {key}: {error}")))?;
@@ -206,29 +275,37 @@ impl Store {
         }
         // Never the name of another one, as two may do it at the same time.
         let name = format!("{prefix}{}", random().map_err(PluginError::internal)?);
-        self.keep(name.clone(), &bytes, expires).await?;
+        // Longer than the entry, as the clock of the files may be another one.
+        self.keep(name.clone(), &bytes, expires + SPARE).await?;
         Ok(Large::File(name))
     }
 
-    /// Gets it back, or `None` if it was removed since.
-    pub async fn bring<T: DeserializeOwned>(&self, large: Large<T>) -> std::result::Result<Option<T>, PluginError> {
+    /// Gets it back.
+    pub async fn bring<T: DeserializeOwned>(&self, large: Large<T>) -> std::result::Result<T, PluginError> {
         match large {
-            Large::Here(value) => Ok(Some(value)),
+            Large::Here(value) => Ok(value),
             Large::File(name) => {
                 let bytes = self.fetch(name).await?;
-                bytes.map(|bytes| serde_json::from_slice(&bytes).map_err(PluginError::internal)).transpose()
+                let bytes = bytes.ok_or_else(|| PluginError::internal("a file of a run is gone"))?;
+                serde_json::from_slice(&bytes).map_err(PluginError::internal)
             }
         }
     }
 
-    /// Removes something with all that belongs to it. If that is too much for one write, `last` goes last, which has what somebody
-    /// needs to remove it again when this stops in the middle.
-    pub async fn remove(&self, mut others: Vec<Change>, last: Vec<Change>) -> std::result::Result<bool, PluginError> {
-        while others.len() + last.len() > CHANGES {
-            let part = others.split_off(others.len().saturating_sub(CHANGES));
-            if part.is_empty() || !self.write(part).await? {
-                return Ok(false);
-            }
+    /// Removes something with all that belongs to it. If that is too much for one write, it removes a part and answers `false`, so
+    /// that who asks looks again at what is left and whether it is still allowed. `last` goes last, which has what somebody needs to
+    /// go on when this stops in the middle. `held` writes what must not have changed since.
+    pub async fn remove(
+        &self,
+        mut others: Vec<Change>,
+        last: Vec<Change>,
+        held: Change,
+    ) -> std::result::Result<bool, PluginError> {
+        if others.len() + last.len() > CHANGES {
+            let mut part = others.split_off(others.len().saturating_sub(CHANGES - 1));
+            part.push(held);
+            self.write(part).await?;
+            return Ok(false);
         }
         others.extend(last);
         self.write(others).await

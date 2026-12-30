@@ -234,9 +234,12 @@ async fn pass_up(request: RequestBuilder, mut parts: mpsc::Receiver<Vec<u8>>, ev
         {
             bytes.extend(more);
         }
-        let Some(request) = request.try_clone() else { return };
-        if let Err(error) = answered(request.body(bytes)).await {
-            return tell_lost(&events, error.message);
+        // The last part that was added can be more than still had room.
+        for bytes in bytes.chunks(MOST) {
+            let Some(request) = request.try_clone() else { return };
+            if let Err(error) = answered(request.body(bytes.to_vec())).await {
+                return tell_lost(&events, error.message);
+            }
         }
     }
 }

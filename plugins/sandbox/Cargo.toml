@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 everytest-plugin-sdk.workspace = true
 flate2.workspace = true
-ruzstd = "0.8"
+ruzstd = "0.9.1"
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true

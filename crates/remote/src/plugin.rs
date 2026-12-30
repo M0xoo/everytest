@@ -21,8 +21,8 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
-    process::Command,
-    sync::{mpsc, oneshot},
+    process::{Child, Command},
+    sync::{Notify, mpsc, oneshot},
     time::timeout,
 };
 
@@ -30,6 +30,8 @@ use crate::{hash, stream::apart};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
+/// How long it may take to end what it started, once nobody needs it any more.
+const FAREWELL: Duration = Duration::from_secs(10);
 
 type Answer = std::result::Result<Option<Json>, PluginError>;
 pub type Event = (String, Option<Json>);
@@ -46,8 +48,14 @@ pub struct Plugin {
     requests: mpsc::UnboundedSender<Request>,
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
-    /// The process, or the connection to where it is. It ends with this.
-    held: Mutex<Option<Box<dyn Send>>>,
+    crash: Arc<Notify>,
+}
+
+/// What keeps a plugin going.
+pub enum Held {
+    Process(Child),
+    /// Whoever is at its other end sees to the plugin there.
+    Connection(Box<dyn Send>),
 }
 
 /// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
@@ -136,29 +144,50 @@ impl Plugin {
         // Windows would not know what to do with a script.
         let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
         let mut command = if is_script { Command::new("node") } else { Command::new(program) };
-        command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped());
         apart(&mut command);
         let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
-        Self::over(output, input, Box::new(process), name).await
+        Self::over(output, input, Held::Process(process), name).await
     }
 
     /// The plugin at the other end of `output` and `input`, which last as long as `held`.
     pub async fn over(
         output: impl AsyncRead + Send + Unpin + 'static,
         mut input: impl AsyncWrite + Send + Unpin + 'static,
-        held: Box<dyn Send>,
+        mut held: Held,
         name: &str,
     ) -> Result<Self> {
         let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
+        let crash = Arc::new(Notify::new());
+        let crashes = Arc::clone(&crash);
         tokio::spawn(async move {
-            while let Some(request) = outgoing.recv().await {
-                if write_frame(&mut input, &request).await.is_err() {
-                    break;
+            let serves = async move {
+                while let Some(request) = outgoing.recv().await {
+                    if write_frame(&mut input, &request).await.is_err() {
+                        break;
+                    }
                 }
+            };
+            // The end of its input tells it to clean up and end. Killed, it would leave what it started, such as a sandbox.
+            let ends = async {
+                serves.await;
+                match &mut held {
+                    Held::Process(process) => timeout(FAREWELL, process.wait()).await.is_ok(),
+                    Held::Connection(_) => true,
+                }
+            };
+            let has_ended = tokio::select! {
+                has_ended = ends => has_ended,
+                () = crashes.notified() => false,
+            };
+            if let Held::Process(process) = &mut held
+                && !has_ended
+            {
+                let _ = process.start_kill();
             }
         });
         let waiting = Arc::new(Mutex::new(Waiting::default()));
@@ -174,7 +203,7 @@ impl Plugin {
             requests,
             waiting,
             next: AtomicU64::new(1),
-            held: Mutex::new(Some(held)),
+            crash,
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
@@ -222,9 +251,13 @@ impl Plugin {
         let _ = self.requests.send(Request { id, method, session: Some(session), action: None, params: None });
     }
 
+    pub fn has_ended(&self) -> bool {
+        self.waiting.lock().unwrap().has_ended
+    }
+
     /// Kills it, as a crash would.
     pub fn kill(&self) {
-        drop(self.held.lock().unwrap().take());
+        self.crash.notify_one();
     }
 }
 

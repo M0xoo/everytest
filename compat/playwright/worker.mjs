@@ -9,7 +9,7 @@ import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
-import { walk } from './files.mjs';
+import { KEPT_BACK, walk, wouldTake } from './files.mjs';
 import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
@@ -111,6 +111,12 @@ async function collectAll({ projects, filters, ...given }) {
   const declared = {};
   for (const [projectIndex, project] of config.projects.entries()) {
     if (!projects.includes(projectIndex)) continue;
+    // Those that Git ignores were not sent to where this runs.
+    for (const path of given.keptBack) {
+      const isWanted = wouldTake(project.testDir, project.respectGitIgnore, path) && matchesAny(project.testMatch, path)
+        && !matchesAny(project.testIgnore, path) && (!filters.length || filters.some((filter) => selects(filter, path)));
+      if (isWanted && !existsSync(path) && !errors.some((error) => error.file === path)) errors.push({ file: path, message: KEPT_BACK });
+    }
     for (const path of [...walk(project.testDir, project.respectGitIgnore)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
@@ -137,6 +143,7 @@ async function collectAll({ projects, filters, ...given }) {
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
             id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
@@ -193,6 +200,9 @@ class RunningTest {
   expected = 'passed';
   #timer;
   #expire;
+  #slot = null;
+  #apart = 0;
+  #isFinished = false;
 
   constructor(test, project, file, attempt, round) {
     this.test = test;
@@ -235,14 +245,57 @@ class RunningTest {
     if (type === 'slow') this.setTimeout(this.limit * 3);
   }
 
-  /** Restarts the clock from the beginning of the test with a new limit. */
+  /** Counts a new limit from the beginning of the test, or of the fixture that has time of its own. */
   setTimeout(limit) {
-    this.limit = limit;
-    this.deadline = limit ? this.startedAt + limit : Infinity;
+    if (this.#slot) this.#slot.limit = limit;
+    else this.limit = limit;
+    this.#wind();
+  }
+
+  /** Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit. */
+  async apart(name, limit, work) {
+    const before = this.#slot;
+    const began = now();
+    this.#slot = { name, began, limit };
+    this.#wind();
+    try {
+      return await work();
+    } finally {
+      if (before) before.began += now() - began;
+      else this.#apart += now() - began;
+      this.#slot = before;
+      this.#wind();
+    }
+  }
+
+  /** Gives what cleans up its own time. */
+  allowCleanUp(time) {
+    this.#slot = null;
+    this.setTimeout(now() - this.startedAt - this.#apart + time);
+    this.expired = new Promise(() => {});
+  }
+
+  #wind() {
+    const { began, limit } = this.#slot ?? { began: this.startedAt + this.#apart, limit: this.limit };
+    this.deadline = limit ? began + limit : Infinity;
     clearTimeout(this.#timer);
-    if (!limit) return;
-    // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
+    if (!limit || this.#isFinished) return;
+    // Calls into the engine give up at the deadline and say why, so let them speak too.
+    this.#timer = setTimeout(() => {
+      this.checkTime();
+      this.#timer = setTimeout(() => {
+        // The first look came too early if the timer was ahead of the clock.
+        this.checkTime();
+        this.#expire(this.outOfTime);
+      }, 100);
+    }, Math.max(0, this.deadline - now()));
+  }
+
+  /** Notices that the time ended while the test was waiting. One that is late without having waited is not out of time, as in Playwright. */
+  checkTime() {
+    if (now() < this.deadline) return;
+    const { name, limit } = this.#slot ?? {};
+    this.outOfTime ??= new Error(name ? `Fixture "${name}" timeout of ${limit}ms exceeded during setup.` : `Test timeout of ${this.limit}ms exceeded.`);
   }
 
   /** Stops waiting for the test. */
@@ -251,9 +304,12 @@ class RunningTest {
   }
 
   finish() {
+    this.#isFinished = true;
     clearTimeout(this.#timer);
   }
 }
+
+const isOutOfTime = (error) => /^(Test|Fixture ".*") timeout of /.test(error?.message);
 
 class TestRun {
   #chance = new Chance();
@@ -282,14 +338,19 @@ class TestRun {
   }
 
   async #attempt(run) {
+    const problems = [];
     try {
       await Promise.race([run(), this.running.expired]);
-      return true;
     } catch (error) {
-      if (error instanceof Skipped) this.skipped = true;
-      else this.errors.push(error);
-      return false;
+      problems.push(error);
     }
+    const { outOfTime, softErrors } = this.running;
+    this.running.outOfTime = undefined;
+    // After what went wrong before, as the first error says how the test ended.
+    if (outOfTime) (softErrors.length ? softErrors : this.errors).push(outOfTime);
+    if (problems[0] instanceof Skipped) this.skipped = true;
+    else this.errors.push(...problems.filter((problem) => !outOfTime || problem !== outOfTime));
+    return !problems.length && !outOfTime;
   }
 
   async #call(hook, layers = this.layers) {
@@ -371,7 +432,7 @@ class TestRun {
   async carryOn(test, testChanged, saved) {
     const before = this.journal;
     const resume = before.resumeAt(testChanged);
-    if (!resume) return 'it uses more than one page';
+    if (!resume) return 'the test uses more than one page, and only one can be loaded again';
     const kept = before.entries.slice(0, resume.keep);
     if (kept.some((entry) => entry.end === undefined)) return 'a step it did not wait for is still running';
     // Going on for longer than it takes to get here again would be slower than starting over.
@@ -382,12 +443,11 @@ class TestRun {
     this.#begin(test);
     this.#annotate(test);
     let timer;
-    let ahead = false;
     const journal = new Journal({
       kept,
       loadedAt: before.loadedAt,
       saved,
-      stored: resume.stored,
+      stored: before.stored,
       goLive: async () => {
         this.#chance.forgetRest();
         for (const [page, url] of addresses) page.restore(url);
@@ -395,17 +455,18 @@ class TestRun {
         await resume.page?.reload(resume.stored);
       },
     });
+    journal.target = target;
     journal.onSuccess = (position) => {
       if (position < target) return;
-      ahead = true;
+      journal.ahead = true;
       clearTimeout(timer);
     };
     this.#chance.rewind();
     await this.runBody(journal);
     clearTimeout(timer);
-    if (ahead) await this.examine();
+    if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !ahead) return 'it stops at the same step';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step failed when it was done again';
     return undefined;
   }
 
@@ -429,10 +490,8 @@ class TestRun {
     running.info.status = this.skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
     running.info.error = errors[0];
     // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
-    const spent = now() - running.startedAt;
     if (!this.skipped || this.ready) {
-      running.setTimeout(spent + this.project.timeout);
-      running.expired = new Promise(() => {});
+      running.allowCleanUp(this.project.timeout);
       for (const suite of this.suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.#attempt(() => this.#call(hook.body, hook.layers));
     }
     const pageErrors = running.errorSources.flatMap((read) => read());
@@ -442,9 +501,9 @@ class TestRun {
     const failed = errors.length > 0;
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
-      status = failed ? 'passed' : 'failed';
-      if (failed) errors.length = 0;
-      else errors.push(new Error('Expected to fail, but passed'));
+      status = failed && !isOutOfTime(errors[0]) ? 'passed' : 'failed';
+      if (status === 'passed') errors.length = 0;
+      else if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
   }
@@ -574,13 +633,15 @@ async function carryOn() {
   if (problem) return { problem };
   const saved = run.saving(testChanged);
   if (saved < current.keepAfter) return { problem: 'that is as quick as carrying on' };
+  const { stoppedAt } = run.journal;
+  const repeated = testChanged ? null : Math.max(0, stoppedAt - (run.journal.resumeAt(false)?.keep ?? stoppedAt));
   const failure = await run.carryOn(test, testChanged, saved);
-  if (failure) return { problem: failure };
+  if (failure) return { problem: failure, repeated, stuck: failure === 'it stopped at the same step again' && run.journal.isStuck };
   const { result } = run;
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved };
+  return { result: { index, kept, ...result }, repeated };
 }
 
 // --- the engine's side ---
@@ -611,7 +672,7 @@ const HANDLERS = {
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, ...(await carryOn()) } });
+    current.connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {
@@ -643,6 +704,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),

@@ -36,16 +36,14 @@ use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{
     Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, phases, serve, to_json,
 };
+use everytest_web::{
+    params::{Button, Call, ClickOptions, Credentials, Decision, Elements, LoadState, Point, Settings, Topic, one},
+    picture::Area,
+};
 use film::Film;
-use input::{Button, ClickOptions, Point, one};
-use network::{Decision, Topic};
 use page::Page;
-use picture::Area;
-use scripts::{Call, Elements};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
-use settings::{Credentials, Settings};
-use tab::LoadState;
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc},
     task::JoinHandle,
@@ -56,8 +54,6 @@ use windows::{Watch, keep_downloads};
 
 /// A page that takes longer to leave is replaced instead.
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
-
-const WARM_UP: &str = include_str!("warm_up.js");
 
 type PageId = u64;
 
@@ -81,8 +77,6 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
     let created: Created = cdp.request(None, "Target.createBrowserContext", asked).await?;
     let context = ContextId(Some(created.browser_context_id));
     let page = Page::open(&cdp, &context).await?;
-    let warm_up = Call { function: WARM_UP.to_owned(), argument: RawValue::NULL, handles: Vec::new(), keep: false };
-    page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
     Ok(Prepared { context, page })
 }
 
@@ -281,7 +275,7 @@ impl Chromium {
             }
             session.is_altered.store(true, Ordering::Relaxed);
             let Changed { settings } = from_json(params)?;
-            return to_json(&settings.apply(&page, &session.context).await?);
+            return to_json(&page.apply(&settings, &session.context).await?);
         }
         if action == "trace" {
             session.is_altered.store(true, Ordering::Relaxed);
@@ -577,10 +571,11 @@ impl Session {
         let news = context.0.as_ref().map(|context| cdp.watch(context));
         keep_downloads(&cdp, &context, config.downloads.as_deref());
         let session = Self::new(desk, cdp, context, config, events);
+        session.add(page).await?;
+        // Only now, as the first page is the one that was asked for: a service worker of an extension may come at any time.
         if let Some(news) = news {
             tokio::spawn(session.watch().run(news));
         }
-        session.add(page).await?;
         Ok(session)
     }
 
@@ -604,7 +599,8 @@ impl Session {
         let mut news = news.ok_or_else(|| PluginError::invalid("only a session with a whole browser can meet it, once"))?;
         let watch = self.watch();
         let mut found = watch.catch_up(&mut news).await;
-        if found.is_empty() && !self.config.launch.has_own_pages() {
+        let has_page = found.iter().any(|page| !page.tab.state.borrow().is_service);
+        if !has_page && !self.config.launch.has_own_pages() {
             found.push(Page::open(&self.cdp, &self.context).await?);
         }
         let mut known = Vec::new();
@@ -638,7 +634,7 @@ impl Session {
             let password = proxy.password.clone();
             page.sign_in_at_proxy(Credentials { username: username.clone(), password, origin: None }).await?;
         }
-        self.config.settings.apply(page, &self.context).await?;
+        page.apply(&self.config.settings, &self.context).await?;
         Ok(())
     }
 
@@ -726,6 +722,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("response_body", "The body of the answer to the request `id`"),
     ("answer_dialog", "Accept or dismiss the open dialog"),
     ("title", "The document title"),
+    ("rest", "Wait until `timeout` is over, and say since when the document has not changed"),
     ("content", "The document's HTML"),
     (
         "evaluate",
@@ -770,6 +767,10 @@ impl Plugin for Chromium {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn kinds(&self) -> Vec<String> {
+        vec!["browser".to_owned()]
+    }
+
     fn actions(&self) -> Vec<Action> {
         ACTIONS
             .iter()
@@ -781,10 +782,10 @@ impl Plugin for Chromium {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         let desk = self.shared(&config.launch, 0);
         let cdp = desk.connection().await?;
-        for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
-            desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
-        }
-        {
+        if forecast.sessions > 0 {
+            for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
+                desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
+            }
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
             spares.stock(&cdp);
@@ -857,6 +858,7 @@ fn whole(action: &str) -> &'static str {
         | "set_files" | "tap" | "tap_at" => phases::INPUT,
         "evaluate" => phases::HANDLE,
         "wait_for_function" => phases::CONDITION,
+        "rest" => phases::SLEEP,
         "screenshot" | "pdf" | "trace" | "film" | "save_film" => phases::EVIDENCE,
         "new_page" | "begin_page" => phases::START,
         "close_page" => phases::CLOSE,
@@ -1015,7 +1017,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
-        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" | "rest" => {
             if matches!(action, "read" | "select" | "dispatch_event") {
                 page.let_draw().await;
             }
@@ -1194,4 +1196,84 @@ fn from_borrowed<'a, T: Deserialize<'a>>(params: Option<&'a RawValue>) -> Result
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     serve(Chromium::default()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIME: Duration = Duration::from_secs(5);
+
+    fn told(method: &str, params: serde_json::Value) -> Vec<u8> {
+        json!({ "method": method, "params": params }).to_string().into_bytes()
+    }
+
+    /// What Chrome says when an extension that it brings along starts its service worker.
+    fn extension(context: Option<&str>) -> Vec<u8> {
+        let mut target = json!({ "targetId": "worker", "type": "service_worker", "url": "chrome-extension://abc/thunk.js" });
+        if let Some(context) = context {
+            target["browserContextId"] = context.into();
+        }
+        told("Target.attachedToTarget", json!({ "sessionId": "of worker", "targetInfo": target, "waitingForDebugger": true }))
+    }
+
+    /// Lets everybody else do what they can do now.
+    async fn rest() {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A browser that says yes to everything. `before` may say something before the answer to a command.
+    async fn agree(cdp: Arc<Cdp>, mut commands: mpsc::UnboundedReceiver<Vec<u8>>, before: impl Fn(&str) -> Option<Vec<u8>>) {
+        while let Some(command) = commands.recv().await {
+            let command: serde_json::Value = serde_json::from_slice(&command).unwrap();
+            let method = command["method"].as_str().unwrap();
+            if let Some(message) = before(method) {
+                cdp.hear(&message);
+                rest().await;
+            }
+            let result = match method {
+                "Target.createTarget" => json!({ "targetId": "tab" }),
+                "Target.attachToTarget" => json!({ "sessionId": "of tab" }),
+                _ => json!({}),
+            };
+            cdp.hear(json!({ "id": command["id"], "result": result }).to_string().as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_worker_that_starts_first_is_not_taken_for_the_page() {
+        let (cdp, commands) = Cdp::new();
+        let is_setting_up = |method: &str| method == "Emulation.setDeviceMetricsOverride";
+        tokio::spawn(agree(Arc::clone(&cdp), commands, move |method| is_setting_up(method).then(|| extension(Some("ours")))));
+        let context = ContextId(Some("ours".to_owned()));
+        let page = Page::open(&cdp, &context).await.unwrap();
+        let config = serde_json::from_value(json!({ "settings": { "viewport": { "width": 800, "height": 600 } } })).unwrap();
+
+        let desk = Desk::new(&Launch::default());
+        let begun = Session::begin(&desk, cdp, Prepared { context, page }, config, Events::unheard());
+        let session = tokio::time::timeout(TIME, begun).await.unwrap().unwrap();
+        rest().await;
+
+        let pages = session.pages.lock().unwrap();
+        let mut known: Vec<_> = pages.open.iter().map(|(id, page)| (*id, page.target.as_str())).collect();
+        known.sort_unstable();
+        assert_eq!(known, [(0, "tab"), (1, "worker")]);
+    }
+
+    #[tokio::test]
+    async fn a_whole_browser_with_only_a_service_worker_gets_a_page() {
+        let (cdp, commands) = Cdp::new();
+        let desk = Desk::new(&Launch::default());
+        *desk.rest.lock().unwrap() = Some(cdp.watch_rest());
+        cdp.hear(&extension(None));
+        cdp.has_met();
+        tokio::spawn(agree(Arc::clone(&cdp), commands, |_| None));
+
+        let session = Session::new(&desk, cdp, ContextId::default(), Config::default(), Events::unheard());
+        let known = tokio::time::timeout(TIME, session.meet()).await.unwrap().unwrap();
+        let pages = known.iter().filter(|page| page["is_service"] == false).count();
+        assert_eq!((known.len(), pages), (2, 1));
+    }
 }

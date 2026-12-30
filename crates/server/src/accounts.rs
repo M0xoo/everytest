@@ -15,14 +15,17 @@ use std::{
 use everytest_protocol::{
     ErrorCode, PluginError,
     sign_in::{BEGIN, Begin, FINISH, Finish, Page, Person},
-    store::Change,
+    storage::Change,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
     api::{Claim, Leaving, SIGNED_IN, Token, Way},
+    config::Clock,
     http::Refused,
+    limits::Limits,
+    machines::Machines,
     secret::{hash, random},
     store::{Found, Opened, Store, changed, new, removed},
 };
@@ -44,12 +47,17 @@ pub const LEFT: &str = "signing-in";
 pub struct Accounts {
     pub store: Store,
     pub ways: BTreeMap<String, (Way, Opened)>,
+    /// The services that prove which repository a job belongs to.
+    pub ci: BTreeMap<String, Opened>,
     /// How others reach this server.
     pub address: Url,
     /// What `--on` calls it.
     pub on: String,
     /// For how many days.
     pub keep_runs: u32,
+    pub limits: Limits,
+    pub machines: Option<Machines>,
+    pub clock: Clock,
 }
 
 /// A browser that is at the service now.
@@ -99,6 +107,8 @@ pub struct Connected {
     pub way: String,
     /// What they are called there.
     pub name: String,
+    /// When they came there, in seconds since 1970.
+    pub since: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -194,11 +204,7 @@ impl Accounts {
                 }
                 Ok(Going { url: command.into(), cookie: None })
             }
-            (Then::Page { url, .. }, Ok(person)) => {
-                let token = format!("{SESSION_TOKEN}{}", random()?);
-                self.store.write(vec![signed_in(&token, person)]).await?;
-                Ok(Going { url, cookie: Some(self.cookie(SESSION, &token, "/", SIGNED_IN_FOR)) })
-            }
+            (Then::Page { url, .. }, Ok(person)) => Ok(Going { url, cookie: Some(self.session(person).await?) }),
             (Then::Page { .. }, Err(reason)) => {
                 let mut page = self.page("/sign-in");
                 page.query_pairs_mut().append_pair("error", &reason);
@@ -207,11 +213,25 @@ impl Accounts {
         }
     }
 
+    /// Signs in a browser, and answers its cookie.
+    pub async fn session(&self, person: String) -> Result<String, Refused> {
+        let token = format!("{SESSION_TOKEN}{}", random()?);
+        self.store.write(vec![signed_in(&token, person)]).await?;
+        Ok(self.cookie(SESSION, &token, "/", SIGNED_IN_FOR))
+    }
+
+    /// Signs in the command, and answers its token.
+    pub async fn command_token(&self, person: String) -> Result<String, Refused> {
+        let token = format!("{TOKEN}{}", random()?);
+        self.store.write(vec![signed_in(&token, person)]).await?;
+        Ok(token)
+    }
+
     /// The account of somebody whom the service knows, made when they come for the first time.
-    async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
+    pub async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
         let key = format!("login/{way}/{}", person.id);
         loop {
-            let connected = Connected { way: way.to_owned(), name: person.name.clone() };
+            let connected = Connected { way: way.to_owned(), name: person.name.clone(), since: person.since };
             if let Some(login) = self.store.read::<Login>(key.clone()).await? {
                 self.renamed(&login.value.person, connected).await?;
                 return Ok(login.value.person);

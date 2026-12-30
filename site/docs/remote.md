@@ -23,7 +23,7 @@ All of EveryTest runs on that machine, with its browsers, terminals and servers.
 
 Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
-`linux`, `mac` and `windows` say what the machine is. In a group with several of them, tests go to `linux`; give a Mac a group of its own. You can leave `machines` out if the `connection` says enough.
+`linux`, `mac` and `windows` say what the machine is. In a group with several of them, tests go to `linux`; give a Mac a group of its own. **A Windows machine does not work yet**: setting EveryTest up there fails. You can leave `machines` out if the `connection` says enough.
 
 ## What the machine needs
 
@@ -32,6 +32,25 @@ Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 - The packages of your project, if it has any. `node_modules` is not sent, as packages of one system may not run on another. The first run says in which folder to install them, such as `~/everytest/3f2a…/shop`. Install them again when the lock file has changed: EveryTest does not do it, and tests would run with the old ones.
 
 EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
+
+### A machine with another system
+
+From a Mac to a Linux machine, say, EveryTest needs its programs for that system. It downloads them once from the release of its own version, says so, and keeps them in `~/.cache/everytest/programs`.
+
+| Variable | |
+|---|---|
+| `EVERYTEST_DOWNLOADS` | Where the releases are instead: the address of your own copy, or a folder. In it, the files are in `download/v0.1.0/` |
+| `EVERYTEST_NO_DOWNLOADS=1` | Download nothing. The message then names the file you need and the folder for its programs |
+
+On Windows, the download goes through the shell that comes with Git for Windows. Without Git, EveryTest stops and names the file and the folder.
+
+The download has to match `SHA256SUMS` of the release, or nothing runs. That proves that it arrived whole. It does not prove who built it, as both come from the same place. Releases also carry a signed statement of that, which EveryTest does not check. You can, with GitHub's own tool, and then put the programs into place by hand:
+
+```sh
+gh attestation verify everytest-linux-arm64.tar.gz --repo M0xoo/everytest
+```
+
+A build of your own has no release. Build the same source for the other system too, and put the programs into a folder next to `everytest` that is called, for example, `linux-arm64`.
 
 ## What travels
 
@@ -42,7 +61,7 @@ EveryTest copies itself over the first time, and again when you have another ver
 | Files that look like secrets and are not in Git: `.env`, `.envrc`, `.npmrc`, `.netrc`, SSH keys, and those that end in `.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`, `.jks` or `.keystore` | Stay on your computer |
 | Environment variables | Stay on your computer, except `CI`, `TZ`, `NO_COLOR` and `FORCE_COLOR` |
 
-The output names the files that look like secrets and were not sent. If a test fails and asked for something that Git ignores, the end of the output says so.
+The output names the files that look like secrets and were not sent. If a test fails and asked for something that Git ignores, the end of the output says so. A test file that Git ignores and your config runs all the same, as with `respectGitIgnore: false`, makes the run fail and is named: send it with `git add -f`, or copy it to the machine once.
 
 EveryTest knows secrets only by these names. **Every other file that Git does not ignore is sent**, such as `service-account.json`: put it in `.gitignore` to keep it here. In a folder without Git, everything goes except `node_modules` and files with these names.
 
@@ -52,7 +71,9 @@ Files live in `~/everytest` on the machine. Install packages there once: they ar
 
 Other accounts on the machine cannot read `~/everytest`. Everybody who uses the same account can.
 
-Reports, traces, pictures and new snapshots come back. A file that you changed in the meantime is not overwritten.
+Reports, traces, pictures and new snapshots come back. Reports have the paths of your computer, traces those of the machine. A file that you changed in the meantime is not overwritten. The output names the files of your project that tests changed.
+
+Your own config says which folders are for results, and not the machine: anything else that Git ignores here stays as it is, and so do Git's own files and everything outside of the project.
 
 ## When the connection breaks
 

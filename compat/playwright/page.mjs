@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
+import { loaded } from './loader.mjs';
 import { Finders, isCharacter, Locator, parseSelector, pattern } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
@@ -256,6 +257,9 @@ class CDPSession extends Emitter(Object) {
   }
 }
 
+/** Events of a page that its context tells, too. */
+const SHARED = ['console', 'dialog', 'request', 'requestfailed', 'requestfinished', 'response'];
+
 export class Page extends Emitter(Finders(Object)) {
   _name = 'page';
   #topics = new Set();
@@ -302,8 +306,9 @@ export class Page extends Emitter(Finders(Object)) {
     this.#prepare(this.#ask('watch', { topic }));
   }
   _tell(event, value) {
-    const heard = this._emit(event, value);
-    return this.#context._emit(event, value) || heard;
+    if (!SHARED.includes(event)) return this._emit(event, value);
+    const told = event === 'console' ? [this, this.#context] : [this.#context, this];
+    return told.map((one) => one._emit(event, value)).includes(true);
   }
   /** What the plugin tells about this page. */
   _hear(event, data) {
@@ -687,8 +692,10 @@ export class BrowserContext extends Emitter(Object) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
     const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
+    if ([...loaded.values()].some((source) => source.includes('networkidle'))) config.settings.followsRequests = true;
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
+    await start(launch);
     const open = () => current.connection.request(PLUGIN, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
@@ -921,6 +928,18 @@ export class Browser {
   async newPage(options) {
     return (await this.newContext(options)).newPage();
   }
+}
+
+const started = new Set();
+
+/** Waits until the browser runs. The test does not pay for that. */
+async function start(launch) {
+  const params = { sessions: 0, at_once: 0, config: launch && { launch } };
+  const key = JSON.stringify(params);
+  if (!current.test || started.has(key)) return;
+  started.add(key);
+  // If it cannot start, opening a context says why.
+  await current.test.apart('browser', 0, () => current.connection.request(PLUGIN, 'prepare', { params }).catch(() => {}));
 }
 
 /** Which browser the options ask for, as the plugin takes it. Nothing if it is the usual one. */

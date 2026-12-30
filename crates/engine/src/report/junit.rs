@@ -5,7 +5,7 @@ use std::{fmt::Write as _, path::Path};
 use serde_json::Value;
 
 use super::{Entry, Report, Run, Totals, Verdict, day, relative};
-use crate::output::Output;
+use crate::{aside::Aside, output::Output};
 
 struct Settings<'a> {
     has_project: bool,
@@ -70,7 +70,7 @@ pub fn write(report: &Report, totals: &Totals, seconds: f64, options: &Value, fi
             ("name", given("NAME")),
             ("tests", report.entries.len().to_string()),
             ("failures", failures.to_string()),
-            ("skipped", (totals.skipped + totals.did_not_run + totals.interrupted).to_string()),
+            ("skipped", (totals.skipped + totals.set_aside + totals.did_not_run + totals.interrupted).to_string()),
             ("errors", errors.to_string()),
             ("time", seconds.to_string()),
         ],
@@ -125,15 +125,24 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
         return case;
     }
     let runs = &entry.runs;
+    let has_passed = entry.is_ok() && entry.verdict() != Verdict::SetAside;
     let (counted, others) = match () {
         () if !settings.has_retries => (&runs[..], &[][..]),
-        () if entry.is_ok() => (&runs[runs.len() - 1..], &runs[..runs.len() - 1]),
+        () if has_passed => (&runs[runs.len() - 1..], &runs[..runs.len() - 1]),
         () => (&runs[..1], &runs[1..]),
     };
     case.attributes.push(("time", (counted.iter().map(|run| run.result.duration).sum::<f64>() / 1000.0).to_string()));
     case.children.extend(said(report, counted, settings));
-    let prefix = if entry.is_ok() { "flaky" } else { "rerun" };
+    let prefix = if has_passed { "flaky" } else { "rerun" };
     case.children.extend(others.iter().filter(|run| run.status() != "passed").map(|run| again(report, run, prefix, settings)));
+    let failure = || {
+        let text = entry.result().map(|result| report.cleaned(report.failure(entry.test, result, !settings.has_no_tags, false)));
+        text.unwrap_or_default()
+    };
+    if entry.verdict() == Verdict::SetAside {
+        let why = entry.test.aside.as_ref().map(Aside::describe).unwrap_or_default();
+        case.children.push(Element { text: failure(), ..Element::new("skipped", vec![("message", report.cleaned(why))]) });
+    }
     if !entry.is_ok() {
         let problem = counted.iter().find_map(problem).unwrap_or_else(|| Problem {
             kind: "failure",
@@ -146,10 +155,8 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
                 report.cleaned(entry.test.titles.last().cloned().unwrap_or_default())
             ),
         });
-        let text = entry.result().map(|result| report.cleaned(report.failure(entry.test, result, !settings.has_no_tags, false)));
-        let text = text.unwrap_or_default();
         let attributes = vec![("message", problem.message), ("type", problem.name)];
-        case.children.push(Element { text, ..Element::new(problem.kind, attributes) });
+        case.children.push(Element { text: failure(), ..Element::new(problem.kind, attributes) });
     }
     case
 }

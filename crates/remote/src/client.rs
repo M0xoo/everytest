@@ -13,9 +13,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Output, Result, cache, changed_since, session::Reply};
+use everytest_engine::{Engine, Error, Options, Output, Result, cache, changed_since, session::Reply};
 use everytest_protocol::connection::KIND;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     signal,
@@ -26,7 +27,7 @@ use tokio::{
 
 use crate::{
     agent::Act,
-    files::{self, entry, ignored, list, pack, place, scripts_that_stay, stays, unpack},
+    files::{self, entry, ignored, is_as_named, is_private, kind_of, list, pack, place, scripts_that_stay, stays, unpack},
     hash,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
@@ -34,7 +35,7 @@ use crate::{
     plugin::{Plugin, content, is_ours, locate},
     stream::{Ends, Way, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
+    wire::{Answer, Entry, Frame, Hello, Kind, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -44,10 +45,14 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const PIECE: usize = 64 * 1024;
 /// How long it tries to connect again.
 const PERSISTENCE: Duration = Duration::from_secs(600);
+/// What says which tests failed last.
+const LAST_RUN: &str = ".everytest/last-run.json";
 /// How many files are worth a word.
 const MANY: usize = 200;
 /// How many files left out are named.
 const NAMED: usize = 10;
+/// How long the config may take to be read here once a run is over there.
+const READING: Duration = Duration::from_secs(10);
 /// How much of what a run prints is searched for hints.
 const HEARD: usize = 1 << 20;
 
@@ -110,6 +115,12 @@ struct Begun {
     /// Which of the machines it is.
     machine: String,
     run: String,
+    #[serde(default)]
+    config: Option<PathBuf>,
+    #[serde(default)]
+    overrides: Value,
+    #[serde(default)]
+    sent: HashMap<String, String>,
 }
 
 pub enum Trouble {
@@ -172,6 +183,7 @@ pub async fn check(
     if run.link.is_none() {
         return Err(Error::Setup(problems.join("\n  ")));
     }
+    (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.given = given;
     run.finish().await
@@ -237,6 +249,7 @@ pub async fn attach(directory: &Path, show: &(dyn Fn(Output) + Sync)) -> Result<
     if run.machine.is_none() {
         return Err(Error::Setup(format!("the run is on {}, which \"{}\" no longer names", begun.machine, begun.on)));
     }
+    (run.config, run.overrides, run.sent) = (begun.config, begun.overrides, begun.sent);
     run.is_ordered = true;
     run.finish().await
 }
@@ -251,6 +264,7 @@ pub async fn check_breaking(
 ) -> Result<Ending> {
     let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
     run.machine = Some(machine);
+    (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.breaks = breaks;
     run.finish().await
@@ -299,6 +313,13 @@ struct Run<'s> {
     link: Option<Link>,
     /// `None` for a run that someone started before.
     options: Option<Options>,
+    config: Option<PathBuf>,
+    overrides: Value,
+    /// The hashes of the files as they are here by all that this run did, to know whether someone else changed one.
+    sent: HashMap<String, String>,
+    /// Where the config here says that a run leaves something.
+    leaves: Vec<PathBuf>,
+    reading: Option<JoinHandle<Result<Vec<PathBuf>>>>,
     /// Variables that tests see besides those that always travel.
     given: Variables,
     tells: Option<Tells>,
@@ -338,6 +359,11 @@ impl<'s> Run<'s> {
             machine: None,
             link: None,
             options: None,
+            config: None,
+            overrides: Value::Null,
+            sent: HashMap::new(),
+            leaves: Vec::new(),
+            reading: None,
             given: Variables::new(),
             tells: None,
             is_ordered: false,
@@ -359,6 +385,7 @@ impl<'s> Run<'s> {
     }
 
     async fn finish(mut self) -> Result<Ending> {
+        self.read_leaves();
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
@@ -482,6 +509,7 @@ impl<'s> Run<'s> {
         let name = self.machine_name().to_owned();
         let root = self.root.clone();
         let entries = listing.entries;
+        self.sent = entries.iter().map(|entry| (entry.path.clone(), entry.hash.clone())).collect();
         let link = self.link()?;
         link.send(&Order::Files(entries.clone()), &[]).await?;
         let wants = loop {
@@ -497,11 +525,9 @@ impl<'s> Run<'s> {
         };
         let there = link.folders.away(&root);
         if !secrets.is_empty() {
-            let more = secrets.len().saturating_sub(NAMED);
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
             eprintln!(
-                "  ! Not sent, as they look like secrets and are not in Git: {}{more}. If tests need one, copy it to {there} on {name}",
-                secrets[..secrets.len().min(NAMED)].join(", ")
+                "  ! Not sent, as they look like secrets and are not in Git: {}. If tests need one, copy it to {there} on {name}",
+                some(&secrets)
             );
         }
         if wants.len() >= MANY {
@@ -521,7 +547,7 @@ impl<'s> Run<'s> {
         let config = self.options.as_ref().and_then(|options| options.config.as_ref()?.parent());
         let folders = [Some(self.directory.clone()), config.map(|config| self.directory.join(config))];
         let files = folders.iter().flatten().filter_map(|folder| {
-            let file = folder.join(".everytest/last-run.json").canonicalize().ok()?;
+            let file = folder.join(LAST_RUN).canonicalize().ok()?;
             let parts =
                 file.strip_prefix(&self.root).ok()?.components().map(|part| part.as_os_str().to_string_lossy().into_owned());
             entry(&self.root, parts.collect::<Vec<_>>().join("/")).ok()?
@@ -546,15 +572,78 @@ impl<'s> Run<'s> {
         let link = self.link()?;
         link.folders.value_away(&mut value);
         let options = Box::new(serde_json::from_value(value).map_err(bad)?);
-        let begun = Begun { on: self.address.clone(), machine: self.machine_name().to_owned(), run: self.name.clone() };
-        if let Some(file) = begun_file(&self.directory) {
-            let _ = file.parent().map(fs::create_dir_all);
-            let _ = serde_json::to_vec(&begun).map(|text| fs::write(file, text));
-        }
+        self.remember();
         // From here on it may run, even if the connection breaks right now.
         self.is_ordered = true;
         let order = Order::Run { run: self.name.clone(), from: self.seen, options, tells: self.tells.clone() };
         self.link()?.send(&order, &[]).await
+    }
+
+    /// Leaves for `attach` what it has to know.
+    fn remember(&self) {
+        let begun = Begun {
+            on: self.address.clone(),
+            machine: self.machine_name().to_owned(),
+            run: self.name.clone(),
+            config: self.config.clone(),
+            overrides: self.overrides.clone(),
+            sent: self.sent.clone(),
+        };
+        if let Some(file) = begun_file(&self.directory) {
+            let _ = file.parent().map(fs::create_dir_all);
+            let _ = serde_json::to_vec(&begun).map(|text| fs::write(file, text));
+        }
+    }
+
+    /// Reads the config here while the tests run there, as the word of the machine is not enough to write files.
+    fn read_leaves(&mut self) {
+        let directory = unprefixed(&self.directory);
+        let mut options = self.options.clone().unwrap_or_else(|| Options {
+            config: self.config.clone(),
+            overrides: self.overrides.clone(),
+            env: env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect(),
+            ..Options::default()
+        });
+        options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
+        self.reading = Some(tokio::spawn(async move { Engine::new(directory)?.would_leave(options).await }));
+    }
+
+    /// Where a run may leave something, whatever Git says. The usual folders if the config cannot be read here.
+    async fn leaves(&mut self) -> Vec<PathBuf> {
+        let Some(reading) = self.reading.take() else { return self.leaves.clone() };
+        let read = timeout(READING, reading).await.ok().and_then(|read| read.ok()?.ok());
+        let directory = unprefixed(&self.directory);
+        let mut leaves = read.unwrap_or_else(|| {
+            let config = self.config.as_ref().and_then(|config| directory.join(config).parent().map(Path::to_owned));
+            let folders = [Some(directory.clone()), config];
+            let usual = ["test-results", "playwright-report", LAST_RUN];
+            let mut usual: Vec<_> = folders.iter().flatten().flat_map(|folder| usual.map(|name| folder.join(name))).collect();
+            usual.extend(self.overrides["outputDir"].as_str().map(|folder| directory.join(folder)));
+            usual
+        });
+        // A folder with the whole project in it says nothing.
+        leaves.retain(|leaf| !directory.starts_with(leaf));
+        self.leaves.clone_from(&leaves);
+        leaves
+    }
+
+    /// The hash of a file here.
+    fn here(&self, path: &str) -> Option<String> {
+        place(&self.root, path).ok().and_then(|_| entry(&self.root, path.to_owned()).ok()?).map(|here| here.hash)
+    }
+
+    /// Whether a file from there may be written: it is new, as it was sent, or from an earlier run.
+    fn is_free(&self, path: &str, left: Left) -> bool {
+        if !is_as_named(&self.root.join(path)) {
+            eprintln!("  ! Not brought back from {}: {path} has another name here", self.machine_name());
+            return false;
+        }
+        let was = self.sent.get(path);
+        let is_free = (left != Left::Changed && was.is_none()) || self.here(path).as_ref() == was;
+        if !is_free {
+            eprintln!("  ! {path} was changed here and by the tests; yours was kept");
+        }
+        is_free
     }
 
     /// Picks up a run that may have begun, and starts it if it never did.
@@ -621,27 +710,37 @@ impl<'s> Run<'s> {
                 break results;
             }
         };
-        let changed: Vec<_> =
-            results.iter().filter(|result| result.left == Left::Changed).map(|result| result.path.as_str()).collect();
-        let ignored = if changed.is_empty() { HashSet::new() } else { ignored(&self.root, &changed) };
-        let mut wanted = HashMap::new();
+        let leaves = if results.is_empty() { Vec::new() } else { self.leaves().await };
+        let root = unprefixed(&self.root);
+        let (mut changed, mut others) = (Vec::new(), Vec::new());
         for result in &results {
-            if result.left == Left::Changed {
-                if ignored.contains(&result.path) {
-                    continue;
-                }
-                let here = place(&self.root, &result.path).ok().and_then(|_| entry(&self.root, result.path.clone()).ok()?);
-                let here = here.map(|here| here.hash);
-                if here.as_ref() == Some(&result.hash) {
-                    continue;
-                }
-                if here != result.was {
-                    eprintln!("  ! {} was changed here and by the tests; yours was kept", result.path);
-                    continue;
-                }
+            if let Err(error) = place(&self.root, &result.path) {
+                eprintln!("  ! Not brought back from {}: {error}", self.machine_name());
+                continue;
             }
-            wanted.insert(result.path.clone(), result.left);
+            match kind_of(&root.join(&result.path), &leaves) {
+                Left::Changed => changed.push(result),
+                left => others.push((result, left)),
+            }
         }
+        let ignored = ignored(&self.root, &changed.iter().map(|result| result.path.as_str()).collect::<Vec<_>>());
+        let (stay, changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(|result| {
+            ignored.contains(&result.path) || is_private(&result.path) && !self.sent.contains_key(&result.path)
+        });
+        let stay: Vec<_> = stay.iter().filter(|result| result.left != Left::Changed).map(|result| result.path.clone()).collect();
+        if !stay.is_empty() {
+            eprintln!(
+                "  ! Not brought back, as Git ignores them and the config here names no such place for results: {}",
+                some(&stay)
+            );
+        }
+        let mut wanted = HashMap::new();
+        for (result, left) in others.into_iter().chain(changed.into_iter().map(|result| (result, Left::Changed))) {
+            if self.here(&result.path).as_ref() != Some(&result.hash) && self.is_free(&result.path, left) {
+                wanted.insert(result.path.clone(), left);
+            }
+        }
+        let (mut brought, mut is_known) = (Vec::new(), true);
         self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
         while !wanted.is_empty() {
             let (Answer::Content { path, .. }, bytes) = self.link()?.next().await? else { continue };
@@ -652,9 +751,30 @@ impl<'s> Run<'s> {
             {
                 content = self.link()?.folders.file_home(text).into_bytes();
             }
-            let kind = entry(&self.root, path.clone()).ok().flatten().map_or(crate::wire::Kind::File, |entry| entry.kind);
-            if let Err(error) = files::write(&self.root, &path, kind, &content) {
+            if !self.is_free(&path, left) {
+                continue;
+            }
+            let is_program = matches!(entry(&self.root, path.clone()), Ok(Some(entry)) if entry.kind == Kind::Program);
+            if let Err(error) = files::write(&self.root, &path, if is_program { Kind::Program } else { Kind::File }, &content) {
                 eprintln!("  ! cannot write {path}: {error}");
+                continue;
+            }
+            if left == Left::Changed || self.sent.contains_key(&path) {
+                self.sent.insert(path.clone(), hash(&content));
+                is_known = false;
+            }
+            if left == Left::Changed {
+                brought.push(path);
+            }
+        }
+        if !brought.is_empty() {
+            brought.sort();
+            eprintln!("  Tests on {} changed files, and so they are changed here: {}", self.machine_name(), some(&brought));
+        }
+        if !is_known {
+            let begun = begun_file(&self.directory).and_then(|file| serde_json::from_slice::<Begun>(&fs::read(file).ok()?).ok());
+            if begun.is_some_and(|begun| begun.run == self.name) {
+                self.remember();
             }
         }
         Ok(())
@@ -724,6 +844,18 @@ impl<'s> Run<'s> {
         }
         used
     }
+}
+
+/// The first of these names, and how many more there are.
+fn some(names: &[String]) -> String {
+    let more = names.len().saturating_sub(NAMED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    names[..names.len().min(NAMED)].join(", ") + &more
+}
+
+/// A path the way configs have it, without what Windows puts before a canonical one.
+fn unprefixed(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"))
 }
 
 /// Whether a text names a file, and not something that ends like it, as `process.env` does with `.env`.

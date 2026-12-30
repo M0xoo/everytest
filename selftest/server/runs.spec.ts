@@ -416,3 +416,30 @@ test('what is to fix has no name that leads elsewhere, and none without an end',
   expect(fixes.map((fix: any) => [fix.titles[0], fix.picture])).toEqual([['a', undefined], ['b', '2.png']]);
   expect(JSON.stringify(fixes).length).toBeLessThan(100_000);
 });
+
+test('a run that ends again and again takes what it is allowed to, and not more', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-again');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const stored = async () => (await rosa.ask('GET', `/accounts/${rosa.account}/usage`)).body.stored;
+  // So many reasons that they are kept in a file of their own.
+  const tests = Object.fromEntries(Array.from({ length: 40 }, (_, at) => [`t${at}`, `${'x'.repeat(5000)} ${at}`]));
+  const run = await ran(server, key, 'g1', tests);
+  const [before, end] = [await stored(), lines(finished(false))];
+  let from = 1 + 40 * 2 + 1;
+  const again = () => send(server, key, 'POST', `/runs/${run}/events?from=${from++}`, end);
+  expect((await again()).status).toBe(200);
+  expect((await stored()) - before).toBeGreaterThan(200_000);
+  for (let times = 2; times < 100; times++) expect((await again()).status, `${times}`).toBe(200);
+  expect(await again()).toMatchObject({ status: 400, body: { error: 'a run can end or begin again 100 times, not more often' } });
+});
+
+test('many tests at once do not keep the server busy', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-many');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'm1');
+  const ids = Array.from({ length: 25_000 }, (_, at) => `t${at}`);
+  const began = Date.now();
+  expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found(...ids), finished(true)))).toMatchObject({ status: 200 });
+  expect(Date.now() - began).toBeLessThan(5000);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ tests: 25_000 });
+});

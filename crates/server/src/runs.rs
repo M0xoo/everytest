@@ -4,7 +4,7 @@
 //! sent twice is taken once, and none is ever missing between two others.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -30,6 +30,10 @@ use crate::{
 
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
+/// How often one run may end or find its tests again, as all of it is read each time.
+const ROUNDS: usize = 100;
+/// How many fixes are told at once. More come once some of them are fixed.
+const FIXES: usize = 1000;
 /// How long nothing may be heard of a run that goes on, in milliseconds.
 pub const SILENCE: u64 = 60_000;
 /// How long it is not written down again that a waiting run was heard of, in milliseconds. Each time holds up who gives out machines.
@@ -83,6 +87,8 @@ pub struct Kept {
     failed: usize,
     lines: usize,
     bytes: u64,
+    #[serde(default)]
+    rounds: usize,
 }
 
 impl Kept {
@@ -363,6 +369,7 @@ impl Accounts {
                 failed: 0,
                 lines: 0,
                 bytes: 0,
+                rounds: 0,
             };
             let expires = Some(run.expires(self.keep_runs));
             let next = Count { runs: number };
@@ -450,10 +457,14 @@ impl Accounts {
                 changes.push(new(events_key(id, from), &Lines { text }, expires));
             }
             if is_finished || is_again {
+                run.rounds += 1;
+                if run.rounds > ROUNDS {
+                    return Err(Refused::invalid(format!("a run can end or begin again {ROUNDS} times, not more often")));
+                }
                 let story = self.story(id, text).await?;
                 (run.tests, run.done, run.failed) = (story.tests(), story.done(), story.failed());
                 if is_finished {
-                    changes.extend(self.newest(&account, &run, &story).await?);
+                    changes.extend(self.newest(&account, &mut run, &story).await?);
                 }
             }
             if run.state == State::Waiting {
@@ -535,7 +546,7 @@ impl Accounts {
     }
 
     /// What makes this run the newest of its project and branch, unless it is not.
-    async fn newest(&self, account: &str, run: &Kept, story: &Story) -> Result<Option<Change>, PluginError> {
+    async fn newest(&self, account: &str, run: &mut Kept, story: &Story) -> Result<Option<Change>, PluginError> {
         let key = newest_key(account, &run.project, run.branch.as_deref());
         let before = self.store.read::<Newest>(key.clone()).await?;
         if before.as_ref().is_some_and(|before| before.value.started > run.started) {
@@ -545,17 +556,21 @@ impl Accounts {
             Some(before) => (Some(before.version), self.store.bring(before.value.reasons).await?),
             None => (None, Vec::new()),
         };
-        let since =
-            |reason: &Reason| earlier.iter().find(|known| known.reason.essence() == reason.essence()).map(|known| known.since);
-        let reasons = story.reasons().into_iter().map(|reason| Since { since: since(&reason).unwrap_or(run.started), reason });
+        // The first of those that are alike, so from the last one on.
+        let earlier: HashMap<_, _> = earlier.iter().rev().map(|known| (known.reason.essence(), known.since)).collect();
+        let since = |reason: &Reason| earlier.get(&reason.essence()).copied().unwrap_or(run.started);
+        let reasons = story.reasons().into_iter().map(|reason| Since { since: since(&reason), reason });
         // Those that fit into a file.
         let mut size = 0;
         let reasons = reasons.take_while(|reason| {
             size += serde_json::to_vec(reason).map_or(0, |reason| reason.len());
             size <= LARGEST
         });
+        let reasons: Vec<_> = reasons.collect();
+        // They are kept besides the events, each time anew.
+        run.bytes += size as u64;
         let expires = run.expires(self.keep_runs);
-        let reasons = self.store.put_away(file_name(&run.id, ""), reasons.collect(), expires).await?;
+        let reasons = self.store.put_away(file_name(&run.id, ""), reasons, expires).await?;
         let newest = Newest {
             run: run.id.clone(),
             branch: run.branch.clone(),
@@ -709,6 +724,9 @@ impl Accounts {
             *tested = (tested.0 + tests, tested.1 + failing);
             let again = going.iter().find(|other| other.project == project && other.branch == branch && other.started > started);
             let again = again.map(|run| Again { run: run.id.clone(), by: run.by.clone(), since: run.started });
+            if fixes.len() >= FIXES {
+                continue;
+            }
             let reasons: Vec<Since> = self.store.bring(reasons).await?;
             fixes.extend(reasons.into_iter().map(|Since { since, reason }| Fix {
                 project: project.clone(),

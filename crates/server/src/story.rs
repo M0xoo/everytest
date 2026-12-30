@@ -1,6 +1,6 @@
 //! What the events of a run come to: how many tests failed, and why.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 use everytest_protocol::event::{Event, Listed, Problem, Shown};
 use regress::Regex;
@@ -40,15 +40,14 @@ pub struct Reason {
 impl Reason {
     /// The same for the same reason, however long it was waited for.
     pub fn essence(&self) -> (Option<String>, String, Option<String>) {
-        let times = Regex::new(r"\d+(\.\d+)?\s?m?s\b").expect("is a regular expression");
+        static TIMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+)?\s?m?s\b").expect("is a regular expression"));
         // The rest of the error of a step says what was there instead, which may differ.
         let error = if self.step.is_some() { self.error.lines().next().unwrap_or_default() } else { &self.error };
-        (self.title.clone(), times.replace_all(error, ""), self.similar.first().cloned())
+        (self.title.clone(), TIMES.replace_all(error, ""), self.similar.first().cloned())
     }
 }
 
 struct Step {
-    id: u64,
     /// The place of the step it is a part of, which is always an earlier one.
     parent: Option<usize>,
     is_outermost: bool,
@@ -60,6 +59,8 @@ struct Step {
 #[derive(Default)]
 struct Try {
     steps: Vec<Step>,
+    /// Where the last step with this id is among them.
+    places: HashMap<u64, usize>,
     shows: Option<Shown>,
     similar: Vec<String>,
     errors: Vec<Problem>,
@@ -135,6 +136,8 @@ fn names(all: &[String]) -> Vec<String> {
 #[derive(Default)]
 pub struct Story {
     listed: Vec<Listed>,
+    /// Where the test with this id is among them.
+    places: HashMap<String, usize>,
     tries: HashMap<String, Try>,
 }
 
@@ -144,9 +147,12 @@ impl Story {
             // A run that is carried on with finds its tests again.
             Event::Found { tests } => {
                 for test in tests {
-                    match self.listed.iter_mut().find(|known| known.id == test.id) {
-                        Some(known) => *known = test,
-                        None => self.listed.push(test),
+                    match self.places.get(&test.id) {
+                        Some(at) => self.listed[*at] = test,
+                        None => {
+                            self.places.insert(test.id.clone(), self.listed.len());
+                            self.listed.push(test);
+                        }
                     }
                 }
             }
@@ -156,13 +162,14 @@ impl Story {
             Event::StepBegan { test, step, parent, title, .. } => {
                 if let Some(now) = self.tries.get_mut(&test) {
                     let is_outermost = parent == 0;
-                    let parent = now.steps.iter().rposition(|known| !is_outermost && known.id == parent);
-                    now.steps.push(Step { id: step, parent, is_outermost, title, error: None });
+                    let parent = now.places.get(&parent).copied().filter(|_| !is_outermost);
+                    now.places.insert(step, now.steps.len());
+                    now.steps.push(Step { parent, is_outermost, title, error: None });
                 }
             }
             Event::StepEnded { test, step, title, error, .. } => {
-                let steps = self.tries.get_mut(&test).map(|now| &mut now.steps);
-                if let Some(ended) = steps.and_then(|steps| steps.iter_mut().rfind(|known| known.id == step)) {
+                let now = self.tries.get_mut(&test);
+                if let Some(ended) = now.and_then(|now| now.steps.get_mut(*now.places.get(&step)?)) {
                     ended.error = error;
                     ended.title = title.unwrap_or_else(|| std::mem::take(&mut ended.title));
                 }

@@ -24,8 +24,7 @@ use tokio::{
 
 use crate::{
     files::{compare, left, pack, unpack, write},
-    plugin::{is_ours, locate},
-    stream::apart,
+    plugin::{apart, is_ours, locate},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 

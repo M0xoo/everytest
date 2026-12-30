@@ -1,7 +1,7 @@
 # A server for a team, with a proxy in front that gets its certificate by itself. https://everytest.dev/docs/server/
 services:
   server:
-    image: ${EVERYTEST_IMAGE:-ghcr.io/m0xoo/everytest:latest}
+    image: ${EVERYTEST_IMAGE:-ghcr.io/m0xoo/everytest:preview}
     restart: unless-stopped
     # The first start writes /data/server.yml.
     command: >

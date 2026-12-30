@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 
 /// Tests web pages, programs, phone and desktop apps, APIs and databases. Runs Playwright test files too.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = everytest_engine::VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

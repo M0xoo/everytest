@@ -92,8 +92,7 @@ async function make() {
 
   // Plugins
   const card = p => `<a class="card" href="{{root}}plugins/${p.id}/" data-find="${escape([p.name, p.summary, p.fixture, ...p.tags].join(' ').toLowerCase())}"><span class="pic"><img src="{{root}}plugins/${p.picture}.webp" alt="" width="640" height="440"></span><h2>${p.name}</h2><p>${p.summary}</p><code>${p.program}</code></a>`;
-  const idea = p => `<li data-find="${escape(`${p.name} ${p.summary} not built yet`.toLowerCase())}"><h3>${p.name}</h3><p>${p.summary}</p><pre>${lines(p.sample, 'ts')}</pre></li>`;
-  page('plugins/index.html', { title: 'Plugins · EveryTest', description: 'What EveryTest can test today, and what you could add.', here: 'plugins', kind: 'catalog', script: '<script type="module" src="{{root}}catalog.js"></script>', body: read('src/plugins.html').replace('{{cards}}', () => catalog.plugins.map(card).join('')).replace('{{ideas}}', () => catalog.ideas.map(idea).join('')) });
+  page('plugins/index.html', { title: 'Plugins · EveryTest', description: 'What EveryTest can test today, and how to add your own.', here: 'plugins', kind: 'catalog', script: '<script type="module" src="{{root}}catalog.js"></script>', body: read('src/plugins.html').replace('{{cards}}', () => catalog.plugins.map(card).join('')) });
   const KINDS = [['select', 'Find'], ['act', 'Do'], ['expect', 'Check'], ['read', 'Read']];
   for (const p of catalog.plugins) {
     let reference = '';

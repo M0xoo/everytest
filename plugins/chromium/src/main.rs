@@ -422,12 +422,16 @@ impl Desk {
         }
     }
 
-    /// A reset tab that was set up the same way.
+    /// A reset tab that was set up the same way. One that is still being reset only counts if no other tab is ready.
     async fn reuse(&self, config: &Config) -> Option<Prepared> {
         loop {
+            let has_spare = config.proxy.is_none() && self.spares.lock().unwrap().ready.iter().any(JoinHandle::is_finished);
             let used = {
                 let mut used = self.used.lock().unwrap();
-                let position = used.iter().position(|used| used.config == *config)?;
+                let is_like_it = |used: &Used| used.config == *config;
+                let is_reset = |used: &Used| is_like_it(used) && used.tab.is_finished();
+                let next = used.iter().position(is_reset);
+                let position = next.or_else(|| if has_spare { None } else { used.iter().position(is_like_it) })?;
                 used.remove(position)
             };
             if let Ok(Some(prepared)) = used.tab.await {
@@ -1250,6 +1254,36 @@ mod tests {
         let mut known: Vec<_> = pages.open.iter().map(|(id, page)| (*id, page.target.as_str())).collect();
         known.sort_unstable();
         assert_eq!(known, [(0, "tab"), (1, "worker")]);
+    }
+
+    /// Opens a session that shares its tab while the last tab is `used` and a spare one is ready, and says in which it is.
+    async fn shared_context(used: impl FnOnce(Prepared) -> JoinHandle<Option<Prepared>>) -> ContextId {
+        let (cdp, commands) = Cdp::new();
+        tokio::spawn(agree(Arc::clone(&cdp), commands, |_| None));
+        let tab = async |name: &str| {
+            let context = ContextId(Some(name.to_owned()));
+            Prepared { page: Page::open(&cdp, &context).await.unwrap(), context }
+        };
+        let (last, spare) = (tab("last").await, tab("spare").await);
+        let config = Config { isolate: false, ..Config::default() };
+        let desk = Desk::new(&Launch::default());
+        desk.used.lock().unwrap().push(Used { config: config.clone(), tab: used(last) });
+        desk.spares.lock().unwrap().ready.push_back(tokio::spawn(async { Ok(spare) }));
+        rest().await;
+        let opened = tokio::time::timeout(TIME, desk.open_in(cdp, config, Events::unheard())).await;
+        opened.expect("it waits for the last tab").unwrap().context
+    }
+
+    #[tokio::test]
+    async fn a_session_does_not_wait_for_a_tab_that_is_being_reset_while_another_is_ready() {
+        let context = shared_context(|_| tokio::spawn(std::future::pending())).await;
+        assert_eq!(context.0.as_deref(), Some("spare"));
+    }
+
+    #[tokio::test]
+    async fn a_session_prefers_a_tab_that_has_been_reset() {
+        let context = shared_context(|last| tokio::spawn(async { Some(last) })).await;
+        assert_eq!(context.0.as_deref(), Some("last"));
     }
 
     #[tokio::test]

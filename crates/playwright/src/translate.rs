@@ -447,6 +447,11 @@ impl Translator<'_> {
                         (None, None) => Expr { at, kind: self.obstacle(item.span, "an enum member without a value") },
                     };
                     next = if let ExprKind::Number(value) = value.kind { Some(value + 1.0) } else { None };
+                    if let ExprKind::Number(number) = value.kind {
+                        // The number leads back to the name.
+                        let number = Expr { at, kind: ExprKind::Text(number.to_string().into()) };
+                        entries.push(Entry::Field { key: number, value: key.clone() });
+                    }
                     entries.push(Entry::Field { key, value });
                 }
                 let value = Some(Expr { at, kind: ExprKind::Object(entries) });

@@ -182,18 +182,18 @@ test('a run goes on when the server is started again', async ({ cloud, shop, per
   expect(await theRun(rosa)).toMatchObject({ state: 'passed', tests: 1 });
 });
 
-test('a connection that breaks before the first test began is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
+test('a connection that breaks before the first word from there is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
-  // Nothing comes back from there as long as the file is read.
   shop.write({
-    'a.spec.ts': `import { test } from 'everytest';
-import { execFileSync } from 'node:child_process';
+    'a.spec.ts': "import { test } from 'everytest';\ntest('comes late', () => {});\n",
+    // Nothing is said there as long as the config is read.
+    'everytest.config.ts': `import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 if (process.env.EVERYTEST_ON) {
   writeFileSync('begun', '');
   while (!existsSync('go')) execFileSync('sleep', ['0.1']);
 }
-test('comes late', () => {});
+export default {};
 `,
   });
   const checking = shop.check(await keyFor(rosa, 'shop'));

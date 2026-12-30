@@ -373,7 +373,17 @@ describe('what a press and a key say', () => {
     it(name, () => {
       show(PAGE);
       act();
-      cy.window().then((win) => { note('events', win.log); });
+      cy.window().then((win) => { note('events', win.log); note('editor', win.e.innerHTML); });
+    });
+  }
+});
+
+describe('a list', () => {
+  for (const name of ['click', 'dblclick', 'rightclick']) {
+    it(`takes no ${name}`, () => {
+      failsWith('<select>');
+      show('<select id="s"><option>1</option></select>');
+      cy.get('#s')[name]();
     });
   }
 });

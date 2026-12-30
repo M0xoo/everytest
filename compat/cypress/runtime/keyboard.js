@@ -96,13 +96,13 @@ const change = (element, kind, data, edit) => {
   const doc = element.ownerDocument;
   const { isPrevented } = send(element, 'InputEvent', 'beforeinput', { inputType: kind, data });
   if (isPrevented) return false;
-  if ((kind === 'insertText' && !element.readOnly) || (kind === 'insertLineBreak' && isTextField(element))) {
+  if (!element.readOnly && kind.startsWith('insert')) {
     const event = doc.createEvent('TextEvent');
-    event.initTextEvent('textInput', true, true, doc.defaultView, data ?? '\n');
+    event.initTextEvent('textInput', true, true, doc.defaultView, data ?? '↵');
     if (!element.dispatchEvent(event)) return false;
   }
   if (element.isContentEditable) {
-    const ways = { insertText: ['insertText', data], insertLineBreak: ['insertLineBreak'], insertParagraph: ['insertParagraph'], deleteContentBackward: ['delete'], deleteContentForward: ['forwardDelete'] };
+    const ways = { insertText: ['insertText', data], insertLineBreak: ['insertLineBreak'], insertParagraph: ['insertText', '\n'], deleteContentBackward: ['delete'], deleteContentForward: ['forwardDelete'] };
     const [command, value] = ways[kind] ?? [];
     return doc.execCommand(command, false, value);
   }

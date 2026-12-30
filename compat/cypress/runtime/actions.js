@@ -360,7 +360,8 @@ const clicking = (name, doIt) =>
     this.limit = Infinity;
     const { ask } = this;
     if (typeof place === 'string' && !(place in POSITIONS)) pointIn(page.document.body, place);
-    if (isJQuery(this.subject) && this.subject.is('option')) stop(`\`cy.${name}()\` cannot be called on an \`<option>\` element. Use \`cy.select()\` command instead to change the value.`);
+    const list = isJQuery(this.subject) && ['option', 'select'].find((one) => this.subject.is(one));
+    if (list) stop(`\`cy.${name}()\` cannot be called on ${list === 'option' ? 'an' : 'a'} \`<${list}>\` element. Use \`cy.select()\` command instead to change the value.`);
     await eachOf(this, options, async (one) => {
       this.ask = one;
       const { target, element, point } = await ready(this, options, place);

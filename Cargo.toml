@@ -91,6 +91,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 x11rb = { version = "0.13", features = ["xtest"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

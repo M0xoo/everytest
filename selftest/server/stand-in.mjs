@@ -43,10 +43,10 @@ const server = createServer(async (request, response) => {
     const form = new URLSearchParams(body);
     const code = codes.get(form.get('code'));
     codes.delete(form.get('code'));
+    const isClient = form.get('client_id') === 'everytest' && form.get('client_secret') === process.env.STAND_IN_SECRET;
+    if (!isClient) return answer(401, { error: 'invalid_client' });
     const isRight =
       code &&
-      form.get('client_id') === 'everytest' &&
-      form.get('client_secret') === process.env.STAND_IN_SECRET &&
       form.get('redirect_uri') === code.back &&
       createHash('sha256').update(form.get('code_verifier')).digest('base64url') === code.challenge;
     if (!isRight) return answer(400, { error: 'invalid_grant' });

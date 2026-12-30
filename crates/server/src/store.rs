@@ -14,7 +14,7 @@ use everytest_protocol::{
     connection::{self, Data, Start, Target},
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json,
-    storage::{self, Change, Entry, LIST, List, READ, Read, WRITE, Write},
+    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, Read, Restore, WRITE, Write},
 };
 use everytest_remote::plugin::{Event, Plugin, locate};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -35,6 +35,8 @@ const LARGEST_ENTRY: usize = 64 << 10;
 
 /// How long a plugin may take for an answer.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// For all that there is.
+const PATIENCE_FOR_COPY: Duration = Duration::from_secs(60 * 60);
 
 /// A plugin with the one session that the server has of it. If it ends, the next one who needs it starts it again.
 pub struct Opened {
@@ -124,10 +126,19 @@ impl Opened {
     }
 
     pub async fn ask<T: DeserializeOwned>(&self, action: &str, params: &impl Serialize) -> std::result::Result<T, PluginError> {
+        self.ask_for(PATIENCE, action, params).await
+    }
+
+    async fn ask_for<T: DeserializeOwned>(
+        &self,
+        patience: Duration,
+        action: &str,
+        params: &impl Serialize,
+    ) -> std::result::Result<T, PluginError> {
         let running = self.running().await?;
         let asked = running.plugin.ask(Method::Call, Some(running.session), Some(action), params);
         let late = |_| PluginError::internal(format!("the plugin {} does not answer", self.name));
-        let answer = timeout(PATIENCE, asked).await.map_err(late)?.map_err(|mut error| {
+        let answer = timeout(patience, asked).await.map_err(late)?.map_err(|mut error| {
             error.message = hide(&self.secrets, &error.message);
             error
         })?;
@@ -163,6 +174,9 @@ fn reveal(value: &mut Value, secrets: &mut Vec<String>) -> Result<()> {
     }
 }
 
+/// What the files of a backup are called.
+const ENTRIES: &str = "entries";
+const FILES: &str = "files";
 /// How much longer a file is kept than its entry, in seconds.
 const SPARE: u64 = 24 * 60 * 60;
 
@@ -246,6 +260,23 @@ impl Store {
             Ok((key.rsplit('/').next().unwrap_or_default().to_owned(), Found { value, version }))
         };
         entries.into_iter().map(read).collect()
+    }
+
+    /// Writes a copy of everything to the folder `to`.
+    pub async fn copy(&self, to: &Path) -> std::result::Result<(), PluginError> {
+        self.entries.ask_for::<()>(PATIENCE_FOR_COPY, COPY, &Copy { file: to.join(ENTRIES) }).await?;
+        match &self.files {
+            Some(files) => files.ask_for(PATIENCE_FOR_COPY, COPY, &Copy { file: to.join(FILES) }).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Brings back what [`Self::copy`] wrote. The files come first, as nobody finds them without the entries.
+    pub async fn restore(&self, from: &Path, replace: bool) -> std::result::Result<(), PluginError> {
+        if let Some(files) = &self.files {
+            files.ask_for::<()>(PATIENCE_FOR_COPY, RESTORE, &Restore { file: from.join(FILES), replace }).await?;
+        }
+        self.entries.ask_for(PATIENCE_FOR_COPY, RESTORE, &Restore { file: from.join(ENTRIES), replace }).await
     }
 
     pub async fn keep(&self, name: String, bytes: &[u8], expires: u64) -> std::result::Result<(), PluginError> {

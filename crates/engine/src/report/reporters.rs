@@ -273,7 +273,7 @@ mod tests {
     fn knows_the_places_of_plugins() {
         let given = json!(["html", { "plugin": "./list.mjs", "file": "all.md", "title": "Shop" }, { "plugin": "slack" }]);
         let places = super::places(&read(&given, &[("PLAYWRIGHT_HTML_REPORT", "page")]).plugins, Path::new("/project"));
-        assert_eq!(places, ["/here/page/index.html", "/here/page", "/project/all.md"].map(PathBuf::from));
+        assert_eq!(places, ["/project/all.md", "/here/page/index.html", "/here/page"].map(PathBuf::from));
         let usual = super::places(&read(&json!("html"), &[]).plugins, Path::new("/project"));
         assert_eq!(usual[1], Path::new("/project/playwright-report"));
     }

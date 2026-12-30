@@ -191,10 +191,10 @@ test('a JSON report on stdout stays JSON beside one of a team', async ({ project
   expect(stderr).toContain('report: ');
 });
 
-test('a report can tell a failure that should happen, and one that is tried again', async ({ project }) => {
+test('a report can tell a failure that should happen, one that is tried again, and one that is set aside', async ({ project }) => {
   await set(project, [
     ["import { mkdirSync, writeFileSync }", 'import { appendFileSync, mkdirSync, writeFileSync }'],
-    ['  ended: (run, result) => ', "  ended: (run, result) => void appendFileSync('heard.txt', `${result.status} ${result.attempt} ${result.is_failure} ${result.tries_again}\\n`) ?? "],
+    ['  ended: (run, result) => ', "  ended: (run, result) => void appendFileSync('heard.txt', `${result.status} ${result.attempt} ${result.is_failure} ${result.tries_again} ${result.is_aside ?? false} ${result.annotations.map(note => note.description)}\\n`) ?? "],
   ]);
   project.write({
     'a.spec.ts': `import { expect, test } from 'everytest';
@@ -202,13 +202,16 @@ test.describe.configure({ mode: 'serial' });
 test('should fail', () => { test.fail(); expect(1).toBe(2); });
 test('flaky', () => { expect(test.info().retry).toBe(1); });
 `,
+    'b.spec.ts': "import { test } from 'everytest';\ntest('late', () => { throw new Error('late'); });\n",
+    'everytest.aside.json': JSON.stringify([{ test: 'b.spec.ts › late', why: 'The bank is slow', until: '2999-01-01' }]),
   });
   lock(project);
   expect((await project.check('--retries=1', '-j1')).exitCode).toBe(0);
   const heard = project.read('heard.txt').trim().split('\n');
-  expect(heard[0]).toBe('failed 0 false false');
-  expect(heard[1]).toBe('failed 0 true true');
-  expect(heard.at(-1)).toBe('passed 1 false false');
+  expect(heard[0]).toMatch(/^failed 0 false false false/);
+  expect(heard[1]).toBe('failed 0 true true false ');
+  expect(heard).toContain('passed 1 false false false ');
+  expect(heard.at(-1)).toBe('failed 1 false false true until 2999-01-01: The bank is slow');
 });
 
 test('plugin check refuses an option that the report does not have', async ({ project }) => {

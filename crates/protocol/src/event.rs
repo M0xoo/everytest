@@ -90,6 +90,9 @@ pub enum Event {
         /// Whether that is a failure of the run. One that a test says should happen is none.
         #[serde(default)]
         is_failure: bool,
+        /// Whether it failed, and the project says that this is fine for now.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_aside: bool,
         /// Whether the test is tried again after this, unless the run stops before that.
         #[serde(default)]
         tries_again: bool,

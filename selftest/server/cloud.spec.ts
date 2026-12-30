@@ -209,14 +209,14 @@ for (const isLetGo of [false, true]) {
     await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
     const { id } = await theRun(rosa);
     const folder = await there(terminal, cloud, id);
-    const command = Number(readFileSync(join(shop.home, 'pid'), 'utf8'));
-    process.kill(command, 'SIGSTOP');
+    const signal = (name: string) => terminal.exec(['kill', name, readFileSync(join(shop.home, 'pid'), 'utf8').trim()]);
+    expect((await signal('-STOP')).exitCode).toBe(0);
     await cloud.stop();
     await cloud.start();
     writeFileSync(join(folder, 'go'), '');
     await expect.poll(async () => (await theRun(rosa)).state, { timeout: 20_000 }).toBe('passed');
     if (isLetGo) expect((await rosa.ask('POST', `/runs/${id}/stop`)).status).toBe(200);
-    process.kill(command, 'SIGCONT');
+    expect((await signal('-CONT')).exitCode).toBe(0);
     const { exitCode, stdout, stderr } = await checking;
     expect(exitCode, stdout + stderr).toBe(0);
     if (isLetGo) expect(stderr).toContain(`The tests ended without this computer: ${cloud.address}/runs/${id}`);

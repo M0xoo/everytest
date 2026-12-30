@@ -296,8 +296,9 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
   // A click is for what holds both ends of the press.
   let clicked = element;
   while (clicked && !isInside(release, clicked)) clicked = parentOf(clicked);
-  if (!clicked) return;
-  const click = eventOf(clicked.ownerDocument.defaultView, 'PointerEvent', 'click', { ...init, buttons: 0, detail: 0 });
+  // What its own press disabled hears no click.
+  if (!clicked || (!disabled && isDisabled(clicked))) return;
+  const click = eventOf(clicked.ownerDocument.defaultView, 'MouseEvent', 'click', { ...init, buttons: 0, detail: 0 });
   // The browser does not see this, and sends the field of a label a click with 0.
   Object.defineProperty(click, 'detail', { value: detail });
   clicked.dispatchEvent(click);

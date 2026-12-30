@@ -352,6 +352,32 @@ describe('a field that was typed into', () => {
   });
 });
 
+describe('what a press and a key say', () => {
+  const PAGE = `<input id="i"><textarea id="t"></textarea><button id="b">b</button><div id="e" contenteditable>e</div><script>
+    log = [];
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'contextmenu', 'keydown', 'keypress', 'beforeinput', 'textInput', 'input', 'keyup']) window.addEventListener(type, (event) => {
+      if (event.target !== window) log.push([type, event.constructor.name, event.target.id, event.data, event.inputType, event.detail, event.pointerType].join(' '));
+    }, true);
+  </script>`;
+  const ways = {
+    click: () => cy.get('#b').click(),
+    'click by force': () => cy.get('#b').click({ force: true }),
+    dblclick: () => cy.get('#b').dblclick(),
+    rightclick: () => cy.get('#b').rightclick(),
+    check: () => cy.get('#b').invoke('replaceWith', '<input id="c" type="checkbox">').then(() => cy.get('#c').check()),
+    'a field': () => cy.get('#i').type('a{backspace}{del}'),
+    'a text area': () => cy.get('#t').type('a{enter}b{backspace}'),
+    'an editor': () => cy.get('#e').type('a{enter}b{backspace}'),
+  };
+  for (const [name, act] of Object.entries(ways)) {
+    it(name, () => {
+      show(PAGE);
+      act();
+      cy.window().then((win) => { note('events', win.log); });
+    });
+  }
+});
+
 describe('typing by force', () => {
   const FIELDS = {
     'a field that is disabled': '<input id="i" value="v" disabled>',

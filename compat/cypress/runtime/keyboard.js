@@ -96,9 +96,9 @@ const change = (element, kind, data, edit) => {
   const doc = element.ownerDocument;
   const { isPrevented } = send(element, 'InputEvent', 'beforeinput', { inputType: kind, data });
   if (isPrevented) return false;
-  if (kind === 'insertText') {
+  if ((kind === 'insertText' && !element.readOnly) || (kind === 'insertLineBreak' && isTextField(element))) {
     const event = doc.createEvent('TextEvent');
-    event.initTextEvent('textInput', true, true, doc.defaultView, data);
+    event.initTextEvent('textInput', true, true, doc.defaultView, data ?? '\n');
     if (!element.dispatchEvent(event)) return false;
   }
   if (element.isContentEditable) {

@@ -3,14 +3,18 @@ mod mcp;
 
 use std::{
     collections::HashMap,
-    env,
+    env, fs,
     io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{
+    Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
+    profile::{Profile, Run, compare, trace},
+    session,
+};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -75,6 +79,8 @@ enum Command {
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Say what the time of the last run went on, without running anything again
+    Profile(ProfileArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -87,6 +93,9 @@ enum Command {
         #[arg(default_value = "serve")]
         act: String,
     },
+    /// Tells a server about a run for another computer; what it needs comes over stdin
+    #[command(hide = true)]
+    Tell,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -132,10 +141,26 @@ enum PluginCommand {
 }
 
 #[derive(Args)]
+struct ProfileArgs {
+    /// The file of a run, a copy of `.everytest/last-run.json`; the last run in this folder if nothing is said
+    run: Option<PathBuf>,
+    /// Everything that is known, for programs and agents
+    #[arg(long)]
+    json: bool,
+    /// What became slower or faster since the run in this file
+    #[arg(long, value_name = "FILE")]
+    compare: Option<PathBuf>,
+    /// Write the run as a trace that Perfetto and Chrome open
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
+    trace: Option<PathBuf>,
+}
+
+#[derive(Args)]
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
-    /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
+    /// Where to run them: a name in `machines.yml`, an address such as `ssh://build-box`, or `everytest` for a machine of the
+    /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
@@ -262,6 +287,7 @@ async fn main() -> ExitCode {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
+        Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Sandbox => show_sandbox(&directory).await,
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
@@ -274,6 +300,7 @@ async fn main() -> ExitCode {
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
+        Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
@@ -368,6 +395,25 @@ fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
 }
 
+fn profile(args: &ProfileArgs) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let run = Run::read(&directory, args.run.as_deref())?;
+    if let Some(file) = &args.trace {
+        let context = format!("cannot write {}", file.display());
+        fs::write(file, trace(&run).to_string()).map_err(|source| Error::Io { context, source })?;
+        println!("  {} is for ui.perfetto.dev or chrome://tracing", file.display());
+        return Ok(());
+    }
+    if let Some(before) = &args.compare {
+        let comparison = compare(&Run::read(&directory, Some(before))?, &run);
+        print!("{}", if args.json { json!(comparison).to_string() + "\n" } else { comparison.to_string() });
+        return Ok(());
+    }
+    let profile = Profile::of(&run);
+    print!("{}", if args.json { json!(profile).to_string() + "\n" } else { profile.to_string() });
+    Ok(())
+}
+
 async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
@@ -376,7 +422,16 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let mut options = options(args, &directory);
     let sandbox = prepare(&directory, &mut options)?;
     if let Some(on) = on {
-        if proof.is_some() {
+        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
+            return Err(Error::Setup(format!(
+                "{} asks for the sandbox `{}`, which cannot start on {on}: each run has a machine of its own there. Without `machine`, \
+                 the tests run in that one",
+                sandbox::FILE,
+                machine.plugin
+            )));
+        }
+        if proof.is_some() && !is_cloud {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
         let sandbox = match sandbox {
@@ -389,7 +444,11 @@ async fn check(args: CheckArgs) -> Result<bool> {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
-        return shown_afar(remote::check(&on, &on, &directory, options, given, &|output| output.print()).await);
+        // A group of that name in `machines.yml` means what it says there.
+        if is_cloud {
+            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await);
+        }
+        return shown_afar(remote::check(&on, &on, &directory, options, given, None, &|output| output.print()).await);
     }
     if let Some(sandbox) = sandbox {
         if proof.is_some() {

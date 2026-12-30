@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const rooms = new Map();
+const opened = [];
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
@@ -23,6 +24,7 @@ const methods = {
     const home = from ? readFileSync(kept, 'utf8') : join(folder, `room-${process.pid}-${id}`);
     mkdirSync(home, { recursive: true });
     rooms.set(id, { ...options, home, asked });
+    opened.push(rooms.get(id));
     return id;
   },
 
@@ -55,7 +57,11 @@ const methods = {
 
 const environment = ({ home }) => ({ HOME: home, PATH: process.env.PATH, EVERYTEST_NODE: process.execPath });
 
-function start(session, room, command) {
+async function start(session, room, command) {
+  if (room.without === 'haste') {
+    room.asked('start');
+    await sleep(2000);
+  }
   const child = (room.child = spawn('/bin/sh', ['-c', command], { env: environment(room) }));
   const tell = (event, data) => send({ event, session, data });
   child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));
@@ -89,4 +95,5 @@ for await (const line of createInterface({ input: process.stdin })) {
       error => send({ id: request.id, error: { code: error.code ?? 'internal', message: error.message } }),
     );
 }
+for (const { without, asked } of opened) if (without === 'haste') asked('cleaned up');
 process.exit();

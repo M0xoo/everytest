@@ -1,4 +1,5 @@
 // What EveryTest asks of a plugin for sandboxes, and what it says when that one cannot do it.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,6 +80,17 @@ test('a setup that fails is not kept', async ({ shop, asked }) => {
   expect(said).toContain('failed (exit status: 7), so no test ran:\n    no such package');
   expect(exitCode).toBe(1);
   expect(asked()).toEqual(['open from', 'open', 'closed']);
+});
+
+test('a sandbox that is still starting is cleaned up after Ctrl-C', async ({ shop, project, asked }) => {
+  without(shop, 'haste');
+  const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env, ...shop.env }).filter(([, value]) => value != null));
+  const running = spawn(everytest, ['check'], { cwd: shop.directory, env: env as any, stdio: 'ignore' });
+  const ended = new Promise((resolve) => running.on('exit', resolve));
+  await expect.poll(() => project.has('seen/asked') && asked().at(-1), { timeout: 30_000 }).toBe('start');
+  running.kill('SIGINT');
+  await ended;
+  await expect.poll(() => asked().at(-1)).toBe('cleaned up');
 });
 
 test('a sandbox that ends in the middle ends the run, and fails no test', async ({ shop }) => {

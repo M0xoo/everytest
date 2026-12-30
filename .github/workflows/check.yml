@@ -8,7 +8,8 @@ permissions:
   contents: read
 concurrency:
   # a push to main has a group of its own: nothing cancels it, waiting or running
-  group: check-${{ github.event.pull_request.number || github.run_id }}
+  # and so has a draft: its run may start after the one of the same commit marked ready, and must not cancel that
+  group: check-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 # A draft runs only lint, test and build. Caches come from main alone: those of every pull request
 # together are more than GitHub keeps, and push out the ones that all can use.
@@ -241,7 +242,9 @@ jobs:
           # the emulator wants 7 GB for it, and the runner has 6 left
           sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
           mkdir -p "$ANDROID_AVD_HOME"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          # a download can arrive broken
+          install() { "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null; }
+          install || install
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
           # the processor draws the screen: the same layout, in a quarter of the pixels
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
@@ -250,3 +253,5 @@ jobs:
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android
+      - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
+        working-directory: plugins/android/tests/permissions

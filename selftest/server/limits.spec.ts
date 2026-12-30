@@ -64,6 +64,8 @@ class Run {
   async finish() {
     const told = await send(this.server, this.key, `/runs/${this.id}/events?from=0`, FINISHED);
     expect(told.status, told.body.error).toBe(200);
+    // It is kept for whoever fetches what the tests left there.
+    expect((await send(this.server, this.key, `/runs/${this.id}/stop`)).status).toBe(200);
     await expect.poll(() => log(this.server)).toContain(`stop ${this.id}-1`);
   }
 }

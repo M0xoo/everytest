@@ -6,5 +6,5 @@ export default defineConfig<{}, { shape: Shape }>({
   outputDir: '.everytest/results',
   timeout: 60_000,
   fullyParallel: true,
-  projects: [{ name: 'server' }, { name: 'calls', use: { shape: 'calls' } }],
+  projects: [{ name: 'server' }, { name: 'calls', testIgnore: 'cloud.spec.ts', use: { shape: 'calls' } }],
 });

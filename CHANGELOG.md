@@ -17,7 +17,13 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
 - Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
 - Tests of Linux apps made with GTK, Qt or a web view, on X11 and on Wayland, on a display of their own that nobody sees.
-- Tests of SQLite databases.
+- Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
+- Tests of what an app keeps in Redis or Valkey, with an empty database for every test.
+- Tests of what an app keeps in MongoDB, with a database for every test.
+- Tests of what an app sends through RabbitMQ, with a virtual host for every test.
+- Tests of what an app sends through Kafka, with a broker without topics for every test.
+- Tests of the mails an app sends, with a mail server for every test that delivers nothing.
+- Tests of the files an app keeps in S3 or a server that speaks like it, with a bucket for every test.
 - Maestro's flows run as they are, on Android.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
@@ -30,7 +36,10 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
-- `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.
+- The end of a run says why tests were skipped, each reason once with the number of its tests.
+- `everytest profile` also says what would make a run faster, with the line, the evidence and about how much it saves.
+- `everytest profile` says what the time of a run went on, compares two runs, and writes a trace for Perfetto. Plugins can say it
+  about their actions.
 - The report `html`: a page with the pictures, videos and traces of every test. Click a step to see that moment in the video.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there. A server that only shows a change after a restart
@@ -42,9 +51,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `blob`. Reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
-- An MCP server and a skill for coding agents.
+- An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
   what happens in a run.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
   use, the error says by which run.
-- An installer for macOS and Linux, and a package for npm with types for editors.
+- An installer for macOS, Linux and Windows, and a package for npm with types for editors.

@@ -14,7 +14,7 @@ everytest plugin new sign-in tools/our-sign-in.mjs
 everytest plugin check ./tools/our-sign-in.mjs page=https://acme.com/sign-in key=anything
 ```
 
-The first command writes a plugin in JavaScript for a page of your own that knows people already and signs what it says with a key. The second one checks it as far as that goes without a person: above all that nobody is signed in who brings no proof. Then try it with a server.
+The first command writes a plugin in JavaScript for a page of your own that knows people already and signs what it says with a key. The second one checks it as far as that goes without a person: above all that nobody is signed in who brings no proof. Then try it with a server: opening `/v1/sign-in/acme` there begins a sign-in with `acme`, and `/v1/me` says who is signed in. With curl, keep the cookies.
 
 Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
 
@@ -59,7 +59,7 @@ Somebody wants to sign in. Answer the `url` of the page where their browser has 
 { "id": 3, "result": { "url": "https://acme.com/sign-in?back=…&state=kX2v…", "kept": "kX2v…" } }
 ```
 
-The page has to send the browser to `back` with `state` in the address, unchanged. `kept` is a text that you get again in `finish`. The browser never sees it, so it is the place for what proves that both belong together.
+The page has to send the browser to `back` with `state` in the address, unchanged. `kept` is a text that you get again in `finish`. The server does not send it to the browser, so it can be a secret that only your program and the page know. A page that signs what it says needs no secret: let `kept` be `state`, as here, and have the page sign that too.
 
 ### finish
 
@@ -74,6 +74,8 @@ The browser came back. `query` has all that it brought in the address:
 ```
 
 `id` has to stay the same for a person when they change their name, and must never go to somebody else. `name` is for people to read.
+
+The server lets nobody get this far whose `state` it did not give out, or who comes with it a second time.
 
 **Anybody can write into `query`.** Believe it only with a proof, such as a signature that includes `kept`, or an answer that your program gets from the service itself. The server believes what you answer.
 

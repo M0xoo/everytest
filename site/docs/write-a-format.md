@@ -38,7 +38,7 @@ With options it is `{ plugin: './tools/cases.mjs', strict: true }`. A plugin can
 | `translate` | Before the tests start, for each of them that changed | `file`, its `source`, and `imported` | See below |
 | `modules` | Once in each run, if `hello` lists it | Nothing | The code of modules by their name |
 
-What an action gets is in `params` itself, not in `args`, and `hello` lists each of these actions with the kind `read`:
+What an action gets is in `params` itself, not in `args`:
 
 ```json
 { "id": 4, "method": "call", "session": 1, "action": "translate", "params": { "file": "/shop/tests/sums.cases", "source": "1 + 1 = 2\n", "imported": false } }
@@ -59,7 +59,7 @@ What an action gets is in `params` itself, not in `args`, and `hello` lists each
 
 ## A format that runs its own tests
 
-Some formats cannot be written as TypeScript, because a program of their own has to run them. Such a plugin lists the actions `claims`, `collect` and `run` in `hello`, and no `translate`. `run` is of the kind `act`. EveryTest still decides which test runs when and in which worker, tries again, and writes the reports.
+Some formats cannot be written as TypeScript, because a program of their own has to run them. Such a plugin lists the actions `claims`, `collect` and `run` in `hello`, and no `translate`. EveryTest still decides which test runs when and in which worker, tries again, and writes the reports.
 
 `collect` gets what `translate` gets, and answers with `tests`, `errors`, `read` and `goes_on`. Each test has:
 

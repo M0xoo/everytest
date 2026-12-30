@@ -61,7 +61,7 @@ The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` an
 
 ## What a call gets
 
-This is what an action for tests gets in `params`. Reports, formats, secrets and all others that no test calls get the fields that their page names there instead, without `args`.
+This is what an action for tests gets in `params`. Reports, formats, secrets and all others that no test calls get the fields that their page names there instead, without `args`. Those actions need no `kind`.
 
 | Field | What it is |
 |---|---|

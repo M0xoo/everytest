@@ -147,7 +147,7 @@ A cable that was pulled out says nothing. You need not notice that: the program 
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach, copies EveryTest to it, and sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
 - says which options it has
 - refuses an action it does not know
@@ -172,7 +172,7 @@ office:
 everytest check --on office
 ```
 
-EveryTest asks once whether it may run your plugin, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+EveryTest asks once in a terminal whether it may run your plugin, also if it is on your `PATH`, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
 
 All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 

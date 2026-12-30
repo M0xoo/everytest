@@ -1,7 +1,7 @@
 //! How a server of EveryTest keeps files, such as pictures.
 //!
 //! A session is one such place, and `open` gets [`Target`](crate::connection::Target) with what `server.yml` has for it. No file has
-//! more than 4 MB.
+//! more than 9 MB.
 
 use serde::{Deserialize, Serialize};
 

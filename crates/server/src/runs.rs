@@ -16,7 +16,7 @@ use tokio::time::sleep;
 
 use crate::{
     accounts::{Accounts, now},
-    api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, NewRun, Role, Run, Runs, State, Tested},
+    api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, LARGEST, NewRun, Role, Run, Runs, State, Tested},
     config::Clock,
     http::Refused,
     limits::Going,
@@ -371,8 +371,15 @@ impl Accounts {
         if let Some(at) = text.lines().position(|line| !is_event(line)) {
             return Err(Refused::invalid(format!("line {} is no event", from + at)));
         }
+        // Put away once, however often it is tried.
+        let mut kept = None;
         loop {
-            let Known { account, key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
+            let known = self.own(key, id).await;
+            if known.is_err() && matches!(kept, Some(Large::File(_))) {
+                // The run was removed, and with it all of its files but this one.
+                self.store.drop(file_name(id, "")).await?;
+            }
+            let Known { account, key, run: Found { value: mut run, version }, .. } = known?;
             if text.is_empty() && !run.machines.is_empty() {
                 // From the command or from the machine, which do not know how far the other one is.
                 return self.stays(id).await;
@@ -411,7 +418,11 @@ impl Accounts {
             let expires = Some(run.expires(self.keep_runs));
             let mut changes = Vec::new();
             if !text.is_empty() {
-                let text = self.store.put_away(file_name(id, ""), text.to_owned(), run.expires(self.keep_runs)).await?;
+                let text = match &kept {
+                    Some(kept) => Large::clone(kept),
+                    None => self.store.put_away(file_name(id, ""), text.to_owned(), run.expires(self.keep_runs)).await?,
+                };
+                kept = Some(text.clone());
                 changes.push(new(events_key(id, from), &Lines { text }, expires));
             }
             if is_finished || is_again {
@@ -481,7 +492,7 @@ impl Accounts {
     async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
         let mut story = Story::default();
         for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
-            let text = self.store.bring(lines.value.text).await?.unwrap_or_default();
+            let text = self.store.bring(lines.value.text).await?;
             events(&text).for_each(|event| story.hear(event));
         }
         events(text).for_each(|event| story.hear(event));
@@ -496,12 +507,18 @@ impl Accounts {
             return Ok(None);
         }
         let (version, earlier) = match before {
-            Some(before) => (Some(before.version), self.store.bring(before.value.reasons).await?.unwrap_or_default()),
+            Some(before) => (Some(before.version), self.store.bring(before.value.reasons).await?),
             None => (None, Vec::new()),
         };
         let since =
             |reason: &Reason| earlier.iter().find(|known| known.reason.essence() == reason.essence()).map(|known| known.since);
         let reasons = story.reasons().into_iter().map(|reason| Since { since: since(&reason).unwrap_or(run.started), reason });
+        // Those that fit into a file.
+        let mut size = 0;
+        let reasons = reasons.take_while(|reason| {
+            size += serde_json::to_vec(reason).map_or(0, |reason| reason.len());
+            size <= LARGEST
+        });
         let expires = run.expires(self.keep_runs);
         let reasons = self.store.put_away(file_name(&run.id, ""), reasons.collect(), expires).await?;
         let newest = Newest {
@@ -550,6 +567,9 @@ impl Accounts {
 
     pub async fn picture(&self, me: &str, id: &str, name: &str) -> Result<Vec<u8>, Refused> {
         self.seen(me, id, Role::Viewer).await?;
+        if !is_picture(name) {
+            return Err(Refused::not_found("there is no such picture"));
+        }
         let bytes = self.store.fetch(file_name(id, name)).await?;
         bytes.ok_or_else(|| Refused::not_found("there is no such picture"))
     }
@@ -602,7 +622,7 @@ impl Accounts {
             *tested = (tested.0 + tests, tested.1 + failing);
             let again = going.iter().find(|other| other.project == project && other.branch == branch && other.started > started);
             let again = again.map(|run| Again { run: run.id.clone(), by: run.by.clone(), since: run.started });
-            let reasons: Vec<Since> = self.store.bring(reasons).await?.unwrap_or_default();
+            let reasons: Vec<Since> = self.store.bring(reasons).await?;
             fixes.extend(reasons.into_iter().map(|Since { since, reason }| Fix {
                 project: project.clone(),
                 branch: branch.clone(),
@@ -638,7 +658,7 @@ impl Accounts {
                     continue;
                 }
                 let lines = accounts.store.read::<Lines>(events_key(&id, at)).await.ok()??.value;
-                let text = accounts.store.bring(lines.text).await.ok()??;
+                let text = accounts.store.bring(lines.text).await.ok()?;
                 let left_out = from.saturating_sub(at);
                 at += text.lines().count();
                 let rest: String = text.split_inclusive('\n').skip(left_out).collect();

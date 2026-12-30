@@ -255,6 +255,28 @@ test('events and failures that are too large for an entry are there as they came
   expect(onDisk(server)).not.toContain('large-mark');
 });
 
+test('the largest part that is taken is there as it came', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-largest');
+  const key = await keyFor(rosa, 'rosa-largest', 'shop');
+  const run = await begin(server, key, 'a');
+  // Quotes take the most room, as they are written twice.
+  const line = `${JSON.stringify({ event: 'made-up', text: '"'.repeat((1 << 21) - 100) })}\n`;
+  expect(line.length).toBeGreaterThan((4 << 20) - 1000);
+  expect((await send(server, key, 'POST', `/runs/${run}/events?from=0`, line)).body).toMatchObject({ lines: 1 });
+  expect((await send(server, key, 'POST', `/runs/${run}/events?from=1`, '{"event":"finished","passed":true,"duration":9}\n')).status).toBe(200);
+  const events = await request.get(`${server.address}/v1/runs/${run}/events?from=0`, { headers: { authorization: `Bearer ${rosa.token}` } });
+  expect((await events.text()).startsWith(line)).toBe(true);
+});
+
+test('a storage that ends is started again', async ({ shape, person, request, terminal }) => {
+  test.skip(shape === 'calls', 'every request has a new one there');
+  const server = await serve(shape);
+  const rosa = await enter(server, person, request, 'rosa');
+  await terminal.exec(['pkill', '-9', '-P', String((server as any).pid())]);
+  await expect.poll(async () => (await rosa.ask('GET', '/me')).status).toBe(200);
+  await server.end();
+});
+
 test('files can be somewhere else than all the rest', async ({ shape, person, request }) => {
   const server = await serve(shape, 'files: { plugin: storage, file: files.sqlite }\n');
   const rosa = await enter(server, person, request, 'rosa');

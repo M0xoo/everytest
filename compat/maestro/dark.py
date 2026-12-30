@@ -1,41 +1,39 @@
-"""Which way of asking tells the app of the effects that it is dark."""
-import argparse, json, subprocess, sys, threading, time
+"""Whether an iPhone still tells its apps that it is dark, after one tool or the other was the first to use it."""
+import argparse, json, subprocess, sys, time
 from pathlib import Path
 import effects
 
-options = argparse.Namespace(platform="ios", device=sys.argv[1], app=sys.argv[2], everytest=sys.argv[3], maestro=sys.argv[4])
-SHOTS = Path(sys.argv[5])
+shots, everytest, maestro, app, *order = sys.argv[1:]
 EFFECT = {"name": "dark", "reads": ["was dark", "is dark"]}
 FLOW = ["launchApp", {"setDarkMode": "enabled"}, {"assertVisible": "It is dark"}]
-STEPS = {"privacy", "keychain", "spawn", "location", "ui"}
 
 
+def simctl(*given):
+    return subprocess.run(["xcrun", "simctl", *given], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def told(phone):
-    return json.loads(Path(phone.simctl("get_app_container", effects.APP, "data").strip(), "Documents", "told.json").read_text())["was dark"]
+def plain(device, phone):
+    """The same without any tool."""
+    phone.begin()
+    simctl("launch", device, effects.APP)
+    time.sleep(5)
+    simctl("ui", device, "appearance", "dark")
+    time.sleep(10)
+    return phone.state()["was dark"]
 
 
-def look(phone, name, over):
-    """Once, late enough for the app to be dark. A picture may itself make the app look again."""
-    if over.wait(25):
-        return
-    before = told(phone)
-    subprocess.run(["xcrun", "simctl", "io", options.device, "screenshot", str(SHOTS / f"{name}.png")], capture_output=True)
-    time.sleep(2)
-    print(f"SEEN {name}: phone {phone.simctl('ui', 'appearance').strip()}, was dark {before}, after a picture {told(phone)}", flush=True)
-
-
-for turn in 1, 2:
-    for app in sys.argv[6:]:
-        options.app = app
-        phone = effects.IPhone(options)
+for turn, first in enumerate(order, 1):
+    device = simctl("create", f"{first} {turn}", "iPhone 17 Pro")
+    simctl("bootstatus", device, "-b")
+    options = argparse.Namespace(platform="ios", device=device, app=app, everytest=everytest, maestro=maestro)
+    phone = effects.IPhone(options)
+    said = {}
+    for tool in (first, *(tool for tool in effects.TOOLS if tool != first)):
         phone.begin()
-        name = f"{Path(app).parent.name}-{turn}"
-        over = threading.Event()
-        looker = threading.Thread(target=look, args=(phone, name, over))
-        looker.start()
-        why, read = effects.run(options, phone, "EveryTest", EFFECT, FLOW)
-        over.set()
-        looker.join()
-        print(f"RESULT {name}: {why or 'passed'} {json.dumps(read)}", flush=True)
+        why, read = effects.run(options, phone, tool, EFFECT, FLOW)
+        said[tool] = [(why or "passed")[:70], read]
+        simctl("io", device, "screenshot", f"{shots}/{first}-first-{turn}-{tool}.png")
+        said[f"plain after {tool}"] = plain(device, phone)
+    print(f"RESULT {first} first, phone {turn}: {json.dumps(said)}", flush=True)
+    simctl("shutdown", device)
+    simctl("delete", device)

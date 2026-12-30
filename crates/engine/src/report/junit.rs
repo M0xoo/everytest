@@ -125,14 +125,15 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
         return case;
     }
     let runs = &entry.runs;
+    let has_passed = entry.is_ok() && entry.verdict() != Verdict::SetAside;
     let (counted, others) = match () {
         () if !settings.has_retries => (&runs[..], &[][..]),
-        () if entry.is_ok() => (&runs[runs.len() - 1..], &runs[..runs.len() - 1]),
+        () if has_passed => (&runs[runs.len() - 1..], &runs[..runs.len() - 1]),
         () => (&runs[..1], &runs[1..]),
     };
     case.attributes.push(("time", (counted.iter().map(|run| run.result.duration).sum::<f64>() / 1000.0).to_string()));
     case.children.extend(said(report, counted, settings));
-    let prefix = if entry.is_ok() { "flaky" } else { "rerun" };
+    let prefix = if has_passed { "flaky" } else { "rerun" };
     case.children.extend(others.iter().filter(|run| run.status() != "passed").map(|run| again(report, run, prefix, settings)));
     let failure = || {
         let text = entry.result().map(|result| report.cleaned(report.failure(entry.test, result, !settings.has_no_tags, false)));

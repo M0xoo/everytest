@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Error, Result,
+    report::relative,
     worker::{Config, Test},
 };
 
@@ -64,7 +65,9 @@ pub fn mark(tests: &mut [Test], config: &Config) -> Result<()> {
     for test in tests {
         let name = name(test, &config.root);
         let project = &config.projects[test.project].name;
-        let line = lines.iter().find(|line| line.test == name && line.project.as_ref().is_none_or(|wanted| wanted == project));
+        let of = |wanted: Option<&String>| lines.iter().find(|line| line.test == name && line.project.as_ref() == wanted);
+        // What is said about the project counts, and not what is said about all.
+        let line = of(Some(project)).or_else(|| of(None));
         test.aside = line.map(|line| Aside { why: line.why.clone(), until: line.until, is_over: line.until < today });
     }
     Ok(())
@@ -86,8 +89,8 @@ fn read(text: &str) -> Result<Vec<Line>> {
 
 /// Its file and titles, which stay the same when lines are added above it.
 fn name(test: &Test, root: &Path) -> String {
-    let file = test.file.strip_prefix(root).unwrap_or(&test.file);
-    let file = file.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    let file = relative(&test.file, root);
+    let file = Path::new(&file).components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     std::iter::once(file).chain(test.titles.iter().cloned()).collect::<Vec<_>>().join(" › ")
 }
 

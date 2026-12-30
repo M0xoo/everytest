@@ -64,7 +64,7 @@ impl Mark {
         })
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Skip => "skip",
             Self::Fixme => "fixme",

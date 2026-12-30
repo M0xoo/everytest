@@ -49,6 +49,28 @@ test('only in the project it names', async ({ project }) => {
   expect(exitCode).toBe(1);
 });
 
+test('what is said about a project counts there, wherever it stands', async ({ project }) => {
+  shop(project, {}, `projects: [{ name: 'one' }, { name: 'two' }]`);
+  const line = { test: KEEPS, why: 'The greeting comes late' };
+  project.write({ 'everytest.aside.json': JSON.stringify([{ ...line, until: day(7) }, { ...line, project: 'two', until: day(-1) }]) });
+  const { stdout, exitCode } = await project.check('-j1');
+  expect(stdout).toContain('1 failed, 1 failed but set aside, 2 passed');
+  expect(stdout).toContain(`Was set aside until ${day(-1)}`);
+  expect(exitCode).toBe(1);
+});
+
+test('a test beside the project is named by the way there', async ({ project }) => {
+  const line = { test: KEEPS.replace('tests/', '../tests/'), why: 'The greeting comes late', until: day(7) };
+  project.write({
+    'tests/shop.spec.ts': SHOP,
+    'app/everytest.config.ts': `export default { testDir: '../tests' };`,
+    'app/everytest.aside.json': JSON.stringify([line]),
+  });
+  const { stdout, exitCode } = await project.check('-j1', '--config=app/everytest.config.ts');
+  expect(stdout).toContain('1 failed but set aside, 1 passed');
+  expect(exitCode).toBe(0);
+});
+
 test('another failure still fails the run, and only that one counts for --max-failures', async ({ project }) => {
   shop(project, {});
   project.write({ 'tests/z.spec.ts': `import { test } from 'everytest';\ntest('breaks', () => { throw new Error('broken'); });\n` });
@@ -82,6 +104,15 @@ test('reports for other programs say so', async ({ project }) => {
   expect(xml).toContain('tests="2" failures="0" skipped="1" errors="0"');
   expect(xml).toContain(`<skipped message="Set aside until ${day(7)}: The greeting comes late">`);
   expect(xml).toContain('no greeting');
+});
+
+test('one that never passed is no flaky test for JUnit', async ({ project }) => {
+  shop(project, {}, `reporter: [['junit', { outputFile: 'all.xml', includeRetries: true }]]`);
+  expect((await project.check('-j1', '--retries=2')).exitCode).toBe(0);
+  const xml = project.read('all.xml');
+  expect(xml).not.toContain('<flaky');
+  expect(xml.match(/<rerun/g)).toHaveLength(2);
+  expect(xml).toContain('tests="2" failures="0" skipped="1" errors="0"');
 });
 
 test('a line without a reason stops the run', async ({ project }) => {

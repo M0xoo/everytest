@@ -19,5 +19,5 @@ publish() {
   fi
 }
 # The programs first: nobody can install an `everytest` whose program is not there. Run again, it goes on where it stopped.
-for system in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do publish "$version-$system" "$system"; done
+for system in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do publish "$version-$system" "$system"; done
 case $version in *-*) publish "$version" next ;; *) publish "$version" latest ;; esac

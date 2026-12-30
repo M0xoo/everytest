@@ -30,7 +30,7 @@ jobs:
         run: |
           one=ends_although_a_library_never_finishes_its_cleanup
           cp plugins/desktop/src/windows/mod.rs kept.rs
-          sed -i 's/let _ = unsafe { TerminateProcess(GetCurrentProcess(), served.is_err().into()) };/process::exit(served.is_err().into());/' plugins/desktop/src/windows/mod.rs
+          sed -i 's/let _ = unsafe { TerminateProcess(GetCurrentProcess(), served.is_err().into()) };/std::process::exit(served.is_err().into());/' plugins/desktop/src/windows/mod.rs
           ! cmp -s kept.rs plugins/desktop/src/windows/mod.rs
           code=0; cargo test --locked -p everytest-desktop $one 2>&1 | tee red.txt || code=$?
           grep "$one ... FAILED" red.txt

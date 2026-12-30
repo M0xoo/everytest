@@ -33,6 +33,12 @@ pub use runtime::cache;
 pub use selection::changed_since;
 pub use worker::Shard;
 
+/// A release such as `0.1.0`, or a preview of a commit such as `0.1.0-preview.4f4c2670`.
+pub const VERSION: &str = match option_env!("EVERYTEST_RELEASE") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]

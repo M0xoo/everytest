@@ -120,6 +120,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name) && (name !== 'compare.css' || shows('compare')))) cpSync(join(here, 'src', file), join(out, file));
   for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));
+  cpSync(join(here, '../container/compose.yml'), join(out, 'compose.yml'));
   for (const file of readdirSync(join(here, 'shots')).filter(name => name.endsWith('.webp'))) cpSync(join(here, 'shots', file), join(out, 'shots', file));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
   await build({ entryPoints: ['home', 'site', 'catalog', 'picture', ...(shows('compare') ? ['compare'] : [])].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });

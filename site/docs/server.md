@@ -24,6 +24,47 @@ If the link is over, or you need to sign in on another computer, run `everytest 
 
 For scripts, all answers are options: `everytest server setup --address https://tests.acme.com --listen 127.0.0.1:4300 --name Ada`.
 
+## On a Linux server
+
+Two ways, with the same program. Both start again with the computer.
+
+### With Docker
+
+It needs a name that leads to this computer, and ports 80 and 443. The proxy in it gets the certificate by itself:
+
+```sh
+curl -fsSLO https://everytest.dev/compose.yml
+echo ADDRESS=tests.acme.com > .env
+docker compose up --detach
+docker compose exec server everytest server link --name Ada
+```
+
+The last command prints the link of the owner. To change `server.yml`, and then to use it:
+
+```sh
+docker compose exec server vi server.yml
+docker compose restart server
+```
+
+What `server.yml` names as a `secret` goes into `.env`, as `GITHUB_SECRET=…`. After a change there, run `docker compose up --detach` again.
+
+### Without Docker
+
+On Linux with systemd:
+
+```sh
+curl -fsSL https://everytest.dev/install.sh | sudo EVERYTEST_INSTALL=/usr/local sh
+sudo everytest server setup --service
+```
+
+The server runs as a user of its own, `everytest`, and has its files in `/var/lib/everytest`. It speaks HTTP on port 4300 of this computer only, so put a proxy with a certificate in front. With [Caddy](https://caddyserver.com) that is one command:
+
+```sh
+sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
+```
+
+What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. For a new link, run `sudo everytest server link /var/lib/everytest/server.yml`.
+
 ## How your team signs in
 
 The link is only for the owner. Before others can sign in, add a way to `server.yml` and start the server again:

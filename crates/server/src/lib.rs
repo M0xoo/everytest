@@ -14,6 +14,8 @@ mod projects;
 mod runs;
 mod secret;
 mod send;
+#[cfg(unix)]
+mod service;
 mod setup;
 mod shells;
 mod store;

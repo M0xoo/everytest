@@ -1,0 +1,79 @@
+name: Self-hosting
+# A server as teams set it up: in containers, and as a service of the computer.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/selfhost.yml
+      - Cargo.lock
+      - container/**
+      - crates/cli/**
+      - crates/server/**
+      - plugins/oauth/**
+      - plugins/oidc/**
+      - plugins/storage/**
+      - scripts/release/**
+      - selftest/container/**
+permissions:
+  contents: read
+concurrency:
+  group: selfhost-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  selfhost:
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x86_64, runner: ubuntu-24.04 }
+          - { system: linux-arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.system }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-zigbuild@0.24.1
+      - run: rustup target add "$(node scripts/release/workspace.mjs triple ${{ matrix.system }})"
+      - run: scripts/release/build.sh ${{ matrix.system }}
+      - run: scripts/release/checksums.sh && container/pack.sh
+      - run: docker build --tag everytest-tried container
+      # the build that judges the other
+      - id: known
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selfhost-runner-${{ matrix.system }}-${{ hashFiles('selftest/runner') }}
+      - if: steps.known.outputs.cache-hit != 'true'
+        run: |
+          commit=$(cat selftest/runner)
+          git fetch --depth=1 origin "$commit"
+          git worktree add --detach /tmp/runner "$commit"
+          (cd /tmp/runner && cargo build --release --locked -p everytest -p everytest-terminal)
+          mkdir -p "target/selftest/$commit"
+          cp /tmp/runner/target/release/everytest /tmp/runner/target/release/everytest-terminal "target/selftest/$commit"
+      - run: node selftest/run.mjs container
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/dist/everytest-${{ matrix.system }}/everytest
+          SELFTEST_SERVER_IMAGE: everytest-tried
+          SELFTEST_SERVICE: 1
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed-${{ matrix.system }}
+          path: selftest/container/.everytest
+          include-hidden-files: true
+          retention-days: 3

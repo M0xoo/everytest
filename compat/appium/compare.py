@@ -142,6 +142,7 @@ def run(name, options, folder, tests, swallows=False):
         found[case.get("name")] = {
             "ends": "passes" if failure is None else "fails",
             "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:900],
+            "id": f"{case.get('classname')}.py::{case.get('name')}",
             "seconds": float(case.get("time")),
             "said": on_keyboard(name, answers.get(case.get("name"), {})) if case.get("name").startswith(TAKES_KEYBOARD) else answers.get(case.get("name"), {}),
         }
@@ -242,6 +243,14 @@ def board(good):
     print(f"Only on iPhones, not looked at here: {tell(call for call in used if call not in android)}")
 
 
+def judge(tests, rounds, swallowed):
+    """Those with the same verdict but not the same effect, and those of which Appium itself has several."""
+    of = lambda test: [found for found in rounds if all(test in found[name] for name in PORTS)]
+    differing = {test: why for test in tests if (why := unproven(test, of(test), swallowed))}
+    unsteady = {test: why for test, why in differing.items() if varies(test, of(test))}
+    return {test: why for test, why in differing.items() if test not in unsteady}, unsteady
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--device", required=True)
@@ -258,6 +267,10 @@ def main():
         orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
         rounds = [{name: run(name, options, folder, options.tests) for name in order} for order in orders]
         swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests != WITHOUT_EFFECTS], swallows=True)
+        # Whether that is Appium's own doing only shows when it does the same thing more often.
+        passed = [test for test in rounds[0]["Appium"] if test.startswith(PROVEN_BY_EFFECT) and all(tests[name].get(test, {}).get("ends") == "passes" for tests in rounds for name in names)]
+        again = [rounds[0]["Appium"][test]["id"] for test in judge(passed, rounds, swallowed)[0]]
+        looks = [{name: run(name, options, folder, again) for name in order} for order in (names, names[::-1], names)] if again else []
     different, stumbles = {}, {}
     for tests in rounds:
         for test in sorted(set().union(*tests.values())):
@@ -281,9 +294,7 @@ def main():
     alone = [test for test in changing if LEAVES_ALONE in test]
     stumbles = {test: why for test, why in stumbles.items() if test not in different}
     compared = [test for test in changing if test not in different and test not in stumbles]
-    same_verdict = {test: why for test in compared if (why := unproven(test, rounds, swallowed))}
-    unsteady = {test: why for test, why in same_verdict.items() if varies(test, rounds)}
-    same_verdict = {test: why for test, why in same_verdict.items() if test not in unsteady}
+    same_verdict, unsteady = judge(compared, rounds + looks, swallowed)
     for title, tests in [
         ("Different", different),
         ("The same verdict only", same_verdict),

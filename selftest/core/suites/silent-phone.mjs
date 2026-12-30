@@ -1,4 +1,5 @@
-// The adb server of a phone on which the first app that is started never appears.
+// The adb server of a phone on which the first app that is started never appears. With `killed` it also says that the app
+// has a screen but no process, as Android does when it took the process away.
 import { createServer } from 'node:net';
 
 const serial = 'emulator-5600-stand-in';
@@ -10,6 +11,10 @@ const packet = (kind, data) => {
   head.writeUInt32LE(data.length, 1);
   return Buffer.concat([head, data]);
 };
+const killed = `system_server
+    * Hist  #0: ActivityRecord{9c1e02a u0 org.example.shop/.Shop t16}
+      packageName=org.example.shop processName=org.example.shop
+`;
 let starts = 0;
 
 const server = createServer((socket) => {
@@ -25,7 +30,10 @@ const server = createServer((socket) => {
     // The settings of the phone, held until the connection ends.
     if (command.includes('everytest-settings')) return socket.write(packet(1, Buffer.from('ready\n')));
     if (command.includes('am start') && ++starts === 1) return;
-    const said = command.includes('am start') ? 'Status: ok\n' : command.startsWith('date') ? '12-29 12:00:00.000\n' : '';
+    const said = command.includes('am start') ? 'Status: ok\n'
+      : command.startsWith('date') ? '12-29 12:00:00.000\n'
+      : command.includes('dumpsys activity activities') && process.argv[2] === 'killed' ? killed
+      : '';
     socket.end(Buffer.concat([packet(1, Buffer.from(said)), packet(3, Buffer.from([0]))]));
   };
   socket.on('error', () => {});

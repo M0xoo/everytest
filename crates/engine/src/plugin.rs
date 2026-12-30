@@ -250,10 +250,9 @@ impl Plugin {
     }
 
     /// Closes its stdin, and answers whether it ends by itself.
-    pub async fn hang_up(self, patience: Duration) -> bool {
-        let Self { requests, process, .. } = self;
-        drop(requests);
-        let mut process = process.into_inner().unwrap();
+    pub async fn hang_up(mut self, patience: Duration) -> bool {
+        self.requests = mpsc::unbounded_channel().0;
+        let process = self.process.get_mut().unwrap();
         timeout(patience, process.wait()).await.is_ok()
     }
 

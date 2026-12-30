@@ -143,6 +143,30 @@ test('on a phone every test of a run that passed can be seen', async ({ pages, p
   await expect(page.locator('.lengths li').last()).toBeInViewport();
 });
 
+test('a run that goes on can be stopped, by those who may', async ({ pages, page }) => {
+  const stop = page.getByRole('button', { name: 'Stop', exact: true });
+  await pages.open('/runs/r_214');
+  await expect(headline(page)).toHaveText('places an order');
+  await expect(stop).toHaveCount(0);
+  await page.goto(`${pages.address}/runs/r_215`);
+  await stop.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'No' }).click();
+  await expect(page.locator('.sum')).toContainText('10 of 14 done');
+  await stop.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop' }).click();
+  await expect(page.locator('.sum')).toContainText('Stopped: somebody stopped it');
+  await expect(stop).toHaveCount(0);
+
+  await page.route('**/v1/me', async route => {
+    const me = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...me, accounts: me.accounts.map(account => ({ ...account, role: 'viewer' })) } });
+  });
+  await page.route(/\/v1\/runs\/r_215$/, async route => route.fulfill({ json: { ...(await (await route.fetch()).json()), state: 'running' } }));
+  await page.reload();
+  await expect(page.locator('.sum')).toContainText('10 of 14 done');
+  await expect(stop).toHaveCount(0);
+});
+
 test('no test of a run that was stopped still runs', async ({ pages, page }) => {
   await pages.open('/runs/r_149');
   const last = page.getByRole('link', { name: 'switches to French' });

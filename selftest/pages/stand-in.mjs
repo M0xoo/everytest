@@ -199,6 +199,11 @@ createServer(async (request, response) => {
     return answer({ listens: mine.listens.size });
   }
   if (part === undefined) return answer(run);
+  if (part === 'stop' && request.method === 'POST') {
+    Object.assign(run, { state: 'stopped', why: 'somebody stopped it' });
+    for (const listener of mine.listens) listener.end();
+    return answer(null);
+  }
   if (part === 'pictures') return response.writeHead(200, { 'content-type': 'image/svg+xml' }).end(screen(file.replace('.svg', '')));
   if (part === 'events') {
     const lines = id === 'r_215' ? mine.live : (EVENTS[id] ?? []);

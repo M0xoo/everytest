@@ -1,5 +1,5 @@
 // A run, while it goes on and afterwards. It opens on the first test that failed.
-import { $, $$, ask, command, count, date, h, hour, icon, long, middle, PHONE, runsOf, sentence, show, when } from './page.js';
+import { $, $$, ask, command, count, date, h, hour, icon, long, middle, PHONE, runsOf, sentence, show, sure, when } from './page.js';
 import { cause, follow, name, place, reason, Recording } from './recording.js';
 import { replay, ticks } from './replay.js';
 import { called } from './runs.js';
@@ -106,6 +106,11 @@ export async function run(server, me, id) {
       h('ul', { class: 'about' }, about.branch && h('li', { title: about.branch }, about.branch), commit && h('li', {}, home ? away(home, commit) : commit), h('li', {}, about.by.name),
         about.duration !== undefined && h('li', {}, long(about.duration)), about.state === 'running' && h('li', { class: 'so-far', title: `Since ${hour(about.started)}` }, soFar()), about.state !== 'running' && h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, when(about.started)),
         /^https:\/\//.test(pull) && h('li', {}, away(pull, `Pull request ${pull.split('/').at(-1)}`))),
+      isOn() && account.role && account.role !== 'viewer' && h('button', { class: 'button stop', onclick: () =>
+        sure(`Stop run ${about.number}?`, 'It ends now. What is here already stays.', 'Stop', async () => {
+          await ask(`${path}/stop`, { method: 'POST' });
+          await refresh();
+        }) }, 'Stop'),
     ];
   }
 

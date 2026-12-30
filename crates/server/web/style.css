@@ -166,6 +166,7 @@ a.run:hover { background: var(--stage); }
 .about li { position: relative; padding-left: 14px; }
 .about li::before { content: "·"; position: absolute; left: 5px; }
 .about a { text-decoration: underline; text-underline-offset: .2em; }
+.sum .stop { margin-top: 8px; }
 .turns { display: none; }
 .sum span { color: var(--soft); }
 .tests { overflow-y: auto; }

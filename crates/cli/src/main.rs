@@ -16,7 +16,7 @@ use everytest_engine::{
     profile::{Profile, Run, compare, trace},
     session,
 };
-use everytest_proof::prove::{Answer, Asked};
+use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -224,7 +224,7 @@ struct ProveArgs {
     #[arg(short, long)]
     config: Option<PathBuf>,
     /// How often the tests have to pass; more for one that failed at random
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, default_value_t = TIMES, value_parser = clap::value_parser!(u32).range(1..))]
     times: u32,
     /// Only compare the code of the tests, without running them
     #[arg(long)]

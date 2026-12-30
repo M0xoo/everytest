@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     copy::{Copy, git_text},
-    prove::{Place, Runner, left_main, place_in},
+    prove::{Place, Runner, TIMES, left_main, place_in},
 };
 
 /// Where the last case is, from the project.
@@ -205,13 +205,13 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
 
 /// Runs the test again, in copies of the project: as it is now, as it was when it passed, and in between.
 fn cause(directory: &Path, case: &Case) -> Result<Cause> {
-    const TIMES: u32 = 3;
     let directory = directory.canonicalize().map_err(|source| Error::Io { context: "cannot find the project".into(), source })?;
     let top = PathBuf::from(git_text(&directory, &["rev-parse", "--show-toplevel"])?);
     let top = top.canonicalize().unwrap_or(top);
     let inside = directory.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     let place = Place { directory: inside.clone(), root: inside, top, tests: Vec::new() };
     let runner = Runner::new(None)?;
+    runner.make_way(&directory)?;
     // Its line may have been another one before.
     let run = |copy: &Copy, times| runner.run(copy, &place, std::slice::from_ref(&case.file), times);
     let now = match run(&Copy::of(&place.top)?, TIMES) {

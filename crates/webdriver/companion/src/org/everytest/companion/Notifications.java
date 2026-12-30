@@ -58,13 +58,16 @@ public class Notifications extends NotificationListenerService {
     @Override
     public void onNotificationRemoved(StatusBarNotification told) {
         synchronized (seen) {
-            for (Seen each : seen) if (each.told.getKey().equals(told.getKey())) each.isRemoved = true;
+            for (Seen each : seen) {
+                if (!each.told.getKey().equals(told.getKey())) continue;
+                each.isRemoved = true;
+                return;
+            }
         }
     }
 
-    /** One that is posted again takes the place of what it was. */
+    /** One that is posted again is another one, as with Appium. */
     private static void add(StatusBarNotification told) {
-        seen.removeIf(each -> !each.isRemoved && each.told.getKey().equals(told.getKey()));
         seen.addFirst(new Seen(told));
         if (seen.size() > AT_MOST) seen.removeLast();
     }
@@ -84,8 +87,7 @@ public class Notifications extends NotificationListenerService {
 
     private static JSONObject describe(Seen seen) throws JSONException {
         StatusBarNotification told = seen.told;
-        Notification shown = told.getNotification();
-        Bundle more = shown.extras;
+        Bundle more = told.getNotification().extras;
         return new JSONObject()
                 .put("isGroup", told.isGroup())
                 .put("packageName", told.getPackageName())
@@ -93,12 +95,13 @@ public class Notifications extends NotificationListenerService {
                 .put("isOngoing", told.isOngoing())
                 .put("id", told.getId())
                 .put("tag", or(told.getTag()))
+                // Appium has the ticker in it, but always without its text.
                 .put("notification", new JSONObject()
                         .put("title", or(more.getCharSequence(Notification.EXTRA_TITLE)))
                         .put("bigTitle", or(more.getCharSequence(Notification.EXTRA_TITLE_BIG)))
                         .put("text", or(more.getCharSequence(Notification.EXTRA_TEXT)))
                         .put("bigText", or(more.getCharSequence(Notification.EXTRA_BIG_TEXT)))
-                        .put("tickerText", or(shown.tickerText))
+                        .put("tickerText", JSONObject.NULL)
                         .put("subText", or(more.getCharSequence(Notification.EXTRA_SUB_TEXT)))
                         .put("infoText", or(more.getCharSequence(Notification.EXTRA_INFO_TEXT)))
                         .put("template", or(more.getCharSequence(Notification.EXTRA_TEMPLATE))))

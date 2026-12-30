@@ -62,9 +62,9 @@ public class Door extends Application {
             case "greet":
                 return true;
             case "type":
-                return Keyboard.type(asked.getString("text"));
+                return Keyboard.type(asked.getString("text"), asked.getBoolean("shown"));
             case "act":
-                return Keyboard.act(asked.getInt("action"));
+                return Keyboard.act(asked.getInt("action"), asked.getBoolean("shown"));
             case "notifications":
                 return Notifications.all();
             default:

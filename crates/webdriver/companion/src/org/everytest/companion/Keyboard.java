@@ -10,12 +10,18 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 /** A keyboard without keys, which writes into the field that has the focus. */
 public class Keyboard extends InputMethodService {
     private static final long COMES_WITHIN = 5000;
+    private static final long IS_WANTED_WITHIN = 1000;
     private static final Object changed = new Object();
     private static Keyboard current;
+
+    /** Whether the system wants to see it. */
+    private boolean isWanted;
 
     @Override
     public void onCreate() {
@@ -42,6 +48,15 @@ public class Keyboard extends InputMethodService {
     }
 
     @Override
+    public boolean onShowInputRequested(int flags, boolean isAgain) {
+        synchronized (changed) {
+            isWanted = true;
+            changed.notifyAll();
+        }
+        return true;
+    }
+
+    @Override
     public boolean onEvaluateInputViewShown() {
         super.onEvaluateInputViewShown();
         return false;
@@ -52,61 +67,81 @@ public class Keyboard extends InputMethodService {
         return false;
     }
 
-    /** What leads to the field, or null when none has the focus. */
-    private static InputConnection field() throws InterruptedException {
-        long end = SystemClock.uptimeMillis() + COMES_WITHIN;
+    /**
+     * What leads to the field, or null when none has the focus. After a keyboard that `isShown` the system wants to see this one, and
+     * forgets that when this one leaves before.
+     */
+    private static InputConnection field(boolean isShown) throws InterruptedException {
+        long begin = SystemClock.uptimeMillis();
         synchronized (changed) {
             while (true) {
-                if (current != null && current.getCurrentInputStarted()) {
+                long passed = SystemClock.uptimeMillis() - begin;
+                boolean isSettled = !isShown || passed >= IS_WANTED_WITHIN;
+                if (current != null && current.getCurrentInputStarted() && (current.isWanted || isSettled)) {
                     InputConnection field = current.getCurrentInputConnection();
                     EditorInfo about = current.getCurrentInputEditorInfo();
                     if (field != null && about != null && about.inputType != InputType.TYPE_NULL) return field;
                 }
-                long left = end - SystemClock.uptimeMillis();
-                if (left <= 0) return null;
-                changed.wait(left);
+                if (passed >= COMES_WITHIN) return null;
+                changed.wait((isSettled ? COMES_WITHIN : IS_WANTED_WITHIN) - passed);
             }
         }
     }
 
     /** Whether there was a field to type into. */
-    static boolean type(String text) throws InterruptedException {
-        InputConnection field = field();
+    static boolean type(String text, boolean isShown) throws InterruptedException {
+        InputConnection field = field(isShown);
         if (field == null) return false;
         KeyCharacterMap keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
-        for (int at = 0; at < text.length(); at = text.offsetByCodePoints(at, 1)) {
-            String next = new String(Character.toChars(text.codePointAt(at)));
-            if (next.equals("\n")) {
-                press(field, KeyEvent.KEYCODE_ENTER, 0);
-                continue;
+        for (int at = 0, end; at < text.length(); at = end) {
+            end = at + 1;
+            if (!isPlain(text.charAt(at))) while (end < text.length() && !isPlain(text.charAt(end))) end++;
+            String part = text.substring(at, end);
+            for (KeyEvent event : keys.getEvents(spelled(part).toCharArray())) {
+                boolean isShift = event.getKeyCode() == KeyEvent.KEYCODE_SHIFT_LEFT;
+                if (isShift && event.getAction() == KeyEvent.ACTION_DOWN) shift(field);
             }
-            KeyEvent[] events = keys.getEvents(next.toCharArray());
-            boolean hasShift = events != null && events[0].getKeyCode() == KeyEvent.KEYCODE_SHIFT_LEFT;
-            if (hasShift) press(field, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
-            field.commitText(next, 1);
+            field.commitText(part, 1);
+            arrive(field);
         }
-        arrive(field);
         return true;
     }
 
+    private static boolean isPlain(char character) {
+        return character >= ' ' && character <= '~';
+    }
+
+    /**
+     * The keys for a text with Appium, which spells what has none in the UTF-7 of mail folders. The app gets the text, and hears of the
+     * Shift for each capital in it.
+     */
+    private static String spelled(String part) {
+        if (part.equals("&")) return "&-";
+        if (isPlain(part.charAt(0))) return part;
+        String base = Base64.getEncoder().withoutPadding().encodeToString(part.getBytes(StandardCharsets.UTF_16BE));
+        return "&" + base.replace('/', ',') + "-";
+    }
+
     /** Whether there was a field to do it in. */
-    static boolean act(int action) throws InterruptedException {
-        InputConnection field = field();
+    static boolean act(int action, boolean isShown) throws InterruptedException {
+        InputConnection field = field(isShown);
         if (field == null) return false;
         field.performEditorAction(action);
         arrive(field);
         return true;
     }
 
-    private static void press(InputConnection field, int code, int meta) {
+    private static void shift(InputConnection field) {
         long now = SystemClock.uptimeMillis();
-        int soft = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
-        field.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, soft));
-        field.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, soft));
+        int held = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        field.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0, held));
+        field.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0));
+        arrive(field);
     }
 
-    /** The field answers in turn, and so only after it has done everything before. */
+    /** Returns once the app has done everything before. A key only gets into its queue in the first turn. */
     private static void arrive(InputConnection field) {
+        field.getTextBeforeCursor(1, 0);
         field.getTextBeforeCursor(1, 0);
     }
 

@@ -155,11 +155,13 @@ impl Session {
     }
 
     /// Has the companion be the keyboard for one request, and answers whether there was a field for it.
-    async fn on_keyboard(&mut self, message: Value) -> Result<bool> {
+    async fn on_keyboard(&mut self, mut message: Value) -> Result<bool> {
         self.install_companion().await?;
         let ours = format!("{PACKAGE}/.Keyboard");
         let port = self.forward_companion().await?;
         let usual = self.shell("settings get secure default_input_method").await?;
+        let shown = self.run("dumpsys input_method | grep -q mInputShown=true").await?.2;
+        message["shown"] = json!(shown == 0);
         let usual = Some(usual.trim()).filter(|usual| !matches!(*usual, "" | "null") && *usual != ours);
         let taken = self.shell(&format!("ime enable {ours} && ime set {ours}")).await;
         let did = match taken {

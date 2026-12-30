@@ -487,11 +487,13 @@ test('the command of the report has the other options of the run, as a shell nee
     'my config.ts': `import { defineConfig } from '@playwright/test';
       export default defineConfig({ projects: [{ name: "Ada's phone" }, { name: 'desk' }] });`,
   });
-  const { stdout } = await project.checkAgain('-c', 'my config.ts', '--grep=names', "--project=Ada's phone", '-j1', '-x', '--continue=always');
+  // A shell adds variables of its own, so both runs come from one.
+  const check = (given: string) => project.run(['sh', '-c', `"$0" check ${given}`, everytest]);
+  const { stdout } = await check(`-c 'my config.ts' --grep=names --project="Ada's phone" -j1 -x --continue=always`);
   const [, options] = stdout.match(/Run it again: everytest check a\.spec\.ts:2 (.+)\n +It waits where it stopped, for ten minutes: this command/)!;
   expect(options).toBe(`--config 'my config.ts' --project 'Ada'\\''s phone' --workers 1 -x --continue always`);
   project.edit('a.spec.ts', "'Three'", "'Two'");
-  const second = await project.run(['sh', '-c', `"$0" check a.spec.ts:2 ${options}`, everytest]);
+  const second = await check(`a.spec.ts:2 ${options}`);
   expect(second.stdout).toContain('Carried on');
   expect(second.exitCode).toBe(0);
 });

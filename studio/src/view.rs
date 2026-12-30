@@ -264,8 +264,7 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
         .radius(6.0)
         .hover_fill(if is_chosen { paint.chosen } else { paint.up });
     let line = if is_chosen { line.fill(paint.chosen) } else { line };
-    let line = if above.is_empty() { line } else { line.help(title) };
-    line.child(
+    line.help(title).child(
         row()
             .h(27.0)
             .w_full()
@@ -450,7 +449,11 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
                     .child(label("Back to now", BODY, paint.soft).a11y_hidden()),
             )
             .child(el().w(6.0).shrink())
-            .child(button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected()));
+            .child(if state.can_run_again() {
+                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+            } else {
+                label("Not in the project any more", BODY, paint.faint).shrink()
+            });
     }
     let many = state.tests.iter().any(|test| test.listed.project != state.project);
     if let Some(test) = test.filter(|_| many || !state.project.is_empty()) {

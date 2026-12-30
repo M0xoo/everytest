@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::{
     keys,
     model::Status,
-    past::Past,
+    past::{Folder, Past, Runs},
     state::{Goal, Panel, State},
     view::view,
 };
@@ -317,6 +317,9 @@ fn says_what_is_wrong_with_a_run_that_cannot_be_opened() {
     let running = keep(&root, 6, first, &json!({}));
     let lock = fs::File::open(running.join(EVENTS)).unwrap();
     lock.lock().unwrap();
+    let gone = keep(&root, 7, first, &json!({}));
+    fs::remove_file(gone.join(EVENTS)).unwrap();
+    fs::create_dir(root.join(RUNS).join("mine")).unwrap();
     list_runs(&mut window);
     let of = |title: &str, more: &str| (title.to_owned(), more.to_owned());
     assert_eq!(
@@ -328,6 +331,7 @@ fn says_what_is_wrong_with_a_run_that_cannot_be_opened() {
             of("Cannot be opened", "Its file is damaged"),
             of("The tests did not run", "no such project"),
             of("Running", ""),
+            of("Cannot be opened", "Its file is not there or cannot be read"),
         ]
     );
     drop(lock);
@@ -542,5 +546,65 @@ fn a_run_that_was_stopped_says_in_which_test() {
     assert!(reads(&window, "The run was stopped here"));
     click(&mut window, "option", "opens, did not run");
     assert!(reads(&window, "It did not run") && !reads(&window, "Run it to see what it does"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Never change that file. Whoever comes back to a run of last year has one like it.
+#[test]
+fn a_run_kept_by_the_first_version_opens() {
+    let (mut window, root) = open();
+    let folder = root.join(RUNS).join("1798500000000-kept-by-version-1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(EVENTS), include_str!("version-1.jsonl")).unwrap();
+    list_runs(&mut window);
+    assert_eq!(says(&window), [("saves for later failed".into(), "GitHub Actions on main".into())]);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.open_run(past);
+        state.wait_for_opened();
+    });
+    window.frame(3.0);
+    assert!(window.state.problem.is_none());
+    for test in ["saves for later, failed", "opens, passed", "later"] {
+        assert!(shows(&window, "option", test), "{test}");
+    }
+    assert!(window.state.tests.iter().all(|test| test.steps.len() == usize::from(test.title() != "later")));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_list_of_runs_keeps_up_with_them() {
+    let root = folder();
+    let fails = fails(&root);
+    let first = fails.lines().next().unwrap();
+    let running = keep(&root, 1, first, &json!({})).join(EVENTS);
+    let lock = fs::File::open(&running).unwrap();
+    lock.lock().unwrap();
+    let runs = Folder::of(&root);
+    let says = || runs.list().iter().map(|past| past.says().0).collect::<Vec<_>>();
+    assert_eq!(says(), ["Running"]);
+    drop(lock);
+    assert_eq!(says(), ["Stopped after 0 of 0"]);
+    fs::write(&running, &fails).unwrap();
+    keep(&root, 0, &fails, &json!({}));
+    assert_eq!(says(), ["saves for later failed", "saves for later failed"]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_test_that_is_gone_cannot_run_again() {
+    let (mut window, root) = open();
+    keep(&root, 1, &fails(&root).replace("\"saves\"", "\"gone\""), &json!({}));
+    list_runs(&mut window);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.open_run(past);
+        state.wait_for_opened();
+    });
+    window.frame(3.0);
+    assert_eq!(window.state.selected.as_deref(), Some("gone"));
+    assert!(reads(&window, "Not in the project any more") && !shows(&window, "button", "Run again"));
+    window.update(|state, _| state.start_selected());
+    assert!(window.state.opened.is_some());
     fs::remove_dir_all(root).unwrap();
 }

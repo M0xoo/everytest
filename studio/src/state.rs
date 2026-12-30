@@ -95,6 +95,8 @@ pub struct State {
     /// The earlier runs of the project, once they are known.
     pub runs: Option<Vec<Past>>,
     pub lists_runs: bool,
+    /// How often that was opened or closed.
+    lists: u64,
     pub opened: Option<Opened>,
     openings: usize,
     keeper: Option<Arc<dyn Runs>>,
@@ -154,6 +156,7 @@ impl Default for State {
             selected: None,
             runs: None,
             lists_runs: false,
+            lists: 0,
             opened: None,
             openings: 0,
             keeper: None,
@@ -325,9 +328,32 @@ impl State {
 
     pub fn toggle_runs(&mut self) {
         self.lists_runs = !self.lists_runs;
+        self.lists += 1;
         if self.lists_runs {
             self.find_runs();
+            self.follow_runs();
         }
+    }
+
+    /// Looks again from time to time for as long as the list is open, as runs begin and end elsewhere too.
+    fn follow_runs(&self) {
+        let (Some(handle), list) = (self.handle.clone(), self.lists) else { return };
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(2));
+                let (tell, goes_on) = channel();
+                handle.update(move |state: &mut State, _| {
+                    let is_open = state.lists_runs && state.lists == list;
+                    if is_open {
+                        state.find_runs();
+                    }
+                    let _ = tell.send(is_open);
+                });
+                if goes_on.recv() != Ok(true) {
+                    return;
+                }
+            }
+        });
     }
 
     /// Looks for earlier runs, which takes a moment when there are many.
@@ -484,13 +510,19 @@ impl State {
     }
 
     pub fn start_selected(&mut self) {
+        if !self.can_run_again() {
+            return;
+        }
         let Some(test) = self.selected.clone() else { return };
         self.back_to_now();
-        // A test of an earlier run may be gone by now.
-        if self.tests.iter().any(|known| known.listed.id == test) {
-            self.select(&test);
-            self.start(&Goal::Test(test));
-        }
+        self.select(&test);
+        self.start(&Goal::Test(test));
+    }
+
+    /// Whether the selected test, which may be one of an earlier run, is still in the project.
+    pub fn can_run_again(&self) -> bool {
+        let tests = self.opened.as_ref().map_or(&self.tests, |opened| &opened.now.tests);
+        tests.iter().any(|known| self.selected.as_ref() == Some(&known.listed.id))
     }
 
     pub fn stop(&mut self) {

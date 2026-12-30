@@ -5,8 +5,9 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::Mutex,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -63,6 +64,7 @@ pub enum End {
 }
 
 const DAMAGED: &str = "Its file is damaged";
+const GONE: &str = "Its file is not there or cannot be read";
 const NEWER: &str = "A newer EveryTest wrote it";
 
 impl Past {
@@ -123,17 +125,36 @@ impl Past {
 /// The folder in which EveryTest keeps the last runs of a project.
 pub struct Folder {
     runs: PathBuf,
+    /// What was found the last time, by its name, and how long its file was and when it changed.
+    known: Mutex<HashMap<String, (Changed, Past)>>,
 }
+
+type Changed = Option<(u64, SystemTime)>;
 
 impl Folder {
     pub fn of(project: &Path) -> Self {
-        Self { runs: project.join(RUNS) }
+        Self { runs: project.join(RUNS), known: Mutex::default() }
     }
 
-    fn look(&self, id: String) -> Option<Past> {
-        let file = File::open(self.runs.join(&id).join(EVENTS)).ok()?;
-        let is_running = is_locked(&file);
-        let mut lines = BufReader::new(file).lines().map_while(Result::ok).peekable();
+    /// Reads a run, unless nothing has happened to it since `known`.
+    fn look(&self, id: String, known: Option<(Changed, Past)>) -> (Changed, Past) {
+        let file = File::open(self.runs.join(&id).join(EVENTS));
+        let about = file.as_ref().ok().and_then(|file| file.metadata().ok());
+        let changed = about.and_then(|about| Some((about.len(), about.modified().ok()?)));
+        let is_running = file.as_ref().is_ok_and(is_locked);
+        if let Some(known) = known
+            && known.0 == changed
+            && changed.is_some()
+            && is_running == (known.1.end == End::Running)
+        {
+            return known;
+        }
+        (changed, self.read(id, file.ok(), is_running))
+    }
+
+    fn read(&self, id: String, file: Option<File>, is_running: bool) -> Past {
+        let is_there = file.is_some();
+        let mut lines = file.into_iter().flat_map(|file| BufReader::new(file).lines().map_while(Result::ok)).peekable();
         let first = lines.next().unwrap_or_default();
         let unreadable = |reason| {
             let started = id.split('-').next().and_then(|started| started.parse().ok()).unwrap_or_default();
@@ -146,7 +167,13 @@ impl Folder {
                 id: id.clone(),
             }
         };
-        let Ok(run) = begins(&first) else { return Some(unreadable(begins(&first).err().unwrap_or(DAMAGED))) };
+        if !is_there {
+            return unreadable(GONE);
+        }
+        let run = match begins(&first) {
+            Ok(run) => run,
+            Err(reason) => return unreadable(reason),
+        };
         let mut titles: HashMap<String, String> = HashMap::new();
         // How each test ended the last time it ran.
         let mut ended: Vec<(String, Status)> = Vec::new();
@@ -158,7 +185,7 @@ impl Folder {
                 if lines.peek().is_none() {
                     break;
                 }
-                return Some(unreadable(DAMAGED));
+                return unreadable(DAMAGED);
             };
             match event {
                 Event::Found { tests } => {
@@ -196,13 +223,18 @@ impl Folder {
             },
         };
         let from = [run.agent.or(run.ci), run.branch.clone()].into_iter().flatten().collect::<Vec<_>>().join(" on ");
-        Some(Past { run: run.id, at: time(run.started), from, branch: run.branch, end, id })
+        Past { run: run.id, at: time(run.started), from, branch: run.branch, end, id }
     }
 }
 
 fn time(started: u64) -> ZonedDateTime {
     let started = i64::try_from(started).ok().and_then(|started| Timestamp::from_millisecond(started).ok());
     started.unwrap_or_default().to_zoned_datetime(TimeZone::system())
+}
+
+/// Whether a folder is called as EveryTest calls that of a run, beginning with the time.
+fn is_run(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(at, _)| at.len() == 13 && at.bytes().all(|digit| digit.is_ascii_digit()))
 }
 
 fn is_locked(file: &File) -> bool {
@@ -228,9 +260,14 @@ fn begins(line: &str) -> Result<Run, &'static str> {
 impl Runs for Folder {
     fn list(&self) -> Vec<Past> {
         let folders = fs::read_dir(&self.runs).into_iter().flatten().flatten();
-        let mut ids: Vec<_> = folders.filter_map(|folder| folder.file_name().into_string().ok()).collect();
+        let mut ids: Vec<_> =
+            folders.filter_map(|folder| folder.file_name().into_string().ok()).filter(|id| is_run(id)).collect();
         ids.sort_by(|one, other| other.cmp(one));
-        ids.into_iter().filter_map(|id| self.look(id)).collect()
+        let mut known = self.known.lock().unwrap();
+        let found: Vec<_> = ids.into_iter().map(|id| (id.clone(), self.look(id.clone(), known.remove(&id)))).collect();
+        let runs = found.iter().map(|(_, (_, past))| past.clone()).collect();
+        *known = found.into_iter().collect();
+        runs
     }
 
     fn tell(&self, id: &str, tell: &dyn Fn(News) -> bool) {

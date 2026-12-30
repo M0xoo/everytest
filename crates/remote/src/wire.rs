@@ -124,8 +124,6 @@ pub struct Result {
     pub path: String,
     pub hash: String,
     pub left: Left,
-    /// The hash it had when it was sent.
-    pub was: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

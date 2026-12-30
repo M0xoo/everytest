@@ -85,12 +85,19 @@ export const inPage = (code, given = 'argument', { handles = 0, keep = false } =
 /** Answers with what the test's function returns once that is truthy, or `null` when `left` milliseconds are over. */
 export const untilInPage = (code, polling) => `async (packed, left, ...handles) => {
   const argument = (${unpack})(packed, handles);
-  const end = performance.now() + left;
-  const pause = () => new Promise((resolve) => ${typeof polling === 'number' ? `setTimeout(resolve, ${polling})` : '{ requestAnimationFrame(resolve); setTimeout(resolve, 100); }'});
+  const inPage = {
+    setTimeout: (...given) => setTimeout(...given),
+    requestAnimationFrame: (then) => requestAnimationFrame(then),
+    now: () => performance.now(),
+  };
+  // Goes on whatever the test does to the clock.
+  const real = globalThis.__everytestClock?.real ?? inPage;
+  const end = real.now() + left;
+  const pause = () => new Promise((resolve) => ${typeof polling === 'number' ? `real.setTimeout(resolve, ${polling})` : '{ real.requestAnimationFrame(resolve); real.setTimeout(resolve, 100); }'});
   for (;;) {
     const value = await ${callable(code)}(argument);
     if (value) return value;
-    if (performance.now() >= end) return null;
+    if (real.now() >= end) return null;
     await pause();
   }
 }`;

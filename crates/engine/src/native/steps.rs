@@ -343,6 +343,33 @@ pub struct LastCall {
     pub target: Option<serde_json::Value>,
 }
 
+/// A fixture with time of its own, for which the test's clock stands still.
+struct Slot {
+    name: Name,
+    began: Instant,
+    limit: Duration,
+}
+
+/// Lets the clock go on that ran before, however the fixture ends.
+struct Turn<'a> {
+    test: &'a RunningTest,
+    began: Instant,
+    before: Option<Slot>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let spent = self.began.elapsed();
+        let mut before = self.before.take();
+        match &mut before {
+            Some(slot) => slot.began += spent,
+            None => self.test.apart.set(self.test.apart.get() + spent),
+        }
+        self.test.slot.replace(before);
+        self.test.changed.notify_waiters();
+    }
+}
+
 pub struct RunningTest {
     /// What Playwright calls it.
     pub id: String,
@@ -350,6 +377,9 @@ pub struct RunningTest {
     pub timeline: Rc<Timeline>,
     pub started: Instant,
     limit: Cell<Duration>,
+    slot: RefCell<Option<Slot>>,
+    /// What the fixtures with time of their own took.
+    apart: Cell<Duration>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
     /// Says that the test's time ended while it was waiting for something.
@@ -380,6 +410,8 @@ impl RunningTest {
             timeline: Timeline::new(started, 0),
             started,
             limit: Cell::new(limit),
+            slot: RefCell::default(),
+            apart: Cell::default(),
             changed: Notify::new(),
             given_up: RefCell::default(),
             out_of_time: RefCell::default(),
@@ -419,21 +451,38 @@ impl RunningTest {
         self.limit.get()
     }
 
-    /// Counts from the beginning of the test. Zero is no limit.
+    /// Counts from the beginning of the test, or of the fixture that has time of its own. Zero is no limit.
     pub fn set_limit(&self, limit: Duration) {
-        self.limit.set(limit);
-        self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
+        if let Some(slot) = &mut *self.slot.borrow_mut() {
+            slot.limit = limit;
+        } else {
+            self.limit.set(limit);
+            self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
+        }
         self.changed.notify_waiters();
     }
 
     /// Gives what cleans up its own time. The test still says how long it had itself.
     pub fn allow_clean_up(&self, time: Duration) {
-        self.limit.set(self.started.elapsed() + time);
+        self.limit.set(self.started.elapsed().saturating_sub(self.apart.get()) + time);
         self.changed.notify_waiters();
     }
 
     fn deadline(&self) -> Option<Instant> {
-        (!self.limit.get().is_zero()).then(|| self.started + self.limit.get())
+        let (began, limit) = match &*self.slot.borrow() {
+            Some(slot) => (slot.began, slot.limit),
+            None => (self.started + self.apart.get(), self.limit.get()),
+        };
+        (!limit.is_zero()).then(|| began + limit)
+    }
+
+    /// Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit.
+    pub async fn apart<T>(&self, name: Name, limit: Duration, work: impl Future<Output = T>) -> T {
+        let began = Instant::now();
+        let before = self.slot.replace(Some(Slot { name, began, limit }));
+        let _turn = Turn { test: self, began, before };
+        self.changed.notify_waiters();
+        work.await
     }
 
     /// Stops waiting for the test.
@@ -466,6 +515,9 @@ impl RunningTest {
     fn time_is_up(&self) -> Stop {
         let mut out_of_time = self.out_of_time.borrow_mut();
         let stop = out_of_time.get_or_insert_with(|| {
+            if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
+                return Stop::error(format!("Fixture \"{name}\" timeout of {}ms exceeded during setup.", limit.as_millis()));
+            }
             let limit = self.limit.get().as_millis();
             let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
             Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()))
@@ -501,7 +553,11 @@ impl RunningTest {
 
 #[cfg(test)]
 mod tests {
+    use tokio::time::sleep;
+
     use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(200);
 
     #[test]
     fn what_a_plugin_says_fits_into_its_answer() {
@@ -511,5 +567,31 @@ mod tests {
         };
         assert_eq!(of(500.0, 499.9), [(0.1, 499.9)]);
         assert_eq!(of(500.0, 502.0), [(1.1, 500.0)]);
+    }
+
+    #[tokio::test]
+    async fn fixtures_with_time_of_their_own_take_none_of_the_test() {
+        let test = RunningTest::new(Value::default(), LIMIT);
+        let inner = test.apart("inner".into(), Duration::ZERO, sleep(LIMIT * 3));
+        let outer = async {
+            inner.await;
+            let left = test.left().unwrap();
+            assert!(left > LIMIT / 2 && left <= LIMIT, "{left:?}");
+        };
+        test.apart("outer".into(), LIMIT, outer).await;
+        let left = test.left().unwrap();
+        assert!(left > LIMIT / 2 && left <= LIMIT, "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_fixture_ends_at_its_own_limit_and_the_test_at_the_rest_of_its() {
+        let test = RunningTest::new(Value::default(), LIMIT * 2);
+        let stop = tokio::select! {
+            stop = test.over() => stop,
+            () = test.apart("slow".into(), LIMIT, std::future::pending()) => unreachable!(),
+        };
+        assert_eq!(stop.message(), "Fixture \"slow\" timeout of 200ms exceeded during setup.");
+        test.take_out_of_time();
+        assert_eq!(test.over().await.message(), "Test timeout of 400ms exceeded.");
     }
 }

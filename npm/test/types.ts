@@ -57,6 +57,8 @@ test('a database', async ({ database }) => {
   await expect(database.query('SELECT name FROM customers WHERE id = ?', 1)).toHaveValue(/ada/i);
   const count: number = await database.table('customers').count();
   expect(count).toBe(1);
+  const address: string = await database.address();
+  expect(address).toContain('postgres:');
   // @ts-expect-error rows are not to be seen
   await expect(database.table('customers')).toBeVisible();
 });
@@ -74,6 +76,11 @@ signedIn('a fixture', async ({ user, page }) => {
 
 export default defineConfig({
   testDir: 'tests',
-  use: { baseURL: 'http://localhost', androidOptions: { app: 'app.apk', devices: 3 }, iosOptions: { device: 'iPad mini' } },
+  use: {
+    baseURL: 'http://localhost',
+    androidOptions: { app: 'app.apk', devices: 3 },
+    iosOptions: { device: 'iPad mini' },
+    databaseOptions: { server: 'postgres:18' },
+  },
   projects: [{ name: 'phone', use: { ...devices['iPhone 15'] } }],
 });

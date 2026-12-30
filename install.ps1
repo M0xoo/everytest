@@ -54,6 +54,7 @@ function Install-EveryTest {
   $from = switch ($wanted) {
     'preview' { "$downloads/download/preview" }
     'latest' { "$downloads/latest/download" }
+    { $_ -like '*-preview.*' } { "$downloads/download/preview"; break }
     default { "$downloads/download/v$($wanted -replace '^v')" }
   }
   $install = if ($env:EVERYTEST_INSTALL) { $env:EVERYTEST_INSTALL } else { Join-Path $env:USERPROFILE '.everytest' }
@@ -65,6 +66,10 @@ function Install-EveryTest {
   try {
     Write-Host "Downloading $name from $from"
     download "$from/SHA256SUMS" "$draft\SHA256SUMS"
+    # Only the newest preview is kept.
+    if ($wanted -like '*-preview.*' -and -not (Select-String -Quiet "^# .* commit $($wanted -replace '.*\.') " "$draft\SHA256SUMS")) {
+      fail "a newer preview took the place of $wanted; update EveryTest"
+    }
     download "$from/$name.tar.gz" "$draft\$name.tar.gz"
     $line = Get-Content "$draft\SHA256SUMS" | Where-Object { ($_ -split '\s+')[1] -eq "$name.tar.gz" }
     if (-not $line) { fail "$from/SHA256SUMS does not list $name.tar.gz" }
@@ -104,6 +109,8 @@ function Install-EveryTest {
     if (-not $here) { $env:Path = "$bin;$env:Path" }
     Write-Host 'It is on your PATH, here and in new terminals.'
   }
+  # Until the release the guide is only there.
+  Write-Host 'How to begin: https://github.com/M0xoo/everytest/blob/main/site/docs/getting-started.md#write-a-first-test'
 }
 
 # The last line, so that a download that was cut does nothing.

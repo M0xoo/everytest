@@ -486,7 +486,7 @@ fn networks(said: &str) -> Vec<Value> {
             let names = names.split('&').filter(|name| !name.is_empty() && *name != "NOT_VCN_MANAGED");
             names.map(|name| format!("{prefix}{name}")).collect::<Vec<_>>().join(",")
         };
-        let count = |before: &str| word(&can, before)?.trim_end_matches("Kbps").parse::<i64>().ok();
+        let count = |before: &str| word(&can, before)?.trim_end_matches(|end: char| !end.is_ascii_digit()).parse::<i64>().ok();
         let is_connected = state == "CONNECTED";
         Some(json!({
             "type": number(&TYPES, kind), "typeName": kind, "subtype": number(&SUBTYPES, subtype), "subtypeName": subtype,

@@ -1,0 +1,2 @@
+{ "repo": "chakra-ui/zag", "commit": "c7781390c1d7899ca17bb0d0f1b412876192c4cb", "env": { "FRAMEWORK": "react", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1" },
+  "install": ["npm install -g pnpm@12.31.0", "pnpm install --frozen-lockfile"] }

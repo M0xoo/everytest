@@ -52,7 +52,7 @@ struct Typing {
 
 impl Typing {
     fn of(call: &Call, console: &Console) -> Option<Self> {
-        const TYPING: [&str; 4] = ["fill", "key_up", "press", "types_secret"];
+        const TYPING: [&str; 5] = ["expect", "fill", "key_up", "press", "types_secret"];
         #[derive(Deserialize)]
         struct Params {
             typing: Option<Typing>,
@@ -62,6 +62,10 @@ impl Typing {
         }
         let Params { typing } = from_json(call.params.as_deref()).ok()?;
         let typing = Self { console: console.clone(), ..typing? };
+        if call.action.as_deref() == Some("expect") {
+            // Its title does not say what is expected.
+            return Some(typing);
+        }
         console.mask().hide(&typing.title, &typing.hidden);
         if call.action.as_deref() == Some("key_up") {
             // Nobody is going to say where that was typed.
@@ -335,8 +339,16 @@ impl Plugin {
             match routes.callers.remove(&id) {
                 Some(Caller::Worker { worker, outbox, id, method, typing }) => {
                     // The test may print it as soon as it has the answer.
-                    if let (Some(typing), Ok(answer)) = (&typing, &outcome) {
-                        typing.went(answer.as_deref());
+                    match (&typing, &outcome) {
+                        (Some(typing), Ok(answer)) => typing.went(answer.as_deref()),
+                        // What did not hold says so in its message.
+                        (Some(typing), Err(error)) => {
+                            let said = serde_json::from_str(&error.message).ok();
+                            if let Some(Typed { is_secret: true }) = said {
+                                typing.console.mask().add(&typing.text);
+                            }
+                        }
+                        _ => {}
                     }
                     if method == Method::Open
                         && let Ok(session) = &outcome

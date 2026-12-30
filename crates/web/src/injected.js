@@ -1596,7 +1596,7 @@
     let found = [];
     if (part.kind === 'role') {
       const same = elements.filter((element) => roleOf(element) === part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
-      found = rank(same, wanted(part.name), 0);
+      found = rank(same, wanted(part.name), 0.3);
       if (part.name !== undefined) {
         const others = elements.filter((element) => roleOf(element) && roleOf(element) !== part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
         found = [...found, ...rank(others, wanted(part.name), 0.6)].sort((a, b) => b.score - a.score);
@@ -1606,7 +1606,7 @@
       found = rank(leaves.map((element) => [element, textOf(element), line(element, hidden(element))]), wanted(part.value ?? part.hasText), 0.4);
     } else if (part.kind === 'label') {
       const fields = elements.filter((element) => element.labels?.length || element.hasAttribute('aria-label') || element.hasAttribute('placeholder'));
-      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0);
+      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0.3);
     } else if (part.kind === 'attribute') {
       const having = elements.filter((element) => element.hasAttribute(part.name));
       found = rank(having.map((element) => [element, element.getAttribute(part.name), describe(element)]), wanted(part.value), 0.3);
@@ -1883,7 +1883,8 @@
         if (!run) throw new Invalid(`unknown expectation "${matcher}"`);
         const { pass, received, missing } = target ? run(query(target), check) : run(check);
         const holds = not ? !pass && (!missing || ['toBeVisible', 'toBeAttached', 'toBeInViewport'].includes(matcher)) : pass;
-        return holds ? { value: null } : JSON.stringify({ received });
+        const is_secret = ['toHaveValue', 'toBeEmpty'].includes(matcher) && query(target).some((e) => controlOf(e).type === 'password');
+        return holds ? { value: { is_secret } } : JSON.stringify({ received, is_secret });
       }, timeout, true),
 
     /** Reads now for `count` and `state`; other properties wait for the element. */

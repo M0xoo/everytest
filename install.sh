@@ -122,6 +122,7 @@ main() {
   case $wanted in
     preview) from=$downloads/download/preview ;;
     latest) from=$downloads/latest/download ;;
+    *-preview.*) from=$downloads/download/preview ;;
     *) from=$downloads/download/v${wanted#v} ;;
   esac
 
@@ -133,6 +134,10 @@ main() {
 
   say "Downloading $name$(size "$from/$name.tar.gz") from $from"
   download "$from/SHA256SUMS" "$draft/SHA256SUMS"
+  # Only the newest preview is kept.
+  case $wanted in
+    *-preview.*) grep -q "^# .* commit ${wanted##*.} " "$draft/SHA256SUMS" || fail "a newer preview took the place of $wanted; update EveryTest" ;;
+  esac
   download "$from/$name.tar.gz" "$draft/$name.tar.gz"
   expected=$(awk -v file="$name.tar.gz" '$2 == file { print $1 }' "$draft/SHA256SUMS")
   [ -n "$expected" ] || fail "$from/SHA256SUMS does not list $name.tar.gz"
@@ -155,6 +160,8 @@ main() {
   put_on_path
   say
   say "Then, in your project: everytest check"
+  # Until the release the guide is only there.
+  say "How to begin: https://github.com/M0xoo/everytest/blob/main/site/docs/getting-started.md#write-a-first-test"
 }
 
 # On the last line, so that a download that stops half-way does nothing.

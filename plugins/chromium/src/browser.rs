@@ -111,6 +111,8 @@ pub struct Launch {
     pub number: Option<u64>,
     /// Others use it too, and what they do in it is none of our business.
     pub is_public: bool,
+    /// Tells it from others that are started the same way.
+    start: Option<u64>,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
@@ -251,7 +253,10 @@ struct Started {
 const FAREWELL: Duration = Duration::from_secs(10);
 
 /// How long a browser may take to start.
-pub const START: Duration = Duration::from_secs(30);
+const START: Duration = Duration::from_secs(30);
+
+/// How long an app made with Electron may take to end when its own code is over. macOS may hold it for 15 seconds.
+const LAST_BREATH: Duration = Duration::from_secs(2);
 
 /// How long a browser may take to open the port it was given.
 const OPENING: Duration = Duration::from_secs(5);
@@ -336,11 +341,17 @@ impl Browser {
         let Some(Started { process, profile, is_kept }) = &self.started else { return self.cdp.hang_up() };
         let mut process = process.lock().await;
         if *is_kept {
-            match &self.main {
-                Some(main) => main.quit().await,
-                None => drop(self.cdp.send(None, "Browser.close", json!({}))),
-            }
-            let _ = timeout(FAREWELL, process.ended()).await;
+            let patience = match &self.main {
+                Some(main) => {
+                    let _ = timeout(FAREWELL, main.quit()).await;
+                    LAST_BREATH
+                }
+                None => {
+                    drop(self.cdp.send(None, "Browser.close", json!({})));
+                    FAREWELL
+                }
+            };
+            let _ = timeout(patience, process.ended()).await;
         }
         process.kill().await;
         if !is_kept {

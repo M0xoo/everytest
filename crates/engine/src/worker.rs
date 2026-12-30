@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -70,7 +70,7 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
-    CarriedOn(CarriedOn),
+    CarriedOn(Box<CarriedOn>),
     GlobalDone {
         env: HashMap<String, String>,
     },
@@ -91,6 +91,8 @@ pub enum ToWorker {
         result: Option<Json>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<PluginError>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        phases: Vec<Phase>,
     },
     Event {
         plugin: String,
@@ -105,6 +107,8 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        /// Scripts that are not here, but on the computer that started the run.
+        kept_back: Vec<PathBuf>,
     },
     Run {
         project: usize,
@@ -313,6 +317,9 @@ pub struct LoadError {
     pub failure: Failure,
 }
 
+/// Why a test file that was not sent makes the run fail.
+pub const KEPT_BACK: &str = "Git ignores this file, so it stayed on your computer and its tests cannot run here.\nSend it with `git add -f`, or copy it to the machine once";
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Failure {
     pub message: String,
@@ -352,6 +359,10 @@ pub struct CarriedOn {
     pub result: Option<TestResult>,
     /// Milliseconds of steps that were not run again.
     pub saved: f64,
+    /// Whether it stopped at the same step, and can be tried once more.
+    pub stuck: bool,
+    /// How many steps were done again, if the app was taken for the one that changed.
+    pub repeated: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -362,6 +373,9 @@ pub struct TestResult {
     pub duration: f64,
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
+    /// What the time between its steps went on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub page_errors: Vec<String>,
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
@@ -395,11 +409,16 @@ pub struct TestResult {
 
 impl TestResult {
     fn clean(&mut self, mask: &Mask) {
+        fn clean_phases(phases: &mut [Phase], mask: &Mask) {
+            phases.iter_mut().filter_map(|phase| phase.detail.as_mut()).for_each(|said| mask.clean(said));
+        }
         fn clean_step(step: &mut Step, mask: &Mask) {
             [&mut step.title].into_iter().chain(&mut step.error).for_each(|said| mask.clean(said));
+            clean_phases(&mut step.phases, mask);
             step.steps.iter_mut().for_each(|step| clean_step(step, mask));
         }
         self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        clean_phases(&mut self.phases, mask);
         for Failure { message, snippet, .. } in &mut self.errors {
             [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
         }
@@ -461,6 +480,9 @@ pub struct PageView {
 pub struct Step {
     pub title: String,
     pub kind: String,
+    /// The line of the test that did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     pub start: f64,
     pub duration: f64,
     pub error: Option<String>,
@@ -470,6 +492,9 @@ pub struct Step {
     /// Still going when the test was given up on.
     #[serde(default)]
     pub unfinished: bool,
+    /// What its time went on, as far as no step inside of it says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
 }
 
@@ -664,4 +689,27 @@ async fn receive(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_the_time_went_on_shows_no_secret() {
+        let phases = json!([{ "kind": "request", "at": 0, "ms": 5, "detail": "/reset/hunter22" }]);
+        let step =
+            json!({ "title": "a", "kind": "expect", "start": 0, "duration": 5, "error": null, "phases": phases, "steps": [] });
+        let result = json!({
+            "index": 0, "status": "passed", "duration": 5, "errors": [], "steps": [step], "phases": phases, "page_errors": []
+        });
+        let mut result: TestResult = serde_json::from_value(result).unwrap();
+        let mut mask = Mask::default();
+        mask.add("hunter22");
+        result.clean(&mask);
+        let shown = serde_json::to_string(&result).unwrap();
+        assert_eq!(shown.matches("/reset/•••").count(), 2, "{shown}");
+    }
 }

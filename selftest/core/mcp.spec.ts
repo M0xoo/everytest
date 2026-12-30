@@ -1,6 +1,7 @@
 // Talks to `everytest mcp` as a coding agent does: one JSON message per line, on its stdin and stdout.
 import { spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { chmodSync, readdirSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { everytest, expect, freePort, Project, test as base } from '../project';
 
 const files = (port: number) => ({
@@ -91,9 +92,17 @@ class Client {
   }
 }
 
+const program = (project: Project, name: string, script: string) => {
+  project.write({ [`bin/everytest-${name}`]: `#!/bin/sh\n${script}\n` });
+  chmodSync(project.at(`bin/everytest-${name}`), 0o755);
+};
+
 const test = base.extend<{ stranger: Client; client: Client }>({
   stranger: async ({ project }, use) => {
     project.write(files(await freePort()));
+    program(project, 'odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+    program(project, 'broken', 'exit 7');
+    project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
     const client = new Client(project);
     await use(client);
     expect(await client.leave()).toBe(0);
@@ -107,7 +116,8 @@ const test = base.extend<{ stranger: Client; client: Client }>({
 test('a client finds the tools', async ({ stranger }) => {
   expect((await stranger.greet()).serverInfo.name).toBe('everytest');
   const { result } = await stranger.ask('tools/list', {});
-  expect(result.tools.map((tool) => tool.name).sort()).toEqual(['list_tests', 'read_docs', 'run_tests', 'try_steps']);
+  const names = ['list_plugins', 'list_tests', 'profile_run', 'read_docs', 'run_tests', 'try_steps'];
+  expect(result.tools.map((tool) => tool.name).sort()).toEqual(names);
   for (const tool of result.tools) expect(tool.inputSchema.type).toBe('object');
 });
 
@@ -134,6 +144,23 @@ test('running tests', async ({ client }) => {
     text: expect.stringContaining('no tests found'),
     isError: true,
   });
+});
+
+test('a test that waits can be run from the start', async ({ client, project }) => {
+  project.write({
+    'b.spec.ts': `import { test, expect } from '@playwright/test';
+test('waits @main', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForTimeout(1100);
+  await expect(page.locator('h1')).toHaveText('Second', { timeout: 100 });
+});`,
+  });
+  const tests = ['b.spec.ts:2'];
+  expect((await client.call('run_tests', { tests })).text).toContain('It waits where it stopped');
+  expect((await client.call('run_tests', { tests })).text).toContain('Starting over');
+  const { text } = await client.call('run_tests', { tests, from_start: true });
+  expect(text).toMatch(/1 failed/);
+  expect(text).not.toMatch(/Starting over|Carried on|It waits where it stopped/);
 });
 
 test('steps go on from the ones before', async ({ client, project }) => {
@@ -202,4 +229,24 @@ test('the docs', async ({ client }) => {
     text: expect.stringContaining('getting-started'),
     isError: true,
   });
+});
+
+test("a stranger's plugin is there like ours", async ({ project, client }) => {
+  const { text: listed } = await client.call('list_plugins');
+  expect(listed).toMatch(/^- odd 1: tests ask for the fixture `odd`; 6 actions$/m);
+  expect(listed).toMatch(/^- terminal [\d.]+: tests ask for the fixture `terminal`; \d+ actions$/m);
+  expect(listed).toMatch(/^- chromium [\d.]+: a browser: tests ask for the fixture `page`; \d+ actions$/m);
+  expect(listed).toMatch(/^- broken: cannot be used, .*stopped before it answered `hello`/m);
+  expect(listed).not.toContain('notes');
+
+  const { text: help } = await client.call('read_docs', { page: 'odd' });
+  expect(help).toMatch(/^# odd, version 1\n[^]*- `greet` \(act\): greet\n/);
+  expect(await client.call('read_docs', { page: 'broken' })).toMatchObject({ text: expect.stringContaining('stopped before it answered'), isError: true });
+  expect((await client.call('read_docs', { page: 'nothing' })).text).toMatch(/there is getting-started, .*\bodd\b/);
+
+  const { text } = await client.try('console.log(await odd.greet());', { fixtures: ['odd'] });
+  expect(text).toContain('hello');
+  // One that is installed later is there without a new start.
+  program(project, 'notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+  expect((await client.call('list_plugins')).text).toContain('- notes 1: ');
 });

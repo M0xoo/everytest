@@ -52,9 +52,13 @@ Most options of `playwright test` are there, with the same names; `everytest che
 - `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
 - A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
+## Make tests faster
+
+`everytest profile --json` says what the time of the last run went on, without running anything: `slowest_actions` have the line and the reason, `again_and_again` what many tests set up anew, and `findings` what to change, with the evidence and an estimate of the time it saves. Keep a copy of `.everytest/last-run.json` before a change, and `everytest profile --compare <copy>` says what it did.
+
 ## Try steps
 
-`everytest mcp` is an MCP server with `run_tests`, `list_tests`, `try_steps` and `read_docs`. If you have its tools, use them instead of the command line. `try_steps` does steps in a page, terminal or app that stays open from one call to the next, and shows what is there after each. If you do not have them, offer to add the server; in Claude Code:
+`everytest mcp` is an MCP server with `run_tests`, `list_tests`, `try_steps`, `profile_run` and `read_docs`. If you have its tools, use them instead of the command line. `try_steps` does steps in a page, terminal or app that stays open from one call to the next, and shows what is there after each. If you do not have them, offer to add the server; in Claude Code:
 
 ```sh
 claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
@@ -65,7 +69,7 @@ claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
 1. Read the whole failure before you run anything again. It has the step, the closest matches, errors in the page, and the page as text.
 2. If the page was shortened, all of it is in `.everytest/last-run.json`.
 3. Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
-4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts.
+4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts. A failure of a test that was carried on can come from the old page, or from steps done twice: add `--continue never` before you change anything because of it.
 5. Run the whole suite at the end.
 
 ## Write a test
@@ -110,7 +114,13 @@ export default defineConfig({
 | | Do | Find | Check |
 |---|---|---|---|
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
-| `database` (SQLite) | `insert` `run` `runFile`; `rows` `row` `value` `count` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
+| `database` (SQLite, Postgres, MySQL, MariaDB) | `insert` `run` `runFile`; `rows` `row` `value` `count` `address` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
+| `redis` (Redis, Valkey) | `set` `run`; `value` `address` read | `key` `keys` | `toExist` `toHaveValue` `toContain` `toHaveCount` |
+| `mongodb` | `insert` `run`; `documents` `document` `count` `address` read | `find` | `toHaveCount` `toBeEmpty` `toHaveDocuments` `toContainDocument` |
+| `rabbitmq` | `declare` `publish`; `messages` `count` `address` read | `published` `delivered` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `kafka` | `createTopic` `send`; `messages` `count` `address` read | `topic` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `mail` | `link` (waits); `messages` `count` `address` read | `to` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `s3` (S3) | `put` `putFile`; `value` `about` `keys` `address` read | `object` `objects` | `toExist` `toHaveValue` `toHaveCount` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
 | `desktop` (Mac, Windows and Linux apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `setClipboard` `launch` `stop`; `clipboard` `logs` | as for phones | as for phones |
 

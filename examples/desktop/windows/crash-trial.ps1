@@ -24,8 +24,9 @@ while ((Get-Date) -lt $end -and $crashes -lt 3) {
   if ($rounds -eq 1) {
     Start-Sleep 4
     $plugin = Get-Process everytest-desktop | Select-Object -First 1
-    & $cdb -pv -p $plugin.Id -c "!heap -p; q" *> stacks/control-heap.txt
-    if (-not (Select-String -Path stacks/control-heap.txt -Pattern "PAGE_HEAP" -Quiet)) { Get-Content stacks/control-heap.txt -Tail 20; "the page heap is not on"; exit 1 }
+    & $cdb -pv -p $plugin.Id -c "!gflag; !ext.heap -p; lm m verifier; q" *> stacks/control-heap.txt
+    if (-not (Select-String -Path stacks/control-heap.txt -Pattern "ENABLE_PAGE_HEAP|^[0-9a-f``]+ [0-9a-f``]+\s+verifier" -Quiet)) { Get-Content stacks/control-heap.txt | Select-String -NotMatch NatVis | Select-Object -Last 40; "the page heap is not on"; exit 1 }
+    Select-String -Path stacks/control-heap.txt -Pattern "PAGE_HEAP|verifier|hpa" | ForEach-Object Line
   }
   if (-not $round.WaitForExit(180000)) { "round $rounds took 3 minutes"; Stop-Process -Name everytest-desktop -Force; $round.WaitForExit(20000) | Out-Null }
   $said = Select-String -Path out.txt,err.txt -Pattern "passed|starts," | Select-Object -Last 1
@@ -37,7 +38,7 @@ while ((Get-Date) -lt $end -and $crashes -lt 3) {
     $at = Select-String -Path $to -Pattern "Attempt to \w+ (?:from|to) address ([0-9a-f``]+)" | Select-Object -First 1
     if ($at) {
       $address = $at.Matches[0].Groups[1].Value
-      & $cdb -z $dump.FullName -lines -c "!heap -p -a $address; q" *>> $to
+      & $cdb -z $dump.FullName -lines -c "!ext.heap -p -a $address; !analyze -v; q" *>> $to
     }
     "crash: $to"
     Remove-Item $dump.FullName

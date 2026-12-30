@@ -25,13 +25,10 @@ async function run(command, args, cwd, env = {}) {
     const running = execFileSync('ps', ['-axww', '-o', 'pid,ppid,etime,command'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n');
     // Not the many processes that a browser has.
     const ours = running.filter(line => /everytest|worker\.mjs|ssh/.test(line) && !line.includes('--type=')).map(line => line.slice(0, 300));
-    console.log(`stands still after ${LIMIT / 1000} s: ${command} ${args.join(' ')}\nwhat runs:\n${ours.join('\n')}`);
-    // It says which tests it stops.
-    child.kill('SIGINT');
-    setTimeout(() => {
-      console.log(`what it said last:\n${said.split('\n').slice(-40).join('\n')}`);
-      process.exit(1);
-    }, 10_000);
+    // The tests that are missing in what it said are those that did not end.
+    console.log(`stands still after ${LIMIT / 1000} s: ${command} ${args.join(' ')}\nwhat runs:\n${ours.join('\n')}\nwhat it said:\n${said}`);
+    child.kill();
+    process.exit(1);
   }, LIMIT);
   const code = await over;
   clearTimeout(limit);

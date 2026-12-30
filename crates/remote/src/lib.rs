@@ -26,7 +26,11 @@ pub use wire::{Telling, Tells};
 
 /// The SHA-256 of `content`, as text.
 fn hash(content: &[u8]) -> String {
-    Sha256::digest(content).iter().fold(String::with_capacity(64), |mut text, byte| {
+    as_text(&Sha256::digest(content))
+}
+
+fn as_text(hash: &[u8]) -> String {
+    hash.iter().fold(String::with_capacity(64), |mut text, byte| {
         let _ = write!(text, "{byte:02x}");
         text
     })

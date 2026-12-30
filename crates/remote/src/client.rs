@@ -27,7 +27,9 @@ use tokio::{
 
 use crate::{
     agent::Act,
-    files::{self, entry, ignored, is_as_named, is_private, kind_of, list, pack, place, scripts_that_stay, stays, unpack},
+    files::{
+        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
+    },
     hash,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
@@ -35,7 +37,7 @@ use crate::{
     plugin::{Plugin, content, is_ours, locate},
     stream::{Ends, Way, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Kind, Left, Order, Project, Tells, receive},
+    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -53,6 +55,10 @@ const MANY: usize = 200;
 const NAMED: usize = 10;
 /// How long the config may take to be read here once a run is over there.
 const READING: Duration = Duration::from_secs(10);
+/// How long the next piece of a file may take that a run left.
+const ARRIVING: Duration = Duration::from_secs(120);
+/// How much a run may leave: a machine could fill the disk.
+const ALL: u64 = 32 << 30;
 /// How much of what a run prints is searched for hints.
 const HEARD: usize = 1 << 20;
 
@@ -531,9 +537,15 @@ impl<'s> Run<'s> {
         }
         for index in wants {
             let Some(entry) = entries.get(index) else { continue };
-            let packed = pack(&root, &entry.path);
-            let packed = packed.map_err(|source| Error::Io { context: format!("cannot read {}", entry.path), source })?;
-            link.send(&Order::Content { index, bytes: packed.len() }, &packed).await?;
+            let failed = |source| Error::Io { context: format!("cannot read {}", entry.path), source };
+            let mut pieces = Pieces::of(&root, &entry.path).map_err(failed)?;
+            loop {
+                let (packed, is_more) = pieces.next().map_err(failed)?;
+                link.send(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
+                if !is_more {
+                    break;
+                }
+            }
         }
         Ok(())
     }
@@ -738,25 +750,67 @@ impl<'s> Run<'s> {
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
         self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
+        let mut arriving: Option<(String, Draft)> = None;
+        let (mut came, mut size) = (Instant::now(), 0);
         while !wanted.is_empty() {
-            let (Answer::Content { path, .. }, bytes) = self.link()?.next().await? else { continue };
-            let Some(left) = wanted.remove(&path) else { continue };
-            let Ok(mut content) = unpack(&bytes) else { continue };
-            if left == Left::Report
-                && let Ok(text) = std::str::from_utf8(&content)
-            {
-                content = self.link()?.folders.file_home(text).into_bytes();
+            let answer = timeout_at(came + ARRIVING, self.link()?.next()).await;
+            let Ok(answer) = answer else {
+                let name = self.machine_name();
+                return Err(Error::Setup(format!(
+                    "{name} said what the run left, and does not send it: {}",
+                    some(&wanted.into_keys().collect::<Vec<_>>())
+                ))
+                .into());
+            };
+            let (Answer::Content { path, bytes: length, is_more }, bytes) = answer? else { continue };
+            let Some(left) = wanted.get(&path).copied() else { continue };
+            came = Instant::now();
+            if !is_more || length == 0 {
+                wanted.remove(&path);
             }
+            let begun = arriving.take().filter(|(of, _)| *of == path).map(|(_, draft)| draft);
+            if length == 0 {
+                continue;
+            }
+            let before = begun.as_ref().map_or(0, Draft::size);
+            let draft =
+                begun.map_or_else(|| Draft::new(&self.root, &path), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
+            let mut draft = match draft {
+                Ok(draft) => draft,
+                Err(error) => {
+                    eprintln!("  ! cannot write {path}: {error}");
+                    wanted.remove(&path);
+                    continue;
+                }
+            };
+            size += draft.size() - before;
+            if size > ALL {
+                let name = self.machine_name();
+                return Err(
+                    Error::Setup(format!("{name} sends more than {} GB of results, so the rest stays there", ALL >> 30)).into()
+                );
+            }
+            if is_more {
+                arriving = Some((path, draft));
+                continue;
+            }
+            let folders = &self.link()?.folders;
+            let ready = if left == Left::Report { draft.rewrite(|text| folders.file_home(text)) } else { Ok(()) };
+            let hash = ready.and_then(|()| draft.hash());
+            // It may have taken a while, so this is the last thing before.
             if !self.is_free(&path, left) {
                 continue;
             }
-            let is_program = matches!(entry(&self.root, path.clone()), Ok(Some(entry)) if entry.kind == Kind::Program);
-            if let Err(error) = files::write(&self.root, &path, if is_program { Kind::Program } else { Kind::File }, &content) {
-                eprintln!("  ! cannot write {path}: {error}");
-                continue;
-            }
+            let written = hash.and_then(|hash| draft.put(kind_here(&self.root.join(&path))).map(|()| hash));
+            let hash = match written {
+                Ok(hash) => hash,
+                Err(error) => {
+                    eprintln!("  ! cannot write {path}: {error}");
+                    continue;
+                }
+            };
             if left == Left::Changed || self.sent.contains_key(&path) {
-                self.sent.insert(path.clone(), hash(&content));
+                self.sent.insert(path.clone(), hash);
                 is_known = false;
             }
             if left == Left::Changed {
@@ -903,7 +957,7 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
 /// A connection to an agent.
 struct Link {
     writer: Box<dyn AsyncWrite + Send + Unpin>,
-    arrives: mpsc::UnboundedReceiver<(Answer, Vec<u8>)>,
+    arrives: mpsc::Receiver<(Answer, Vec<u8>)>,
     /// When anything came last.
     heard: Arc<Mutex<Instant>>,
     reading: JoinHandle<()>,
@@ -933,14 +987,17 @@ impl Link {
         let say = |text: String| eprintln!("  {text}");
         let Agent { reader, stream, hello } = launch::launch(way, name, is_windows, Act::Serve, &say).await?;
         let heard = Arc::new(Mutex::new(Instant::now()));
-        let (sender, arrives) = mpsc::unbounded_channel();
+        let (sender, arrives) = mpsc::channel(16);
         let mut reader = BufReader::with_capacity(PIECE, Heard { reader, at: Arc::clone(&heard) });
+        let still_heard = Arc::clone(&heard);
         let reading = tokio::spawn(async move {
             let mut line = String::new();
             while let Ok(Some(answer)) = receive::<Answer>(&mut reader, &mut line).await {
-                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).is_err() {
+                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).await.is_err() {
                     break;
                 }
+                // While there was no room, nobody listened.
+                *still_heard.lock().unwrap() = Instant::now();
             }
         });
         let mut link = Self {

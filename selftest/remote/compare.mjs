@@ -44,6 +44,8 @@ function outcomes(report, project) {
             status,
             errors: inTime(errors.map(error => plain(error.message, project))),
             files: files.sort(),
+            // Where a test that ran out of time was in its work is chance.
+            late: errors.some(({ message }) => message?.includes('Test timeout of ')) ? attachments.flatMap(({ path }) => (path ? [`${relative(project, path).split('/').slice(0, 2).join('/')}/`] : [])) : undefined,
             stdout: plain(stdout.map(({ text }) => text).join(''), project),
             stderr: plain(stderr.map(({ text }) => text).join(''), project),
           });
@@ -182,6 +184,14 @@ for (const folder of folders) {
     console.log(`stays on the machine, as Git ignores it: ${name}`);
     back.set(name, left.get(name));
   }
+  const late = new Set();
+  for (const [name, { late: folders }] of [...here.found, ...there.found]) {
+    if (!folders) continue;
+    console.log(`ran out of time, so its files are not compared: ${name}`);
+    for (const folder of folders) late.add(folder);
+    for (const { found } of [here, there]) if (found.has(name)) Object.assign(found.get(name), { files: [], late: undefined });
+  }
+  for (const some of [mine, back, left]) for (const name of some.keys()) if ([...late].some(folder => name.startsWith(folder))) some.delete(name);
   const kinds = {
     run: differing(here.found, there.found, results),
     'file that came back': differing(mine, back, contents),

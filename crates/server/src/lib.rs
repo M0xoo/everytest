@@ -20,7 +20,7 @@ mod store;
 mod story;
 mod teams;
 
-pub use client::{allow, login, login_by_link, logout};
+pub use client::{allow, login, login_by_link, logout, show};
 pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;
 pub use send::{Proof, Sender, tell};

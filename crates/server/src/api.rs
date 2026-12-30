@@ -205,7 +205,7 @@ pub struct MadeKey {
 }
 
 /// What a key is for: `GET /v1/key`, asked with it.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]

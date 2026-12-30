@@ -186,7 +186,7 @@ impl Phone {
             is_closed: Mutex::default(),
         };
         // What the test before left unanswered would be in the way of this one.
-        device.answer_prompt(Answer::No).await?;
+        device.refuse_prompts().await?;
         if let Some(app) = &phone.app {
             phone.bundle = Some(device.install(app, !options.keep_data, phone.grants).await?);
         }

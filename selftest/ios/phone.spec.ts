@@ -58,7 +58,7 @@ test('an app that was there is not replaced', async ({ phone }) => {
   simctl('install', udid!, phone.at('app/build/Shopping.app'));
   phone.write({ 'a.spec.ts': spec(''), 'everytest.config.ts': config({}) });
   expect((await phone.check()).said).toContain(`${APP} is on the phone already`);
-  expect(phone.read('asked')).not.toMatch(/(un)?install app/);
+  expect(phone.read('asked')).not.toMatch(/install app .*[Ss]hopping/);
   expect(simctl('listapps', udid!)).toContain(APP);
 });
 

@@ -371,12 +371,19 @@ impl Device {
     async fn see(&self) -> Result<Value> {
         let mut seen = self.ask(json!({ "do": "look" })).await?;
         while self.agrees.load(Ordering::Relaxed) {
-            let buttons = screen::buttons_of_alert(&seen["root"]);
             // No is the first of two and the last of three.
-            let Some(yes) = buttons.get(1).or(buttons.first()) else { break };
+            let yes = |seen: &Value| {
+                let buttons = screen::buttons_of_alert(&seen["root"]);
+                buttons.get(1).or(buttons.first()).copied()
+            };
+            let Some(first) = yes(&seen) else { break };
             sleep(PROMPT_IS_DEAF_FOR).await;
-            self.ask(json!({ "do": "touch", "path": [[yes.x, yes.y, 0]], "held": 0 })).await?;
-            sleep(PROMPT_IS_DEAF_FOR).await;
+            seen = self.ask(json!({ "do": "look" })).await?;
+            // One that was answered may just have been on its way out.
+            if yes(&seen) != Some(first) {
+                continue;
+            }
+            self.ask(json!({ "do": "touch", "path": [[first.x, first.y, 0]], "held": 0 })).await?;
             seen = self.ask(json!({ "do": "look" })).await?;
         }
         let mut since = self.asked_since.lock().await;

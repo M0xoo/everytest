@@ -102,6 +102,26 @@ static const CGFloat FILM_SIDE = 1280;
 
 @end
 
+/// What `ask` answers on the main thread, the only one that may change the phone. It waits there for the run to be over.
+static id onMain(id (^ask)(void)) {
+    __block id answer;
+    __block NSException *refused;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    // Not on the main queue: what is asked may wait for that one itself.
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+      @try {
+          answer = ask();
+      } @catch (NSException *exception) {
+          refused = exception;
+      }
+      dispatch_semaphore_signal(done);
+    });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (refused) @throw refused;
+    return answer;
+}
+
 /// Does what `simctl` does for a simulator, and undoes it in the end.
 @interface Phone : Device
 @end
@@ -114,7 +134,6 @@ static const CGFloat FILM_SIDE = 1280;
 
 - (id)answer:(NSDictionary *)asked {
     NSString *what = asked[@"do"];
-    XCUIDevice *phone = XCUIDevice.sharedDevice;
     if ([what isEqual:@"picture"]) return [XCUIScreen.mainScreen.screenshot.PNGRepresentation base64EncodedStringWithOptions:0];
     if ([what isEqual:@"film"]) {
         _film = [Film new];
@@ -125,6 +144,18 @@ static const CGFloat FILM_SIDE = 1280;
         _film = nil;
         return [film base64EncodedStringWithOptions:0] ?: NSNull.null;
     }
+    if ([@[ @"appearance", @"appear", @"move", @"open" ] containsObject:what]) {
+        return onMain(^{
+          return [self change:asked];
+        });
+    }
+    if ([what isEqual:@"turn"]) _isTurned = YES;
+    return [super answer:asked];
+}
+
+- (id)change:(NSDictionary *)asked {
+    NSString *what = asked[@"do"];
+    XCUIDevice *phone = XCUIDevice.sharedDevice;
     if ([what isEqual:@"appearance"]) return phone.appearance == XCUIDeviceAppearanceDark ? @"dark" : @"light";
     if ([what isEqual:@"appear"]) {
         if (!_appearanceBefore) _appearanceBefore = @(phone.appearance);
@@ -138,12 +169,8 @@ static const CGFloat FILM_SIDE = 1280;
         phone.location = [[XCUILocation alloc] initWithLocation:place];
         return @YES;
     }
-    if ([what isEqual:@"open"]) {
-        [phone.system openURL:[NSURL URLWithString:asked[@"url"]]];
-        return @YES;
-    }
-    if ([what isEqual:@"turn"]) _isTurned = YES;
-    return [super answer:asked];
+    [phone.system openURL:[NSURL URLWithString:asked[@"url"]]];
+    return @YES;
 }
 
 - (void)restore {

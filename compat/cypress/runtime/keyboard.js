@@ -194,6 +194,8 @@ class Typist {
   constructor(doc) {
     this.doc = doc;
     this.changed = false;
+    /** Whether the browser itself made a click of the last key. */
+    this.isClicked = false;
     /** The keys that this command holds down. */
     this.holds = new Set();
   }
@@ -207,7 +209,12 @@ class Typist {
     const number = type === 'keypress' ? (more.charCode ?? 0) : keyCode;
     // Its constructor leaves these at 0.
     for (const [name, value] of Object.entries({ keyCode: number, which: number, charCode: type === 'keypress' ? number : 0 })) Object.defineProperty(event, name, { value });
-    return target.dispatchEvent(event);
+    const win = target.ownerDocument.defaultView;
+    const hear = (click) => (this.isClicked ||= click.target === target);
+    win.addEventListener('click', hear, true);
+    const isAllowed = target.dispatchEvent(event);
+    win.removeEventListener('click', hear, true);
+    return isAllowed;
   }
   hold(name) {
     const [key, code, keyCode] = MODIFIER_KEYS[name];
@@ -224,6 +231,7 @@ class Typist {
   }
   /** Keys pressed together, as `{ctrl+a}`, are a shortcut and type nothing. */
   down(key, isShortcut) {
+    this.isClicked = false;
     const isAllowed = this.event('keydown', key);
     if (!isAllowed) return;
     if (key.text && !isShortcut) {
@@ -234,6 +242,7 @@ class Typist {
   }
   act({ key, text }, isShortcut) {
     const { target } = this;
+    rememberField(target, true);
     const drop = (kind, edit) => change(target, kind, null, edit);
     if (key === 'Enter') {
       if (isTextField(target) && nameOf(target) === 'input') send(target, 'InputEvent', 'beforeinput', { inputType: 'insertLineBreak' });
@@ -242,7 +251,7 @@ class Typist {
       else if (isTextField(target)) {
         this.commit();
         submitBy(target);
-      } else if (target.matches('button, a[href], summary, input')) target.click();
+      } else if (!this.isClicked && target.matches('button, a[href], summary, input')) target.click();
     } else if (key === 'Backspace') {
       this.changed = drop('deleteContentBackward', (value, start, end) => (start === end ? [value.slice(0, Math.max(0, start - 1)) + value.slice(end), Math.max(0, start - 1)] : [value.slice(0, start) + value.slice(end), start])) || this.changed;
     } else if (key === 'Delete') {
@@ -251,9 +260,10 @@ class Typist {
     else if (text && !isShortcut) this.changed = insert(target, text) || this.changed;
   }
   up(key) {
+    this.isClicked = false;
     this.event('keyup', key);
     const { target } = this;
-    if (key.key === ' ' && target.matches?.('button, input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"], input[type="reset"]')) target.click();
+    if (key.key === ' ' && !this.isClicked && target.matches?.('button, input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"], input[type="reset"]')) target.click();
   }
   /** What was typed counts as a change once it is left or sent. */
   commit() {
@@ -266,11 +276,17 @@ class Typist {
 }
 
 /** Fields that were typed into, with the text they had when the focus came: leaving them is a change. */
-const pending = new WeakMap();
-const rememberField = (element) => {
+let pending = new WeakMap();
+const rememberField = (element, isNew) => {
   if (!isTextField(element) || pending.has(element)) return;
   pending.set(element, element.value);
+  // One that came while something was typed may go like that.
+  if (isNew) return;
   element.addEventListener('blur', () => leave(element), { once: true, capture: true });
+};
+/** What one test typed is no change for the next. */
+const forgetFields = () => {
+  pending = new WeakMap();
 };
 /** Says that a field was changed, before it loses the focus. */
 const leave = (element) => {
@@ -322,7 +338,7 @@ const typed = async (command, subject, text, options) => {
   if (!isWhole && activeOf(doc) !== first && !(editableHost(first) && editableHost(first).contains(activeOf(doc)))) {
     const { element, target, point } = await ready(command, options, undefined, { mayBeReadonly: false });
     moveTo(options.force ? element : target, point);
-    press(options.force ? element : target, point);
+    press(options.force ? element : target, point, { isForced: Boolean(options.force) });
     if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
     // What is no field itself may give the focus to one inside.
     if (!options.force && !isTypeable(first) && [null, doc.body].includes(activeOf(doc))) {

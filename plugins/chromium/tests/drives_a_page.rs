@@ -551,6 +551,54 @@ fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
     }
 }
 
+/// The page is idle here, but the browser takes long to draw it. One frame alone may take longer than keys wait, on a busy machine.
+#[test]
+fn a_key_that_moves_the_caret_waits_for_slow_drawing() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<style>i { position: fixed; inset: 0; z-index: -1; backdrop-filter: blur(30px) }</style><div contenteditable></div><script> \
+        const box = document.querySelector('div'); \
+        box.oninput = () => requestAnimationFrame(() => { getSelection().selectAllChildren(box); getSelection().collapseToEnd() }); \
+        let turn = 0; \
+        const spin = () => { document.body.style.background = `linear-gradient(${turn++}deg, red, blue)`; requestAnimationFrame(spin) }; \
+        spin(); \
+        const frames = async (count) => { \
+            const began = performance.now(); \
+            for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame); \
+            return (performance.now() - began) / count \
+        }; \
+        const slow = async () => { \
+            for (let layers = 0; layers < 200; layers += 10) { \
+                for (let i = 0; i < 10; i++) document.body.append(document.createElement('i')); \
+                await frames(2); \
+                if (await frames(4) > 250) return \
+            } \
+        }</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    plugin.call(session, "evaluate", json!({ "function": "() => slow()", "timeout": 60000 })).unwrap();
+    let mut early = 0;
+    for _ in 0..5 {
+        plugin.evaluate(session, "() => { box.textContent = 'one'; box.blur() }");
+        plugin.call(session, "focus", json!({ "target": [{ "kind": "css", "value": "div" }] })).unwrap();
+        plugin.call(session, "insert_text", json!({ "text": "x" })).unwrap();
+        plugin.call(session, "press", json!({ "key": "Home" })).unwrap();
+        let caret = plugin.evaluate(session, "async () => { await frames(2); return getSelection().anchorOffset }");
+        early += usize::from(caret != 0);
+    }
+    assert!(early < 3, "{early} of 5 keys came too early");
+}
+
+/// Steps wait until the page is drawn, which would take them long if it never was.
+#[test]
+fn a_page_behind_another_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>behind</p>")).unwrap();
+    plugin.evaluate(session, "() => { open('about:blank') }");
+    let drawn = "() => new Promise((done) => { requestAnimationFrame(() => done(true)); setTimeout(done, 5000, false); })";
+    assert_eq!(plugin.evaluate(session, drawn), true);
+}
+
 #[test]
 fn sessions_with_an_owner_share_no_clipboard_with_others() {
     const COPY: &str = "(text) => { document.body.innerHTML = `<textarea>${text}</textarea>`; \

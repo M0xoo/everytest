@@ -757,7 +757,7 @@
       isOver = true;
     };
     requestAnimationFrame(() => setTimeout(once));
-    setTimeout(once, 100); // a page in the background is not drawn
+    setTimeout(once, self === top ? 1000 : 100); // a frame of another site is not drawn while it is out of sight
   }
 
   /** The page was waited for once already, and went on loading. */

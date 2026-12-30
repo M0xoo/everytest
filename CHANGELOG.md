@@ -27,6 +27,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Maestro's flows run as they are, on Android.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
+- `everytest server setup` writes `server.yml`, checks the computer, and gives its owner a link to sign in with. No other service is needed
+  to begin.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
@@ -44,6 +46,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there. A server that only shows a change after a restart
   is restarted for it.
+- `everytest.aside.json` sets a flaky test aside, with a reason and an end date: it still runs and is reported, but does not fail the
+  run.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
 - Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
   and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.

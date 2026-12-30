@@ -14,6 +14,7 @@ use std::{
 };
 
 use graph::Graph;
+pub use module::untyped;
 use serde_json::json;
 
 /// Writes the script of every entry to `output`, and `index.json`, which says where each is and where its lines come from.

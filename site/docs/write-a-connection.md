@@ -47,7 +47,7 @@ The `message` is what the user reads. Say in it what they can do. The `code` is 
 | `timeout` | Something took too long |
 | `internal` | Anything else |
 
-If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` always stops it: say that when trying again is no use, for example because the machine is gone for good.
+If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` or `start` always stops it: say that when trying again is no use, for example because the machine is gone for good.
 
 Requests can come before earlier ones are answered, and you may answer in any order. A request that takes long must not hold up the others.
 

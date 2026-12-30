@@ -135,7 +135,7 @@ const elementAt = (element, { x, y }) => {
 
 const isFocusable = (element) =>
   ['body', 'html'].includes(nameOf(element)) ||
-  element.matches('a[href], link[href], button, select, textarea, input, [tabindex], [contenteditable], area[href], iframe, summary, audio[controls], video[controls]') ||
+  element.matches('a[href], link[href], button, select, textarea, input, [tabindex], [contenteditable], area[href], iframe, audio[controls], video[controls]') ||
   element.isContentEditable;
 
 const isScrollable = (element) => {

@@ -30,7 +30,12 @@ function connect(session, name, command) {
   const env = { PATH: process.env.PATH, HOME: at, XDG_CACHE_HOME: join(at, '.cache'), XDG_CONFIG_HOME: join(at, '.config') };
   const program = spawn('sh', ['-c', command], { cwd: at, env });
   programs.set(session, program);
-  program.stdout.on('data', data => say({ session, event: 'data', data: { data: data.toString('base64') } }));
+  let isMute = false;
+  program.stdout.on('data', data => {
+    // From the first word of a run on, nothing comes back over this connection.
+    if (existsSync(file('mute')) && data.includes('{"reply":')) isMute = true;
+    if (!isMute) say({ session, event: 'data', data: { data: data.toString('base64') } });
+  });
   program.stderr.on('data', data => say({ session, event: 'said', data: { text: String(data) } }));
   program.stdin.on('error', () => {});
   program.on('close', code => say({ session, event: 'ended', data: { code } }));
@@ -46,8 +51,8 @@ const connection = {
 };
 
 const actions = {
-  offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0 }),
-  async start({ owner, name, minutes, wants: { region, ...others } }) {
+  offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0, least: options.least ?? 60 }),
+  async start({ owner, name, seconds, wants: { region, ...others } }) {
     if (existsSync(file('broken'))) throw new Error('there are no machines today');
     const [unknown] = Object.keys(others);
     if (unknown) throw new Never(`nobody can choose the ${unknown} here`);
@@ -59,7 +64,7 @@ const actions = {
     mkdirSync(file('on', owner), { recursive: true });
     if (!existsSync(file('on', owner, name))) {
       writeFileSync(file('on', owner, name), '');
-      appendFileSync(file('machines.log'), `start ${name} ${minutes}\n`);
+      appendFileSync(file('machines.log'), `start ${name} ${seconds / 60}\n`);
       if (options.slow) return { is_on: false };
     }
     return { is_on: true };

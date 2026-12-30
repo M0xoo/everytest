@@ -20,7 +20,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
     input::Held,
-    tab::{Reporter, State, Tab},
+    tab::{Frame, Reporter, State, Tab},
 };
 
 /// How long a page may stay busy once it is loaded.
@@ -302,7 +302,7 @@ impl Page {
         if self.is_opened.swap(false, Ordering::Relaxed) {
             self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
         }
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
@@ -351,8 +351,14 @@ impl Page {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             let began = Instant::now();
             // One that stays busy is taken as it is.
-            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, began + START_UP_TIMEOUT);
-            let _ = idle.await;
+            let idle = || self.inject_in::<()>(frame, "idle", RawValue::NULL, Instant::now() + START_UP_TIMEOUT);
+            let _ = idle().await;
+            // Often what brings it to life is asked for only once it has loaded.
+            let is_waiting = |state: &State| state.frames.get(frame).is_some_and(Frame::waits_for_scripts);
+            if is_waiting(&self.tab.state.borrow()) {
+                let _ = self.wait(Instant::now() + START_UP_TIMEOUT, String::new, |state| !is_waiting(state)).await;
+                let _ = idle().await;
+            }
             phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
         }
     }

@@ -245,7 +245,8 @@ struct Process {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
-/// How long an app made with Electron may take to end when its own code is over. macOS may hold it for 15 seconds.
+/// How long a browser may take to end when it has unlocked its profile, and an app made with Electron when its own code is over.
+/// macOS may hold them for 15 seconds.
 const LAST_BREATH: Duration = Duration::from_secs(2);
 
 /// How long a browser may take to open the port it was given.
@@ -336,7 +337,10 @@ impl Browser {
                 }
                 None => {
                     drop(self.cdp.send(None, "Browser.close", json!({})));
-                    FAREWELL
+                    tokio::select! {
+                        _ = child.wait() => LAST_BREATH,
+                        patience = unlocks(profile) => patience,
+                    }
                 }
             };
             let _ = timeout(patience, child.wait()).await;
@@ -347,6 +351,22 @@ impl Browser {
             let _ = fs::remove_dir_all(profile);
         }
     }
+}
+
+/// Waits until a browser that ends unlocks its profile. It writes down the last a moment later. Answers how long it may take for
+/// that and to end.
+async fn unlocks(profile: &Path) -> Duration {
+    let lock = profile.join("SingletonLock");
+    if !lock.is_symlink() {
+        return FAREWELL;
+    }
+    let unlocked = async {
+        while lock.is_symlink() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let _ = timeout(FAREWELL, unlocked).await;
+    LAST_BREATH
 }
 
 fn spawn(executable: &Path, launch: &Launch, flags: Vec<String>, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {

@@ -16,6 +16,7 @@ use everytest_engine::{
     profile::{Profile, Run, compare, trace},
     session,
 };
+use everytest_proof::prove::{Answer, Asked};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -90,6 +91,10 @@ enum Command {
     Plugin(PluginCommand),
     /// Say what the time of the last run went on, without running anything again
     Profile(ProfileArgs),
+    /// Say all that is known about a failed test, for whoever repairs it
+    Case(CaseArgs),
+    /// Say whether repaired tests still prove what they did before; exits with 1 if not, and with 3 if a person has to decide
+    Prove(ProveArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -196,6 +201,37 @@ struct ProfileArgs {
     /// Write the run as a trace that Perfetto and Chrome open
     #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
     trace: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CaseArgs {
+    /// Its place or a part of its title, such as `login.spec.ts:12`; the first that failed in the last run if nothing is said
+    test: Option<String>,
+    /// Run it again, also as it was before, to find the change that broke it
+    #[arg(long)]
+    why: bool,
+    /// For programs
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct ProveArgs {
+    /// The commit before the repair; where this branch left the main one if nothing is said
+    #[arg(long, value_name = "REF")]
+    since: Option<String>,
+    /// Config file; `everytest.config.*` or `playwright.config.*` by default
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+    /// How often the tests have to pass; more for one that failed at random
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    times: u32,
+    /// Only compare the code of the tests, without running them
+    #[arg(long)]
+    only_code: bool,
+    /// The answer and its reasons, for programs and agents
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -333,6 +369,11 @@ async fn main() -> ExitCode {
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
+        Command::Case(args) => case(&args).map(|()| true),
+        Command::Prove(args) => match prove(args) {
+            Ok(code) => return ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory),
@@ -443,6 +484,25 @@ fn profile(args: &ProfileArgs) -> Result<()> {
     let profile = Profile::of(&run);
     print!("{}", if args.json { json!(profile).to_string() + "\n" } else { profile.to_string() });
     Ok(())
+}
+
+fn case(args: &CaseArgs) -> Result<()> {
+    let case = everytest_proof::case::case(&env::current_dir().unwrap_or_default(), args.test.as_deref(), args.why)?;
+    print!("{}", if args.json { json!(case).to_string() + "\n" } else { case.text() });
+    Ok(())
+}
+
+/// Answers 0 if it is proven, 1 if it is refused and 3 if a person has to decide.
+fn prove(args: ProveArgs) -> Result<u8> {
+    let directory = env::current_dir().unwrap_or_default();
+    let asked = Asked { directory, config: args.config, since: args.since, times: args.times, only_code: args.only_code };
+    let proof = everytest_proof::prove::prove(&asked)?;
+    print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
+    Ok(match proof.answer {
+        Answer::Proven | Answer::Nothing => 0,
+        Answer::Refused => 1,
+        Answer::NeedsPerson => 3,
+    })
 }
 
 async fn check(args: CheckArgs, again: Again) -> Result<bool> {

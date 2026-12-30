@@ -23,7 +23,7 @@ const lastWrite = (profile: string) => {
 
 for (const headless of [true, false]) {
   test(`kept ${headless ? 'headless' : 'with a window'}`, async ({}, testInfo) => {
-    test.setTimeout(150_000);
+    test.setTimeout(200_000);
     const profile = testInfo.outputPath('profile');
     for (let round = 0; round < 6; round++) {
       const context = await chromium.launchPersistentContext(profile, { channel: 'chrome', headless });

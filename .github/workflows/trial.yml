@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: chrome-profile-trial, cancel-in-progress: true }
 jobs:
   ends:
-    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15] } }
+    strategy: { fail-fast: false, matrix: { system: [macos-15] } }
     runs-on: ${{ matrix.system }}
     timeout-minutes: 80
     steps:

@@ -261,6 +261,27 @@ describe('a button', () => {
     }
   });
 
+  it('asks for the focus that it lost', () => {
+    const asks = {
+      'while it goes': 'b.addEventListener("focusout", () => b.focus())',
+      'right after': 'b.addEventListener("focusout", () => Promise.resolve().then(() => b.focus()))',
+      'when the page heard it': 'document.addEventListener("focusout", () => Promise.resolve().then(() => b.focus()))',
+      'in a task of its own': 'b.addEventListener("focusout", () => setTimeout(() => b.focus()))',
+      'with the next frame': 'b.addEventListener("focusout", () => requestAnimationFrame(() => b.focus()))',
+      'after a while': 'b.addEventListener("focusout", () => setTimeout(() => b.focus(), 30))',
+      'twice': 'b.addEventListener("focusout", () => setTimeout(() => { b.focus(); b.focus(); }))',
+      'for another that is disabled': 'b.addEventListener("focusout", () => setTimeout(() => o.focus()))',
+      'for what cannot have it': 'b.addEventListener("focusout", () => setTimeout(() => d.focus()))',
+    };
+    for (const [name, ask] of Object.entries(asks)) {
+      show(`<div id="d"><button id="o" disabled>o</button></div>${page('b.disabled = true').replace('</script>', `${ask};</script>`).replace('>b<', '><i id="n">b</i><')}`);
+      cy.get('#n').click();
+      cy.wait(150);
+      said(name);
+      cy.document().then((doc) => { note('focus', doc.activeElement.tagName); });
+    }
+  });
+
   it('waits for a clock', () => {
     show(page('setTimeout(() => { document.title = "later"; }, 100)'));
     cy.get('#b').then(($b) => {

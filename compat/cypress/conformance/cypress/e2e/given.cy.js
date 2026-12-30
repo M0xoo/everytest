@@ -488,4 +488,34 @@ describe('scroll bars', () => {
     show('<p style="height: 5000px">x</p>');
     cy.window().then((win) => { note('of the page', win.innerWidth - win.document.documentElement.clientWidth); });
   });
+
+  const boxes = {
+    plain: '',
+    'with a border': 'border: 10px solid',
+    'with padding': 'padding: 20px',
+    'with both': 'border: 10px solid; padding: 20px',
+    'with both inside': 'border: 10px solid; padding: 20px; box-sizing: border-box',
+    'without bars': 'border: 10px solid; padding: 20px; overflow: hidden',
+  };
+  for (const [name, style] of Object.entries(boxes)) {
+    it(`move with a box ${name}`, () => {
+      show(`<div id="d" style="width: 200px; height: 200px; overflow: auto; ${style}"><p style="width: 1000px; height: 1000px; margin: 0">x</p></div>`);
+      for (const place of ['bottomRight', 'center', 'right', 'bottom']) {
+        cy.get('#d').scrollTo(place, { ensureScrollable: false });
+        cy.window().then((win) => { note(place, [win.d.scrollLeft, win.d.scrollTop]); });
+      }
+      cy.get('#d').scrollTo('50%', '25%', { ensureScrollable: false });
+      cy.window().then((win) => { note('percent', [win.d.scrollLeft, win.d.scrollTop]); });
+    });
+  }
+
+  it('move with the page', () => {
+    show('<p style="width: 5000px; height: 5000px; margin: 0">x</p>');
+    for (const place of ['bottomRight', 'center']) {
+      cy.scrollTo(place);
+      cy.window().then((win) => { note(place, [win.scrollX, win.scrollY]); });
+    }
+    cy.scrollTo('50%', '25%');
+    cy.window().then((win) => { note('percent', [win.scrollX, win.scrollY]); });
+  });
 });

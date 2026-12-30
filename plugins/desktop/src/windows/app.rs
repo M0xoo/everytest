@@ -780,3 +780,93 @@ impl Driver for App {
         blocking(move || picture::take(front_of(&process)?)).await?
     }
 }
+
+/// Trial: looks at many apps at once and lets go of what it found, in one of several ways.
+pub fn hammer(mode: &str, state: &str, app: &std::path::Path) {
+    use std::{
+        collections::HashMap,
+        mem,
+        sync::{RwLock, atomic::AtomicUsize, mpsc},
+        thread,
+        time::Instant as Now,
+    };
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    static ELEMENTS: AtomicUsize = AtomicUsize::new(0);
+    static STARTS: AtomicUsize = AtomicUsize::new(0);
+    static ALONE: RwLock<()> = RwLock::new(());
+    let end = Now::now() + Duration::from_secs(45);
+    let (mode, state): (&'static str, &'static str) = (mode.to_owned().leak(), state.to_owned().leak());
+    let app: &'static std::path::Path = Box::leak(app.to_owned().into_boxed_path());
+    let drop_now = move |old: Vec<Node>| match mode {
+        "leak" => mem::forget(old),
+        "alone" => {
+            let _nobody_looks = ALONE.write().unwrap();
+            drop(old);
+        }
+        _ => drop(old),
+    };
+    let users: Vec<_> = (0..8)
+        .map(|user| {
+            thread::spawn(move || {
+                let (to_other, dropping) = mpsc::channel::<Vec<Node>>();
+                let other = thread::spawn(move || dropping.into_iter().for_each(drop_now));
+                let let_go = |old: Vec<Node>| {
+                    if matches!(mode, "same" | "leak") {
+                        drop_now(old);
+                    } else {
+                        let _ = to_other.send(old);
+                    }
+                };
+                let log = std::env::temp_dir().join(format!("hammer-{}-{user}.log", std::process::id()));
+                while Now::now() < end {
+                    let env = HashMap::new();
+                    let folder = app.parent().unwrap();
+                    let start = Start { app, args: &[], env: &env, directory: folder, log: &log };
+                    let process = Process::start(&start).unwrap();
+                    STARTS.fetch_add(1, Ordering::Relaxed);
+                    let began = Now::now();
+                    while windows_of(&process).is_empty() && began.elapsed() < Duration::from_secs(20) {
+                        thread::sleep(PAUSE);
+                    }
+                    let mut before: Vec<Node> = Vec::new();
+                    let mut looks = 0;
+                    while Now::now() < end && (state == "steady" || looks < 12) {
+                        let windows = windows_of(&process);
+                        let mut look = Look { windows: windows.clone(), ..Look::default() };
+                        for window in windows {
+                            let _looking = (mode == "alone").then(|| ALONE.read().unwrap());
+                            if let Ok(Some(node)) = Node::of(window) {
+                                look.take_in(node, None, None, 0);
+                            }
+                        }
+                        looks += 1;
+                        LOOKS.fetch_add(1, Ordering::Relaxed);
+                        ELEMENTS.fetch_add(look.seen.len(), Ordering::Relaxed);
+                        let_go(mem::replace(&mut before, look.seen));
+                    }
+                    if mode == "early" {
+                        drop(mem::take(&mut before));
+                    }
+                    process.kill();
+                    let began = Now::now();
+                    while process.ended().is_none() && began.elapsed() < Duration::from_secs(5) {
+                        thread::sleep(SHORT_PAUSE);
+                    }
+                    let_go(before);
+                }
+                drop(to_other);
+                let _ = other.join();
+            })
+        })
+        .collect();
+    let say = || {
+        let of = |count: &AtomicUsize| count.load(Ordering::Relaxed);
+        println!("HAMMER {mode} {state}: {} looks, {} elements, {} starts", of(&LOOKS), of(&ELEMENTS), of(&STARTS));
+    };
+    while users.iter().any(|user| !user.is_finished()) {
+        thread::sleep(Duration::from_secs(3));
+        say();
+    }
+    let panicked = users.into_iter().filter(|_| true).map(thread::JoinHandle::join).filter(Result::is_err).count();
+    println!("HAMMER DONE, {panicked} threads panicked");
+}

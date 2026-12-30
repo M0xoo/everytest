@@ -1,0 +1,18 @@
+name: Windows crash trial
+on: { push: { branches: [windows-crash-trial] } }
+permissions: { contents: read }
+concurrency: { group: windows-crash-trial, cancel-in-progress: true }
+jobs:
+  hammer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { job: [0, 1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest-desktop
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - run: ./crash-trial.ps1 -Minutes 28 -Job ${{ matrix.job }}
+        working-directory: examples/desktop/windows

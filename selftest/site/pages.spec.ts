@@ -1,11 +1,11 @@
 // The site as it is built: there is a page for everything, and each fits a phone and a desktop, light and dark.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test as base, expect } from 'everytest';
-import { CATALOG, PAGES, ROOT, read } from './docs';
+import { test as base, expect, type Page } from 'everytest';
+import { CATALOG, FEATURES, PAGES, ROOT, read } from './docs';
 
 const FOLDERS = ['.', 'docs', 'plugins'];
-const PATHS = ['', 'compare/', 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
+const PATHS = ['', ...(FEATURES.compare ? ['compare/'] : []), 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
 
 const test = base.extend<{}, { site: string }>({
   site: [async ({}, use) => {
@@ -33,6 +33,47 @@ test('every page names its address on everytest.dev', async ({ site }) => {
   }
 });
 
+test('what is not there yet leaves no trace, and what is shown needs its pictures', async ({ terminal }) => {
+  const copy = mkdtempSync('/tmp/everytest-site-');
+  cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
+  symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
+  for (const file of ['install.ps1', 'install.sh']) cpSync(join(ROOT, file), join(copy, file));
+  const build = (features: Record<string, boolean>, show = '') => {
+    writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
+    return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });
+  };
+  const home = () => readFileSync(join(copy, 'site/dist/index.html'), 'utf8');
+  try {
+    const none = { compare: false, studio: false, 'earlier-runs': false, profiler: false, teams: false };
+    expect((await build(none)).exitCode).toBe(0);
+    expect(home()).not.toMatch(/studio|profiler|teams|shots\/|\{\{/i);
+    expect(home()).toContain('carry on from that step');
+    expect(existsSync(join(copy, 'site/dist/docs/teams'))).toBe(false);
+    expect(home()).not.toContain('compare/');
+    expect(readdirSync(join(copy, 'site/dist')).filter((name) => name.startsWith('compare'))).toEqual([]);
+    expect(readFileSync(join(copy, 'site/dist/search.json'), 'utf8')).not.toContain('compare/');
+
+    expect((await build(none, 'compare')).exitCode).toBe(0);
+    expect(home().match(/href="\.\/compare\/"/g)).toHaveLength(2);
+    expect(existsSync(join(copy, 'site/dist/compare/index.html'))).toBe(true);
+
+    expect((await build(none, 'studio,teams')).exitCode).toBe(0);
+    expect(home().match(/<button aria-pressed="\w+" data-way="(studio|profiler|teams)">/g)).toHaveLength(2);
+    expect(home()).not.toMatch(/profiler|an older one/i);
+    expect(home()).toContain('carry on from that step');
+
+    expect((await build(none, 'teams')).exitCode).toBe(0);
+    expect(home()).toContain('teams-fix, light');
+    expect(home()).not.toContain('Choose what to see');
+
+    const { exitCode, stderr } = await build({ ...none, teams: true });
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('shots/teams-fix-light.webp is not there');
+  } finally {
+    rmSync(copy, { recursive: true });
+  }
+});
+
 /** The guides for people who come from another tool answer the same questions, in this order. */
 const GUIDE = ['Change one command', 'What runs unchanged', 'What we compared', 'What does not run yet', 'Go further'];
 
@@ -48,18 +89,42 @@ test('the guides from other tools all have the same parts', () => {
 
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp' };
 
+const serve = (page: Page, site: string) => page.route('**/*', async (route) => {
+  const url = new URL(route.request().url());
+  if (url.hostname !== 'site.test') return route.abort();
+  const file = join(site, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
+  await route.fulfill({ body: readFileSync(file), contentType: TYPES[file.split('.').pop()!] });
+});
+
+for (const width of [390, 1440]) {
+  test(`the names above the large picture change it, and the page keeps its height, ${width} pixels`, async ({ page, terminal }) => {
+    const site = mkdtempSync('/tmp/everytest-dist-');
+    try {
+      await terminal.exec(['node', join(ROOT, 'site/build.mjs')], { env: { SITE_OUT: site, SITE_SHOW: 'studio,earlier-runs,profiler,teams' } });
+      await page.setViewportSize({ width, height: 900 });
+      await serve(page, site);
+      await page.goto('http://site.test/');
+      const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+      const before = await height();
+      for (const name of ['Profiler', 'Teams', 'Studio']) {
+        await page.locator('#look').getByRole('button', { name }).press('Enter');
+        await expect(page.locator('#look .view:visible')).toHaveCount(1);
+        await expect(page.locator('#look').getByRole('link', { name: `${name} guide` })).toBeVisible();
+        expect(await height()).toBe(before);
+      }
+    } finally {
+      rmSync(site, { recursive: true });
+    }
+  });
+}
+
 for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark']] as const) {
   test(`every page fits ${width} pixels, ${theme}`, async ({ site, page }) => {
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(`${page.url()}: ${error.message}`));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     await page.setViewportSize({ width, height: 900 });
-    await page.route('**/*', async (route) => {
-      const url = new URL(route.request().url());
-      if (url.hostname !== 'site.test') return route.abort();
-      const file = join(site, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
-      await route.fulfill({ body: readFileSync(file), contentType: TYPES[file.split('.').pop()!] });
-    });
+    await serve(page, site);
     for (const path of PATHS) {
       await page.goto(`http://site.test/${path}`);
       expect(await page.locator('html').getAttribute('data-theme')).toBe(theme);

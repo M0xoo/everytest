@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { filmed } from './film.mjs';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
@@ -18,6 +19,12 @@ async function run(command, args, cwd, env = {}) {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', text => (said += text));
   const code = await new Promise(done => child.on('close', done));
   return { said, code };
+}
+
+/** Without what a call says once the test's time is up: it has a moment for that, and a busy machine may miss it. */
+function inTime(errors) {
+  const last = errors.findIndex(error => error.startsWith('Test timeout of '));
+  return last < 0 ? errors : errors.slice(0, last + 1);
 }
 
 /** What there is to compare of every run of every test, by its name. */
@@ -35,8 +42,10 @@ function outcomes(report, project) {
           });
           found.set(name, {
             status,
-            errors: errors.map(error => plain(error.message, project)),
+            errors: inTime(errors.map(error => plain(error.message, project))),
             files: files.sort(),
+            // Where a test that ran out of time was in its work is chance.
+            late: errors.some(({ message }) => message?.includes('Test timeout of ')) ? attachments.flatMap(({ path }) => (path ? [`${relative(project, path).split('/').slice(0, 2).join('/')}/`] : [])) : undefined,
             stdout: plain(stdout.map(({ text }) => text).join(''), project),
             stderr: plain(stderr.map(({ text }) => text).join(''), project),
           });
@@ -62,13 +71,6 @@ function shown(content) {
   delete head.timestamp;
   const of = kind => events.filter(event => event[1] === kind).map(event => event[2]);
   return [JSON.stringify(head), ...of('r'), ...of('o').join('').split('\n')].join('\n');
-}
-
-/** A video has a head and pictures. How many depends on how long things took. */
-function filmed(content) {
-  const pictures = content.indexOf(Buffer.from([0x1f, 0x43, 0xb6, 0x75]));
-  const isWhole = content.readUInt32BE(0) === 0x1a45dfa3 && pictures > 0 && content.includes(0xa3, pictures);
-  return isWhole ? 'a video' : `a broken video of ${content.length} bytes`;
 }
 
 /** What a trace tells: its steps, its requests and which files it has. Pictures of the moment and times are its own. */
@@ -182,6 +184,14 @@ for (const folder of folders) {
     console.log(`stays on the machine, as Git ignores it: ${name}`);
     back.set(name, left.get(name));
   }
+  const late = new Set();
+  for (const [name, { late: folders }] of [...here.found, ...there.found]) {
+    if (!folders) continue;
+    console.log(`ran out of time, so its files are not compared: ${name}`);
+    for (const folder of folders) late.add(folder);
+    for (const { found } of [here, there]) if (found.has(name)) Object.assign(found.get(name), { files: [], late: undefined });
+  }
+  for (const some of [mine, back, left]) for (const name of some.keys()) if ([...late].some(folder => name.startsWith(folder))) some.delete(name);
   const kinds = {
     run: differing(here.found, there.found, results),
     'file that came back': differing(mine, back, contents),

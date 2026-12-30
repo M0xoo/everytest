@@ -10,6 +10,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{PluginError, Result, from_json, to_json};
+use everytest_web::params::{Call, LoadState};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::Instant;
@@ -18,8 +19,7 @@ use crate::{
     cdp::{Cdp, Event},
     page::Page,
     prepare,
-    scripts::Call,
-    tab::{ACKNOWLEDGE, LoadState},
+    tab::ACKNOWLEDGE,
     webm,
 };
 

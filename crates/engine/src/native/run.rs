@@ -21,7 +21,7 @@ use tokio::{
 use super::{
     World, artifacts,
     config::{self, Config, Patterns, Project},
-    declare::{Condition, Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
+    declare::{Condition, Hook, Mark, Order, Reason, Suite, Test, annotation, apply, info_members},
     files,
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
     glance,
@@ -29,7 +29,7 @@ use super::{
     journal::{Chance, Journal},
     modules::{self, Gap},
     steps::{LastCall, RunningTest, record, spend, tenths},
-    value::{self, Fields, Flow, Local, Stop, Value},
+    value::{self, Fields, Flow, Local, Place, Stop, Value},
     values::unpack,
     web::{Bytes, to_base64},
 };
@@ -346,7 +346,7 @@ impl Worker {
                             column: test.place.position.column,
                             id: test_id(&test, project, round),
                             suites: test.suites.iter().filter_map(|suite| suite_place(suite)).collect(),
-                            annotations: annotations(&test).iter().filter_map(Value::to_json).collect(),
+                            annotations: annotations(&test).iter().chain(&marks(&test)).filter_map(Value::to_json).collect(),
                             timeout: test.setting(|suite| suite.timeout.get()).unwrap_or(project.timeout).as_millis() as u64,
                             group: format!("{index}:{}:{}:{round}", path.display(), company.group),
                             is_divisible: company.is_divisible,
@@ -475,7 +475,7 @@ impl Worker {
                 send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
                 while let Some(ToWorker::CarryOn {}) = jobs.recv().await {
-                    send(FromWorker::CarriedOn(attempt.carry_on(turn.index).await));
+                    send(FromWorker::CarriedOn(Box::new(attempt.carry_on(turn.index).await)));
                 }
                 // Whoever kept it is done with it.
                 attempt.finish(&project).await;
@@ -705,6 +705,17 @@ fn annotations(test: &Test) -> Vec<Value> {
         serial.into_iter().chain(suite.details.annotations.iter().cloned())
     });
     of_suites.chain(test.details.annotations.iter().cloned()).collect()
+}
+
+/// The marks that do not depend on what the test gets.
+fn marks(test: &Test) -> Vec<Value> {
+    let said = |mark: Mark, text: &Value, place: Option<&Place>| annotation(&mark.name().into(), text, place);
+    let mut all = Vec::new();
+    for suite in &test.suites {
+        all.extend(suite.marks.borrow().iter().map(|reason| said(reason.mark, &reason.text, reason.place.as_ref())));
+    }
+    all.extend(test.mark.map(|mark| said(mark, &Value::Undefined, Some(&test.place))));
+    all
 }
 
 fn suite_place(suite: &Suite) -> Option<SuitePlace> {
@@ -976,7 +987,8 @@ impl Attempt<'_> {
 
     /// Runs the test again from where it stopped.
     async fn carry_on(&mut self, index: TestIndex) -> CarriedOn {
-        let refused = |problem: String| CarriedOn { problem: Some(problem), result: None, saved: 0.0 };
+        let refused =
+            |problem: String| CarriedOn { problem: Some(problem), result: None, saved: 0.0, stuck: false, repeated: None };
         if self.worker.live.is_some() {
             return self.step(index).await.unwrap_or_else(refused);
         }
@@ -986,7 +998,11 @@ impl Attempt<'_> {
         };
         let Some(before) = self.journal.clone() else { return refused("it was not recorded".into()) };
         let (Some(resume), Some(saved)) = (before.resume_at(has_changed), before.saving(has_changed, self.body_start)) else {
-            return refused("it uses more than one page, or something that cannot be repeated".into());
+            let connections = self.running.connections.borrow().clone();
+            return refused(match connections.iter().find_map(|connection| connection.same_app(&self.worker.directory)) {
+                Some(app) if !has_changed => format!("neither the test nor {app} has changed. Did you build it?"),
+                _ => "it uses more than one page, or something that cannot be repeated".into(),
+            });
         };
         if self.worker.keep_after.is_none_or(|least| saved < least) {
             return refused("that is as quick as carrying on".into());
@@ -1022,6 +1038,7 @@ impl Attempt<'_> {
                 }
             })
         });
+        let repeated = (!has_changed).then(|| before.stopped_at().saturating_sub(resume.keep));
         let journal = before.go_on(running.started, resume, saved, go_live);
         let watching = {
             let (journal, running) = (Rc::clone(&journal), Rc::clone(&running));
@@ -1043,24 +1060,28 @@ impl Attempt<'_> {
         if is_ahead {
             self.examine().await;
         }
+        let mut stuck = false;
         let problem = if !value::has_missed_nothing() {
             Some("it now uses something that only Node can run")
         } else if journal.diverged.get() || journal.is_replaying() {
             Some("the test changed before the step it stopped at")
+        } else if !self.errors.is_empty() && !is_ahead && !journal.has_got_there() {
+            Some("an earlier step fails now")
         } else if !self.errors.is_empty() && !is_ahead {
-            Some("it stops at the same step")
+            stuck = journal.is_stuck();
+            Some("it stopped at the same step again")
         } else {
             None
         };
         if let Some(problem) = problem {
             self.pause();
-            return refused(problem.to_owned());
+            return CarriedOn { stuck, repeated, ..refused(problem.to_owned()) };
         }
         // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
         let is_kept = self.is_worth_keeping();
         self.leave_so_far().await;
         self.pause();
-        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved }
+        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved, stuck, repeated }
     }
 
     /// Does what the file of a live test says now, with the fixtures as the steps before left them.
@@ -1071,7 +1092,7 @@ impl Attempt<'_> {
             return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
         }
         modules.forget(&file);
-        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), saved: 0.0 });
+        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), saved: 0.0, stuck: false, repeated: None });
         let test = match self.worker.load(&file).await {
             Ok(tests) => tests.first().cloned().ok_or("the file has no test")?,
             Err(refusal) => {

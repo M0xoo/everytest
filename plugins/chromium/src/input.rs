@@ -3,42 +3,20 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, Typed, phases, to_json};
-use serde::{Deserialize, Serialize};
+use everytest_web::{
+    keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
+    params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
+};
+use serde::Serialize;
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
 
 use crate::{
     cdp::{Pending, SESSION_GONE},
-    keys::{self, Key},
+    keys::{mac_commands, moves_caret},
     page::Page,
     trace,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Button {
-    #[default]
-    Left,
-    Middle,
-    Right,
-}
-
-impl Button {
-    /// Its place in the DOM's `MouseEvent.buttons`.
-    fn bit(self) -> u8 {
-        match self {
-            Self::Left => 1,
-            Self::Right => 2,
-            Self::Middle => 4,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
 
 /// What is pressed right now, and where the pointer is.
 #[derive(Default)]
@@ -63,67 +41,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 /// How long it may also take to load the fonts of what it shows.
 const FONTS_TIMEOUT: Duration = Duration::from_millis(600);
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ClickOptions {
-    button: Button,
-    click_count: u32,
-    /// Milliseconds between pressing and releasing.
-    delay: u64,
-    modifiers: Vec<String>,
-}
-
-impl Default for ClickOptions {
-    fn default() -> Self {
-        Self { button: Button::Left, click_count: 1, delay: 0, modifiers: Vec::new() }
-    }
-}
-
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
-
-/// Where to point at an element, and what to check before.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Aim {
-    /// Relative to the element's corner; its centre when missing.
-    position: Option<Point>,
-    /// Skips every check but that the element is visible.
-    force: bool,
-    /// Does all the checks and moves the pointer there, without clicking.
-    trial: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Drag<'a> {
-    #[serde(borrow)]
-    target: &'a RawValue,
-    #[serde(borrow)]
-    to: &'a RawValue,
-    #[serde(default)]
-    from_position: Option<Point>,
-    #[serde(default)]
-    to_position: Option<Point>,
-    #[serde(default)]
-    force: bool,
-    #[serde(default)]
-    trial: bool,
-    #[serde(default = "one")]
-    steps: u32,
-}
-
-pub fn one() -> u32 {
-    1
-}
-
-#[derive(Serialize)]
-struct Aimed<'a> {
-    target: &'a RawValue,
-    position: Option<Point>,
-    force: bool,
-    enabled: bool,
-    press: bool,
-}
 
 impl Page {
     // --- mouse ---
@@ -404,8 +323,7 @@ impl Page {
     pub async fn catch_up_for(&self, key: &str, modifiers: u8) {
         {
             let mut held = self.held();
-            let moves_caret =
-                keys::lookup(key, false).is_some_and(|key| keys::moves_caret(held.modifiers | modifiers, &key.code));
+            let moves_caret = keys::lookup(key, false).is_some_and(|key| moves_caret(held.modifiers | modifiers, &key.code));
             held.is_fresh |= held.has_typed && moves_caret;
         }
         self.catch_up().await;
@@ -484,7 +402,7 @@ impl Page {
             key.text = None;
         }
         self.held().has_typed |= key.text.is_some();
-        let commands = if cfg!(target_os = "macos") { keys::mac_commands(modifiers, &key.code) } else { &[] };
+        let commands = if cfg!(target_os = "macos") { mac_commands(modifiers, &key.code) } else { &[] };
         let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
         Ok(self.key_event(kind, modifiers, &key, repeats, commands))
     }
@@ -540,21 +458,4 @@ async fn reacted(sent: impl IntoIterator<Item = Pending>) -> Result<()> {
         Ok(())
     };
     phases::spend(phases::HANDLE, replies).await
-}
-
-fn unknown_key(name: &str) -> PluginError {
-    PluginError::invalid(format!("unknown key `{name}`"))
-}
-
-/// The modifiers an action asks for. One that names none leaves the held ones alone.
-fn wanted_modifiers(names: &[String]) -> Result<Option<u8>> {
-    let bits = modifier_bits(names)?;
-    Ok((!names.is_empty()).then_some(bits))
-}
-
-fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {
-    names.iter().try_fold(0, |bits, name| {
-        let name = name.as_ref();
-        keys::modifier_bit(name).map(|bit| bits | bit).ok_or_else(|| PluginError::invalid(format!("unknown modifier `{name}`")))
-    })
 }

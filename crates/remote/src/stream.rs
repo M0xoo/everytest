@@ -1,6 +1,8 @@
 //! A program on another machine as a stream of bytes, whichever connection carries it.
 
 use std::{
+    collections::HashMap,
+    env,
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -87,14 +89,26 @@ impl Drop for Ends {
 #[derive(Clone)]
 pub enum Way {
     Command(String),
-    Plugin { plugin: Arc<Plugin>, target: Arc<Target> },
+    /// Starts the agent on this computer, with only these variables.
+    Here(HashMap<String, String>),
+    Plugin {
+        plugin: Arc<Plugin>,
+        target: Arc<Target>,
+    },
 }
 
 impl Way {
     /// Starts `command`, a line for the shell of the machine.
     pub async fn start(&self, command: &str) -> Attempt<Stream> {
         match self {
-            Self::Command(way) => Ok(through_command(way, command)?),
+            Self::Command(way) => Ok(through_process(shell(way, command), way)?),
+            Self::Here(variables) => {
+                let program = env::current_exe()
+                    .map_err(|source| Error::Io { context: "cannot tell where EveryTest is".into(), source })?;
+                let mut agent = Command::new(program);
+                agent.arg("agent").env_clear().envs(variables);
+                Ok(through_process(agent, "everytest agent")?)
+            }
             Self::Plugin { plugin, target } => {
                 let failed = |error: PluginError| Error::Setup(error.message);
                 let (session, events) = plugin.open(&**target).await.map_err(|error| match error.code {
@@ -114,13 +128,12 @@ impl Way {
 pub fn target(machine: &Machine, directory: &Path) -> Target {
     let options = match &machine.connection {
         Connection::Plugin { options, .. } => options.clone(),
-        Connection::Command(_) => serde_json::Map::new(),
+        Connection::Command(_) | Connection::Here(_) => serde_json::Map::new(),
     };
     Target { directory: directory.to_owned(), options }
 }
 
-fn through_command(way: &str, command: &str) -> Result<Stream> {
-    let mut shell = shell(way, command);
+fn through_process(mut shell: Command, way: &str) -> Result<Stream> {
     shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     apart(&mut shell);
     let failed = |source| Error::Io { context: format!("cannot run `{way}`"), source };

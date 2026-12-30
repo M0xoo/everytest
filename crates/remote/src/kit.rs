@@ -274,8 +274,8 @@ async fn try_broken_run(machine: Machine, folder: &PathBuf) -> Checked {
     written.map_err(|error| error.to_string())?;
     let said = Mutex::new(String::new());
     let show = |output: Output| {
-        if let (Output::Out(text) | Output::Err(text), Ok(mut said)) = (output, said.lock()) {
-            said.push_str(&text);
+        if let Output::Out(text) | Output::Err(text) = output {
+            said.lock().unwrap().push_str(&text);
         }
     };
     let ending = client::check_breaking(machine, folder, Options::default(), &show, &BREAKS).await;

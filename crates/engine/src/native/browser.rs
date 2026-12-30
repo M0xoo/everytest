@@ -12,7 +12,10 @@ use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed,
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{sync::Notify, time::sleep};
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep},
+};
 use url::Url;
 
 use super::{
@@ -115,6 +118,7 @@ impl Context {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")));
             }
         }
+        browser.start(world).await?;
         let is_isolated = options.get("isolate").is_none_or(Value::is_true);
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);
@@ -131,6 +135,9 @@ impl Context {
         let about = config.clone();
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
+        }
+        if world.modules.awaits_quiet.get() {
+            config["settings"]["followsRequests"] = true.into();
         }
         let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
@@ -1193,6 +1200,23 @@ impl Page {
         self.context.ask(world, action, &asked).await.map_err(|error| failed(action, &error))
     }
 
+    /// Does nothing for a while. The plugin says since when the page has not changed.
+    async fn rest(&self, world: &World, pause: Duration) {
+        const LONG: Duration = Duration::from_millis(100);
+        const WAY_BACK: Duration = Duration::from_millis(20);
+        let pause = sleep(pause);
+        tokio::pin!(pause);
+        let left = pause.deadline().saturating_duration_since(Instant::now());
+        if left >= LONG {
+            let asked = json!({ "page": self.id, "timeout": (left - WAY_BACK).as_millis() });
+            tokio::select! {
+                () = &mut pause => return,
+                _ = self.context.ask(world, "rest", &asked) => {}
+            }
+        }
+        pause.await;
+    }
+
     /// Asks for something that has to be in place before the next step.
     fn prepare(self: &Rc<Self>, world: &Rc<World>, action: &'static str, asked: serde_json::Value) {
         self.preparing.set(self.preparing.get() + 1);
@@ -1262,10 +1286,10 @@ impl Page {
             "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
             "domcontentloaded" | "load" => {
                 let this = Value::Host(Rc::clone(self) as _);
+                self.emit(world, event, this.clone());
                 if event == "load" {
                     self.context.tell(world, "pageload", &this);
                 }
-                self.emit(world, event, this);
             }
             "crash" => {
                 self.emit(world, event, Value::Host(Rc::clone(self) as _));
@@ -1346,8 +1370,8 @@ impl Page {
         if !self.is_closed.replace(true) {
             self.video().iter().for_each(|video| video.end());
             let this = Value::Host(Rc::clone(self) as _);
+            self.emit(world, "close", this.clone());
             self.context.tell(world, "pageclose", &this);
-            self.emit(world, "close", this);
             let stop = Stop::error("Target page, context or browser has been closed");
             self.listeners.end_waits("close", &stop);
             self.wires.end_waits(&stop);
@@ -1411,8 +1435,11 @@ impl Page {
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
-        let is_heard = self.listeners.emit(world, event, &value);
-        (SHARED.contains(&event) && self.context.listeners.emit(world, event, &value)) || is_heard
+        let tell_context = || SHARED.contains(&event) && self.context.listeners.emit(world, event, &value);
+        if event == "console" {
+            return self.listeners.emit(world, event, &value) | tell_context();
+        }
+        tell_context() | self.listeners.emit(world, event, &value)
     }
 
     /// Runs `function` where `origin` stores things, answering all requests with an empty document instead of the site.
@@ -1607,7 +1634,7 @@ impl Host for Page {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
                         let work = async {
-                            spend(&world, phase::SLEEP, None, sleep(pause)).await;
+                            spend(&world, phase::SLEEP, None, self.rest(&world, pause)).await;
                             Flow::Ok(())
                         };
                         perform(&world, || format!("wait {shown}"), false, None, work)

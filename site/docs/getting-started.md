@@ -25,6 +25,16 @@ curl -fsSL https://everytest.dev/install.sh | sh
 
 This puts `everytest` and its plugins into `~/.everytest/bin`, without `sudo`, and adds that folder to your `PATH`. Open a new terminal, or run the line it shows you. Run it again to update.
 
+On Windows, in PowerShell:
+
+```powershell
+irm https://everytest.dev/install.ps1 | iex
+```
+
+The plugins for desktop apps, Android apps and databases work there. Those for web pages and terminals do not yet.
+
+The programs are not signed for Windows yet, so Windows may warn you before it starts one that you downloaded with a browser.
+
 In a project with a `package.json` you can use npm instead, so that everyone who works on it has the same version. Your editor then knows the types too:
 
 ```sh
@@ -109,7 +119,7 @@ These variables go in front of `sh`, for example `curl … | EVERYTEST_VERSION=0
 
 | Variable | What it does |
 |---|---|
-| `EVERYTEST_VERSION` | Installs this version instead of the newest |
+| `EVERYTEST_VERSION` | Installs this version, the `latest` release or the `preview`, a build of the newest source |
 | `EVERYTEST_INSTALL` | Installs into `bin` of this folder instead of `~/.everytest` |
 | `EVERYTEST_NO_MODIFY_PATH=1` | Leaves the files of your shell alone |
 

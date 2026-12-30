@@ -22,6 +22,7 @@ use serde::Serialize;
 
 use crate::{
     Error, Result,
+    aside::Aside,
     event::{Event, Problem},
     output::{Console, Output},
     runtime,
@@ -131,6 +132,8 @@ enum Verdict {
     Passed,
     Flaky,
     Failed,
+    /// Failed, which the project says is fine for now.
+    SetAside,
     Skipped,
     DidNotRun,
     Interrupted,
@@ -141,9 +144,17 @@ struct Totals {
     passed: usize,
     flaky: usize,
     failed: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    set_aside: usize,
     skipped: usize,
     did_not_run: usize,
     interrupted: usize,
+}
+
+impl Verdict {
+    fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::SetAside)
+    }
 }
 
 impl Entry<'_> {
@@ -154,15 +165,16 @@ impl Entry<'_> {
     }
 
     /// Those of its last run, or what is known of a test that never ran.
-    fn annotations(&self) -> &[serde_json::Value] {
+    fn annotations(&self) -> Vec<serde_json::Value> {
         let ran = self.result().map(|result| &result.annotations).filter(|annotations| !annotations.is_empty());
-        ran.unwrap_or(&self.test.annotations)
+        with_aside(self.test, ran.unwrap_or(&self.test.annotations))
     }
 
     fn verdict(&self) -> Verdict {
         match self.result().map(|result| result.status) {
             None => Verdict::DidNotRun,
             Some(Status::Interrupted) => Verdict::Interrupted,
+            Some(Status::Failed) if self.test.is_aside() => Verdict::SetAside,
             Some(Status::Failed) => Verdict::Failed,
             // One that skips itself on a retry has failed, too.
             Some(_) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
@@ -175,10 +187,26 @@ impl Entry<'_> {
         self.verdict() != Verdict::Failed
     }
 
+    /// How a run of it should end, for Playwright's reports: they know no other failure that is fine.
+    fn expected<'r>(&self, run: &'r Run) -> &'r str {
+        if self.verdict() == Verdict::SetAside { run.status() } else { &run.result.expected }
+    }
+
     /// Milliseconds of all its runs.
     fn duration(&self) -> f64 {
         self.runs.iter().map(|run| run.result.duration).sum()
     }
+}
+
+/// The annotations of a test, and that it is set aside.
+fn with_aside(test: &Test, annotations: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let aside = test.aside.as_ref().filter(|_| test.is_aside()).map(Aside::annotation);
+    annotations.iter().cloned().chain(aside).collect()
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it")]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl<'a> Report<'a> {
@@ -246,15 +274,16 @@ impl<'a> Report<'a> {
                 // One line that changes, where there is somebody to see it.
                 let (before, after) = if self.color { ("\r\x1b[2K", "") } else { ("", "\n") };
                 self.console.send(Output::Out(format!("{before}[{}/{}] {title}{retry}{after}", self.done, self.entries.len())));
-                if let Some(result) = entry.result().filter(|_| is_over && entry.verdict() == Verdict::Failed) {
+                if let Some(result) = entry.result().filter(|_| is_over && entry.verdict().is_failure()) {
                     self.console.line(format_args!("{before}{}", self.failure(entry.test, result, true, self.color)));
                 }
             }
             Screen::Dot => {
                 let (mark, style) = match entry.verdict() {
                     Verdict::Skipped | Verdict::DidNotRun => ("°", "33"),
-                    Verdict::Failed if !is_over => ("×", "2"),
+                    Verdict::Failed | Verdict::SetAside if !is_over => ("×", "2"),
                     Verdict::Failed => ("F", "31"),
+                    Verdict::SetAside => ("F", "33"),
                     Verdict::Flaky => ("±", "33"),
                     Verdict::Interrupted => ("!", "33"),
                     Verdict::Passed => ("·", "32"),
@@ -274,7 +303,7 @@ impl<'a> Report<'a> {
             Screen::List | Screen::Nothing => {}
         }
         if matches!(self.reporters.screen, Screen::List | Screen::Dot) {
-            for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Failed) {
+            for entry in self.entries.iter().filter(|entry| entry.verdict().is_failure()) {
                 if let Some(result) = entry.result() {
                     self.console.line(self.failure(entry.test, result, true, self.color));
                 }
@@ -286,6 +315,7 @@ impl<'a> Report<'a> {
                 Verdict::Passed => &mut totals.passed,
                 Verdict::Flaky => &mut totals.flaky,
                 Verdict::Failed => &mut totals.failed,
+                Verdict::SetAside => &mut totals.set_aside,
                 Verdict::Skipped => &mut totals.skipped,
                 Verdict::DidNotRun => &mut totals.did_not_run,
                 Verdict::Interrupted => &mut totals.interrupted,
@@ -293,6 +323,7 @@ impl<'a> Report<'a> {
         }
         let parts = [
             (totals.failed, "failed", "31"),
+            (totals.set_aside, "failed but set aside", "33"),
             (totals.interrupted, "interrupted", "33"),
             (totals.flaky, "flaky", "33"),
             (totals.did_not_run, "did not run", "33"),
@@ -320,7 +351,8 @@ impl<'a> Report<'a> {
             self.console.line(format_args!("::notice title=EveryTest::{}", for_github(&summary)));
         }
         self.write_file(&totals, elapsed)?;
-        let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0);
+        let is_flaky = |entry: &Entry| entry.verdict() == Verdict::Flaky && !entry.test.is_aside();
+        let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && self.entries.iter().any(is_flaky));
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
     }
@@ -329,7 +361,8 @@ impl<'a> Report<'a> {
     fn reasons_to_skip(&self) -> Vec<(String, usize)> {
         let mut reasons: Vec<(String, usize)> = Vec::new();
         for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Skipped) {
-            let skip = entry.annotations().iter().rfind(|note| matches!(note["type"].as_str(), Some("skip" | "fixme")));
+            let annotations = entry.annotations();
+            let skip = annotations.iter().rfind(|note| matches!(note["type"].as_str(), Some("skip" | "fixme")));
             let reason = skip.and_then(|note| note["description"].as_str()).unwrap_or_default();
             let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
             let reason = if reason.is_empty() { "no reason given".to_owned() } else { reason };
@@ -389,7 +422,8 @@ impl<'a> Report<'a> {
             let (file, line, column) = at.map_or((&test.file, test.line, test.column), |at| (&at.file, at.line, at.column));
             let file = escaped(&relative(file, top));
             let text = for_github(self.failure(test, &run.result, true, false).trim_matches('\n'));
-            self.console.line(format_args!("::error file={file},title={title},line={line},col={column}::{text}"));
+            let level = if test.is_aside() { "warning" } else { "error" };
+            self.console.line(format_args!("::{level} file={file},title={title},line={line},col={column}::{text}"));
         }
     }
 
@@ -440,6 +474,9 @@ impl<'a> Report<'a> {
     fn failure(&self, test: &Test, result: &TestResult, has_tags: bool, has_color: bool) -> String {
         let mark = if has_color { "\x1b[31m✗\x1b[0m" } else { "✗" };
         let mut text = format!("\n  {mark} {}\n", self.name(test, has_tags));
+        if let Some(aside) = &test.aside {
+            let _ = writeln!(text, "\n    {}", aside.describe());
+        }
         for error in &result.errors {
             text += &describe(error, self.config.root.as_path());
         }
@@ -605,7 +642,7 @@ fn for_github(text: &str) -> String {
 }
 
 /// The way to a file from a folder.
-fn relative(file: &Path, from: &Path) -> String {
+pub fn relative(file: &Path, from: &Path) -> String {
     let (file, from): (Vec<Component>, Vec<Component>) = (file.components().collect(), from.components().collect());
     let shared = file.iter().zip(&from).take_while(|(a, b)| a == b).count();
     let up = from[shared..].iter().map(|_| Component::ParentDir);

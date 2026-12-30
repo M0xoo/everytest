@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{BUSY, run_here, text_environment};
+use crate::{BUSY, prepare, run_here, text_environment};
 
 type Outcome<T> = everytest_engine::Result<T>;
 
@@ -56,6 +56,14 @@ const PAGES: &[(&str, &str)] = pages![
     "web",
     "api",
     "database",
+    "postgres",
+    "mysql",
+    "redis",
+    "mongodb",
+    "rabbitmq",
+    "kafka",
+    "mail",
+    "s3",
     "terminal",
     "android",
     "ios",
@@ -64,6 +72,7 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "carry-on",
+    "everytest-yml",
     "studio",
     "reports",
     "speed",
@@ -157,6 +166,14 @@ struct ReadDocs {
     /// - web
     /// - api
     /// - database
+    /// - postgres
+    /// - mysql
+    /// - redis
+    /// - mongodb
+    /// - rabbitmq
+    /// - kafka
+    /// - mail
+    /// - s3
     /// - terminal
     /// - android
     /// - ios
@@ -165,6 +182,7 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - carry-on
+    /// - everytest-yml
     /// - studio
     /// - reports
     /// - speed
@@ -211,7 +229,7 @@ impl Server {
         if asked.update_snapshots {
             overrides["updateSnapshots"] = "changed".into();
         }
-        let options = Options {
+        let mut options = Options {
             filters: filters(&asked.tests),
             grep: asked.grep,
             projects: asked.projects,
@@ -225,6 +243,10 @@ impl Server {
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
+            if let Some(given) = prepare(&directory, &mut options)? {
+                let ending = remote::check_here(&directory, options, given, &show).await?;
+                return Ok(ending == remote::Ending::Passed);
+            }
             if env::var_os("CI").is_none() {
                 match session::run(&directory, &options, &show).await {
                     Ok(Some(outcome)) => return outcome,

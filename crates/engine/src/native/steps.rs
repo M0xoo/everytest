@@ -28,6 +28,7 @@ use super::{
 use crate::{
     Event,
     output::Console,
+    secrets::without_passwords,
     worker::{Location, Step},
 };
 
@@ -176,15 +177,21 @@ pub fn note_answer(world: &World, method: Method, began: Instant, phases: Vec<Ph
     if phases.is_empty() {
         return timeline.note(method.phase(), None, began, total);
     }
-    // It has a clock of its own. The way there takes about as long as the way back.
-    let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);
     let start = tenths(began.saturating_duration_since(timeline.began));
-    let asked = start + ((tenths(total) - taken) / 2.0).max(0.0);
-    let round = |time: f64| (time * 10.0).round() / 10.0;
-    let moved = phases.into_iter().map(|phase| Phase { at: round(asked + phase.at), ..phase });
-    timeline.phases.borrow_mut().extend(moved);
+    timeline.phases.borrow_mut().extend(placed(phases, start, tenths(total)));
     // Last, as the first of two that are the same counts.
     timeline.note(phase::ENGINE, None, began, total);
+}
+
+/// Where the phases of an answer belong that was asked for at `start` and took `total`.
+fn placed(phases: Vec<Phase>, start: f64, total: f64) -> impl Iterator<Item = Phase> {
+    // The plugin has a clock of its own. The way there takes about as long as the way back.
+    let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);
+    let asked = start + ((total - taken) / 2.0).max(0.0);
+    let round = |time: f64| (time * 10.0).round() / 10.0;
+    // By that clock it can take longer than the answer did, and of two phases that begin together the shorter one counts.
+    let fit = move |phase: &Phase| round(phase.ms.min(total - phase.at).max(0.0));
+    phases.into_iter().map(move |phase| Phase { at: round(asked + phase.at), ms: fit(&phase), ..phase })
 }
 
 /// The number of the step that is going on.
@@ -268,7 +275,7 @@ pub async fn record_typing<T>(
     let call = world.tracers.next_call();
     let place = world.calling.borrow().clone();
     let entry = Rc::new(Entry {
-        title: title(),
+        title: without_passwords(&title()).into_owned(),
         kind,
         place: place.clone(),
         start: tenths(test.started.elapsed()),
@@ -551,6 +558,16 @@ mod tests {
     use super::*;
 
     const LIMIT: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn what_a_plugin_says_fits_into_its_answer() {
+        let of = |ms: f64, total: f64| {
+            let said = vec![Phase { kind: "request".into(), at: 0.0, ms, detail: None }];
+            placed(said, 0.1, total).map(|phase| (phase.at, phase.ms)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(500.0, 499.9), [(0.1, 499.9)]);
+        assert_eq!(of(500.0, 502.0), [(1.1, 500.0)]);
+    }
 
     #[tokio::test]
     async fn fixtures_with_time_of_their_own_take_none_of_the_test() {

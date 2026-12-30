@@ -114,7 +114,13 @@ export default defineConfig({
 | | Do | Find | Check |
 |---|---|---|---|
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
-| `database` (SQLite) | `insert` `run` `runFile`; `rows` `row` `value` `count` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
+| `database` (SQLite, Postgres, MySQL, MariaDB) | `insert` `run` `runFile`; `rows` `row` `value` `count` `address` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
+| `redis` (Redis, Valkey) | `set` `run`; `value` `address` read | `key` `keys` | `toExist` `toHaveValue` `toContain` `toHaveCount` |
+| `mongodb` | `insert` `run`; `documents` `document` `count` `address` read | `find` | `toHaveCount` `toBeEmpty` `toHaveDocuments` `toContainDocument` |
+| `rabbitmq` | `declare` `publish`; `messages` `count` `address` read | `published` `delivered` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `kafka` | `createTopic` `send`; `messages` `count` `address` read | `topic` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `mail` | `link` (waits); `messages` `count` `address` read | `to` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `s3` (S3) | `put` `putFile`; `value` `about` `keys` `address` read | `object` `objects` | `toExist` `toHaveValue` `toHaveCount` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
 | `desktop` (Mac, Windows and Linux apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `setClipboard` `launch` `stop`; `clipboard` `logs` | as for phones | as for phones |
 

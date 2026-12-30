@@ -211,6 +211,10 @@ impl Plugin {
         let _ = self.requests.send(Request { id, method, session: Some(session), action: None, params: None });
     }
 
+    pub fn has_ended(&self) -> bool {
+        self.waiting.lock().unwrap().has_ended
+    }
+
     /// Kills it, as a crash would.
     pub fn kill(&self) {
         let _ = self.process.lock().unwrap().start_kill();

@@ -59,7 +59,7 @@ for (const shell of ['powershell', 'pwsh']) {
     const { bin, run, install } = user();
     const { all, status } = install({}, shell);
     assert.equal(status, 0, all);
-    assert.match(all, /Installed everytest \d.*, with the plugins android, database, desktop/);
+    assert.match(all, /Installed everytest \d.*, with the plugins android, (\w+, )*database, desktop\b/);
     assert.ok(existsSync(join(bin, 'everytest-desktop.exe')));
     const checked = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
     assert.match(checked.all, /1 passed/);
@@ -103,6 +103,16 @@ test('takes a version and a folder', () => {
   assert.match(all, /\/download\/v1\.2\.3/);
   assert.match(all, /Put this folder on your PATH: .*my tools\\bin/);
   assert.ok(existsSync(join(path, 'my tools/bin/everytest.exe')));
+});
+
+test('takes the preview unless told otherwise, and says so', () => {
+  const { install } = user();
+  const preview = install().all;
+  assert.match(preview, /\/download\/preview/);
+  assert.match(preview, /^This is a preview\.\r?$/m);
+  const latest = install({ EVERYTEST_VERSION: 'latest' }).all;
+  assert.match(latest, /\/latest\/download/);
+  assert.doesNotMatch(latest, /preview/);
 });
 
 test('a download that was cut changes nothing', () => {

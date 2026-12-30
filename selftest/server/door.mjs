@@ -1,7 +1,7 @@
 // Stands in for the address of a machine: takes a WebSocket for each program, and runs it in the folder of that machine.
 // usage: node door.mjs <folder>, where machines.mjs has its machines
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { begin } from './machines.mjs';

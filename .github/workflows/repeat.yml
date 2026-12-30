@@ -11,7 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: 2b65b58374c5545bf934ee54a137943c7667a90f }
+          - { name: main, commit: 20d17ec1b1642972f1bfb4ae4e02654c92c0deb0 }
+          - { name: ours, commit: 81fca1cfe51f845006d42055356b66a75af75184 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,13 +38,12 @@ jobs:
     timeout-minutes: 80
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
-        project: [zag]
-        node: ['26.15.1']
-        run: [people.mjs trial/people/zag.json 5 built/main/everytest]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    name: ${{ matrix.project }} ${{ matrix.shard }}
+        include:
+          - { what: suite.mjs, project: epic-stack, rounds: 5, half: 1 }
+          - { what: suite.mjs, project: epic-stack, rounds: 5, half: 2 }
+          - { what: rounds.mjs, project: epic-stack, rounds: 10 }
+          - { what: rounds.mjs, project: quill, rounds: 10 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,13 +58,5 @@ jobs:
       - run: for file in built-*.tar; do tar -xf "$file"; done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: ${{ matrix.node }}
-      - run: node trial/${{ matrix.run }}
-        env:
-          SHARD: ${{ matrix.shard }}/12
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.project == 'epic-stack-log'
-        with:
-          name: logs
-          path: logs
-          retention-days: 7
+          node-version: 22
+      - run: node trial/${{ matrix.what }} trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright main=built/main/everytest ours=built/ours/everytest

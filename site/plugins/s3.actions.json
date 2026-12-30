@@ -1,0 +1,62 @@
+[
+  {
+    "name": "put",
+    "description": "Write a text to a key, or an object as JSON; `{ type }` can follow",
+    "kind": "act"
+  },
+  {
+    "name": "putFile",
+    "description": "Write a file of the project to a key; `{ type }` can follow",
+    "kind": "act"
+  },
+  {
+    "name": "object",
+    "description": "What is at a key",
+    "kind": "select"
+  },
+  {
+    "name": "objects",
+    "description": "All that is there, or whose key begins with a text",
+    "kind": "select"
+  },
+  {
+    "name": "value",
+    "description": "What is in it: a text, or what its JSON says",
+    "kind": "read"
+  },
+  {
+    "name": "about",
+    "description": "Its { size, type }",
+    "kind": "read"
+  },
+  {
+    "name": "keys",
+    "description": "The keys, sorted",
+    "kind": "read"
+  },
+  {
+    "name": "address",
+    "description": "Where the bucket is, with the key and the secret to sign in with",
+    "kind": "read"
+  },
+  {
+    "name": "view",
+    "description": "The keys that are there",
+    "kind": "read"
+  },
+  {
+    "name": "toExist",
+    "description": "There is something at the key",
+    "kind": "expect"
+  },
+  {
+    "name": "toHaveValue",
+    "description": "This is in it, or it fits a regular expression",
+    "kind": "expect"
+  },
+  {
+    "name": "toHaveCount",
+    "description": "There are so many",
+    "kind": "expect"
+  }
+]

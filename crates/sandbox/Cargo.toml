@@ -1,0 +1,12 @@
+[package]
+name = "everytest-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+everytest-engine.workspace = true
+everytest-maestro.workspace = true
+
+[lints]
+workspace = true

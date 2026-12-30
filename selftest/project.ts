@@ -81,6 +81,8 @@ export const test = base.extend<{ project: Project }>({
   },
 });
 
+const given = new Set<number>();
+
 /**
  * A port that nothing listens on, and that no test beside this one gets. One from the system may go to a neighbour as well,
  * who then answers in the place of a server that is still starting. The system gives none below 32768.
@@ -89,6 +91,7 @@ export async function freePort(): Promise<number> {
   const first = 12_000 + (Number(process.env.TEST_PARALLEL_INDEX ?? 0) % 20) * 1000;
   while (true) {
     const port = first + Math.floor(Math.random() * 1000);
+    if (given.has(port)) continue;
     const server = createServer();
     const isFree = await new Promise<boolean>((resolve) => {
       server.once('error', () => resolve(false));
@@ -96,6 +99,7 @@ export async function freePort(): Promise<number> {
     });
     if (!isFree) continue;
     await new Promise((resolve) => server.close(resolve));
+    given.add(port);
     return port;
   }
 }

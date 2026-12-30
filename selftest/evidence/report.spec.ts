@@ -142,6 +142,13 @@ test('the page opens for somebody at the terminal, as in Playwright', async ({ p
   await expect.poll(() => project.read('opened')).toBe(`${page}\n${page}\n`);
 });
 
+test('our page passes the checks of every report', async ({ project }) => {
+  const { stdout, exitCode } = await project.run([everytest, 'plugin', 'check', 'html', 'outputFolder=out']);
+  expect(stdout).not.toContain('✗');
+  expect(exitCode).toBe(0);
+  expect(project.read('out/data/1')).toBe('hello');
+});
+
 test('a test set aside is neither among the failed nor among the passed', async ({ project, page }) => {
   project.write({
     'everytest.config.ts': `export default { reporter: 'html' };`,

@@ -56,4 +56,14 @@ export default defineConfig({
 
 The files are written in the form of Playwright's `json` and `junit` reports.
 
+## A report of your own
+
+A report can be a program in any language, which hears what happens while the tests run:
+
+```sh
+everytest plugin new report tools/our-report.mjs
+```
+
+[Write a report](/docs/write-a-report/) has all of it.
+
 > Tests that still run in Node leave out their annotations and ids.

@@ -20,7 +20,7 @@ use crate::{
     api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, LARGEST, NewRun, Role, Run, Runs, State, Tested},
     config::Clock,
     http::Refused,
-    limits::Going,
+    limits::{Going, length},
     projects::{no_project, touched_project},
     secret::{hash, random},
     store::{Found, Large, changed, new, removed},
@@ -106,8 +106,8 @@ impl Kept {
             Some(why) => why.into(),
             None if is_silent => "nothing was heard of it for a minute".into(),
             None => {
-                let its = if going.minutes == longest { "one run may take" } else { "were left this month" };
-                format!("it was not done after the {} min that {its}", going.minutes)
+                let its = if going.seconds >= longest.saturating_mul(60) { "one run may take" } else { "were left this month" };
+                format!("it was not done after the {} that {its}", length(going.seconds))
             }
         });
     }

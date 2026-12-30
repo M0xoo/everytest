@@ -1,10 +1,11 @@
 //! What a run says: lines for people as tests finish, and a file agents can read.
 
 mod blob;
-mod html;
 mod json;
 mod junit;
 mod reporters;
+pub mod show;
+mod told;
 
 use std::{
     collections::HashMap,
@@ -19,11 +20,13 @@ use std::{
 pub use reporters::Reporters;
 use reporters::{Format, Screen};
 use serde::Serialize;
+use serde_json::Value;
+pub use told::{Chosen, Known, Told};
 
 use crate::{
     Error, Result,
     aside::Aside,
-    event::{Event, Problem},
+    event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
     runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
@@ -53,8 +56,6 @@ pub struct Report<'a> {
     env: &'a HashMap<String, String>,
     console: &'a Console,
     color: bool,
-    /// Whether somebody is at the terminal.
-    interactive: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
@@ -106,19 +107,41 @@ impl Run {
         }
     }
 
-    pub fn event(&self, test: &Test) -> Event {
+    pub fn event(&self, test: &Test, attempt: u32, is_over: bool) -> Event {
         let problem = |error: &Failure| Problem {
             message: error.message.clone(),
             file: error.location.as_ref().map(|at| at.file.clone()),
             line: error.location.as_ref().map(|at| at.line),
+            snippet: error.snippet.clone(),
         };
+        let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
+        let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
+        let attachment = |given: &Value| {
+            let path = given["path"].as_str().map(PathBuf::from);
+            let starts = self.result.video_starts.iter().rfind(|(video, _)| Some(video) == path.as_ref());
+            Some(Attachment {
+                name: text(&given["name"])?,
+                content_type: text(&given["contentType"]).unwrap_or_default(),
+                start: starts.map(|(_, start)| *start),
+                body: text(&given["body"]),
+                path,
+            })
+        };
+        let annotations = if self.result.annotations.is_empty() { &test.annotations } else { &self.result.annotations };
+        let annotations = with_aside(test, annotations);
         Event::Ended {
             test: test.id.clone(),
+            attempt,
             status: self.status().to_owned(),
+            is_failure: self.result.status == Status::Failed && !test.is_aside(),
+            is_aside: self.result.status == Status::Failed && test.is_aside(),
+            tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
             errors: self.errors().iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
+            annotations: annotations.iter().filter_map(note).collect(),
+            attachments: self.result.attachments.iter().filter_map(attachment).collect(),
         }
     }
 
@@ -219,7 +242,6 @@ impl<'a> Report<'a> {
         tests: &'a [Test],
         console: &'a Console,
         color: bool,
-        interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
         Self {
@@ -228,7 +250,6 @@ impl<'a> Report<'a> {
             env,
             console,
             color,
-            interactive,
             began: SystemTime::now(),
             entries,
             done: 0,
@@ -402,6 +423,7 @@ impl<'a> Report<'a> {
             .stdin(Stdio::null())
             .output()
             .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let has_finished = folder.join("finished").exists();
         let _ = fs::remove_dir_all(&folder);
         for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
             let text = String::from_utf8_lossy(&text);
@@ -411,7 +433,11 @@ impl<'a> Report<'a> {
                 text => self.console.line(text),
             }
         }
-        Ok(done.status.success())
+        if !has_finished && done.status.success() {
+            let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
+            self.console.error_line(format_args!("  ! no {} report: Playwright ended before it was written", names.join(", ")));
+        }
+        Ok(has_finished && done.status.success())
     }
 
     /// Messages for GitHub to show next to the code.
@@ -438,18 +464,6 @@ impl<'a> Report<'a> {
                     let mut report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
                     self.console.mask().clean_json(&mut report);
                     serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?.into_bytes()
-                }
-                Format::Html => {
-                    let Some(file) = &document.file else { continue };
-                    html::write(self, elapsed, file, &document.options)
-                        .map_err(Error::io(format!("cannot write {}", file.display())))?;
-                    if self.reporters.screen != Screen::Nothing {
-                        self.console.line(format_args!("  The report: {}", relative(file, &self.config.root)));
-                    }
-                    if self.interactive && html::opens(&document.options, self.env, totals.failed + totals.flaky == 0) {
-                        html::open(file, self.env);
-                    }
-                    continue;
                 }
                 Format::Junit => {
                     junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()).into_bytes()

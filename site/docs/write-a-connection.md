@@ -47,7 +47,7 @@ The `message` is what the user reads. Say in it what they can do. The `code` is 
 | `timeout` | Something took too long |
 | `internal` | Anything else |
 
-If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` always stops it: say that when trying again is no use, for example because the machine is gone for good.
+If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` or `start` always stops it: say that when trying again is no use, for example because the machine is gone for good.
 
 Requests can come before earlier ones are answered, and you may answer in any order. A request that takes long must not hold up the others.
 
@@ -57,8 +57,11 @@ The first request. Say what you are:
 
 ```json
 { "id": 1, "method": "hello", "params": { "protocol": 1 } }
-{ "id": 1, "result": { "name": "tunnel", "version": "1.0.0", "protocol": 1, "kinds": ["connection"] } }
+{ "id": 1, "result": { "name": "tunnel", "version": "1.0.0", "protocol": 1, "kinds": ["connection"],
+  "options": [{ "name": "host", "description": "The machine" }] } }
 ```
+
+`options` lists what can be set in `machines.yml`. EveryTest refuses anything else, and names the option that was meant.
 
 ### open
 
@@ -144,9 +147,11 @@ A cable that was pulled out says nothing. You need not notice that: the program 
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach, copies EveryTest to it, and sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
+- says which options it has
 - refuses an action it does not know
+- passes on what a program writes to its stderr, and the code it ends with, also after a signal
 - starts a program, and passes on every byte as it is
 - passes on a single byte at once
 - keeps two programs apart
@@ -167,6 +172,8 @@ office:
 everytest check --on office
 ```
 
-EveryTest asks once whether it may run your plugin, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+EveryTest asks once in a terminal whether it may run your plugin, also if it is on your `PATH`, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+
+All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 
 The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.

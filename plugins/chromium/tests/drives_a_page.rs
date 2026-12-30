@@ -144,6 +144,152 @@ fn explains_why_a_click_cannot_happen() {
 }
 
 #[test]
+fn a_click_waits_until_the_element_stands_still() {
+    let mut plugin = Plugin::start();
+    let html = "<div style='transition: all 500ms'><button style='transition: all 500ms' \
+                onclick=\"o.textContent=document.getAnimations().length\">Pay</button></div><p id=o>-</p>";
+    for (what, begin) in [
+        ("the element", "button.style.transform = 'translate(300px, 200px)'"),
+        ("what it is in", "button.parentElement.style.transform = 'translate(300px, 200px)'"),
+        ("its size", "button.style.width = '300px'"),
+        ("its place, with its color", "button.style.color = 'red'; button.style.marginLeft = '300px'"),
+        ("a script's animation", "button.animate([{ transform: 'translateX(300px)' }, { transform: 'none' }], 500)"),
+        ("something unknown", "button.animate([{ '--gap': '1px' }, { '--gap': '9px' }], 500)"),
+        (
+            "what begins during the wait",
+            "button.disabled = true; \
+             setTimeout(() => { button.disabled = false; button.style.transform = 'translate(300px, 200px)'; }, 200)",
+        ),
+    ] {
+        let session = plugin.open();
+        plugin.call(session, "goto", page(html)).unwrap();
+        let begin =
+            format!("() => {{ const button = document.querySelector('button'); button.getBoundingClientRect(); {begin}; }}");
+        plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0", "{what} was still moving");
+        plugin.close(session);
+    }
+}
+
+#[test]
+fn a_click_does_not_wait_for_a_change_of_color() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button style='transition: all 60s' onclick=\"o.textContent='paid'\">Pay</button><p id=o></p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    assert_eq!(plugin.evaluate(session, &change("backgroundColor", "red")), json!(["background-color"]));
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "paid");
+}
+
+#[test]
+fn a_click_waits_for_what_a_neighbor_pushes_away() {
+    click_while(
+        "<div style='height: 0; transition: height 500ms linear'></div>",
+        "const box = document.querySelector('div'); box.getBoundingClientRect(); box.style.height = '200px'; \
+         box.ontransitionend = () => (isMoving = false)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_a_script_moves() {
+    click_while(
+        "",
+        "const start = performance.now(); \
+         const step = () => { \
+           const part = Math.min((performance.now() - start) / 500, 1); \
+           button.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         step()",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
+    click_while(
+        "",
+        "for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame); \
+         let start; \
+         const step = (now) => { \
+           start ??= now; \
+           const part = Math.min((now - start) / 500, 1); \
+           button.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         requestAnimationFrame(step)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_a_frame_that_a_script_moves() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<iframe srcdoc='<button onclick=\"parent.o.textContent=parent.isMoving\">Pay</button>'></iframe><p id=o>-</p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let begin = "() => { globalThis.isMoving = true; const frame = document.querySelector('iframe'), start = performance.now(); \
+        const step = () => { const part = Math.min((performance.now() - start) / 500, 1); \
+          frame.style.marginLeft = part * 300 + 'px'; \
+          if (part < 1) requestAnimationFrame(step); else isMoving = false; }; step(); }";
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    let button =
+        json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "role", "role": "button", "name": "Pay" }]);
+    plugin.call(session, "click", json!({ "target": button })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the frame was still moving");
+}
+
+#[test]
+fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
+    let html = "<button>Pay</button><p id=o>-</p><script>onload = () => import('/late.js')</script>";
+    let script = "document.querySelector('button').onclick = () => o.textContent = 'heard'";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || {
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let is_script = request.contains("/late.js");
+                if is_script {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                let (kind, body) = if is_script { ("text/javascript", script) } else { ("text/html", html) };
+                let head = "HTTP/1.1 200 OK\r\nconnection: close";
+                let _ = write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard", "the page did not listen yet");
+}
+
+/// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
+fn click_while(html: &str, begin: &str) {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = format!("{html}<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>");
+    plugin.call(session, "goto", page(&html)).unwrap();
+    let begin =
+        format!("async () => {{ globalThis.isMoving = true; const button = document.querySelector('button'); {begin}; }}");
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+}
+
+/// Changes a style of the button, and answers what is on its way to the new one.
+fn change(style: &str, value: &str) -> String {
+    format!(
+        "() => {{ const button = document.querySelector('button'); getComputedStyle(button).{style}; \
+         button.style.{style} = '{value}'; return button.getAnimations().map((a) => a.transitionProperty); }}"
+    )
+}
+
+#[test]
 fn follows_a_click_into_the_next_document() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
@@ -549,6 +695,54 @@ fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
             "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(getSelection().anchorOffset))))";
         assert_eq!(plugin.evaluate(session, caret), 0, "{typing}, then {moving}");
     }
+}
+
+/// The page is idle here, but the browser takes long to draw it. One frame alone may take longer than keys wait, on a busy machine.
+#[test]
+fn a_key_that_moves_the_caret_waits_for_slow_drawing() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<style>i { position: fixed; inset: 0; z-index: -1; backdrop-filter: blur(30px) }</style><div contenteditable></div><script> \
+        const box = document.querySelector('div'); \
+        box.oninput = () => requestAnimationFrame(() => { getSelection().selectAllChildren(box); getSelection().collapseToEnd() }); \
+        let turn = 0; \
+        const spin = () => { document.body.style.background = `linear-gradient(${turn++}deg, red, blue)`; requestAnimationFrame(spin) }; \
+        spin(); \
+        const frames = async (count) => { \
+            const began = performance.now(); \
+            for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame); \
+            return (performance.now() - began) / count \
+        }; \
+        const slow = async () => { \
+            for (let layers = 0; layers < 200; layers += 10) { \
+                for (let i = 0; i < 10; i++) document.body.append(document.createElement('i')); \
+                await frames(2); \
+                if (await frames(4) > 250) return \
+            } \
+        }</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    plugin.call(session, "evaluate", json!({ "function": "() => slow()", "timeout": 60000 })).unwrap();
+    let mut early = 0;
+    for _ in 0..5 {
+        plugin.evaluate(session, "() => { box.textContent = 'one'; box.blur() }");
+        plugin.call(session, "focus", json!({ "target": [{ "kind": "css", "value": "div" }] })).unwrap();
+        plugin.call(session, "insert_text", json!({ "text": "x" })).unwrap();
+        plugin.call(session, "press", json!({ "key": "Home" })).unwrap();
+        let caret = plugin.evaluate(session, "async () => { await frames(2); return getSelection().anchorOffset }");
+        early += usize::from(caret != 0);
+    }
+    assert!(early < 3, "{early} of 5 keys came too early");
+}
+
+/// Steps wait until the page is drawn, which would take them long if it never was.
+#[test]
+fn a_page_behind_another_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>behind</p>")).unwrap();
+    plugin.evaluate(session, "() => { open('about:blank') }");
+    let drawn = "() => new Promise((done) => { requestAnimationFrame(() => done(true)); setTimeout(done, 5000, false); })";
+    assert_eq!(plugin.evaluate(session, drawn), true);
 }
 
 #[test]

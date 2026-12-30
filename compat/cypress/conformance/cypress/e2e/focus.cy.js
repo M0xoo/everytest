@@ -49,6 +49,8 @@ for (const [state, { isBehind, isKept }] of Object.entries(STATES)) {
     it('commands move it', () => {
       cy.get('#i').focus();
       said('focus');
+      cy.get('#i').focus();
+      said('focus again');
       cy.get('#j').type('x');
       said('type');
       cy.get('#j').clear();

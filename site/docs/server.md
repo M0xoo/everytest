@@ -236,6 +236,14 @@ You make both yourself, and nobody else needs to reach them:
 - The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing.
 - The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
 
+## Versions
+
+Your tests run with the EveryTest that starts them, also on a machine of the server. So a new version of the server changes nothing about them.
+
+A command says which version it is, and a server takes those of at least two releases before its own. One that is older is refused before a machine starts, and says how to update. If the server has something newer, the command says so and goes on. A command that is newer than the server works too; what the server does not know yet, it says.
+
+`GET /v1` answers the `version` of the server and the `oldest` command that it takes.
+
 ## Plugins of your own
 
 `storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. A plugin for machines either says how one is reached, or passes the bytes on itself; for that there has to be one server that is always there. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

@@ -25,6 +25,7 @@ use crate::{
     api::{ABOUT, About, Allow, Claim, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
+    versions::{AGENT, Versions},
 };
 
 /// How long somebody may take to sign in.
@@ -44,6 +45,7 @@ struct Entry {
 pub struct Server {
     pub http: Client,
     pub address: String,
+    pub versions: Versions,
 }
 
 impl Server {
@@ -54,9 +56,9 @@ impl Server {
             return Err(wrong("has to begin with https://, as your token is sent there"));
         }
         // A token does not follow to another address.
-        let http = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
+        let http = Client::builder().user_agent(AGENT).timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
         let http = http.map_err(|error| Error::Setup(error.to_string()))?;
-        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
+        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned(), versions: Versions::default() })
     }
 
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -73,11 +75,12 @@ impl Server {
         };
         let answer = request.send().await.map_err(failed)?;
         let status = answer.status();
+        let hint = self.versions.hear(&self.address, &answer);
         let body = answer.bytes().await.map_err(failed)?;
         if !status.is_success() {
             let refusal =
                 serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
-            return Err(Error::Setup(format!("{}: {refusal}", self.address)));
+            return Err(Error::Setup(format!("{}: {refusal}{hint}", self.address)));
         }
         let odd = |error| Error::Setup(format!("{} does not answer like a server of EveryTest: {error}", self.address));
         serde_json::from_slice(&body).map_err(odd)
@@ -169,11 +172,12 @@ pub async fn show(address: &str) -> Result<()> {
     let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
     let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
     let answer = request.send().await.map_err(failed)?;
+    let hint = server.versions.hear(&server.address, &answer);
     if !answer.status().is_success() {
         let status = answer.status();
         let said = answer.bytes().await.unwrap_or_default();
         let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
-        return Err(Error::Setup(format!("{}: {refusal}", server.address)));
+        return Err(Error::Setup(format!("{}: {refusal}{hint}", server.address)));
     }
     print!("{}", answer.text().await.map_err(failed)?);
     Ok(())

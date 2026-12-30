@@ -17,6 +17,7 @@ mod shells;
 mod store;
 mod story;
 mod teams;
+mod versions;
 
 pub use client::{allow, login, logout, show};
 pub use cloud::{NAME as CLOUD, check};

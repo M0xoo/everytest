@@ -11,7 +11,7 @@ use hyper::{
     body::{Bytes, Frame, Incoming},
     header::{
         AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE,
-        X_CONTENT_TYPE_OPTIONS,
+        USER_AGENT, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -33,6 +33,7 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    versions::{self, OLDEST, OWN, VERSION},
 };
 
 /// How large a request may be that has no events and no picture.
@@ -43,8 +44,8 @@ const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl Refused {
@@ -175,6 +176,7 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
     answer.headers_mut().insert(CACHE_CONTROL, "no-store".parse().expect("is a header"));
+    answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
 }
@@ -195,13 +197,16 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
         }
     }
+    if path != ABOUT {
+        versions::check(request.headers().get(USER_AGENT).and_then(|agent| agent.to_str().ok()))?;
+    }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {
             let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
             let on = accounts.on.clone();
             let minutes =
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
+            Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {

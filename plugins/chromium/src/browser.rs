@@ -521,4 +521,38 @@ mod tests {
     fn a_browser_with_little_room_for_its_files_uses_dev_shm() {
         assert!(Launch::default().flags(Some(ENOUGH_ROOM - 1)).iter().all(|flag| flag != NO_DEV_SHM));
     }
+
+    /// How long the farewell takes of a browser that never ends, and unlocks its profile after `unlocks` if it does.
+    async fn farewell(name: &str, unlocks: Option<Duration>) -> Duration {
+        let profile = env::temp_dir().join(format!("everytest-farewell-{name}-{}", std::process::id()));
+        let lock = profile.join("SingletonLock");
+        fs::create_dir_all(&profile).unwrap();
+        std::os::unix::fs::symlink("nobody-1", &lock).unwrap();
+        let child = Command::new("sleep").arg("60").kill_on_drop(true).spawn().unwrap();
+        let process = Process { child: Mutex::new(child), profile: profile.clone(), is_kept: true };
+        let (cdp, _outgoing) = Cdp::new();
+        let browser = Browser { cdp, process: Some(process), main: None, shared_memory: None, fills: None };
+        if let Some(unlocks) = unlocks {
+            tokio::spawn(async move {
+                sleep(unlocks).await;
+                fs::remove_file(lock)
+            });
+        }
+        let start = tokio::time::Instant::now();
+        browser.stop().await;
+        fs::remove_dir_all(profile).unwrap();
+        start.elapsed()
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_unlocked_its_profile_is_not_waited_for_much_longer() {
+        let took = farewell("unlocks", Some(Duration::from_millis(300))).await;
+        assert!(took >= LAST_BREATH && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_keeps_its_profile_locked_has_all_the_time() {
+        let took = farewell("locked", None).await;
+        assert!(took >= FAREWELL, "{took:?}");
+    }
 }

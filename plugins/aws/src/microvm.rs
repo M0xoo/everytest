@@ -187,7 +187,7 @@ impl Microvms {
     async fn run(&self, at: &Find, seconds: u32) -> Result<std::result::Result<Told, No>> {
         let region = self.aws.region();
         let body = json!({
-            "clientToken": format!("{}-{}", at.owner, at.name),
+            "clientToken": format!("{}/{}", at.owner, at.name),
             "imageIdentifier": self.image,
             "maximumDurationInSeconds": seconds,
             "ingressNetworkConnectors": [format!("arn:aws:lambda:{region}:aws:network-connector:aws-network-connector:HTTP_INGRESS")],

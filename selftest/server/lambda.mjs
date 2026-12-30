@@ -20,7 +20,7 @@ function run({ clientToken, imageIdentifier, maximumDurationInSeconds, ingressNe
   if (existsSync(join(folder, 'broken'))) return no(402, 'there are too many machines');
   if (!imageIdentifier.endsWith(':microvm-image:tests')) return no(404, 'there is no such image');
   if (!ingressNetworkConnectors[0].endsWith(':HTTP_INGRESS')) return no(400, 'nobody would get in');
-  const name = clientToken.slice(clientToken.indexOf('-') + 1);
+  const name = clientToken.split('/')[1];
   const microvmId = `microvm-${randomBytes(4).toString('hex')}`;
   const { url } = JSON.parse(readFileSync(join(folder, 'door.json'), 'utf8'));
   machines.set(microvmId, { microvmId, name, endpoint: `${url}/${name}`, state: 'PENDING' });

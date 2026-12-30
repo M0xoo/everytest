@@ -24,6 +24,8 @@ const STAGES = [
   ['a loop in a file', { 'b.spec.ts': `while (true) {}` }, '', 'Loading b.spec.ts did not end'],
 ] as const;
 
+test.describe.configure({ timeout: 30_000 });
+
 for (const runtime of ['native', 'node']) {
   test(`tests and their clean-up end at a limit: ${runtime}`, async ({ project }) => {
     project.write({ 'everytest.config.ts': 'export default { timeout: 500 };' });

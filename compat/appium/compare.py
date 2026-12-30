@@ -288,9 +288,9 @@ def main():
             keys = [key for key in {**answers[0], **answers[1]} if answers[0].get(key) != answers[1].get(key)]
             if keys:
                 different[test] = "".join(parts(key, *(answer.get(key) for answer in answers)) for key in keys)
-    all = sorted(set().union(*(tests[name] for tests in rounds for name in names)))
-    changing = [test for test in all if test.startswith(PROVEN_BY_EFFECT)]
-    others = [test for test in all if test not in changing]
+    known = sorted(set().union(*(tests[name] for tests in rounds for name in names)))
+    changing = [test for test in known if test.startswith(PROVEN_BY_EFFECT)]
+    others = [test for test in known if test not in changing]
     alone = [test for test in changing if LEAVES_ALONE in test]
     stumbles = {test: why for test, why in stumbles.items() if test not in different}
     compared = [test for test in changing if test not in different and test not in stumbles]
@@ -314,7 +314,7 @@ def main():
     print(f"Commands that have to leave the app alone, and do with both: {good(alone)} of {len(alone)}")
     print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different])} of {len(others)}")
     if len(options.tests) > 1:
-        board({test: test not in different and test not in same_verdict for test in all})
+        board({test: test not in different and test not in same_verdict for test in known})
     return 1 if different or same_verdict else 0
 
 

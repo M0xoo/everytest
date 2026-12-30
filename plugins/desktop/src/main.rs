@@ -36,6 +36,18 @@ fn main() -> std::io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     keys::learn();
+    // Trial: reads what it freed.
+    if std::env::var_os("FREED").is_some() {
+        let one = Box::into_raw(Box::new([7u64; 12]));
+        println!("{one:p}");
+        // SAFETY: none, that is the point of it.
+        let read = unsafe {
+            drop(Box::from_raw(one));
+            std::ptr::read_volatile(one)
+        };
+        println!("alive: {}", read[0]);
+        std::process::abort();
+    }
     #[cfg(windows)]
     windows::get_ready()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;

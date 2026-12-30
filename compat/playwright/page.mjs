@@ -147,6 +147,30 @@ function topicOf(name, event) {
   return TOPICS[event];
 }
 
+/** What was printed as Playwright writes it. */
+function shownArgument({ type, subtype, value, unserializableValue, description, preview }) {
+  if (type === 'string') return value;
+  const members = preview?.properties;
+  if (description === 'Object' && members) return `{${members.map((member) => `${member.name}: ${member.value}`).join(', ')}}`;
+  if (subtype === 'node') return 'JSHandle@node';
+  if (subtype === 'array' && members) return listOf(members);
+  if (unserializableValue === '-0') return '0';
+  if (type === 'bigint') return 'undefined';
+  return unserializableValue ?? description ?? String(value);
+}
+/** A list from the preview of its members, which says nothing of the empty ones. */
+function listOf(members) {
+  const shown = [];
+  let next = 0;
+  for (const { name, value } of members.filter(({ name }) => /^\d+$/.test(name)).sort((a, b) => a.name - b.name)) {
+    const missing = name - next;
+    if (missing) shown.push(missing === 1 ? 'empty' : `empty x ${missing}`);
+    shown.push(value);
+    next = Number(name) + 1;
+  }
+  return `[${shown.join(', ')}]`;
+}
+
 class ConsoleMessage {
   #raw;
   #page;
@@ -159,7 +183,7 @@ class ConsoleMessage {
     return this.#raw.type;
   }
   text() {
-    return this.#raw.args.map(({ type, value, unserializableValue, description }) => (type === 'string' ? value : unserializableValue ?? description ?? String(value))).join(' ');
+    return this.#raw.args.map(shownArgument).join(' ');
   }
   page() {
     return this.#page;

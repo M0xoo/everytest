@@ -387,7 +387,9 @@ impl Engine {
         let config = read?.config;
         let directory = &self.crew.launcher.directory;
         let reporters = Reporters::read(&config.reporter, &options.env, &config.root, directory, config.shard);
-        Ok(leaves(&config, &reporters, options.tells_where.then_some(directory)))
+        let mut leaves = leaves(&config, &reporters, options.tells_where.then_some(directory));
+        leaves.extend(report::places(&reporters.plugins, &config.root));
+        Ok(leaves)
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.

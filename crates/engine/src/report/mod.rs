@@ -160,10 +160,11 @@ impl Entry<'_> {
     fn verdict(&self) -> Verdict {
         match self.result().map(|result| result.status) {
             None => Verdict::DidNotRun,
-            Some(Status::Skipped) => Verdict::Skipped,
             Some(Status::Interrupted) => Verdict::Interrupted,
             Some(Status::Failed) => Verdict::Failed,
-            Some(Status::Passed) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
+            // One that skips itself on a retry has failed, too.
+            Some(_) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
+            Some(Status::Skipped) => Verdict::Skipped,
             Some(Status::Passed) => Verdict::Passed,
         }
     }

@@ -191,6 +191,33 @@ test('a run goes on when the server is started again', async ({ shape, cloud, sh
   expect(await theRun(rosa)).toMatchObject({ state: 'passed', tests: 1 });
 });
 
+test('a connection that breaks before the first test began is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  // Nothing comes back from there as long as the file is read.
+  shop.write({
+    'a.spec.ts': `import { test } from 'everytest';
+import { execFileSync } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+if (process.env.EVERYTEST_ON) {
+  writeFileSync('begun', '');
+  while (!existsSync('go')) execFileSync('sleep', ['0.1']);
+}
+test('comes late', () => {});
+`,
+  });
+  const checking = shop.check(await keyFor(rosa, 'shop'));
+  await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
+  const { id } = await theRun(rosa);
+  await expect.poll(() => existsSync(join(cloud.folder, `${id}-1.home`)), { timeout: 20_000 }).toBe(true);
+  const folder = await there(terminal, cloud, id);
+  await cloud.stop();
+  await cloud.start();
+  writeFileSync(join(folder, 'go'), '');
+  const { exitCode, stdout, stderr } = await checking;
+  expect(exitCode, stdout + stderr).toBe(0);
+  expect(stderr).toMatch(/is lost.*connecting again…[^]*Connected again/);
+});
+
 test('only the key of its project gets onto the machine of a run', async ({ cloud, person, request }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
   const [key, other] = [await keyFor(rosa, 'shop'), await keyFor(rosa, 'office')];

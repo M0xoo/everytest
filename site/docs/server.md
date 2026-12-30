@@ -133,6 +133,14 @@ At the end it prints the address of the run. The server gets what is in `.everyt
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
+To read what became of a run without a browser, such as from a coding agent, give its address to `everytest show`:
+
+```sh
+everytest show https://tests.acme.com/runs/r_…
+```
+
+It prints what failed, where and why, and how to run it again. It needs `everytest login`, or the same two variables: a key opens the runs of its project, and only goes to the server that `EVERYTEST_SERVER` names.
+
 ### From CI without a key
 
 GitHub Actions and GitLab can prove which repository a job belongs to, so you have no secret to keep. Name them in `server.yml`:

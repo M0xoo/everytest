@@ -18,7 +18,7 @@ use crate::{
 /// In minutes.
 pub const GOOD_FOR: u64 = 15;
 /// There is one at a time, so a new link ends the one before.
-const KEY: &str = "owner-link";
+const KEY: &str = "owner/link";
 /// Where a way to sign in has its name. No way in `server.yml` can be called that.
 const WAY: &str = "@link";
 

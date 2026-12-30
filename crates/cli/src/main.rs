@@ -53,6 +53,8 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Print what became of a run on the server that your team shares, and why, by the address of its page
+    Show { address: String },
     /// Check everytest.yml and show what a run would do, without starting anything
     Sandbox,
     /// Sign in to the server that your team shares, in the browser
@@ -327,6 +329,7 @@ async fn main() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory),
         Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),
         Command::Login { server, with, .. } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),

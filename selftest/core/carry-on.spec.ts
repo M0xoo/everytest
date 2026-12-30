@@ -473,6 +473,14 @@ test('says it', async ({ terminal }) => {
     .toContain('Starting over: the test uses a terminal, an app or another plugin, and only a page can be loaded again.');
 });
 
+test('the command of the report carries on a test that is kept however soon it stops', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  const { stdout } = await project.checkAgain('--continue=always');
+  expect(stdout).toMatch(/Run it again: everytest check --continue always a\.spec\.ts:2\n +It waits where it stopped, for ten minutes: this command/);
+  project.edit('a.spec.ts', "'Three'", "'Two'");
+  expect((await project.checkAgain('--continue', 'always', 'a.spec.ts:2')).stdout).toContain('Carried on');
+});
+
 test('the report says which steps were not done again', async ({ project }) => {
   project.write({ 'a.spec.ts': STOPS });
   await project.checkAgain('--continue=always');

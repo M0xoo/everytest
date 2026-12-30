@@ -129,7 +129,7 @@ impl Options {
     fn is_plain(&self) -> bool {
         let plain = Self {
             overrides: json!({}),
-            keep_after: Some(KEEP_AFTER),
+            keep_after: if self.keeps_always() { self.keep_after } else { Some(KEEP_AFTER) },
             env: self.env.clone(),
             color: self.color,
             interactive: self.interactive,
@@ -137,6 +137,11 @@ impl Options {
             ..Self::default()
         };
         self.anywhere() == plain
+    }
+
+    /// Whether a test waits however soon it stopped.
+    fn keeps_always(&self) -> bool {
+        self.keep_after == Some(0)
     }
 }
 
@@ -469,6 +474,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             let mut report =
                 Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
             report.is_plain = options.is_plain();
+            report.keeps_always = options.keeps_always();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -966,6 +972,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
     report.is_plain = options.is_plain();
+    report.keeps_always = options.keeps_always();
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
@@ -1578,6 +1585,7 @@ mod tests {
             ..Options::default()
         };
         assert!(options.is_plain());
+        assert!(Options { keep_after: Some(0), ..options.clone() }.is_plain());
         assert!(!Options { no_deps: true, ..options }.is_plain());
     }
 

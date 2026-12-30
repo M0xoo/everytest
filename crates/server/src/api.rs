@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use everytest_protocol::machines::{Reach, Wants};
 use serde::{Deserialize, Serialize};
 
-use crate::story::Reason;
+use crate::{jobs::Running, story::Reason};
 
 /// How much one request can have, in bytes. Many a place that runs functions takes no more.
 pub const LARGEST: usize = 4 << 20;
@@ -205,6 +205,9 @@ pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
     pub id: Option<String>,
+    /// The job that it is of.
+    #[serde(skip)]
+    pub job: Option<Running>,
     pub name: String,
     pub account: String,
     pub project: String,
@@ -266,6 +269,9 @@ pub struct Repository {
     pub way: String,
     pub by: String,
     pub since: u64,
+    /// When it is not allowed any more unless a job of it comes before, as long as none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 /// A CI job that says where it belongs.

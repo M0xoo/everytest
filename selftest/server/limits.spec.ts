@@ -366,7 +366,7 @@ test('somebody who is new gets less, and whoever loses their old account gets no
   const run = await Run.begin(server, key, 'a');
   await run.is('running');
   await run.finish();
-  await (await Run.begin(server, key, 'b')).is('refused', 'With an account at The stand-in that is at least 30 days old it is 5 minutes');
+  await (await Run.begin(server, key, 'b')).is('refused', 'With an account at The stand-in that is at least 30 days old, or 30 days after you first came here, it is 5 minutes');
 
   await came('nia', new Date(Date.now() - 32 * day));
   await enter(server, person, request, 'nia');
@@ -426,10 +426,24 @@ test('no machine is left on, and one that does not start costs no minutes', asyn
   const [owner] = readdirSync(join(server.folder, 'on'));
   writeFileSync(join(server.folder, 'on', owner, 'lost'), '');
   await server.start();
-  await expect.poll(() => log(server)).toContain('stop lost');
+  // A clock outside may have had it look a moment ago.
+  await expect.poll(() => log(server), { timeout: 20_000 }).toContain('stop lost');
   await run.is('running');
   await run.finish();
   await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1 });
+});
+
+test('who signs in where nobody says since when they are there is new for 30 days', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 5, start-minutes: 1, longest: 1');
+  await fetch(`${server.service}/came?person=gil`);
+  const gil = await enter(server, person, request, 'gil');
+  const of = async () => (await usage(gil, 'gil')).of;
+  expect(await of()).toBe(1);
+  const change = `const { DatabaseSync } = require('node:sqlite');
+    const store = new DatabaseSync(process.argv[1]);
+    store.exec("PRAGMA busy_timeout = 5000; UPDATE entries SET value = json_set(value, '$.since', json_extract(value, '$.since') - 31 * 86400) WHERE key LIKE 'person/%'");`;
+  execFileSync('node', ['-e', change, join(server.folder, 'everytest.db')]);
+  expect(await of()).toBe(5);
 });
 
 test('a run gets several machines, and each counts for itself', async ({ limited, person, request }) => {
@@ -475,6 +489,44 @@ test('a wish that cannot be met is refused, and never something else given', asy
   const unknown = await send(server, key, '/runs', JSON.stringify({ id: 'd', machines: 1, wants: { colour: 'red' } }));
   expect(unknown).toMatchObject({ status: 400, body: { error: expect.stringContaining('colour') } });
   expect(starts(server)).toHaveLength(1);
+});
+
+test('a wish that cannot be met costs nothing', async ({ limited, person, request }) => {
+  const server = await limited('budget: 10, longest: 1', ', start: 6, minute: 0');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  for (const name of ['a', 'b']) await (await Run.begin(server, key, name, 1, { region: 'south' })).is('refused', 'there is no region south');
+  await (await Run.begin(server, key, 'c')).is('running');
+});
+
+test('nobody can ask for more machines than anybody needs', async ({ limited, person, request }) => {
+  const server = await limited('budget: 10, longest: 1', ', start: 1, minute: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  const asked = await send(server, key, '/runs', JSON.stringify({ id: 'a', machines: 4_000_000_000 }));
+  expect(asked).toMatchObject({ status: 400, body: { error: 'a run can have 100 machines, not 4000000000' } });
+  await (await Run.begin(server, key, 'b', 100)).is('running', 'it has 5 of the 100 machines it wanted');
+});
+
+test('a run that the rest of the budget is too little for gets less time', async ({ limited, person, request }) => {
+  const server = await limited('budget: 5, longest: 60', ', start: 1, minute: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const run = await Run.begin(server, await keyFor(rosa, 'rosa'), 'a');
+  await run.is('running');
+  expect(starts(server)).toEqual([`start ${run.id}-1 4`]);
+});
+
+test('a machine costs until it is given back, and its account only until the tests ended', async ({ limited, person, request }) => {
+  const server = await limited('budget: 100, longest: 1, minutes: 5', ', start: 0, minute: 60, least: 0');
+  const rosa = await enter(server, person, request, 'rosa');
+  const run = await Run.begin(server, await keyFor(rosa, 'rosa'), 'a');
+  await run.is('running');
+  expect((await send(server, run.key, `/runs/${run.id}/events?from=0`, FINISHED)).status).toBe(200);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  expect((await send(server, run.key, `/runs/${run.id}/stop`)).status).toBe(200);
+  await expect.poll(() => kept(server, 'spent/')[0].going).toEqual({});
+  expect(kept(server, 'spent/')[0].cost).toBeGreaterThanOrEqual(5_000_000);
+  expect(kept(server, 'minutes/')[0].seconds).toBeLessThan(5);
 });
 
 test('a machine that needs a while to start is asked for again, and is one', async ({ limited, person, request }) => {
@@ -527,5 +579,37 @@ test('a server without machines says so, and one with a wrong limit does not sta
   expect(asked).toMatchObject({ status: 400, body: { error: expect.stringContaining('machines') } });
   const plain = await usage(rosa, 'rosa-plain');
   expect([plain.used, plain.of, plain.limits]).toEqual([0, undefined, undefined]);
-  for (const wrong of ['longest: 0', 'minuts: 3', 'tell: "http://example.com/"']) await expect(limited(wrong), wrong).rejects.toThrow(wrong.split(':')[0]);
+  for (const wrong of ['longest: 0', 'runs: 0', 'minuts: 3', 'tell: "http://example.com/"']) await expect(limited(wrong), wrong).rejects.toThrow(wrong.split(':')[0]);
+});
+
+test('a run that is deleted still counts for its project and its key', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 5, longest: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa', 'shop', 1);
+  const run = await Run.begin(server, key, 'a');
+  await run.is('running');
+  expect((await rosa.ask('DELETE', `/runs/${run.id}`)).status).toBe(200);
+  await expect.poll(() => log(server)).toContain(`stop ${run.id}-1`);
+  await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1, by: [{ project: 'shop' }] });
+  await (await Run.begin(server, key, 'b')).is('refused', 'this key has used 1 of 1 minutes');
+});
+
+test('whoever plays the clock does not make the server ask for its machines each time', async () => {
+  const server = await serve('server', `machines: { plugin: ${PLUGIN} }\nclock: outside\n`);
+  try {
+    for (let times = 0; times < 5; times++) expect((await fetch(`${server.address}/v1/clock`, { method: 'POST' })).status).toBe(200);
+    expect(readFileSync(join(server.folder, 'looks.log'), 'utf8')).toBe('look\n');
+  } finally {
+    await server.end();
+  }
+});
+
+test('nobody reads in an answer why a machine cannot be reached, and nowhere a secret', async ({ limited, person, request }) => {
+  const server = await limited('longest: 1', ', token: { secret: STAND_IN_SECRET }');
+  const key = await keyFor(await enter(server, person, request, 'rosa'), 'rosa');
+  const run = await Run.begin(server, key, 'a');
+  await run.is('running');
+  writeFileSync(join(server.folder, 'cut-off'), '');
+  const refused = await send(server, key, `/runs/${run.id}/shells`, JSON.stringify({ command: 'true' }));
+  expect(refused).toEqual({ status: 503, body: { error: 'the machine cannot be reached, and the log of the server says why' } });
 });

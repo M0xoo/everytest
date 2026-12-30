@@ -867,6 +867,6 @@ pub fn hammer(mode: &str, state: &str, app: &std::path::Path) {
         thread::sleep(Duration::from_secs(3));
         say();
     }
-    let panicked = users.into_iter().filter(|_| true).map(thread::JoinHandle::join).filter(Result::is_err).count();
+    let panicked = users.into_iter().filter_map(|user| user.join().err()).count();
     println!("HAMMER DONE, {panicked} threads panicked");
 }

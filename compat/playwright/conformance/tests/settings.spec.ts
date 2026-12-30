@@ -54,7 +54,8 @@ test('goes offline and back', async ({ page, context }) => {
   expect(await reach()).toBe(false);
   expect(await page.evaluate(() => navigator.onLine)).toBe(false);
   await context.setOffline(false);
-  expect(await reach()).toBe(true);
+  // Chrome answers a moment before requests get through again.
+  await expect.poll(reach).toBe(true);
 });
 
 test.describe('without scripts', () => {

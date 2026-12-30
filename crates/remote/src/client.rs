@@ -333,6 +333,8 @@ struct Run<'s> {
     is_ordered: bool,
     /// How many replies were shown.
     seen: usize,
+    /// Whether nobody was told yet that a lost connection is back.
+    is_lost: bool,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
     show: &'s (dyn Fn(Output) + Sync),
@@ -372,6 +374,7 @@ impl<'s> Run<'s> {
             tells: None,
             is_ordered: false,
             seen: 0,
+            is_lost: false,
             finished: None,
             heard: String::new(),
             show,
@@ -419,6 +422,7 @@ impl<'s> Run<'s> {
                 Err(Trouble::Lost(why)) => why,
             };
             let was_connected = self.link.take().is_some();
+            self.is_lost |= was_connected;
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
@@ -457,7 +461,7 @@ impl<'s> Run<'s> {
                 Trouble::Final(error) if self.seen > 0 || self.options.is_some() => Trouble::Lost(error.to_string()),
                 trouble => trouble,
             })?;
-            if self.seen > 0 {
+            if std::mem::take(&mut self.is_lost) {
                 eprintln!("  Connected again");
             }
             self.link = Some(link);

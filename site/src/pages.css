@@ -47,7 +47,7 @@ article :is(h2,h3) a{text-decoration:none}article :is(h2,h3) a:hover{text-decora
 article>p,article>ul,article>ol{margin-top:16px;max-width:68ch}article li{margin-top:7px}article ul,article ol{padding-left:1.3em}
 article .lede+p{margin-top:34px}
 article .facts{margin:26px 0}
-article :is(th,td) code{overflow-wrap:break-word}
+article td:first-child code{overflow-wrap:break-word}
 article table{width:100%;margin:26px 0;border-collapse:collapse;border-bottom:1px solid var(--line)}article :is(th,td){padding:12px 24px 12px 0;border-top:1px solid var(--line);text-align:left;vertical-align:top}article th{font-weight:600}article td+td{color:var(--soft)}article :is(th,td):last-child{padding-right:0}
 article aside{background:color-mix(in srgb,var(--plug) 22%,transparent);border-radius:14px;padding:16px 22px;margin:26px 0}article aside code{background:none;padding:0;font-weight:500}
 .next{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:72px 0 90px;max-width:46rem}

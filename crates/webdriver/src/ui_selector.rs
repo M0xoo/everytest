@@ -160,12 +160,12 @@ fn attribute(name: &'static str, fits: impl Fn(&str) -> bool + 'static) -> Condi
 }
 
 /// Java's regular expressions have to fit the whole text.
-fn whole(pattern: &str) -> Result<regress::Regex> {
+pub fn whole(pattern: &str, more: &str) -> Result<regress::Regex> {
     let (flags, pattern) = match pattern.strip_prefix("(?").and_then(|rest| rest.split_once(')')) {
         Some((flags, rest)) if flags.chars().all(|flag| flag.is_ascii_lowercase()) => (flags, rest),
         _ => ("", pattern),
     };
-    regress::Regex::with_flags(&format!("^(?:{pattern})$"), flags)
+    regress::Regex::with_flags(&format!("^(?:{pattern})$"), &*format!("{flags}{more}"))
         .map_err(|error| Failure::selector(format!("the regular expression `{pattern}` cannot be read: {error}")))
 }
 
@@ -216,7 +216,7 @@ fn selector(built: &Built) -> Result<Selector<'_>> {
                     "classNameMatches" => "class",
                     _ => "package",
                 };
-                let pattern = whole(pattern)?;
+                let pattern = whole(pattern, "")?;
                 attribute(of, move |said| pattern.find(said).is_some())
             }
             (

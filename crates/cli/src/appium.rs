@@ -20,6 +20,9 @@ pub struct AppiumArgs {
     /// How many emulators may run, for as many sessions at once
     #[arg(long, default_value_t = 1)]
     devices: usize,
+    /// Taken so that Appium's command can stay as it is: there is no log to choose
+    #[arg(long, hide = true)]
+    log_level: Option<String>,
     /// Run this once the server is there, and stop with it: `everytest appium -- npm run e2e`
     #[arg(last = true)]
     command: Vec<String>,
@@ -31,7 +34,7 @@ pub async fn serve(args: AppiumArgs) -> Result<bool> {
 }
 
 async fn run(args: AppiumArgs) -> io::Result<bool> {
-    let AppiumArgs { address, port, devices, command } = args;
+    let AppiumArgs { address, port, devices, command, .. } = args;
     let server = Server::bind(Options { address, port, devices }).await?;
     println!("  Appium's clients are answered on http://{}", server.address()?);
     let work = async {

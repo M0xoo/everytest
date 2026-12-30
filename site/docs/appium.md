@@ -36,7 +36,7 @@ assert driver.find_element(AppiumBy.ID, "org.example.shop:id/status").text == "O
 driver.quit()
 ```
 
-- **Finding:** ids, accessibility ids, class names, XPath, and `UiSelector` with `UiScrollable`.
+- **Finding:** ids, accessibility ids, class names, XPath, predicate strings, class chains, and `UiSelector` with `UiScrollable`.
 - **Doing:** taps, typing, keys, swipes, scrolls, pointer actions, alerts, the clipboard, files, links and rotation.
 - **The app and the phone:** install, start, stop, reset, permissions, network, location, fingerprint, notifications, an image for the camera of an emulator, the log and recordings of the screen.
 - **Web views:** switching to them, CSS selectors, scripts, links and forms. There is no chromedriver to match with their version.

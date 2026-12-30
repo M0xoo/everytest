@@ -12,6 +12,7 @@ use tokio::time::sleep;
 use crate::{
     failure::{Failure, Kind, Result},
     pointers::{Gesture, Way, across},
+    predicate,
     session::{ELEMENT, LAST, Session, text},
     tree::{Area, Node, Tree, tag},
     ui_selector::{self, Goal},
@@ -280,6 +281,15 @@ impl Seen {
                 }
                 self.known_again(&told, found)
             }
+            "-android predicate string" => {
+                let predicate = predicate::read(value)?;
+                self.matching(around, |node| predicate.fits(node))
+            }
+            "-android class chain" => {
+                let told = self.told(0);
+                let from = around.map_or(Some(0), |outer| told.by_key(&self.whole.nodes[outer].key));
+                self.known_again(&told, from.map_or(Ok(Vec::new()), |from| predicate::follow(&told, value, from))?)
+            }
             other => return Err(Failure::selector(format!("the locator strategy `{other}` is not supported for Android"))),
         })
     }
@@ -290,29 +300,48 @@ pub fn written(node: &Node) -> &str {
     if node.is("showing-hint") { "" } else { node.get("text").unwrap_or_default() }
 }
 
-pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
-    let node = &seen.whole.nodes[node];
-    let known = match name {
+/// What the source calls an attribute that also has other names.
+pub fn known(name: &str) -> Option<&'static str> {
+    const SAME: &[&str] = &[
+        "text",
+        "resource-id",
+        "class",
+        "package",
+        "hint",
+        "error",
+        "bounds",
+        "displayed",
+        "a11y-important",
+        "showing-hint",
+        "heading",
+        "pane-title",
+        "content-desc",
+        "window-id",
+    ];
+    Some(match name {
         "name" => "text",
-        "contentDescription" | "content-desc" => "content-desc",
+        "contentDescription" => "content-desc",
         "resourceId" => "resource-id",
         "className" => "class",
         "longClickable" => "long-clickable",
         "importantForAccessibility" => "a11y-important",
         "errorText" => "error",
-        known @ ("text" | "resource-id" | "class" | "package" | "hint" | "error" | "bounds" | "displayed" | "a11y-important"
-        | "showing-hint" | "heading" | "pane-title") => known,
         "accessibilityFocused" => "a11y-focused",
         "paneTitle" => "pane-title",
         "showingHintText" => "showing-hint",
-        "windowId" | "window-id" => "window-id",
+        "windowId" => "window-id",
         other => {
             let more = MORE.iter().find(|(name, alias)| *name == other || *alias == other).map(|(name, _)| *name);
-            more.or_else(|| FLAGS.iter().map(|(name, _)| *name).find(|known| *known == other)).ok_or_else(|| {
-                Failure::new(Kind::UnknownCommand, format!("the attribute `{other}` is not known for elements of Android"))
-            })?
+            more.or_else(|| SAME.iter().copied().chain(FLAGS.iter().map(|(name, _)| *name)).find(|known| *known == other))?
         }
-    };
+    })
+}
+
+pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
+    let node = &seen.whole.nodes[node];
+    let known = known(name).ok_or_else(|| {
+        Failure::new(Kind::UnknownCommand, format!("the attribute `{name}` is not known for elements of Android"))
+    })?;
     // The source leaves these out where they say nothing. Appium says the others as a text, and tests compare with it.
     let nothing = match known {
         "is-collection" | "is-collection-item" => "false",
@@ -1030,22 +1059,44 @@ impl Session {
             }
             "scroll" => {
                 let (using, value) = (text(arguments, "strategy")?, text(arguments, "selector")?);
-                // Back to the start first, as UiScrollable does.
-                let mut directions = vec!["down"; number(arguments, "maxSwipes").unwrap_or(30.0) as usize];
-                directions.extend(vec!["up"; directions.len()]);
-                let mut stuck = "";
-                for (index, finger) in directions.into_iter().enumerate() {
-                    if stuck == finger {
-                        continue;
+                let mut seen = self.settled().await?;
+                if !seen.find(using, value, None, self)?.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let list = match arguments["elementId"].as_str() {
+                    Some(id) => {
+                        let (now, list) = self.reach(id).await?;
+                        seen = now;
+                        Some(list).filter(|list| ui_selector::is_scrollable(&seen.whole.nodes[*list]))
                     }
-                    let seen = self.settled().await?;
-                    if (index == 0 || finger == "up") && !seen.find(using, value, None, self)?.is_empty() {
-                        return Ok(Value::Null);
-                    }
-                    let list = (1..seen.whole.nodes.len()).find(|node| ui_selector::is_scrollable(&seen.whole.nodes[*node]));
-                    let list = list.ok_or_else(|| Failure::new(Kind::NoSuchElement, "nothing on the screen scrolls"))?;
-                    if !self.scroll(&seen, list, finger).await? {
-                        stuck = finger;
+                    None => (1..seen.whole.nodes.len()).find(|node| ui_selector::is_scrollable(&seen.whole.nodes[*node])),
+                };
+                let list = list.ok_or_else(|| Failure::new(Kind::NoSuchElement, "there is nothing that scrolls"))?;
+                let list = &seen.whole.nodes[list];
+                let is_wide = list.get("class").is_some_and(|class| class.ends_with(".HorizontalScrollView"));
+                let direction = arguments["direction"].as_str().map(str::to_lowercase);
+                let (finger, back) = match direction.as_deref().unwrap_or(if is_wide { "right" } else { "down" }) {
+                    "down" => ("up", "down"),
+                    "up" => ("down", "up"),
+                    "right" => ("left", "right"),
+                    "left" => ("right", "left"),
+                    other => return Err(Failure::argument(format!("`{other}` is no direction to scroll in"))),
+                };
+                let at_most = number(arguments, "maxSwipes").unwrap_or(30.0) as usize;
+                // With what UiScrollable knew, Appium still searches from the start, as that does.
+                let is_old = matches!(using, "accessibility id" | "class name" | "-android uiautomator")
+                    && ["elementId", "direction", "fromStart"].iter().all(|name| arguments[name].is_null());
+                let ways = if is_old || arguments["fromStart"] == true { &[back, finger][..] } else { &[finger] };
+                for way in ways {
+                    for _ in 0..at_most {
+                        let seen = self.settled().await?;
+                        if *way == finger && !seen.find(using, value, None, self)?.is_empty() {
+                            return Ok(Value::Null);
+                        }
+                        let Some(list) = seen.whole.by_key(&list.key) else { break };
+                        if !self.scroll(&seen, list, way).await? {
+                            break;
+                        }
                     }
                 }
                 if self.settled().await?.find(using, value, None, self)?.is_empty() {

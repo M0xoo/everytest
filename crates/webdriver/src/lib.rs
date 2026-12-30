@@ -5,6 +5,7 @@ mod companion;
 mod failure;
 mod plugin;
 mod pointers;
+mod predicate;
 mod recording;
 mod server;
 mod session;

@@ -120,6 +120,95 @@ def test_ui_selector(driver, tell, selector):
     tell(first=one.text)
 
 
+PREDICATE, CHAIN = "-android predicate string", "-android class chain"
+NEWER = [
+    (PREDICATE, "text == 'Add'"),
+    (PREDICATE, "'Add' = name"),
+    (PREDICATE, "text CONTAINS 'Item' AND text <> 'Item 2'"),
+    (PREDICATE, "text CONTAINS 'item'"),
+    (PREDICATE, "text CONTAINS[c] 'item' && NOT text ENDSWITH '1'"),
+    (PREDICATE, "text BEGINSWITH[cd] 'ÍTEM'"),
+    (PREDICATE, "text LIKE 'Item ?'"),
+    (PREDICATE, "text LIKE[c] '*DD'"),
+    (PREDICATE, "text MATCHES 'Item [12]'"),
+    (PREDICATE, "text MATCHES 'tem'"),
+    (PREDICATE, r"text MATCHES 'Item \d'"),
+    (PREDICATE, r"text MATCHES 'Item \\d'"),
+    (PREDICATE, r"text == '\u0041dd'"),
+    (PREDICATE, "text IN {'Add', 'Slow'}"),
+    (PREDICATE, "enabled == false"),
+    (PREDICATE, "enabled == NO AND clickable == 1"),
+    (PREDICATE, "enabled != true"),
+    (PREDICATE, "scrollable == true OR checkable == true"),
+    (PREDICATE, "content-desc == NULL AND class == 'android.widget.Button'"),
+    (PREDICATE, "content-desc != nil"),
+    (PREDICATE, "contentDescription == ''"),
+    (PREDICATE, "hint != NULL"),
+    (PREDICATE, "resourceId ENDSWITH ':id/row' AND index == 1"),
+    (PREDICATE, "bounds.width > 300 AND bounds.height BETWEEN {1, 200}"),
+    (PREDICATE, "(text == 'Add' OR text == 'Slow') AND !(text == 'Slow')"),
+    (PREDICATE, "text == 'Add' OR text == 'Slow' AND text == 'Item 1'"),
+    (PREDICATE, "TRUEPREDICATE"),
+    (PREDICATE, "text == 'nothing like it'"),
+    (CHAIN, "**/android.widget.Button"),
+    (CHAIN, "android.widget.Button"),
+    (CHAIN, "**/android.widget.Button[2]"),
+    (CHAIN, "**/android.widget.Button[-1]"),
+    (CHAIN, "**/android.widget.Button[99]"),
+    (CHAIN, "**/android.widget.ListView/*"),
+    (CHAIN, "**/android.widget.ListView/**/android.widget.TextView[2]"),
+    (CHAIN, "**/android.widget.Button[`text == 'Add'`]"),
+    (CHAIN, "**/*[`text CONTAINS 'Item'`][`text ENDSWITH '2'`]"),
+    (CHAIN, "**/*[$text == 'Item 2'$]"),
+    (CHAIN, "**/*[$text == 'Item 2'$][-1]"),
+    (CHAIN, "**/android.widget.Button[`text == 'Add'`]/.."),
+    (CHAIN, "**/android.widget.Button[`text == 'Add'`]/^*"),
+    (CHAIN, "**/android.widget.Button[`text == 'Add'`]/^*[1]"),
+    (CHAIN, "**/android.widget.Button[`text == 'Add'`]/>*"),
+    (CHAIN, "**/android.widget.Button[`text == 'Slow'`]/<*"),
+    (CHAIN, "**/android.widget.Button[`text == 'Slow'`]/~android.widget.Button"),
+    (CHAIN, "**/android.widget.TextView/~android.widget.TextView"),
+]
+
+
+@pytest.mark.parametrize("using, value", NEWER)
+def test_predicates_and_chains(driver, tell, using, value):
+    found = driver.find_elements(using, value)
+    tell(found=[(element.get_attribute("class"), element.get_attribute("resource-id"), element.text) for element in found])
+
+
+@pytest.mark.parametrize("using, value", [(PREDICATE, "text == 'Add"), (PREDICATE, "txet == 'Add'"), (PREDICATE, "bounds == 'a'"), (PREDICATE, "text IN 'Add'"), (PREDICATE, "text == 'Add' text"), (PREDICATE, "contains == 'a'"), (PREDICATE, "text MATCHES '('"), (CHAIN, "**/android.widget.Button[0]"), (CHAIN, "**/android.widget.Button[a]"), (CHAIN, "**/..[1]"), (CHAIN, "**/android.widget.Button[``]"), (CHAIN, "**/android.widget.Button/")])
+def test_says_that_a_predicate_or_a_chain_is_wrong(driver, tell, using, value):
+    with pytest.raises(WebDriverException) as raised:
+        driver.find_element(using, value)
+    tell(error=type(raised.value).__name__)
+
+
+@pytest.mark.parametrize("using, value", [(PREDICATE, "text CONTAINS 'Item'"), (PREDICATE, "class == 'android.widget.ListView'"), (PREDICATE, "text == 'Add'"), (CHAIN, "*"), (CHAIN, "**/android.widget.TextView[2]"), (CHAIN, ".."), (CHAIN, "~android.widget.Button"), (CHAIN, "^*[1]")])
+def test_predicates_and_chains_in_an_element(driver, tell, using, value):
+    tell(found=[(element.get_attribute("class"), element.text) for element in by_id(driver, "list").find_elements(using, value)])
+
+
+WAYS = {
+    "accessibility id": "Row {}",
+    "class chain": "**/*[`content-desc == 'Row {}'`]",
+    "predicate string": "content-desc == 'Row {}'",
+    "xpath": "//*[@content-desc='Row {}']",
+}
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("more", [{}, {"fromStart": True}, {"direction": "up"}, {"direction": "UP", "fromStart": True}, {"maxSwipes": 1}, {"direction": "sideways"}], ids=str)
+def test_scrolls_a_way(driver, tell, way, more):
+    using = way if way in ("accessibility id", "xpath") else f"-android {way}"
+    for name, row in ("down", 30), ("back", 5):
+        try:
+            driver.execute_script("mobile: scroll", {"strategy": using, "selector": WAYS[way].format(row), **(more if name == "back" else {})})
+            tell(**{name: len(driver.find_elements(AppiumBy.ACCESSIBILITY_ID, f"Row {row}"))})
+        except WebDriverException as error:
+            tell(**{name: type(error).__name__})
+
+
 def test_finds_in_an_element(driver, tell):
     list = by_id(driver, "list")
     ways = [

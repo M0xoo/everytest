@@ -187,6 +187,7 @@ machines:
 | | |
 |---|---|
 | `image` | The MicroVM image that machines start from |
+| `image-version` | Which version of it, such as `"2.0"`; the newest that works if you leave it out |
 | `processor`, `memory` | What the image was made for: `arm64` or `x64`, and how many GB. A run that wants something else is told that there is none |
 | `start`, `minute` | What a start and a minute cost at most, in dollars, for the `budget`. AWS lets a machine use up to four times its size, and bills that |
 | `table` | A [DynamoDB table](#dynamodb-and-s3), which can be the one of the storage |

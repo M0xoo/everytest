@@ -415,20 +415,40 @@
     return normalize(contentName(element, element, naming)) || normalize(element.title);
   }
 
+  /** What a field adds to the name of what it stands in: its value, whatever it is called itself. Undefined for what is no field. */
+  function valueInName(element, owner, naming) {
+    const role = roleOf(element);
+    const tag = element.nodeName.toUpperCase();
+    // Names end up in reports, and a password must not.
+    if (role === 'textbox' && element.type === 'password') return '';
+    if (role === 'textbox') return ['INPUT', 'TEXTAREA'].includes(tag) ? element.value : element.textContent;
+    if (role === 'combobox' || role === 'listbox') {
+      if (tag === 'SELECT') return [...element.selectedOptions].map((option) => partOf(option, owner, naming)).join(' ');
+      const within = (root) => [root, ...referenced(root, 'aria-owns')].flatMap((part) => [part, ...part.querySelectorAll('*')]);
+      const list = role === 'listbox' ? element : within(element).find((part) => roleOf(part) === 'listbox');
+      const selected = list ? within(list).filter((part) => part.getAttribute('aria-selected') === 'true' && roleOf(part) === 'option') : [];
+      if (!selected.length && tag === 'INPUT') return element.value;
+      return selected.map((option) => partOf(option, owner, naming)).join(' ');
+    }
+    if (['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter'].includes(role)) {
+      return element.getAttribute('aria-valuetext') ?? element.getAttribute('aria-valuenow') ?? element.getAttribute('value') ?? '';
+    }
+    return role === 'menu' ? '' : undefined;
+  }
+
   function nameOf(element, nested = false, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
       if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
+    const value = nested ? valueInName(element, owner, naming) : undefined;
+    if (value !== undefined) return value;
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
 
     const tag = element.nodeName.toUpperCase();
-    if (nested && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
-      if (tag === 'SELECT') return [...element.selectedOptions].map((option) => option.text).join(' ');
-      return ['checkbox', 'radio', 'password'].includes(element.type) ? '' : element.value;
-    }
+    if (nested && tag === 'INPUT') return ['checkbox', 'radio'].includes(element.type) ? '' : element.value;
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
@@ -1576,7 +1596,7 @@
     let found = [];
     if (part.kind === 'role') {
       const same = elements.filter((element) => roleOf(element) === part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
-      found = rank(same, wanted(part.name), 0);
+      found = rank(same, wanted(part.name), 0.3);
       if (part.name !== undefined) {
         const others = elements.filter((element) => roleOf(element) && roleOf(element) !== part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
         found = [...found, ...rank(others, wanted(part.name), 0.6)].sort((a, b) => b.score - a.score);
@@ -1586,7 +1606,7 @@
       found = rank(leaves.map((element) => [element, textOf(element), line(element, hidden(element))]), wanted(part.value ?? part.hasText), 0.4);
     } else if (part.kind === 'label') {
       const fields = elements.filter((element) => element.labels?.length || element.hasAttribute('aria-label') || element.hasAttribute('placeholder'));
-      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0);
+      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0.3);
     } else if (part.kind === 'attribute') {
       const having = elements.filter((element) => element.hasAttribute(part.name));
       found = rank(having.map((element) => [element, element.getAttribute(part.name), describe(element)]), wanted(part.value), 0.3);
@@ -1863,7 +1883,8 @@
         if (!run) throw new Invalid(`unknown expectation "${matcher}"`);
         const { pass, received, missing } = target ? run(query(target), check) : run(check);
         const holds = not ? !pass && (!missing || ['toBeVisible', 'toBeAttached', 'toBeInViewport'].includes(matcher)) : pass;
-        return holds ? { value: null } : JSON.stringify({ received });
+        const is_secret = ['toHaveValue', 'toBeEmpty'].includes(matcher) && query(target).some((e) => controlOf(e).type === 'password');
+        return holds ? { value: { is_secret } } : JSON.stringify({ received, is_secret });
       }, timeout, true),
 
     /** Reads now for `count` and `state`; other properties wait for the element. */

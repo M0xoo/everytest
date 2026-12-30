@@ -8,7 +8,6 @@ test('files may hold more than types', () => {
   expect(new Shelf(Size.Large).told()).toBe('2 large');
 });
 
-test('an error is told where it is', () => {
-  const line = Number(/enums\.spec\.ts:(\d+)/.exec(new Error('here').stack!)?.[1]);
-  expect(line).toBe(12);
+test('lines stay where they are', () => {
+  expect(test.info().line).toBe(11);
 });

@@ -11,13 +11,13 @@ Runs Playwright test files, and starts Node only for files that still need it. T
 
 If `everytest --version` or `npx --no-install everytest --version` works, it is there.
 
-Otherwise see whether https://github.com/M0xoo/everytest/releases has a release. If it has none, build it from source, as below, and install nothing called `everytest` from npm: it is not from this project. If it has one, in a project with a `package.json`:
+Otherwise see whether https://github.com/M0xoo/everytest/releases has a release with a version, such as `v0.1.0`. If it has only a preview, install nothing called `everytest` from npm, as that is not from this project, and take the second way. If it has one, in a project with a `package.json`:
 
 ```sh
 npm i -D everytest        # or pnpm, yarn, bun; then call it with `npx everytest`
 ```
 
-Everywhere else, on macOS or Linux. This also adds a line to the file of the user's shell:
+Everywhere else, on macOS or Linux, also for a preview. This also adds a line to the file of the user's shell:
 
 ```sh
 curl -fsSL https://everytest.dev/install.sh | sh

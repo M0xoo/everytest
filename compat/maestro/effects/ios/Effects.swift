@@ -163,10 +163,10 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
         view.backgroundColor = .systemBackground
         // A change that comes while the app starts is none for the page.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] timer in
-            Told.tell("styles", [traitCollection, view.window?.traitCollection, view.window?.windowScene?.traitCollection, UIScreen.main.traitCollection].map { $0?.userInterfaceStyle.rawValue ?? -1 })
-            guard traitCollection.userInterfaceStyle == .dark else { return }
+            guard view.window?.windowScene?.traitCollection.userInterfaceStyle == .dark else { return }
             Told.tell("was dark", true)
             late.text = "It is dark"
+            timer.invalidate()
         }
 
         let twice = Twice()

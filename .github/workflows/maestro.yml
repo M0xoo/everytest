@@ -17,22 +17,35 @@ jobs:
       matrix:
         part: [1]
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p everytest -p everytest-ios
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" ios
-      - run: compat/maestro/effects/ios/build.sh "$RUNNER_TEMP/Effects.app"
+      - run: |
+          cd compat/maestro/effects/ios
+          asks='view.window?.windowScene?.traitCollection.userInterfaceStyle'
+          grep -qF "guard $asks" Effects.swift
+          cp Effects.swift "$RUNNER_TEMP/scene.swift"
+          ./build.sh "$RUNNER_TEMP/scene/Effects.app"
+          sed "s/guard $asks/guard traitCollection.userInterfaceStyle/" "$RUNNER_TEMP/scene.swift" > Effects.swift
+          grep -qF "guard traitCollection" Effects.swift
+          ./build.sh "$RUNNER_TEMP/page/Effects.app"
+          grep -v "timer.invalidate()" Effects.swift > "$RUNNER_TEMP/on.swift"; cp "$RUNNER_TEMP/on.swift" Effects.swift
+          ./build.sh "$RUNNER_TEMP/page-goes-on/Effects.app"
+          cp "$RUNNER_TEMP/scene.swift" Effects.swift
       - shell: bash
         run: |
           xcodebuild -version
-          export PHONE=$(xcrun simctl create dark "iPhone 17 Pro") APP="$RUNNER_TEMP/Effects.app" SHOTS="$PWD/shots"
+          export PHONE=$(xcrun simctl create dark "iPhone 17 Pro") SHOTS="$PWD/shots"
           mkdir shots
           xcrun simctl bootstatus "$PHONE" -b > /dev/null
           export JAVA_HOME="$JAVA_HOME_17_arm64"
           pip3 install --quiet --break-system-packages pyyaml==6.0.3
-          python3 compat/maestro/dark.py "$PHONE" "$APP" "$PWD/target/release/everytest" "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" "$SHOTS"
+          python3 compat/maestro/dark.py "$PHONE" - "$PWD/target/release/everytest" - "$SHOTS" "$RUNNER_TEMP"/{page,page-goes-on,scene}/Effects.app
+          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/scene/Effects.app" --only '^(dark|dark-toggled)$' --output shots/effects.json \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: dark, path: shots}

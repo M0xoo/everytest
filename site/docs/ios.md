@@ -35,11 +35,13 @@ use: { iosOptions: { app: 'build/Debug-iphoneos/Shop.app', udid: 'Test iPhone' }
 
 It needs iOS 17 or newer, and Xcode on your Mac. The helper that touches the screen is signed by the team that signed your app, so there is nothing else to set. If something is in the way, such as Developer Mode, the error names the next step.
 
+EveryTest agrees when the app asks for a permission. That takes a second or two each time, so give an `expect` that waits for it a longer `timeout`.
+
 EveryTest leaves it as it was, also when a run is killed: the app and the helper are removed, and light or dark mode is put back. An app that was there before is not replaced or emptied. To test that one, use `bundleId`.
 
 These only work in a simulator: setting a permission with `allow()`, `clearKeychain()`, `notify()`, `logs()`, and `stop()` for another app.
 
-> **Not tried on a real iPhone yet.** Our tests run all of this on a simulator that stands in for one. The signature, the trust, Developer Mode and the connection by cable or Wi-Fi are written after Apple's documentation and not tested.
+> **Not tried on a real iPhone yet.** Our tests run all of this on a simulator that stands in for one. The signature, the trust, Developer Mode and the connection by cable or Wi-Fi are written after Apple's documentation and not tested. Nor is that the screen gets dark: a simulator takes that request and stays light.
 
 ## Choose a model
 

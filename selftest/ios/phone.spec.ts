@@ -10,7 +10,11 @@ const example = join(import.meta.dirname, '../../examples/ios');
 const APP = 'org.everytest.shopping';
 
 const simctl = (...command: string[]) => execFileSync('/usr/bin/xcrun', ['simctl', ...command], { encoding: 'utf8' });
-const state = () => [simctl('listapps', udid!).match(/^ {4}"?[\w.-]+"? =/gm)!.sort().join('\n'), simctl('ui', udid!, 'appearance')].join('\n');
+const apps = () => simctl('listapps', udid!).match(/^ {4}"?[\w.-]+"? =/gm)!.sort().join('\n');
+/** What the system was asked to be since then, 1 for light and 2 for dark. A simulator hears it from Xcode's service and stays light. */
+const LOG = ['spawn', udid!, 'log', 'show', '--style', 'compact', '--predicate', 'process == "testmanagerd" AND eventMessage BEGINSWITH "Updating appearance mode"'];
+const now = () => execFileSync('date', ['+%Y-%m-%d %H:%M:%S'], { encoding: 'utf8' }).trim();
+const asked = (since: string) => simctl(...LOG, '--start', since).match(/(?<=mode to: )\d/g) ?? [];
 
 const test = base.extend<{ phone: Project }>({
   phone: async ({ project }, use) => {
@@ -26,32 +30,47 @@ const test = base.extend<{ phone: Project }>({
 });
 
 const config = (options: object) =>
-  `export default { timeout: 120_000, use: { iosOptions: ${JSON.stringify({ app: 'app/build/Shopping.app', udid: 'CORE-DEVICE-ID', ...options })} } };\n`;
+  `export default { timeout: 120_000, expect: { timeout: 20_000 }, use: { iosOptions: ${JSON.stringify({ app: 'app/build/Shopping.app', udid: 'CORE-DEVICE-ID', ...options })} } };\n`;
 const spec = (body: string) => `import { test, expect } from 'everytest';\ntest('one', async ({ ios }) => {\n${body}\n});\n`;
 
 test.skip(!udid, 'EVERYTEST_IOS_SIMULATOR has to be a simulator that runs and is only there for this');
 
 test('the tests for a simulator run unchanged, and leave nothing behind', async ({ phone }) => {
-  const before = state();
+  const before = apps();
   const same = await phone.run(['cat', join(example, 'shopping.spec.ts')]);
   phone.write({ 'shopping.spec.ts': same.stdout.replaceAll("app: 'app/build/Shopping.app',", "app: 'app/build/Shopping.app', udid: 'CORE-DEVICE-ID',"), 'everytest.config.ts': config({}) });
-  const { exitCode, said } = await phone.check();
+  const { exitCode, said } = await phone.check('--grep-invert', 'turns and gets dark');
   expect(said).toMatch(/^ {2}\d+ passed/m);
   expect(exitCode).toBe(0);
   expect(phone.read('asked')).toContain('device install app');
-  expect(state()).toBe(before);
+  expect(apps()).toBe(before);
+});
+
+test('dark mode and a turn are undone', async ({ phone }) => {
+  const [before, since] = [apps(), now()];
+  const body = `await ios.setColorScheme('dark');
+    expect(await ios.colorScheme()).toBe('dark');
+    await ios.setOrientation('landscape');
+    await expect(ios.getByRole('heading', { name: 'Shopping' })).toBeVisible();`;
+  phone.write({ 'a.spec.ts': spec(body), 'everytest.config.ts': config({}) });
+  const { exitCode, said } = await phone.check();
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  await expect.poll(() => asked(since), { timeout: 30_000 }).toEqual(['2', '1']);
+  expect(apps()).toBe(before);
 });
 
 test('a run that is killed leaves nothing behind either', async ({ phone }) => {
-  const before = state();
+  const [before, since] = [apps(), now()];
   phone.write({ 'a.spec.ts': spec("await ios.setColorScheme('dark');\nawait new Promise((resolve) => setTimeout(resolve, 100_000));"), 'everytest.config.ts': config({}) });
-  const isDark = `/usr/bin/xcrun simctl ui ${udid} appearance | grep -q dark`;
+  const isDark = `/usr/bin/xcrun simctl ${LOG.map((part) => `'${part}'`).join(' ')} --start '${since}' | grep -q 'mode to: 2'`;
   const { said } = await phone.run(['bash', '-c', `${everytest} check --no-session > run.log 2>&1 & run=$!
     for i in $(seq 200); do ${isDark} && break; sleep 1; done
     ${isDark} || cat run.log
     pkill -9 -P $run; kill -9 $run`]);
   expect(said).toBe('');
-  await expect.poll(state, { timeout: 90_000 }).toBe(before);
+  await expect.poll(apps, { timeout: 90_000 }).toBe(before);
+  await expect.poll(() => asked(since), { timeout: 30_000 }).toEqual(['2', '1']);
 });
 
 test('an app that was there is not replaced', async ({ phone }) => {

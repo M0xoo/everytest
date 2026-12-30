@@ -636,7 +636,6 @@ fn waits_for_frames_and_says_when_there_is_none() {
     assert_eq!(error["message"], "no frame matches");
 }
 
-/// A page may load what comes next in a second frame, and show that one instead of the first.
 #[test]
 fn only_a_password_in_a_frame_is_a_secret() {
     let mut plugin = Plugin::start();
@@ -644,14 +643,14 @@ fn only_a_password_in_a_frame_is_a_secret() {
     let html = "<iframe srcdoc='<p contenteditable>text</p><input type=password>'></iframe>";
     plugin.call(session, "goto", page(html)).unwrap();
     for (place, is_secret) in [("p", false), ("input", true)] {
-        let target =
-            json!([{ "kind": "frame", "target": [{ "kind": "css", "value": "iframe" }] }, { "kind": "css", "value": place }]);
+        let target = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": place }]);
         plugin.call(session, "click", json!({ "target": target })).unwrap();
         let typed = plugin.call(session, "types_secret", json!({})).unwrap();
         assert_eq!(typed["is_secret"], is_secret, "{place}: {typed}");
     }
 }
 
+/// A page may load what comes next in a second frame, and show that one instead of the first.
 #[test]
 fn measures_what_a_click_opened_once_it_is_in_its_place() {
     let mut plugin = Plugin::start();

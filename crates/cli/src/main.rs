@@ -101,6 +101,9 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: TypeScript from stdin as JavaScript
+    #[command(hide = true)]
+    Untyped { file: PathBuf },
     /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
     #[command(hide = true)]
     ForCypress { output: PathBuf, files: Vec<PathBuf> },
@@ -305,6 +308,7 @@ async fn main() -> ExitCode {
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::Untyped { file } => untyped(&file).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
             everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
@@ -326,6 +330,14 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
         remote::Ending::Stopped => std::process::exit(130),
         ending => Ok(ending == remote::Ending::Passed),
     }
+}
+
+fn untyped(file: &Path) -> Result<()> {
+    let source = std::io::read_to_string(std::io::stdin())
+        .map_err(|source| Error::Io { context: "cannot read the source".into(), source })?;
+    let code = everytest_cypress::untyped(&source, file).map_err(|error| Error::Setup(format!("{}: {error}", file.display())))?;
+    print!("{code}");
+    Ok(())
 }
 
 /// Whether a run has all that `everytest.yml` asks for.

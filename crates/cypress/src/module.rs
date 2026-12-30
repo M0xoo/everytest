@@ -95,6 +95,26 @@ fn translate(source: &str, path: &Path) -> (Module, Vec<Asked>) {
     (Module { code, map, is_esm, is_strict, ..Module::default() }, asked)
 }
 
+/// TypeScript as JavaScript, with a map to its lines. For what is more than types, such as `enum`.
+pub fn untyped(source: &str, path: &Path) -> Result<String, String> {
+    let allocator = Allocator::default();
+    let mut parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(error.to_string());
+    }
+    let mut options = TransformOptions::default();
+    options.typescript.only_remove_type_imports = true;
+    let scoping = SemanticBuilder::new().with_enum_eval(true).build(&parsed.program).semantic.into_scoping();
+    let done = Transformer::new(&allocator, path, &options).build_with_scoping(scoping, &mut parsed.program);
+    if let Some(error) = done.diagnostics.first() {
+        return Err(error.to_string());
+    }
+    let options = CodegenOptions { source_map_path: Some(path.to_owned()), ..CodegenOptions::default() };
+    let printed = Codegen::new().with_options(options).build(&parsed.program);
+    let map = printed.map.map(|map| format!("\n//# sourceMappingURL={}", map.to_data_url())).unwrap_or_default();
+    Ok(printed.code + &map)
+}
+
 struct Requires(Vec<Asked>);
 
 impl<'a> Visit<'a> for Requires {
@@ -113,5 +133,26 @@ impl<'a> Visit<'a> for Requires {
             self.0.push(Asked { name: given.value.display().to_string(), is_import: false });
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_what_is_more_than_types() {
+        let source = "import './first';\nexport enum Size { Small, Large = 'large' }\nnamespace Shop { export const name: string = 'x'; }\n\
+                      class Page { constructor(private readonly at: number) {} }";
+        let code = untyped(source, Path::new("page.ts")).unwrap();
+        for part in
+            ["import \"./first\"", "Size[\"Large\"] = \"large\"", "Shop.name = \"x\"", "this.at = at", "sourceMappingURL=data:"]
+        {
+            assert!(code.contains(part), "{part} is missing in {code}");
+        }
+        for part in ["enum ", "namespace ", "private "] {
+            assert!(!code.contains(part), "{part} is left in {code}");
+        }
+        assert!(untyped("enum {", Path::new("page.ts")).is_err());
     }
 }

@@ -95,6 +95,8 @@ async fn attempt(
                         if !told.is_empty() && told != shown {
                             say(format!("Waiting for {name}. Its connection says:\n    {told}"));
                             shown = told;
+                            // Whoever is asked for something has the whole time from then on.
+                            deadline = Instant::now() + PATIENCE;
                         }
                     }
                 }

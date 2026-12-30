@@ -3,10 +3,11 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use everytest_language::Name;
@@ -25,7 +26,7 @@ use super::{
     steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{event::Shown, plugins, worker::SubjectView};
+use crate::{event::Shown, plugins, secrets::without_passwords, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -52,9 +53,23 @@ pub fn exists(name: &str) -> bool {
     plugins::exists(name)
 }
 
+/// When a file, or the last one in a folder, was written.
+fn newest(path: &Path) -> Option<SystemTime> {
+    let about = fs::metadata(path).ok()?;
+    if !about.is_dir() {
+        return about.modified().ok();
+    }
+    fs::read_dir(path).ok()?.flatten().filter_map(|entry| newest(&entry.path())).max()
+}
+
 /// The option that sets up the fixture of a plugin.
 pub fn option_of(name: &str) -> Name {
     format!("{name}Options").into()
+}
+
+/// The plugin whose fixture `option` sets up.
+pub fn with_option(option: &str) -> Option<&str> {
+    option.strip_suffix("Options")
 }
 
 /// A session of a plugin.
@@ -62,6 +77,8 @@ pub struct Connection {
     name: Name,
     session: SessionId,
     manifest: Rc<Manifest>,
+    /// The option `app`, and when that was built.
+    app: Option<(String, Option<SystemTime>)>,
     /// Sessions the test opened besides the first.
     others: RefCell<Vec<Rc<Connection>>>,
     is_filmed: Cell<bool>,
@@ -83,14 +100,18 @@ impl Connection {
             }
             _ => HashMap::new(),
         };
-        let options = options.to_json().map(|options| everytest_protocol::to_json(&options)).transpose();
+        let options = options.to_json();
+        let app = options.as_ref().and_then(|options| options["app"].as_str());
+        let app = app.map(|app| (app.to_owned(), newest(&world.directory.join(app))));
+        let options = options.map(|options| everytest_protocol::to_json(&options)).transpose();
+        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
         let setup = json!(Setup {
             directory: world.directory.clone(),
             env,
             options: options.map_err(|error| failed("reading the options", &error))?,
+            timeout: limit.map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)),
         });
         // Waiting for a device that others use, or for one to start, says nothing about the test.
-        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
         let extend = |by| {
             if let (Some(test), Some(limit)) = (world.test(), limit) {
                 test.set_limit(limit + by);
@@ -106,6 +127,7 @@ impl Connection {
                 name: Arc::clone(name),
                 session,
                 manifest,
+                app,
                 others: RefCell::default(),
                 is_filmed: Cell::default(),
                 film_began: Cell::new(Instant::now()),
@@ -127,6 +149,12 @@ impl Connection {
         }
         let subject = Subject { connection: Rc::clone(&connection), target: Vec::new(), title: name.to_string() };
         Ok((connection, Value::Host(Rc::new(subject))))
+    }
+
+    /// The app it was opened with, if that is still the same build.
+    pub fn same_app(&self, directory: &Path) -> Option<&str> {
+        let (app, built) = self.app.as_ref()?;
+        (built.is_some() && newest(&directory.join(app)) == *built).then_some(app)
     }
 
     pub async fn close(&self, world: &World) -> Flow<()> {
@@ -279,7 +307,7 @@ impl Subject {
             let reply = perform(world, || key, action.kind != ActionKind::Act, None, call).await;
             let answer: Option<Json> = reply.unwrap_or_else(|_| Err(diverged())).map_err(|error| {
                 let name = if error.code == everytest_protocol::ErrorCode::Timeout { "TimeoutError" } else { "Error" };
-                Stop::named(name, format!("{}{separator}{}", title(), error.message))
+                Stop::named(name, &*without_passwords(&format!("{}{separator}{}", title(), error.message)))
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;

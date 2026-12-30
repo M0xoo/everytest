@@ -36,7 +36,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|desktop\.|_electron/.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron/.test(code);
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
@@ -60,9 +60,10 @@ for (const plugin of CATALOG) {
   test(`the example of the ${plugin.name} plugin`, async ({ shop }) => {
     shop.write('tests/it.spec.ts', plugin.example.join('\n'));
     shop.write('everytest.config.ts', blocks('site/docs/web.md').find((block) => block.name === 'everytest.config.ts')!.code);
-    const isPhone = PHONES.test(plugin.example.join('\n'));
-    const { said } = await shop.check(...(isPhone ? ['--list'] : ['--continue', 'never']));
-    expect(said).toMatch(isPhone ? /^ {2}1 tests$/m : /^ {2}1 passed/m);
+    // Nor is there an app with a sign-up page, or a server that the example does not name.
+    const isOnlyRead = PHONES.test(plugin.example.join('\n')) || ['redis', 'mongodb', 'rabbitmq', 'kafka', 'mail', 's3'].includes(plugin.id);
+    const { said } = await shop.check(...(isOnlyRead ? ['--list'] : ['--continue', 'never']));
+    expect(said).toMatch(isOnlyRead ? /^ {2}1 tests$/m : /^ {2}1 passed/m);
   });
 }
 
@@ -99,15 +100,20 @@ test('places an order', async ({ page }) => {
 
 for (const file of FILES) {
   const lines = blocks(file).filter((block) => block.lang === 'sh').flatMap((block) => block.code.split('\n'));
-  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test)\b/.test(line));
+  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test|profile)\b/.test(line));
   if (commands.length > 0) {
     test(`the commands of ${file}`, async ({ shop }) => {
       shop.write('it.spec.ts', "import { test } from 'everytest'; test('it', () => {});");
       const known = (await shop.run(['everytest', '--help'])).said;
       for (const command of commands) {
-        const given = command.match(/everytest ((?:check|stop|mcp|test)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
+        const given = command.match(/everytest ((?:check|stop|mcp|test|profile)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
+        if (given[0] === 'profile') {
+          await shop.check();
+          await shop.run(['cp', '.everytest/last-run.json', 'before.json']);
+          expect((await shop.run(['everytest', ...given])).exitCode, command).toBe(0);
+        }
         // `--on` needs a machine: selftest/remote has one.
         if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed') || given.includes('--on')) continue;
         const { exitCode, said } = await shop.run(['everytest', ...given, '--list', '--pass-with-no-tests'].filter((word, i, all) => all.indexOf(word) === i));
@@ -120,16 +126,18 @@ for (const file of FILES) {
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
   let help = '';
-  for (const command of [[], ['check'], ['stop'], ['login']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
+  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install'];
+  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install', '--repo', '--port', '--mail-from', '--mail-rcpt', '--upload-file'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));
     expect(wrong, file).toEqual([]);
   }
-  expect(MISSING.filter((option) => known.has(option))).toEqual([]);
+  // `everytest profile` has a `--trace` of its own.
+  const { said } = await shop.run(['everytest', 'check', '--help']);
+  expect(said.split(/[\s,]+/).filter((option) => MISSING.includes(option))).toEqual([]);
   expect(known.has('-x')).toBe(true);
 });
 

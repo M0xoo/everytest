@@ -72,6 +72,8 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 - **Commands:** `codegen` is Playwright's own. `everytest show-report` opens the page of the last run and ends, as nothing has to serve it.
 - **Options:** these are an error that says what there is instead: `--debug`, `--run-agents`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`. `PWDEBUG` does nothing, and the run says so.
 
+- **`networkidle`:** it follows Playwright's rule if the word is in the test file or in a file of your project that the test imports. If only an installed package asks for it, after the page began to load, the browser says when the network is quiet. A stream of events then keeps it busy.
+
 ### Electron apps
 
 Tests that start an app with `_electron` run as they are:

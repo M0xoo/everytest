@@ -18,7 +18,7 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
+    Shot, Typed, Usage, VIEW, View, ci, connection, files, from_json, machines, sign_in, storage, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -90,6 +90,21 @@ struct Server<P: Plugin> {
 }
 
 /// Serves `plugin` over stdin and stdout until the engine disconnects or shuts it down.
+/// Answers a call that panicked, as whoever asked would wait for ever.
+struct Panic {
+    id: u64,
+    out: mpsc::UnboundedSender<Message>,
+}
+
+impl Drop for Panic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let error = Some(PluginError::internal("the plugin panicked"));
+            let _ = self.out.send(Message { id: Some(self.id), error, ..Message::default() });
+        }
+    }
+}
+
 pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     let writer = tokio::spawn(async move {
@@ -113,6 +128,7 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
         let server = Arc::clone(&server);
         calls.spawn(async move {
             let id = request.id;
+            let _guard = Panic { id, out: server.out.clone() };
             let (outcome, phases) = phases::of(request.method.phase(), server.handle(request)).await;
             let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),

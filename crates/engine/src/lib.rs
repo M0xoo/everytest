@@ -3,15 +3,18 @@
 mod door;
 mod event;
 pub mod for_node;
+mod ground;
 mod native;
 mod node;
 mod output;
 mod plugins;
+pub mod profile;
 mod record;
 mod report;
 mod run;
 mod runtime;
 mod schedule;
+mod secrets;
 mod selection;
 pub mod session;
 mod socket;
@@ -21,7 +24,9 @@ mod zip;
 
 use everytest_protocol::mask::Mask;
 
-pub use event::Event;
+pub use event::{Event, run as describe};
+pub use ground::{Ground, Server, Step, made};
+pub use native::is_script;
 pub use output::Output;
 pub use report::show;
 pub use run::{Engine, Filter, KEEP_AFTER, Options};

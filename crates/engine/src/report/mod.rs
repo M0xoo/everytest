@@ -12,6 +12,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    thread::available_parallelism,
     time::{Duration, SystemTime},
 };
 
@@ -58,6 +59,8 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// How many tests may run at once.
+    pub workers: usize,
     /// Whether the command that a failure names is all that was asked for.
     pub is_plain: bool,
     /// Why the run ended before its tests did, as Playwright says it.
@@ -71,6 +74,11 @@ struct Entry<'a> {
     runs: Vec<Run>,
     /// Which of its tries did not happen, as a test it builds on had failed.
     left_out: Vec<usize>,
+}
+
+/// Whether a test's first error says that its time was up.
+pub fn is_out_of_time(message: &str) -> bool {
+    message.starts_with("Test timeout of ") || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
 }
 
 /// A test that ran once.
@@ -88,10 +96,10 @@ impl Run {
         match self.result.status {
             Status::Skipped => "skipped",
             Status::Interrupted => "interrupted",
+            Status::Failed if self.result.errors.first().is_some_and(|error| is_out_of_time(&error.message)) => "timedOut",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
-            Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
         }
     }
@@ -194,6 +202,7 @@ impl<'a> Report<'a> {
             began: SystemTime::now(),
             entries,
             done: 0,
+            workers: 1,
             is_plain: false,
             stopped: None,
             last_run: None,
@@ -297,6 +306,13 @@ impl<'a> Report<'a> {
             .collect();
         let summary = format!("{} {}", shown.join(", "), self.paint("2", &format!("({})", seconds(elapsed))));
         if self.reporters.screen != Screen::Nothing {
+            let reasons = self.reasons_to_skip();
+            if !reasons.is_empty() {
+                self.console.line("");
+            }
+            for (reason, count) in reasons {
+                self.console.line(format_args!("  {}", self.paint("36", &format!("{count} skipped: {reason}"))));
+            }
             self.console.line(format_args!("\n  {summary}"));
         }
         if self.reporters.github {
@@ -308,6 +324,22 @@ impl<'a> Report<'a> {
         self.write_last_run(passed)?;
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
+    }
+
+    /// Why tests were skipped, each reason once with the number of its tests.
+    fn reasons_to_skip(&self) -> Vec<(String, usize)> {
+        let mut reasons: Vec<(String, usize)> = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Skipped) {
+            let skip = entry.annotations().iter().rfind(|note| matches!(note["type"].as_str(), Some("skip" | "fixme")));
+            let reason = skip.and_then(|note| note["description"].as_str()).unwrap_or_default();
+            let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            let reason = if reason.is_empty() { "no reason given".to_owned() } else { reason };
+            match reasons.iter_mut().find(|(known, _)| *known == reason) {
+                Some((_, count)) => *count += 1,
+                None => reasons.push((reason, 1)),
+            }
+        }
+        reasons
     }
 
     /// Gives the run to the reporters that Playwright has to do, and answers whether they are content with it.
@@ -515,6 +547,9 @@ impl<'a> Report<'a> {
         struct File<'a> {
             totals: &'a Totals,
             duration_ms: u128,
+            workers: usize,
+            /// Processors of the computer it ran on.
+            processors: usize,
             tests: Vec<Line<'a>>,
         }
         #[derive(Serialize)]
@@ -558,10 +593,12 @@ impl<'a> Report<'a> {
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
             .collect();
+        let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
         let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), tests }).map_err(std::io::Error::other);
+            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
+                .map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))

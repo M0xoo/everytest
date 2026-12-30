@@ -253,7 +253,9 @@ async fn block(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<()> 
 /// Runs the body of a loop once, and answers whether the loop goes on.
 async fn turn(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<bool> {
     // A loop that never waits for anything would keep the test's own deadline from being noticed.
+    world.is_looping.set(true);
     tokio::task::consume_budget().await;
+    world.is_looping.set(false);
     match block(world, body, scope).await {
         Ok(()) | Err(Stop::Continue) => Ok(true),
         Err(Stop::Break(None)) => Ok(false),

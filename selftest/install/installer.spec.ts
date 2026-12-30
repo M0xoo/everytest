@@ -83,6 +83,15 @@ test('takes a version and a folder, and leaves the shell alone', async ({ home }
   expect(stdout).toContain('export PATH="$HOME/my tools/bin:$PATH"');
 });
 
+test('takes the preview unless told otherwise, and says so', async ({ home }) => {
+  const preview = await home.install();
+  expect(preview.stdout).toContain('/download/preview');
+  expect(preview.stdout).toMatch(/^This is a preview\.$/m);
+  const latest = await home.install({ EVERYTEST_VERSION: 'latest' });
+  expect(latest.stdout).toContain('/latest/download');
+  expect(latest.stdout).not.toContain('preview');
+});
+
 test('a download that was cut changes nothing', async ({ home }) => {
   await home.install();
   const before = readFileSync(home.program);

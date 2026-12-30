@@ -30,7 +30,7 @@ pub fn named(system: &str) -> String {
 }
 
 /// The folder with the programs for `system`, which are fetched if they are not there yet. `machine` needs them.
-pub async fn fetched(system: &str, machine: &str, beside: &Path, say: &dyn Fn(String)) -> Result<PathBuf> {
+pub async fn fetched(system: &str, machine: &str, beside: &Path, say: &(dyn Fn(String) + Sync)) -> Result<PathBuf> {
     let versions = cache().ok_or_else(|| Error::Setup("there is no home directory to keep programs in".into()))?;
     let versions = versions.join("programs").join(VERSION);
     let folder = versions.join(system);
@@ -96,7 +96,7 @@ async fn install(
     draft: &Path,
     folder: &Path,
     downloads: Option<OsString>,
-    say: &dyn Fn(String),
+    say: &(dyn Fn(String) + Sync),
 ) -> std::result::Result<(), String> {
     let mut installer = Command::new(shell().await?);
     // Git may have given it the line ends of Windows, which the shell does not take.

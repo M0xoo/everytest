@@ -169,6 +169,10 @@ impl Jar {
 
 // --- sending ---
 
+/// How long a connection may wait for its next request. Servers of Node close it after 5 seconds, and a request that is sent
+/// just then is lost.
+const IDLE: Duration = Duration::from_secs(4);
+
 /// The connections of a worker, which its requests share.
 #[derive(Default)]
 pub struct Clients {
@@ -186,6 +190,7 @@ impl Clients {
         }
         let mut client =
             Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
+        client = client.pool_idle_timeout(IDLE);
         if is_plain {
             client = client.tls_certs_only([]);
         }

@@ -16,11 +16,13 @@ mod wire;
 use std::fmt::Write;
 
 pub use agent::act;
-pub use client::{Ending, attach, check};
+pub use client::{Ending, Variables, attach, check, check_here};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
+pub use plugin::{describe, installed};
 use sha2::{Digest, Sha256};
 pub use trust::settings;
+pub use wire::{Telling, Tells};
 
 /// The SHA-256 of `content`, as text.
 fn hash(content: &[u8]) -> String {

@@ -2,14 +2,21 @@
 export class Follower {
   #said = { text: '', ended: false };
 
-  constructor(url, token) {
-    this.#read(url, token);
+  constructor(run, from, token) {
+    this.#read(run, from, { headers: { authorization: `Bearer ${token}` } });
   }
 
-  async #read(url, token) {
-    const answer = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-    const decoder = new TextDecoder();
-    for await (const bytes of answer.body) this.#said.text += decoder.decode(bytes, { stream: true });
+  async #read(run, from, how) {
+    for (;;) {
+      const lines = this.#said.text.split('\n').length - 1;
+      const answer = await fetch(`${run}/events?from=${from + lines}`, how);
+      const decoder = new TextDecoder();
+      for await (const bytes of answer.body) this.#said.text += decoder.decode(bytes, { stream: true });
+      // An answer may end before the run does.
+      const { state } = await (await fetch(run, how)).json();
+      if (state !== 'running') break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
     this.#said.ended = true;
   }
 

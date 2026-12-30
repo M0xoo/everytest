@@ -1,0 +1,57 @@
+[
+  {
+    "name": "createTopic",
+    "description": "Make a topic, with one partition unless you say how many",
+    "kind": "act"
+  },
+  {
+    "name": "send",
+    "description": "Send a message to a topic, an object as JSON; `{ key, partition }` can follow",
+    "kind": "act"
+  },
+  {
+    "name": "topic",
+    "description": "The messages of a topic, only those with one key if you name it",
+    "kind": "select"
+  },
+  {
+    "name": "messages",
+    "description": "The messages, in the order in which they were sent to each partition",
+    "kind": "read"
+  },
+  {
+    "name": "count",
+    "description": "How many messages there are",
+    "kind": "read"
+  },
+  {
+    "name": "address",
+    "description": "Where the broker is, for the app to connect to",
+    "kind": "read"
+  },
+  {
+    "name": "view",
+    "description": "The topics, and how many messages each has",
+    "kind": "read"
+  },
+  {
+    "name": "toHaveCount",
+    "description": "There are so many messages",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeEmpty",
+    "description": "There is no message",
+    "kind": "expect"
+  },
+  {
+    "name": "toHaveMessages",
+    "description": "The messages are these, in this order; each can have more fields",
+    "kind": "expect"
+  },
+  {
+    "name": "toContainMessage",
+    "description": "One of the messages is this, has these fields, or fits a regular expression",
+    "kind": "expect"
+  }
+]

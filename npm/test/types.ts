@@ -44,6 +44,7 @@ test('phones', async ({ android, ios }) => {
 
 test('an app of the desktop', async ({ desktop }) => {
   await desktop.menu('File', 'New');
+  await desktop.setClipboard(await desktop.clipboard());
   await desktop.getByRole('row').first().openMenu();
   await expect(desktop.getByText('Delete')).toBeVisible();
   // @ts-expect-error only the app has a menu bar
@@ -56,6 +57,8 @@ test('a database', async ({ database }) => {
   await expect(database.query('SELECT name FROM customers WHERE id = ?', 1)).toHaveValue(/ada/i);
   const count: number = await database.table('customers').count();
   expect(count).toBe(1);
+  const address: string = await database.address();
+  expect(address).toContain('postgres:');
   // @ts-expect-error rows are not to be seen
   await expect(database.table('customers')).toBeVisible();
 });
@@ -73,6 +76,11 @@ signedIn('a fixture', async ({ user, page }) => {
 
 export default defineConfig({
   testDir: 'tests',
-  use: { baseURL: 'http://localhost', androidOptions: { app: 'app.apk', devices: 3 }, iosOptions: { device: 'iPad mini' } },
+  use: {
+    baseURL: 'http://localhost',
+    androidOptions: { app: 'app.apk', devices: 3 },
+    iosOptions: { device: 'iPad mini' },
+    databaseOptions: { server: 'postgres:18' },
+  },
   projects: [{ name: 'phone', use: { ...devices['iPhone 15'] } }],
 });

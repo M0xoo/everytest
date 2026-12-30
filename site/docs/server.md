@@ -10,14 +10,14 @@ A server is one program and one file. Write `server.yml`:
 ```yaml server.yml
 listen: 127.0.0.1:4300
 address: https://tests.acme.com
-store: { plugin: store, file: everytest.db }
+storage: { plugin: storage, file: everytest.db }
 sign-in:
   github:
     plugin: oauth
     title: GitHub
     service: github
     client-id: Iv1.0123456789
-    client-secret-env: GITHUB_SECRET
+    client-secret: { secret: GITHUB_SECRET }
 ```
 
 Then start it next to that file:
@@ -32,7 +32,7 @@ everytest server
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
-| `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
+| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
@@ -75,7 +75,7 @@ EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytes
 
 At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
-If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are not sent yet.
+If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
 ### From CI without a key
 
@@ -124,7 +124,15 @@ A run can take up to 256 MB. Deleting a run, its project or its team removes its
 
 ## Machines and limits
 
-The server can give a run a machine, take it back afterwards, and count the minutes. The command cannot ask for one yet, and there is no plugin for a real cloud yet.
+The server can give a run a machine, take it back afterwards, and count the minutes. There is no plugin for a real cloud yet.
+
+With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on such a machine:
+
+```sh
+everytest check --on everytest
+```
+
+It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can do nothing else. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
 
 ```yaml server.yml
 machines: { plugin: ./our-machines.mjs }
@@ -135,7 +143,7 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 |---|---|
 | `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
 | `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
-| `runs` | How many runs of an account go on at once. Others wait, in the order in which they came |
+| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
@@ -145,6 +153,10 @@ Whatever you leave out has no limit, except `longest`. A project and a key can h
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
 
+A run can have several machines. Each counts for itself, with its own minutes. If a limit never allows as many as the run wants, it gets fewer and says why.
+
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+
 ## Services to sign in with
 
 The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register an application there, with this address to come back to, where `github` is the name from your `server.yml`:
@@ -153,7 +165,7 @@ The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register 
 https://tests.acme.com/v1/signed-in/github
 ```
 
-The secret stays out of the file: `client-secret-env` names the variable that has it.
+The secret stays out of the file: `{ secret: NAME }` stands for the variable `NAME`, wherever a plugin gets something.
 
 For another service, leave `service` out and say where it is:
 
@@ -162,7 +174,7 @@ sign-in:
   acme:
     plugin: oauth
     client-id: everytest
-    client-secret-env: ACME_SECRET
+    client-secret: { secret: ACME_SECRET }
     authorize-url: https://id.acme.com/authorize
     token-url: https://id.acme.com/token
     person-url: https://id.acme.com/userinfo
@@ -173,4 +185,4 @@ sign-in:
 
 ## Plugins of your own
 
-`store`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

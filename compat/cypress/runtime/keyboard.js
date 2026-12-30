@@ -180,7 +180,7 @@ const submitBy = (element) => {
     if (!isDisabled(button)) button.click();
     return;
   }
-  const { isPrevented } = send(form, 'SubmitEvent', 'submit', { composed: false });
+  const { isPrevented } = send(form, 'Event', 'submit', { composed: false });
   if (!isPrevented) form.ownerDocument.defaultView.HTMLFormElement.prototype.submit.call(form);
 };
 

@@ -401,6 +401,37 @@ describe('typing by force', () => {
   }
 });
 
+describe('Enter in a form', () => {
+  const INSIDE = {
+    button: '<button id="x" type="button">x</button>',
+    reset: '<input id="x" type="reset">',
+    image: '<input id="x" type="image" alt="x">',
+    checkbox: '<input id="x" type="checkbox">',
+    radio: '<input id="x" type="radio">',
+    range: '<input id="x" type="range">',
+    color: '<input id="x" type="color">',
+    link: '<a id="x" href="#y">x</a>',
+    select: '<select id="x"><option>1</option></select>',
+    box: '<div id="x" tabindex="0">x</div>',
+    summary: '<details><summary id="x">x</summary>y</details>',
+    text: '<textarea id="x"></textarea>',
+    editor: '<div id="x" contenteditable>x</div>',
+  };
+  for (const [name, element] of Object.entries(INSIDE)) for (const [end, button] of [['with a button', '<button id="s">s</button>'], ['without one', '']]) {
+    it(`${name} in a form ${end}`, () => {
+      show(`<form id="f">${element}${button}</form><script>
+        log = [];
+        for (const type of ['click', 'submit', 'reset', 'toggle']) f.addEventListener(type, (event) => {
+          log.push([type, event.target.id, event.bubbles, event.cancelable].join(' '));
+          if (type === 'submit') event.preventDefault();
+        }, true);
+      </script>`);
+      cy.get('#x').focus().type('{enter}');
+      cy.window().then((win) => { note('enter', win.log); });
+    });
+  }
+});
+
 describe('scroll bars', () => {
   it('take room', () => {
     show('<div id="d" style="width: 100px; height: 100px; overflow: auto"><p style="height: 500px">x</p></div>');

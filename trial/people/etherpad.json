@@ -1,0 +1,3 @@
+{ "repo": "ether/etherpad", "commit": "419ba7e8b4910ebcf3288b495f141a2b4f0963da", "projects": ["chromium"], "folder": "src", "env": { "CI_REQUIRE_OIDC_UI": "true" },
+  "install": ["npm install -g pnpm@12.4.2", "cd .. && pnpm install --frozen-lockfile", "cd .. && pnpm --filter ui run build-copy", "cd .. && cp ./src/tests/settings.json settings.json"],
+  "start": [{ "command": "cd .. && pnpm run prod", "url": "http://localhost:9001/" }] }

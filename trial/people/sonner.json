@@ -1,0 +1,2 @@
+{ "repo": "emilkowalski/sonner", "commit": "0d32cb4cdab9bba16d373bd2b73450c1ae4a321b", "projects": ["chromium"],
+  "install": ["npm install -g pnpm@9.15.9", "pnpm install --frozen-lockfile || pnpm install --no-frozen-lockfile", "pnpm build"] }

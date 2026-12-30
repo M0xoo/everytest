@@ -299,12 +299,19 @@ fn footer(state: &State, paint: Paint) -> El {
     }
     let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
     line = line.child(el().grow(1.0));
-    if let Some(took) = state.took {
-        line = line.child(label(words::time(took), SMALL, paint.faint));
+    let took = state.took.map(words::time);
+    let mut help = "Earlier runs".to_owned();
+    if let Some(took) = took {
+        // Beside three words there is no room for it.
+        if counts.len() < 3 {
+            line = line.child(label(took, SMALL, paint.faint));
+        } else {
+            help = format!("{help}. This one took {took}");
+        }
     }
     let line = line.child(icon(if state.lists_runs { Icon::Down } else { Icon::Up }, paint.faint));
     let button = press("runs", format!("{said}. Earlier runs"), |state, _| state.toggle_runs())
-        .help("Earlier runs")
+        .help(help)
         .expanded(state.lists_runs)
         .h(40.0)
         .mx(8.0)

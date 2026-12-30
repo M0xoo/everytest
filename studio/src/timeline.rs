@@ -9,6 +9,8 @@ use crate::{
     words,
 };
 
+/// The width of a step that took next to no time.
+const NARROW: f32 = 2.0;
 const NAMES: f32 = 72.0;
 const RULER: f32 = 24.0;
 const STEPS: f32 = 28.0;
@@ -53,9 +55,15 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32) -> (El, f32) {
         at += stride;
     }
     let failed = test.failed_step().filter(|_| test.status != Status::Passed);
+    let mut last = f32::MIN;
     for step in test.steps.iter().filter(|step| step.parent == 0) {
-        let w = (place(step.end(now)) - place(step.start) - 1.5).max(2.0);
+        let w = (place(step.end(now)) - place(step.start) - 1.5).max(NARROW);
         let has_failed = step.error.is_some();
+        // Of a thousand short ones, most would lie on each other.
+        if w <= NARROW && !has_failed && place(step.start) < last + NARROW {
+            continue;
+        }
+        last = place(step.start);
         let said = state.plain(test, step);
         let shown = match words::locator(&step.title) {
             _ if !has_failed => said.clone(),

@@ -139,7 +139,7 @@ impl Test {
     }
 
     pub fn depth(&self, step: &Step) -> usize {
-        let above = |step: &Step| self.steps.iter().find(|other| other.id == step.parent && step.parent != 0);
+        let above = |step: &Step| (step.parent != 0).then(|| self.steps.iter().rfind(|other| other.id == step.parent))?;
         std::iter::successors(above(step), |step| above(step)).count()
     }
 

@@ -608,3 +608,17 @@ fn a_test_that_is_gone_cannot_run_again() {
     assert!(window.state.opened.is_some());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_test_with_thousands_of_steps_builds_only_those_in_view() {
+    let titles: Vec<_> = (1..=3000).map(|id| format!("page.goto('/{id}')")).collect();
+    let steps = titles.iter().zip(1..).flat_map(|(title, id)| [step("saves", id, title), step_ended("saves", id, None)]);
+    let events: Vec<_> =
+        [began("saves", 0)].into_iter().chain(steps).chain([ended("saves", "passed", true, &[]), finished(true)]).collect();
+    let (mut window, root) = opened(&events);
+    assert_eq!(window.state.selected().unwrap().steps.len(), 3000);
+    assert!(shows(&window, "button", "Open “/1”") && !shows(&window, "button", "Open “/3000”"));
+    click(&mut window, "button", "Open “/2”");
+    assert_eq!(window.state.at, Some(25.0));
+    fs::remove_dir_all(root).unwrap();
+}

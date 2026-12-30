@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use rune::{Cursor, El, ScrollSpec, Span, col, el, rich, row, text};
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, Span, col, el, rich, row, text};
 
 use crate::{
     code::Part,
@@ -13,6 +13,8 @@ use crate::{
 };
 
 const TABS: f32 = 36.0;
+/// How high a step with a locator is.
+const ROW: f32 = 48.0;
 
 pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> El {
     let which = usize::from(state.panel == Panel::Code);
@@ -147,17 +149,26 @@ fn others<'a>(test: &'a Test, failed: Option<&Step>) -> impl Iterator<Item = &'a
 }
 
 fn steps(state: &State, paint: Paint, test: &Test) -> El {
-    let mut list = col().w_full().pb(12.0);
-    let now = state.now(test);
     let here = state.at.and_then(|at| test.step_at(at - 0.01)).map(|step| step.id);
     let failed = test.failed_step().map(|step| step.id);
-    for step in &test.steps {
-        if Some(step.id) == failed && test.status == Status::Failed {
-            list = list.child(failure(state, paint, test, step));
-        } else {
-            list = list.child(step_row(state, paint, test, step, now, here == Some(step.id)));
-        }
-    }
+    // A test can have thousands, and all is drawn anew for every picture.
+    let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
+        test.steps.len(),
+        ROW,
+        |state: &State, at| {
+            let step = state.selected().and_then(|test| test.steps.get(at));
+            step.map_or_else(|| format!("gone-{at}"), |step| format!("row-{}", step.id)).into()
+        },
+        move |state, at| {
+            let Some((test, step)) = state.selected().and_then(|test| Some((test, test.steps.get(at)?))) else { return el() };
+            if Some(step.id) == failed && test.status == Status::Failed {
+                failure(state, paint, test, step)
+            } else {
+                step_row(state, paint, test, step, state.now(test), here == Some(step.id))
+            }
+        },
+    );
+    let mut list = col().w_full().pb(12.0).child(rows);
     if failed.is_none() && test.status == Status::Failed {
         list = list.child(
             col()

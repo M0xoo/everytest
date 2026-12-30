@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. So far people can sign in, form teams, and see the runs that a key sent; the server does not run tests itself yet.
+> This is not in a release yet. What is described here works, and can still change.
 
 A server is one program and one file. Write `server.yml`:
 
@@ -123,7 +123,7 @@ test:
     EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
 ```
 
-Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. If the repository is deleted and somebody else takes its name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
+Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. The first one has to come within 7 days, or an owner allows the repository again. From then on the server knows the repository itself and not only its name: if it is deleted and somebody else takes the name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
 
 For a service of your own that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
 
@@ -151,8 +151,8 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 | | |
 |---|---|
 | `minutes` | How many an account has in a calendar month, by the clock of UTC. Every second counts, and a machine that is paid for by the minute counts at least that long |
-| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
-| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
+| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old. Google and Microsoft do not tell, so there it is the first 30 days on your server |
+| `runs` | How many machines the runs of an account have at once, and never more than 100 for one run. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
@@ -162,9 +162,9 @@ Whatever you leave out has no limit, except `longest`. A project and a key can h
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
 
-A run can have several machines. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
+A run can have several machines; for now `everytest check --on everytest` uses one. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
-Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Machines that the command reaches directly do not need that. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
 ## Services to sign in with
 

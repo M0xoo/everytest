@@ -200,6 +200,7 @@ query('contains', function (filter, text, options) {
     return error;
   });
   return (subject) => {
+    if (!isFirst && isElement(subject)) refuseBare('contains');
     const from = isFirst || !isDefined(subject) || !(isElements(subject) || isDocument(subject) || isJQuery(subject)) ? base() : isJQuery(subject) ? subject : $(subject);
     this.from = isDocument(from[0]) ? null : from;
     return marked($(findText(from.toArray(), filter, isWanted, shadows)), shown);

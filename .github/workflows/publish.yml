@@ -224,7 +224,8 @@ jobs:
           gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main ||
             { echo "::error::the release is out, but the site did not start; start it by hand: gh workflow run site.yml --repo $GITHUB_REPOSITORY --ref main"; exit 1; }
 
-  # The server as a container, out of the archives of the release, for both processors. It is only built: nobody gets it yet.
+  # The server as a container, out of the archives of the release, for both processors. It is only built: selfhost.yml
+  # publishes the preview of it.
   container:
     needs: [signed, publish]
     if: ${{ !cancelled() && (needs.publish.result == 'success' || (needs.signed.result == 'success' && github.ref_type != 'tag')) }}

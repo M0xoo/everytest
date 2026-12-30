@@ -29,7 +29,7 @@ ci:
 
 This goes into `server.yml`. A path starts at the folder of that file, and without a path it is the name of a program `everytest-<name>`. All but `plugin` is yours, and comes to `open` as `options`. `{ secret: NAME }` stands for the variable `NAME` of the server, so that no password is in the file. Your plugin gets the value.
 
-The job puts its token into the variable `EVERYTEST_ID_TOKEN`. An owner allows the repository once, with `everytest cloud allow`.
+The job puts its token into the variable `EVERYTEST_ID_TOKEN`, next to `EVERYTEST_SERVER` and `EVERYTEST_PROJECT`, and runs `everytest check`. An owner allows the repository once: `everytest cloud allow acme/shop --to acme`. [The page of the server](/docs/server/#from-ci-without-a-key) has the rest.
 
 ## Messages
 

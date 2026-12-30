@@ -500,7 +500,7 @@ A test that needs two of them opens another one, with options of its own: `const
 
 | Kind | In a test |
 |---|---|
-| `act` | Does something: `sqlite.run(...)` |
+| `act` | Does something: `sqlite.run(...)`. The test gets what you answer, if there is anything |
 | `read` | Answers something and changes nothing: `sqlite.rows(...)` |
 | `expect` | Checks something: `expect(sqlite).toHaveRow(...)` |
 | `select` | Narrows down what comes next, like `getByText(...)` |
@@ -526,6 +526,10 @@ EveryTest waits for your answer however long it takes, so keep to `timeout` your
 A test can give a check its own time: `toHaveRow('select 1', { timeout: 300 })`. Your `timeout` is then 300, and the object is also the last of your `args`. Do not take it for a value.
 
 Tests that run at once share your program. The Python, Go and Ruby examples answer one request at a time, so a check that waits holds up the other tests. The JavaScript and Rust ones go on answering while they wait. To do the same in the others, answer each request in a thread of its own, and hold a lock while you print an answer.
+
+One test can do that too: a check waits while the test goes on with other actions of the same session, as in `await Promise.all([expect(notes).toHaveFile('a.txt'), notes.write('a.txt', 'hello')])`.
+
+When stdin ends, finish what you are still doing, such as removing what a session made, and end then. The last `close` can come right before the end, and nobody waits for its answer.
 
 ## Say what the time went on
 

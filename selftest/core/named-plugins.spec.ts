@@ -140,6 +140,15 @@ for (const [what, from, to, said] of [
   });
 }
 
+test('plugin check says which checks it could not see waiting', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', 'const end = Date.now() + timeout;', "if (!name) throw failure('invalid', 'it needs a name');\n      const end = Date.now() + timeout;");
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toContain('! Not seen: whether these give up when their time is over, as they need arguments: toHaveFile');
+  expect(checked.stdout).not.toContain('gives up a check');
+  expect(checked.exitCode).toBe(0);
+});
+
 test('the one from the path is found by its name', async ({ project }) => {
   await set(project);
   project.write({ 'bin/everytest-notes': `#!/usr/bin/env node\n${project.read('tools/notes.mjs')}`, 'everytest.config.ts': 'export default {};\n' });

@@ -29,8 +29,10 @@ A plugin can know the values instead. Start from one that works:
 
 ```sh
 everytest plugin new secrets tools/vault.mjs
-everytest plugin check ./tools/vault.mjs
+everytest plugin check ./tools/vault.mjs file=secrets.json -- NOTES_PASSWORD
 ```
+
+The names after `--` are secrets it has to know. The check says how long they are, and never what they are.
 
 Name it in the config, with its options if it has any:
 
@@ -42,11 +44,13 @@ export default defineConfig({
 });
 ```
 
-It only starts when a secret is wanted, and each one is asked for once in a run. Connections are opened before there is a config, so their secrets always come from the environment.
+`secrets: 'vault'` is the program `everytest-vault` on your `PATH`. EveryTest asks once, in a terminal, before it runs either of them, and writes your answer to `everytest.lock`. CI, and an agent without a terminal, only run what is in that file.
+
+Your program has the environment that EveryTest was started with, for example for the key of the store. It only starts when a secret is wanted, and each one is asked for once in a run. Connections are opened before there is a config, so their secrets always come from the environment.
 
 ## What it answers
 
-`hello` has `"kinds": ["secrets"]` and the action `get`. `open` gets `directory`, the folder of the config, and `options`. Then each secret is a call:
+`hello` has `"kinds": ["secrets"]` and the action `get`, of the kind `read`. `open` gets `directory`, the folder of the config, and `options`. Then each secret is a call:
 
 ```json
 { "id": 3, "method": "call", "session": 2, "action": "get", "params": { "name": "NOTES_PASSWORD" } }

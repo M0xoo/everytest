@@ -33,7 +33,7 @@ Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storag
 
 - **Where it is.** A path such as `./tools/notes.mjs`, or a name such as `notes`: that is a program called `everytest-notes`, next to `everytest` or on your `PATH`.
 - **Its options.** `hello` lists them. EveryTest refuses any other and names the one that was meant.
-- **Trust.** EveryTest asks once before it runs a program that a file of your project names, and again when the program changed. CI only runs what is in `everytest.lock`. `server.yml` is different: whoever starts the server chose its plugins, so it does not ask.
+- **Trust.** EveryTest asks once in a terminal before it runs a program that a file of your project names, on your `PATH` or not, and again when the program changed. The answer goes into `everytest.lock`. Commit it: CI only runs what is in there. `server.yml` is different: whoever starts the server chose its plugins, so it does not ask.
 - **Versions.** A plugin you write today works with later versions of EveryTest. [How that works](/docs/protocol/)
 
 ## Replace one of ours

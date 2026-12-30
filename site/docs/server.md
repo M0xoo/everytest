@@ -36,7 +36,7 @@ everytest server
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
-| `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
+| `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read. At least one has to be there |
 
 ## Signing in
 

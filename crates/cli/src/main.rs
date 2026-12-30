@@ -139,7 +139,7 @@ enum PluginCommand {
         /// Its options, as they would be in the file that names it, such as `host=build-box`
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
-        /// Files for a plugin of the kind `format` to translate
+        /// What to try it with: files for a `format`, names of secrets that it knows for `secrets`
         #[arg(last = true)]
         files: Vec<PathBuf>,
     },

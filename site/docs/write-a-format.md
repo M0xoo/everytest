@@ -34,16 +34,22 @@ With options it is `{ plugin: './tools/cases.mjs', strict: true }`. A plugin can
 
 | Action | When | It gets | It answers |
 |---|---|---|---|
-| `claims` | Once in each run | `files`: every file in the folders with tests that git does not ignore | `files`: those that are yours |
+| `claims` | Once in each run | `files`: every file in the folders with tests (`testDir` in the config) that git does not ignore, with its whole path | `files`: those that are yours |
 | `translate` | Before the tests start, for each of them that changed | `file`, its `source`, and `imported` | See below |
 | `modules` | Once in each run, if `hello` lists it | Nothing | The code of modules by their name |
+
+What an action gets is in `params` itself, not in `args`, and `hello` lists each of these actions with the kind `read`:
+
+```json
+{ "id": 4, "method": "call", "session": 1, "action": "translate", "params": { "file": "/shop/tests/sums.cases", "source": "1 + 1 = 2\n", "imported": false } }
+```
 
 `translate` answers with:
 
 | Field | What it is |
 |---|---|
 | `code` | The test file, in TypeScript |
-| `lines` | For each line of `code`, the line of your file it stands for. The first line is 1 |
+| `lines` | For each line of `code`, the line of your file it stands for. Your file begins with line 1 |
 | `tests` | How many tests `code` declares |
 | `errors` | What is wrong with the file, each with `message`, `line` and `column`. Nothing runs then |
 | `imports` | Files in your format that `code` imports. Each is translated as well, with `"imported": true`, and needs no test |
@@ -53,7 +59,7 @@ With options it is `{ plugin: './tools/cases.mjs', strict: true }`. A plugin can
 
 ## A format that runs its own tests
 
-Some formats cannot be written as TypeScript, because a program of their own has to run them. Such a plugin lists the actions `collect` and `run` in `hello`, and no `translate`. EveryTest still decides which test runs when and in which worker, tries again, and writes the reports.
+Some formats cannot be written as TypeScript, because a program of their own has to run them. Such a plugin lists the actions `claims`, `collect` and `run` in `hello`, and no `translate`. `run` is of the kind `act`. EveryTest still decides which test runs when and in which worker, tries again, and writes the reports.
 
 `collect` gets what `translate` gets, and answers with `tests`, `errors`, `read` and `goes_on`. Each test has:
 
@@ -71,7 +77,7 @@ For each worker EveryTest starts your program again. `open` then also gets `env`
 { "file": "/shop/tests/sums.cases", "tests": [{ "index": 0, "attempt": 0, "retries": 0, "timeout": 30000 }], "keep": false }
 ```
 
-`index` is the place of the test in what `collect` answered, and `attempt` is how often it failed before. Run the tests in this order, and say how it goes with these events of the session:
+`index` is the place of the test in what `collect` answered, and `attempt` is how often it failed before. Run the tests in this order, and say how it goes with these events of the session, such as `{ "event": "ended", "session": 1, "data": { "index": 0, "status": "passed", "duration": 12 } }`:
 
 | Event | Its data |
 |---|---|

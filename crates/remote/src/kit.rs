@@ -241,7 +241,7 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
     } else if is(format::KIND) {
         return format::examine(&program, name, &Target { directory, options }, files).await;
     } else if is(secrets::KIND) {
-        return secrets::examine(&program, name, &Target { directory, options }).await;
+        return secrets::examine(&program, name, &Target { directory, options }, files).await;
     } else if is(storage::KIND) || is(storage::FILES) {
         return storage::examine(&program, name, &Target { directory, options }).await;
     } else if is(sign_in::KIND) {

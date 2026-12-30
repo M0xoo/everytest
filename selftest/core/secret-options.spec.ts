@@ -35,7 +35,15 @@ test('a new plugin for secrets passes its checks', async ({ project }) => {
   const checked = await project.run([everytest, 'plugin', 'check', './tools/vault.mjs']);
   expect(checked.stdout).not.toContain('✗');
   expect(checked.stdout.match(/✓/g)).toHaveLength(6);
+  expect(checked.stdout).toContain('! Not seen: whether it knows any');
   expect(checked.exitCode).toBe(0);
+  const known = await project.run([everytest, 'plugin', 'check', './tools/vault.mjs', '--', 'NOTES_PASSWORD']);
+  expect(known.stdout).toContain(`✓ knows NOTES_PASSWORD (${VALUE.length} characters)`);
+  expect(known.stdout).not.toContain(VALUE);
+  expect(known.exitCode).toBe(0);
+  const other = await project.run([everytest, 'plugin', 'check', './tools/vault.mjs', '--', 'OTHER']);
+  expect(other.stdout).toContain('✗ knows OTHER: `get` failed: there is no OTHER');
+  expect(other.exitCode).toBe(1);
 });
 
 for (const [from, secrets, variable] of [

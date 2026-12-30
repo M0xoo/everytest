@@ -32,7 +32,7 @@ Answers may come in any order.
 | `open` | Start a session and answer with a number of your choice for it. No two open sessions have the same |
 | `call` | Run one action in a session |
 | `close` | End a session and release what it holds |
-| `shutdown` | End the program. It rarely comes: most often stdin just ends, and your program has to end then too |
+| `shutdown` | End the program. It rarely comes: most often stdin just ends, and your program has to end then too, once it has finished the requests it has. `plugin check` gives it 10 seconds |
 
 Sessions share nothing with each other. Each test gets its own.
 
@@ -60,6 +60,8 @@ The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` an
 | `timeout` | How many milliseconds the test may take, or `null`. `open` may take longer while it waits for something others use, so end by this what comes after |
 
 ## What a call gets
+
+This is what an action for tests gets in `params`. Reports, formats, secrets and all others that no test calls get the fields that their page names there instead, without `args`.
 
 | Field | What it is |
 |---|---|

@@ -238,11 +238,12 @@ mod tests {
             read(&json!([["html", options]]), env).plugins.remove(0).options.into_iter().collect::<Vec<_>>()
         };
         let folder = |folder: &str| vec![("outputFolder".to_owned(), json!(folder))];
+        let here = |folder: &str| vec![("outputFolder".to_owned(), json!(Path::new("/here").join(folder)))];
         assert_eq!(options(Value::Null, &[]), []);
         assert_eq!(options(json!({ "outputFolder": "out" }), &[]), folder("out"));
         let env = [("PLAYWRIGHT_HTML_OUTPUT_DIR", "there"), ("PLAYWRIGHT_HTML_REPORT", "old")];
-        assert_eq!(options(json!({ "outputFolder": "out" }), &env), folder("/here/there"));
-        assert_eq!(options(Value::Null, &[("PLAYWRIGHT_HTML_REPORT", "old")]), folder("/here/old"));
+        assert_eq!(options(json!({ "outputFolder": "out" }), &env), here("there"));
+        assert_eq!(options(Value::Null, &[("PLAYWRIGHT_HTML_REPORT", "old")]), here("old"));
         assert_eq!(
             options(json!({ "open": "always" }), &[("PLAYWRIGHT_HTML_OPEN", "never")]),
             [("open".to_owned(), json!("never"))]

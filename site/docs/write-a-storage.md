@@ -37,10 +37,10 @@ First comes `hello`. The answer says what your program is and which options it h
 ```
 
 ```json
-{ "id": 1, "result": { "name": "our-storage", "version": "1.0.0", "protocol": 1, "kinds": ["storage", "files"], "options": [{ "name": "file", "description": "Where the entries are" }], "actions": [{ "name": "read", "description": "An entry" }, { "name": "list", "description": "The entries of a group" }, { "name": "write", "description": "Changes entries, all or none" }, { "name": "keep", "description": "Keeps a file" }, { "name": "fetch", "description": "What is in a file" }, { "name": "drop", "description": "Removes files whose names begin alike" }] } }
+{ "id": 1, "result": { "name": "our-storage", "version": "1.0.0", "protocol": 1, "kinds": ["storage", "files"], "options": [{ "name": "file", "description": "Where the entries are" }], "actions": [{ "name": "read", "kind": "read", "description": "An entry" }, { "name": "list", "kind": "read", "description": "The entries of a group" }, { "name": "write", "description": "Changes entries, all or none" }, { "name": "keep", "description": "Keeps a file" }, { "name": "fetch", "kind": "read", "description": "What is in a file" }, { "name": "drop", "description": "Removes files whose names begin alike" }] } }
 ```
 
-Then `open` has the folder of `server.yml` and the options. Answer with a number of your choice, which comes back as `session`:
+Then `open` has the folder of `server.yml`, or with `plugin check` the one you are in, and the options. Answer with a number of your choice, which comes back as `session`:
 
 ```json
 { "id": 2, "method": "open", "params": { "directory": "/srv/everytest", "options": { "file": "everytest.json" } } }
@@ -68,6 +68,10 @@ Answers the entries of a `group`, sorted by the bytes of their names in UTF-8. W
 { "id": 4, "method": "call", "session": 1, "action": "list", "params": { "group": "account", "after": null, "limit": 500 } }
 ```
 
+```json
+{ "id": 4, "result": [{ "key": "account/7", "value": { "name": "ada" }, "version": 12 }] }
+```
+
 ### write
 
 ```json
@@ -88,7 +92,7 @@ These are for files, such as the pictures of a run, and only for a plugin with `
 { "id": 6, "method": "call", "session": 1, "action": "keep", "params": { "name": "acme/shop/7/1.png", "bytes": "iVBORw0KGgo=", "expires": 1798550000 } }
 ```
 
-`fetch` has the `name` and answers the bytes in base64, or `null` if there is no such file or it expired. `drop` has a `prefix` and removes all files whose names begin with it, for good. The names look like paths and come from outside: do not use them as paths without making sure that they stay in your folder.
+`fetch` has the `name` and answers the bytes in base64, or `null` if there is no such file or it expired. `drop` has a `prefix` and removes all files whose names begin with it, for good. Answer `null` to that too. Without `expires`, or if it is `null`, a file stays until it is dropped. The names look like paths and come from outside: do not use them as paths without making sure that they stay in your folder.
 
 ## Only the files
 
@@ -109,4 +113,4 @@ Answer with an error instead of a result:
 { "id": 5, "error": { "code": "internal", "message": "the database does not answer" } }
 ```
 
-Use `unsupported` for an action you do not know, `invalid` in `open` for a wrong option, and `internal` for the rest. `close` and `shutdown` come at the end, and your program has to end when its stdin does. Answer a method you do not know with `null`, as a later EveryTest may have more. All of that is in the [plugin protocol](/docs/protocol/).
+Use `unsupported` for an action you do not know, `invalid` in `open` for a wrong option, and `internal` for the rest. `close`, with the `session` next to it as in `call`, and `shutdown` come at the end, and your program has to end when its stdin does. Answer a method you do not know with `null`, as a later EveryTest may have more. All of that is in the [plugin protocol](/docs/protocol/).

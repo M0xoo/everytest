@@ -36,7 +36,18 @@ pub async fn examine(program: &Path, name: &str, directory: &Path, options: &Map
     checks.tell("refuses an action it does not know", stranger(&plugin, &setup).await);
     checks.tell("works with an EveryTest that came later", later(&plugin).await);
     if plugin.manifest.actions.iter().any(|action| action.kind == ActionKind::Expect) {
-        checks.tell("gives up a check when its time is over", give_up(&plugin, &setup).await);
+        match give_up(&plugin, &setup).await {
+            Err(problem) => checks.tell("gives up a check when its time is over", Err(problem)),
+            Ok((waited, others)) => {
+                if !waited.is_empty() {
+                    checks.tell("gives up a check when its time is over", Ok(waited.join(", ")));
+                }
+                if !others.is_empty() {
+                    let names = others.join(", ");
+                    println!("  ! Not seen: whether these give up when their time is over, as they need arguments: {names}");
+                }
+            }
+        }
     }
     if plugin.manifest.actions.iter().any(|action| action.name == VIEW) {
         checks.tell("shows what there is to see", view(&plugin, &setup).await);
@@ -103,11 +114,12 @@ async fn stranger(plugin: &Plugin, setup: &Setup) -> Checked {
 }
 
 /// Nobody knows here what a check wants to be called with, but all of them end, and none is met together with its opposite.
-async fn give_up(plugin: &Plugin, setup: &Setup) -> Checked {
-    let mut names = Vec::new();
+/// The checks that waited until their time was over, and those that answered something else, as they get no arguments here.
+async fn give_up<'p>(plugin: &'p Plugin, setup: &Setup) -> std::result::Result<(Vec<&'p str>, Vec<&'p str>), String> {
+    let (mut waited, mut others) = (Vec::new(), Vec::new());
     for Action { name, .. } in plugin.manifest.actions.iter().filter(|action| action.kind == ActionKind::Expect) {
         let session = open(plugin, setup).await?;
-        let mut met = 0;
+        let (mut met, mut has_waited) = (0, false);
         for not in [false, true] {
             let usage = Usage { not, timeout: SHORT.as_millis() as u64, ..Usage::default() };
             let answer = call(plugin, session, name, &usage).await;
@@ -117,15 +129,16 @@ async fn give_up(plugin: &Plugin, setup: &Setup) -> Checked {
             if matches!(&answer, Err(error) if error.code == ErrorCode::Closed) {
                 return Err(format!("`{name}` without arguments ended it"));
             }
+            has_waited |= matches!(&answer, Err(error) if error.code == ErrorCode::Timeout);
             met += u32::from(answer.is_ok());
         }
         plugin.tell(Method::Close, session);
         if met == 2 {
             return Err(format!("`{name}` is met, and with `not` as well. A check that is not met has to answer an error"));
         }
-        names.push(name.as_str());
+        if has_waited { &mut waited } else { &mut others }.push(name.as_str());
     }
-    Ok(names.join(", "))
+    Ok((waited, others))
 }
 
 async fn view(plugin: &Plugin, setup: &Setup) -> Checked {

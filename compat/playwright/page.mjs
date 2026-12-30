@@ -459,7 +459,12 @@ export class Page extends Emitter(Documents(Finders(Object))) {
   _find(parts, title) {
     return new Locator(this, join([], parts), title);
   }
-  async _call(action, params, timeout, around) {
+  _call(action, params, timeout, around) {
+    const asked = this.#request(action, params, timeout, around);
+    if (action === 'expect') this.#context._follow(asked);
+    return asked;
+  }
+  async #request(action, params, timeout, around) {
     const { test } = current;
     if (this.#preparing) await this.#preparing;
     if (test) test.lastCall = { page: this, target: undefined };
@@ -675,6 +680,9 @@ const UNSUPPORTED = [
   'clientCertificates', 'proxy',
 ];
 
+/** Milliseconds. */
+const LAST_LOOK = 200;
+
 export class BrowserContext extends Emitter(Object) {
   _name = 'context';
   _routes = new Routes();
@@ -695,6 +703,7 @@ export class BrowserContext extends Emitter(Object) {
   _exposed = new Exposed();
   #clock;
   #downloads = [];
+  #checks = new Set();
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
   static #frames = new Map();
@@ -783,6 +792,12 @@ export class BrowserContext extends Emitter(Object) {
     if (!isThere) return;
     this._emit('page', page);
     from?._emit('popup', page);
+  }
+  /** Remembers a check for as long as it runs. */
+  _follow(check) {
+    this.#checks.add(check);
+    const forget = () => this.#checks.delete(check);
+    check.then(forget, forget);
   }
   _download(page, told) {
     const download = new Download(page, told, this.options.acceptDownloads ?? true);
@@ -999,6 +1014,8 @@ export class BrowserContext extends Emitter(Object) {
     if (this.#closed) return;
     this.#closed = true;
     const pages = this.pages();
+    // A check that the test did not wait for gets the time for a look.
+    if (this.#checks.size) await Promise.race([Promise.allSettled(this.#checks), sleep(LAST_LOOK, undefined, { ref: false })]);
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
     for (const page of pages) page._end();

@@ -20,6 +20,7 @@ use crate::{
     ground::Ground,
     node,
     output::{Console, Output},
+    parts,
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
     runtime,
@@ -86,6 +87,9 @@ pub struct Options {
     /// Scripts that were not sent to where the tests run, as Git ignores them.
     #[serde(default)]
     pub kept_back: Vec<PathBuf>,
+    /// The names of the only tests to run, as [`parts::name`] gives them, when several machines share a run.
+    #[serde(default)]
+    pub part: Option<Vec<String>>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -680,6 +684,11 @@ impl Finder<'_> {
             if options.no_deps { BTreeSet::new() } else { needed(&given, projects) }
         };
         let workers = worker_count(config.workers.as_deref())?;
+        if let Some(part) = &options.part {
+            let everywhere = needed(&tests);
+            tests.retain(|test| !everywhere.contains(&test.project));
+            parts::keep(&mut tests, part, projects, &config.root)?;
+        }
         if let Some(shard) = config.shard {
             let everywhere = needed(&tests);
             tests.retain(|test| !everywhere.contains(&test.project));

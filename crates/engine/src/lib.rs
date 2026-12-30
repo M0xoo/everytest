@@ -7,6 +7,7 @@ mod ground;
 mod native;
 mod node;
 mod output;
+pub mod parts;
 mod plugins;
 pub mod profile;
 mod record;

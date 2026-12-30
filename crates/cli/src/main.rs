@@ -514,6 +514,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         only_changed: args.only_changed,
         changed: None,
         kept_back: Vec::new(),
+        part: None,
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),

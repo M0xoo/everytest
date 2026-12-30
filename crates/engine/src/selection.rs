@@ -62,6 +62,14 @@ pub fn failed_last(root: &Path) -> Option<HashSet<String>> {
     Some(failed.filter_map(|test| test["id"].as_str().map(ToOwned::to_owned)).collect())
 }
 
+/// Whether the last run left `test` waiting where it stopped.
+pub fn waited_last(test: &Test, projects: &[Project], root: &Path) -> bool {
+    let last = fs::read(root.join(LAST_RUN)).ok().and_then(|last| serde_json::from_slice::<Json>(&last).ok());
+    let id = identity(test, projects, root);
+    last.and_then(|last| Some(last["tests"].as_array()?.iter().any(|test| test["id"] == *id && test["kept"] == true)))
+        .unwrap_or(false)
+}
+
 pub fn keep_failed(tests: &mut Vec<Test>, failed: &HashSet<String>, projects: &[Project], root: &Path) {
     tests.retain(|test| failed.contains(&identity(test, projects, root)) || failed.contains(&test.id));
 }

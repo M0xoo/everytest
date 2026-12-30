@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 import { Marked } from 'marked';
 import { fill as fillFeatures, shows } from './features.mjs';
 import { look } from './look.mjs';
+import { order } from './order.mjs';
 import { compare } from './compare.mjs';
 
 const here = import.meta.dirname, out = process.env.SITE_OUT ?? join(here, 'dist');
@@ -115,7 +116,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
     index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
   }
 
-  page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look))) });
+  page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, phone and desktop apps, with the databases, queues and mails behind them, tested the same way.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look).replace('{{order}}', () => order(lines, GITHUB)))) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name) && (name !== 'compare.css' || shows('compare')))) cpSync(join(here, 'src', file), join(out, file));
   for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));

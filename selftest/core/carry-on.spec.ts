@@ -96,7 +96,7 @@ for (const runtime of ['', 'node']) {
       expect(first.said).toContain('It waits where it stopped');
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run();
-      expect(second.said).toMatch(/Carried on.*saved [1-9]\d*\.\ds/);
+      expect(second.said).toContain('Carried on from where the test stopped:\n');
       expect(second.carriedOn).toEqual([]);
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);

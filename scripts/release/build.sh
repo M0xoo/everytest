@@ -21,8 +21,12 @@ esac
 here=$(native "$PWD") cargo=$(native "${CARGO_HOME:-$HOME/.cargo}") home=$(native "$HOME")
 export RUSTFLAGS="${RUSTFLAGS:-} $flags --remap-path-prefix=$here=everytest --remap-path-prefix=$cargo=cargo --remap-path-prefix=$home=home"
 [ -n "$exe" ] || export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$cargo=cargo -ffile-prefix-map=$here=everytest"
-# Such a build can get those for other systems from its release.
-export EVERYTEST_RELEASE=1
+# Such a build can get those for other systems from its release. Without a tag it is a preview of its commit.
+version=$(node scripts/release/workspace.mjs version)
+if [ "${GITHUB_REF_TYPE:-}" != tag ] && ! git tag --points-at HEAD | grep -qx "v$version"; then
+  version=$version-preview.$(git rev-parse HEAD | cut -c 1-8)
+fi
+export EVERYTEST_RELEASE="$version"
 # shellcheck disable=SC2046,SC2086 # one option per program
 cargo "$build" --release --locked --target "$triple" $(printf -- '-p %s ' $programs)
 

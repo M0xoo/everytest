@@ -9,14 +9,13 @@ use std::{
     process::Stdio,
 };
 
-use everytest_engine::{Error, Result, cache};
+use everytest_engine::{Error, Result, VERSION, cache};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
 };
 
 const INSTALLER: &str = include_str!("../../../install.sh");
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Where releases are, for the installer too: an address, or a folder.
 const DOWNLOADS: &str = "EVERYTEST_DOWNLOADS";
 const NO_DOWNLOADS: &str = "EVERYTEST_NO_DOWNLOADS";
@@ -47,7 +46,8 @@ pub async fn fetched(system: &str, machine: &str, beside: &Path, say: &(dyn Fn(S
         )));
     }
     let by_hand = format!(
-        "To do it by hand, put the programs from everytest-{system}.tar.gz of release v{VERSION} into {}",
+        "To do it by hand, put the programs from everytest-{system}.tar.gz of {} into {}",
+        if VERSION.contains("-preview.") { "the release `preview`".to_owned() } else { format!("release v{VERSION}") },
         folder.display()
     );
     if is_set(NO_DOWNLOADS) {

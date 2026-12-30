@@ -122,7 +122,7 @@ test:
     EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
 ```
 
-Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. If the repository is deleted and somebody else takes its name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
+Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. The first one has to come within 7 days, or an owner allows the repository again. From then on the server knows the repository itself and not only its name: if it is deleted and somebody else takes the name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
 
 For a service of your own that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
 

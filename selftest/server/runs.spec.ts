@@ -379,3 +379,26 @@ test('what is removed is gone, and nothing with the same name gets it back', asy
   const again = await ran(server, await keyFor(rosa, 'leavers', 'shop'), 'new', { a: undefined });
   expect((await rosa.ask('GET', `/runs/${again}`)).body.number).toBe(1);
 });
+
+test('nothing is added to a run that somebody stopped, nor with what came from a key that was withdrawn', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-over');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'o1');
+  const [events, picture] = [`/runs/${run}/events?from=`, `/runs/${run}/pictures/1.png`];
+  const teller = (await send(server, key, 'POST', `/runs/${run}/token`)).body.key;
+  expect((await send(server, teller, 'POST', `${events}0`, lines(found('a'), began('a')))).status).toBe(200);
+  expect((await send(server, teller, 'PUT', picture, PNG)).status).toBe(200);
+  expect((await rosa.ask('POST', `/runs/${run}/stop`)).status).toBe(200);
+  for (const secret of [key, teller]) {
+    expect((await send(server, secret, 'POST', `${events}2`, lines(ended('a'), finished(true)))).status).toBe(409);
+    expect((await send(server, secret, 'PUT', picture, PNG)).status).toBe(409);
+  }
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ state: 'stopped', done: 0 });
+
+  const second = await begin(server, key, 'o2');
+  const its = (await send(server, key, 'POST', `/runs/${second}/token`)).body.key;
+  const { body: keys } = await rosa.ask('GET', `/accounts/${rosa.account}/keys`);
+  expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/keys/${keys[0].id}`)).status).toBe(200);
+  expect((await send(server, its, 'POST', `/runs/${second}/events?from=0`, lines(found('a')))).status).toBe(401);
+  expect((await send(server, its, 'PUT', `/runs/${second}/pictures/1.png`, PNG)).status).toBe(401);
+});

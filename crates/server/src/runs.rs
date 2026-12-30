@@ -20,6 +20,7 @@ use crate::{
     api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, LARGEST, NewRun, Role, Run, Runs, State, Tested},
     config::Clock,
     http::Refused,
+    jobs::Running,
     limits::{Going, length},
     projects::{no_project, touched_project},
     secret::{hash, random},
@@ -92,6 +93,16 @@ impl Kept {
 
     pub fn expires(&self, days: u32) -> u64 {
         self.started / 1000 + u64::from(days) * DAY
+    }
+
+    /// Whether events and pictures of it still count. One without machines of the server may be carried on with until somebody stops it.
+    fn takes_more(&self) -> bool {
+        if self.wanted == 0 { !self.is_let_go } else { self.state == State::Running && !self.machines.is_empty() }
+    }
+
+    fn takes_nothing(&self) -> Refused {
+        let problem = if self.state == State::Waiting { "has not begun" } else { "is over" };
+        Refused::conflict(format!("this run {problem}"))
     }
 
     /// One of its machines is gone, and `why` it never came. It may go on with the others.
@@ -174,6 +185,9 @@ struct Teller {
     account: String,
     project: String,
     run: String,
+    /// The key that it came from, or the job. It is good for no longer than that one is.
+    key: Option<String>,
+    job: Option<Running>,
 }
 
 /// The way from the id of a run to its entry.
@@ -401,16 +415,12 @@ impl Accounts {
             if from != run.lines {
                 return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
-            let is_there = match run.state {
-                State::Waiting => text.is_empty(),
-                state => state == State::Running && !run.machines.is_empty(),
-            };
-            if run.wanted > 0 && !is_there {
+            let is_waiting = run.wanted > 0 && run.state == State::Waiting;
+            if !(run.takes_more() || is_waiting && text.is_empty()) {
                 if text.is_empty() {
                     return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
                 }
-                let problem = if run.state == State::Waiting { "has not begun" } else { "is over" };
-                return Err(Refused::conflict(format!("this run {problem}")));
+                return Err(run.takes_nothing());
             }
             if run.state() == State::Waiting && clock() < run.heard + HEARD {
                 return Ok(Heard { lines: run.lines, state: run.state, why: run.why });
@@ -485,16 +495,27 @@ impl Accounts {
             return Err(Refused::conflict("this run does not go on"));
         }
         let secret = format!("{TELLER}{}", random()?);
-        let teller = Teller { account: known.account, project: known.run.value.project, run: id.to_owned() };
+        let KeyFor { id: from, job, .. } = key.clone();
+        let teller = Teller { account: known.account, project: known.run.value.project, run: id.to_owned(), key: from, job };
         let ends = now() + u64::from(self.limits.longest) * 60 + TELLS_ON;
         self.store.write(vec![new(teller_key(&secret), &teller, Some(ends))]).await?;
         Ok(JobKey { key: secret })
     }
 
     pub async fn teller(&self, secret: &str) -> Result<(KeyFor, String), Refused> {
-        let refused = || Refused::unauthorized("this is no key, or the run it is for is over");
-        let Teller { account, project, run } = self.store.read::<Teller>(teller_key(secret)).await?.ok_or_else(refused)?.value;
-        Ok((KeyFor { id: None, name: String::new(), account, project, ends: 0 }, run))
+        let refused =
+            || Refused::unauthorized("this is no key, or the run it is for is over, or the key of the run was withdrawn");
+        let teller = self.store.read::<Teller>(teller_key(secret)).await?.ok_or_else(refused)?.value;
+        let Teller { account, project, run, key, job } = teller;
+        let is_good = match (&key, &job) {
+            (Some(id), _) => self.is_key(&account, id).await?,
+            (None, Some(job)) => self.is_allowed(job).await?,
+            (None, None) => false,
+        };
+        if !is_good {
+            return Err(refused());
+        }
+        Ok((KeyFor { id: key, job, name: String::new(), account, project, ends: 0 }, run))
     }
 
     /// How many bytes the runs of an account take.
@@ -554,6 +575,9 @@ impl Accounts {
         }
         loop {
             let Known { key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
+            if !run.takes_more() {
+                return Err(run.takes_nothing());
+            }
             run.bytes += bytes.len() as u64;
             run.heard = clock();
             if run.bytes > MOST {

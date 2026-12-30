@@ -433,13 +433,20 @@ test('a run that ends again and again takes what it is allowed to, and not more'
   expect(await again()).toMatchObject({ status: 400, body: { error: 'a run can end or begin again 100 times, not more often' } });
 });
 
-test('many tests at once do not keep the server busy', async ({ server, person, request }) => {
+test('a test of many steps does not keep the server busy', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-many');
   const key = await keyFor(rosa, rosa.account, 'shop');
   const run = await begin(server, key, 'm1');
-  const ids = Array.from({ length: 25_000 }, (_, at) => `t${at}`);
-  const began = Date.now();
-  expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found(...ids), finished(true)))).toMatchObject({ status: 200 });
-  expect(Date.now() - began).toBeLessThan(5000);
-  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ tests: 25_000 });
+  const add = (from: number, ...events: object[]) => send(server, key, 'POST', `/runs/${run}/events?from=${from}`, lines(...events));
+  expect((await add(0, found('a'), began('a'))).status).toBe(200);
+  // All of them are parts of the first one.
+  for (let part = 0; part < 6; part++) {
+    const steps = Array.from({ length: 30_000 }, (_, at) => part * 30_000 + at + 1);
+    const events = steps.map(step => ({ event: 'step_began', test: 'a', step, parent: step === 1 ? 0 : 1, title: 's', kind: '', start: 0 }));
+    expect((await add(2 + part * 30_000, ...events)).status).toBe(200);
+  }
+  const since = Date.now();
+  expect((await add(180_002, ended('a', 'no'), finished(false))).status).toBe(200);
+  expect(Date.now() - since).toBeLessThan(5000);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ tests: 1, failed: 1 });
 });

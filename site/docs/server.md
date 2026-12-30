@@ -164,7 +164,7 @@ What a run can use at most is set aside before it begins, so runs that come at t
 
 A run can have several machines; for now `everytest check --on everytest` uses one. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
-Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Machines that the command reaches directly do not need that. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
 ### Machines of AWS Lambda
 

@@ -168,7 +168,7 @@ fn is_known(connection: &Connection, schema: &str) -> rusqlite::Result<()> {
 }
 
 fn wrong(problem: &str) -> rusqlite::Error {
-    rusqlite::Error::ModuleError(problem.into())
+    rusqlite::Error::ToSqlConversionFailure(problem.into())
 }
 
 fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {

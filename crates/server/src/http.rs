@@ -119,6 +119,12 @@ pub async fn serve(config: &Path) -> Result<()> {
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
     let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
     if config.clock == Clock::Own {
+        let clearing = Arc::clone(&accounts);
+        tokio::spawn(async move {
+            if let Err(error) = clearing.clear_rest().await {
+                eprintln!("  ! what is left of removed runs is still there: {error}");
+            }
+        });
         tokio::spawn(Arc::clone(&accounts).tend());
     }
     if accounts.ways.is_empty() {
@@ -212,6 +218,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
+            accounts.clear_rest().await?;
             accounts.tick_from_outside().await?;
             Ok(json(StatusCode::OK, &()))
         }

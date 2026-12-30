@@ -837,7 +837,8 @@ impl Session {
                 let mut left = number(arguments, "percent").unwrap_or(1.0);
                 loop {
                     let way = across(&room, finger, left.clamp(0.0, 1.0))?;
-                    self.play(&Gesture::slide(&[way], 0.0, takes(&way, 1500.0), 0.0), None).await?;
+                    // With Appium the finger stands still for this long before it lifts, so nothing is flung.
+                    self.play(&Gesture::slide(&[way], 0.0, takes(&way, 1500.0), 285.0), None).await?;
                     left -= 1.0;
                     let goes = self.goes_on(node.as_ref(), &area, &direction).await?;
                     if left <= 0.0 || !goes {

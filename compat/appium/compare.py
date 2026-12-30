@@ -177,13 +177,22 @@ def varies(test, rounds):
     return bool(parts) and all(is_one_of(state, done["Appium"][key]) for key in keys for state in done["EveryTest"][key])
 
 
+def without_leftovers(one, other):
+    """Two answers, without the keyboard of an earlier test where the command left it as it was with both."""
+    pairs = [(said.get(time), said.get(f"before the {time}")) for said in (one, other) for time in ("first", "second")]
+    if not all(after and before and after.get("keyboard") == before.get("keyboard") for after, before in pairs):
+        return one, other
+    return tuple({key: {**state, "keyboard": None} if isinstance(state, dict) else state for key, state in said.items()} for said in (one, other))
+
+
 def unproven(test, rounds, swallowed):
     """Why the effect of a command is not proven, or nothing."""
     said = [(name, tests[name][test]["said"]) for tests in rounds for name in tests]
     first = said[0][1]
     for name, other in said:
+        mine, yours = without_leftovers(first, other)
         for key in {**first, **other}:
-            if not is_same(first.get(key), other.get(key)):
+            if not is_same(mine.get(key), yours.get(key)):
                 return f"{key}\n    {said[0][0]:9} {json.dumps(first.get(key), ensure_ascii=False)}\n    {name:9} {json.dumps(other.get(key), ensure_ascii=False)}"
     if not first:
         return "nothing was read"

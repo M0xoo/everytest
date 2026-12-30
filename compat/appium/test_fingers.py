@@ -64,6 +64,8 @@ def test_effect_of_a_finger(finger, outside, tell, which):
         for time_ in ["first", "second"]:
             adb("shell", f"am force-stop {SHOP}; am start -W -n {SHOP}/.Finger")
             before = outside.settled()
+            # The prompt is there before the sensor listens.
+            time.sleep(2)
             outside.begin()
             with doing():
                 driver.execute_script("mobile: fingerprint", {"fingerprintId": 1 if which == "known" else 7})

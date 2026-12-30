@@ -66,7 +66,8 @@ ONLINE = "cmd connectivity airplane-mode disable; svc wifi enable; svc data enab
 class Outside:
     """What happened to the app and the device, seen from outside of the tool that is tested."""
 
-    def __init__(self):
+    def __init__(self, hears_places):
+        self.hears_places = hears_places
         self.begin()
 
     def begin(self):
@@ -76,7 +77,9 @@ class Outside:
     def look(self):
         log = adb("shell", "logcat -d -v raw -s shop:I").split(self.mark)[-1]
         state = dict(line.partition(" ")[::2] for line in adb("shell", STATE).splitlines())
-        return {"log": [line for line in log.splitlines() if line.strip()], **state}
+        # The phone tells every app where it is from time to time.
+        is_told = lambda line: line.strip() and (self.hears_places or not line.startswith("the place is "))
+        return {"log": [line for line in log.splitlines() if is_told(line)], **state}
 
     def settled(self):
         """The same twice in a row."""
@@ -129,8 +132,8 @@ def doing():
 
 
 @pytest.fixture
-def outside():
-    seen = Outside()
+def outside(request):
+    seen = Outside("eolocation" in request.node.name)
     seen.fresh()
     yield seen
     adb("shell", "input keyevent 224; wm dismiss-keyguard; cmd statusbar collapse")

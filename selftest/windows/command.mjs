@@ -34,6 +34,7 @@ for (const name of names) {
     test(`${shell} runs the printed command for the project ${name}`, () => {
       const { said } = run('everytest', ['check', '--config', 'my config.ts', '--project', name]);
       const [, command] = said.match(/Run it again: (everytest check .+)/) ?? assert.fail(said);
+      assert.ok(command.includes('my config.ts') && command.includes(name), command);
       const again = type(command.trimEnd());
       assert.match(again.said, /adds wrongly[^]*1 failed/, `${command}\n${again.said}`);
       assert.ok(again.said.includes(command.trimEnd()), `${command}\n${again.said}`);

@@ -251,7 +251,7 @@ impl Microvms {
         let mut names = Vec::new();
         loop {
             let after = names.last().cloned();
-            let some = self.table.list(&storage::List { group: group.clone(), after, limit: MANY }).await?;
+            let some = self.table.list(storage::List { group: group.clone(), after, limit: MANY }).await?;
             let is_last = some.len() < MANY;
             names.extend(some.into_iter().filter_map(|entry| Some(entry.key.rsplit_once('/')?.1.to_owned())));
             if is_last {

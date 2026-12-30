@@ -133,7 +133,7 @@ A run can take up to 256 MB. Deleting a run, its project or its team removes its
 
 ## Machines and limits
 
-The server can give a run a machine, take it back afterwards, and count the minutes. There is no plugin for a real cloud yet.
+The server can give a run a machine, take it back afterwards, and count the minutes. A plugin has the machines: `aws` has [those of AWS Lambda](#machines-of-aws-lambda), or you write one.
 
 With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on such a machine:
 
@@ -165,6 +165,33 @@ What a run can use at most is set aside before it begins, so runs that come at t
 A run can have several machines. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
 Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+
+### Machines of AWS Lambda
+
+> Made after AWS's documentation and tested with a stand-in, not with AWS itself yet. The recipe for the image is still to come.
+
+The plugin `aws` gives each machine of a run a MicroVM of its own, which ends with the run:
+
+```yaml server.yml
+machines:
+  plugin: aws
+  image: arn:aws:lambda:eu-north-1:123456789012:microvm-image:everytest
+  processor: arm64
+  memory: 4
+  start: 0.0041
+  minute: 0.0168
+  table: everytest
+  region: eu-north-1
+```
+
+| | |
+|---|---|
+| `image` | The MicroVM image that machines start from |
+| `processor`, `memory` | What the image was made for: `arm64` or `x64`, and how many GB. A run that wants something else is told that there is none |
+| `start`, `minute` | What a start and a minute cost at most, in dollars, for the `budget`. AWS lets a machine use up to four times its size, and bills that |
+| `table` | A [DynamoDB table](#dynamodb-and-s3), which can be the one of the storage |
+
+The command connects to the machine itself, with a token of AWS that lets it in for five minutes and is good for this machine only; a connection that is open stays open. The server has to be allowed `lambda:RunMicrovm`, `lambda:GetMicrovm`, `lambda:TerminateMicrovm` and `lambda:CreateMicrovmAuthToken` besides what the table needs. The machines get no role, so nothing on them can use your account.
 
 ## Services to sign in with
 
@@ -211,4 +238,4 @@ You make both yourself, and nobody else needs to reach them:
 
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. A plugin for machines either says how one is reached, or passes the bytes on itself; for that there has to be one server that is always there. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

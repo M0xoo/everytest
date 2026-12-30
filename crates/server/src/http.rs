@@ -299,7 +299,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
             ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-                reading(accounts, Reader::Project(key), &parts, &request).await
+                reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await
             }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };

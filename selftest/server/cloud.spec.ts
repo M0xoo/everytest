@@ -1,7 +1,7 @@
 // `everytest check --on everytest`: the tests of a project run on a machine that the server gives, and what comes of it is here and there.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Server, type Somebody, ended, enter, expect, serve, started, test as base } from './team';
+import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
 const PLUGIN = JSON.stringify(join(__dirname, 'machines.mjs'));
@@ -16,11 +16,16 @@ interface Shop {
 
 const test = base.extend<{ cloud: Server & { stop(): Promise<void>; start(): Promise<void> }; shop: Shop }>({
   cloud: async ({ shape }, use) => {
-    const server = await serve(shape, `machines: { plugin: ${PLUGIN} }\nlimits: { minutes: 20, longest: 5 }\n`);
-    // Nothing goes through a server that is only there for one request.
-    const door = shape === 'server' ? undefined : await started(['node', join(__dirname, 'door.mjs'), server.folder], server.folder, {});
+    const others: Awaited<ReturnType<typeof started>>[] = [];
+    const server = await serve(shape, async (folder, table) => {
+      // Nothing goes through a server that is only there for one request.
+      if (shape !== 'server') others.push(await started(['node', join(__dirname, 'door.mjs'), folder], folder, {}));
+      if (shape === 'aws') others.push(await lambda(folder));
+      const aws = () => `plugin: aws, image: "arn:aws:lambda:us-east-1:none:microvm-image:tests", table: ${table}, processor: arm64, memory: 4, start: 0, minute: 0, endpoint: "${others[1].address}"`;
+      return `machines: { ${shape === 'aws' ? aws() : `plugin: ${PLUGIN}`} }\nlimits: { minutes: 20, longest: 5 }\n`;
+    });
     await use(server as any);
-    if (door) await ended(door.process);
+    for (const other of others) await ended(other.process);
     await server.end();
   },
   shop: async ({ terminal, cloud }, use) => {

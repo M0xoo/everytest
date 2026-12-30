@@ -45,7 +45,7 @@ const server = createServer((_, response) => response.writeHead(426).end());
 server.on('upgrade', ({ url, headers }, socket, first) => {
   const name = url.slice(1);
   const isOn = existsSync(join(folder, 'on')) && readdirSync(join(folder, 'on')).some(owner => existsSync(join(folder, 'on', owner, name)));
-  if (headers['x-lets-in'] !== token || !isOn) return socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n');
+  if (headers['x-aws-proxy-auth'] !== token || !isOn) return socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n');
   const accept = createHash('sha1').update(`${headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
   const tell = message => socket.writable && socket.write(frame(TEXT, Buffer.from(JSON.stringify(message))));

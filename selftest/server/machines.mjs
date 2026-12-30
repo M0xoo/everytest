@@ -18,7 +18,7 @@ const isOn = name => existsSync(file('on')) && readdirSync(file('on')).some(owne
 const say = message => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** Where a machine is, also after this program was started again. The way there has to be short, for the sockets in it. */
-function home(folder, name) {
+export function home(folder, name) {
   const known = join(folder, `${name}.home`);
   if (!existsSync(known)) writeFileSync(known, mkdtempSync('/tmp/em-'));
   return readFileSync(known, 'utf8');
@@ -81,7 +81,7 @@ const actions = {
   reach({ name }) {
     if (!existsSync(file('door.json'))) throw Object.assign(new Error('nobody gets there alone'), { code: 'unsupported' });
     const { url, token } = JSON.parse(readFileSync(file('door.json'), 'utf8'));
-    return { url: `${url}/${name}`, headers: { 'x-lets-in': token } };
+    return { url: `${url}/${name}`, headers: { 'x-aws-proxy-auth': token } };
   },
   list: ({ owner }) => (existsSync(file('on', owner)) ? readdirSync(file('on', owner)) : []),
 };

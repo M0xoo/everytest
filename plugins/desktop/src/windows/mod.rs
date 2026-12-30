@@ -8,7 +8,7 @@ mod process;
 mod uia;
 mod window;
 
-use std::{io, process};
+use std::{io, process::abort};
 
 use windows::Win32::{
     Media::timeBeginPeriod,
@@ -43,7 +43,7 @@ pub fn leave(served: io::Result<()>) -> ! {
     }
     // SAFETY: only ends this process.
     let _ = unsafe { TerminateProcess(GetCurrentProcess(), served.is_err().into()) };
-    process::abort()
+    abort()
 }
 
 #[cfg(test)]

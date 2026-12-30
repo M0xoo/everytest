@@ -119,7 +119,7 @@ These variables go in front of `sh`, for example `curl … | EVERYTEST_VERSION=0
 
 | Variable | What it does |
 |---|---|
-| `EVERYTEST_VERSION` | Installs this version instead of the newest |
+| `EVERYTEST_VERSION` | Installs this version, the `latest` release or the `preview`, a build of the newest source |
 | `EVERYTEST_INSTALL` | Installs into `bin` of this folder instead of `~/.everytest` |
 | `EVERYTEST_NO_MODIFY_PATH=1` | Leaves the files of your shell alone |
 

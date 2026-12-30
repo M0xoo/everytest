@@ -16,6 +16,7 @@ use everytest_engine::{
     session,
 };
 use everytest_remote as remote;
+use everytest_sandbox as sandbox;
 use everytest_server as server;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
@@ -51,6 +52,10 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Print what became of a run on the server that your team shares, and why, by the address of its page
+    Show { address: String },
+    /// Check everytest.yml and show what a run would do, without starting anything
+    Sandbox,
     /// Sign in to the server that your team shares, in the browser
     Login {
         #[command(flatten)]
@@ -90,6 +95,9 @@ enum Command {
         #[arg(default_value = "serve")]
         act: String,
     },
+    /// Tells a server about a run for another computer; what it needs comes over stdin
+    #[command(hide = true)]
+    Tell,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -153,7 +161,8 @@ struct ProfileArgs {
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
-    /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
+    /// Where to run them: a name in `machines.yml`, an address such as `ssh://build-box`, or `everytest` for a machine of the
+    /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
@@ -282,6 +291,8 @@ async fn main() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Show { address } => server::show(&address).await.map(|()| true),
+        Command::Sandbox => show_sandbox(&directory),
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
@@ -292,6 +303,7 @@ async fn main() -> ExitCode {
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
+        Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
@@ -316,6 +328,18 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+/// Whether a run has all that `everytest.yml` asks for.
+fn show_sandbox(directory: &Path) -> Result<bool> {
+    let Some(recipe) = sandbox::find(directory)? else {
+        println!("  there is no {} here or in a folder above, so tests run as they are", sandbox::FILE);
+        return Ok(true);
+    };
+    let (plan, is_complete) = sandbox::plan(&recipe, |name| env::var_os(name).is_some_and(|value| !value.is_empty()));
+    println!("  {}\n", recipe.folder.join(sandbox::FILE).display());
+    print!("{plan}");
+    Ok(is_complete)
+}
+
 /// Why a run is on its own, and may find the ports of its servers taken.
 const BUSY: &str =
     "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
@@ -332,6 +356,15 @@ async fn stop(all: bool) -> Result<()> {
         println!("    {}", directory.display());
     }
     Ok(())
+}
+
+/// Puts what `everytest.yml` asks for into `options`, and answers the variables it lets in. None without such a file.
+fn prepare(directory: &Path, options: &mut Options) -> Result<Option<remote::Variables>> {
+    // Looking for tests starts nothing.
+    let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
+    let Some(recipe) = recipe else { return Ok(None) };
+    options.ground = recipe.ground()?;
+    recipe.secrets(&options.env).map(Some)
 }
 
 fn profile(args: &ProfileArgs) -> Result<()> {
@@ -359,13 +392,29 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let on = args.on.clone();
     let proof = server::Proof::from_env();
     let mut options = options(args, &directory);
+    let given = prepare(&directory, &mut options)?;
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
+        // A group of that name in `machines.yml` means what it says there.
+        if on == server::CLOUD && !remote::names(&on, &directory)? {
+            return shown_afar(
+                server::check(proof, &directory, options, given.unwrap_or_default(), &|output| output.print()).await,
+            );
+        }
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
+        return shown_afar(
+            remote::check(&on, &on, &directory, options, given.unwrap_or_default(), None, &|output| output.print()).await,
+        );
+    }
+    if let Some(given) = given {
+        if proof.is_some() {
+            eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
+        }
+        options.keep_after = options.keep_after.filter(|_| use_session);
+        return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
@@ -470,6 +519,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         keep_after: args.carry_on.keep_after(),
         live: None,
         env: text_environment(),
+        ground: Default::default(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,

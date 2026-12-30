@@ -7,10 +7,11 @@
 pub mod ci;
 pub mod connection;
 pub mod event;
+pub mod files;
 pub mod machines;
 pub mod mask;
 pub mod sign_in;
-pub mod store;
+pub mod storage;
 
 use std::io::ErrorKind;
 
@@ -78,6 +79,7 @@ pub struct Hello {
 /// What the engine expects to open soon, so slow preparation can happen before anyone waits for it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Forecast {
+    /// None asks for no more than to have started.
     pub sessions: usize,
     /// How many of them are open at the same time.
     pub at_once: usize,
@@ -267,6 +269,8 @@ pub struct Setup {
     pub env: std::collections::HashMap<String, String>,
     /// The option `<name>Options` of the test.
     pub options: Option<Json>,
+    /// How many milliseconds the test may take, if there is a limit.
+    pub timeout: Option<u64>,
 }
 
 /// What the action [`VIEW`] answers: what there is to see, for the report of a failure.

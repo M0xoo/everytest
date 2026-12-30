@@ -2,7 +2,9 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    env, fmt, fs, io,
+    env, fmt, fs,
+    fs::{File, TryLockError},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
     process,
@@ -32,7 +34,7 @@ use crate::{
     plugin::{Plugin, content, is_ours, locate},
     stream::{Ends, Way, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
+    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -53,6 +55,42 @@ const HEARD: usize = 1 << 20;
 const TOLD: &[&str] = &["CI", "EVERYTEST_MAESTRO", "EVERYTEST_RUNTIME", "FORCE_COLOR", "NO_COLOR", "TZ"];
 const TOLD_FAMILIES: &[&str] = &["PLAYWRIGHT_JSON_OUTPUT_", "PLAYWRIGHT_JUNIT_"];
 
+/// What programs of this computer need to work at all, besides what [`TOLD`] has.
+const NEEDED: &[&str] = &[
+    "APPDATA",
+    "COMSPEC",
+    "DEVELOPER_DIR",
+    "DISPLAY",
+    "EVERYTEST_NODE",
+    "HOME",
+    "LANG",
+    "LOCALAPPDATA",
+    "LOGNAME",
+    "NUMBER_OF_PROCESSORS",
+    "PATH",
+    "PATHEXT",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "SHELL",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USER",
+    "USERNAME",
+    "USERPROFILE",
+    "WAYLAND_DISPLAY",
+    "WINDIR",
+    "XAUTHORITY",
+];
+const NEEDED_FAMILIES: &[&str] = &["LC_", "XDG_"];
+
+/// Variables of an environment.
+pub type Variables = HashMap<String, String>;
+
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -60,6 +98,8 @@ pub enum Ending {
     Failed,
     /// By Ctrl-C.
     Stopped,
+    /// The connection is lost for good, and it may go on there.
+    Lost,
 }
 
 /// What `attach` has to know.
@@ -99,9 +139,18 @@ impl From<Error> for Trouble {
 pub type Attempt<T> = std::result::Result<T, Trouble>;
 
 /// Runs tests on the machine that `address` means, and hands what they print to `show`. `on` is what the user calls it, for the
-/// commands that a report proposes.
-pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &dyn Fn(Output)) -> Result<Ending> {
+/// commands that a report proposes. `given` are variables that go there too.
+pub async fn check(
+    on: &str,
+    address: &str,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    tells: Option<Tells>,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
+    run.tells = tells;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     let mut problems = Vec::new();
@@ -124,11 +173,60 @@ pub async fn check(on: &str, address: &str, directory: &Path, options: Options, 
         return Err(Error::Setup(problems.join("\n  ")));
     }
     run.options = Some(options);
+    run.given = given;
     run.finish().await
 }
 
+/// Runs tests on this computer in a folder of their own, which no other run uses at that time. They see the variables in
+/// `given`, and of all others only those that programs cannot do without.
+pub async fn check_here(directory: &Path, options: Options, given: Variables, show: &(dyn Fn(Output) + Sync)) -> Result<Ending> {
+    const NAME: &str = "this computer";
+    show(Output::Err("  Sandbox: a folder of its own on this computer. Tests can still read your other files.\n".to_owned()));
+    let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
+    let _place = take_place(&mut run.project)?;
+    run.project.is_bound = true;
+    // Windows does not care how the name of a variable is written.
+    let is_needed = |name: &str| {
+        NEEDED.contains(&if cfg!(windows) { name.to_uppercase() } else { name.to_owned() }.as_str())
+            || is_told(name)
+            || NEEDED_FAMILIES.iter().any(|family| name.starts_with(family))
+    };
+    let variables = options.env.iter().filter(|(name, _)| is_needed(name)).map(|(name, value)| (name.clone(), value.clone()));
+    run.machine =
+        Some(Machine { name: NAME.to_owned(), connection: Connection::Here(variables.collect()), is_windows: cfg!(windows) });
+    run.options = Some(options);
+    run.given = given;
+    run.finish().await
+}
+
+/// Gives the project a number that no other run on this computer has, the lowest one, so that a test that waits is found again.
+/// The number is free again when the file is closed, however this process ends.
+fn take_place(project: &mut Project) -> Result<File> {
+    let places = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("sandboxes");
+    let failed = |source| Error::Io { context: format!("cannot use {}", places.display()), source };
+    fs::create_dir_all(&places).map_err(failed)?;
+    for number in 1_u32.. {
+        let key = format!("{}-{number}", project.key);
+        let file = File::options().create(true).append(true).open(places.join(&key)).map_err(failed)?;
+        match file.try_lock() {
+            Ok(()) => {
+                project.key = key;
+                return Ok(file);
+            }
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(source)) => return Err(failed(source)),
+        }
+    }
+    Err(Error::Setup("too many runs at once".into()))
+}
+
+/// Whether a variable of this name goes to any machine.
+fn is_told(name: &str) -> bool {
+    TOLD.contains(&name) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family))
+}
+
 /// Shows the last run of `directory` on another machine from its beginning, and goes on with it if it is not over.
-pub async fn attach(directory: &Path, show: &dyn Fn(Output)) -> Result<Ending> {
+pub async fn attach(directory: &Path, show: &(dyn Fn(Output) + Sync)) -> Result<Ending> {
     let none = || Error::Setup("no run on another machine was started in this folder".into());
     let begun = begun_file(directory).and_then(|file| fs::read(file).ok()).ok_or_else(none)?;
     let begun: Begun = serde_json::from_slice(&begun).map_err(|_| none())?;
@@ -148,7 +246,7 @@ pub async fn check_breaking(
     machine: Machine,
     directory: &Path,
     options: Options,
-    show: &dyn Fn(Output),
+    show: &(dyn Fn(Output) + Sync),
     breaks: &'static [usize],
 ) -> Result<Ending> {
     let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
@@ -170,14 +268,21 @@ fn begun_file(directory: &Path) -> Option<PathBuf> {
 
 /// Tells this computer from others, for machines that several use.
 fn computer() -> Result<String> {
-    let file = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
-    if let Ok(name) = fs::read_to_string(&file) {
-        return Ok(name);
-    }
-    let name = new_name();
-    let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, &name));
-    written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
-    Ok(name)
+    let path = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
+    let named = || -> io::Result<String> {
+        path.parent().map_or(Ok(()), fs::create_dir_all)?;
+        let mut file = File::options().read(true).append(true).create(true).open(&path)?;
+        // Two first runs at once have to agree on one name.
+        file.lock()?;
+        let mut name = String::new();
+        file.read_to_string(&mut name)?;
+        if name.is_empty() {
+            name = new_name();
+            file.write_all(name.as_bytes())?;
+        }
+        Ok(name)
+    };
+    named().map_err(|source| Error::Io { context: format!("cannot use {}", path.display()), source })
 }
 
 struct Run<'s> {
@@ -194,19 +299,22 @@ struct Run<'s> {
     link: Option<Link>,
     /// `None` for a run that someone started before.
     options: Option<Options>,
+    /// Variables that tests see besides those that always travel.
+    given: Variables,
+    tells: Option<Tells>,
     /// Whether it may have begun.
     is_ordered: bool,
     /// How many replies were shown.
     seen: usize,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
-    show: &'s dyn Fn(Output),
+    show: &'s (dyn Fn(Output) + Sync),
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
 }
 
 impl<'s> Run<'s> {
-    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s dyn Fn(Output)) -> Result<Self> {
+    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s (dyn Fn(Output) + Sync)) -> Result<Self> {
         let failed = |source| Error::Io { context: format!("cannot open {}", directory.display()), source };
         let directory = directory.canonicalize().map_err(failed)?;
         let root = files::root(&directory);
@@ -215,6 +323,7 @@ impl<'s> Run<'s> {
             key: hash(format!("{} {}", computer()?, root.display()).as_bytes())[..12].to_owned(),
             name: root.file_name().map_or_else(|| "project".to_owned(), |name| name.to_string_lossy().into_owned()),
             directory: inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
+            is_bound: false,
         };
         Ok(Self {
             on: on.to_owned(),
@@ -227,6 +336,8 @@ impl<'s> Run<'s> {
             machine: None,
             link: None,
             options: None,
+            given: Variables::new(),
+            tells: None,
             is_ordered: false,
             seen: 0,
             finished: None,
@@ -234,6 +345,10 @@ impl<'s> Run<'s> {
             show,
             breaks: &[],
         })
+    }
+
+    fn is_here(&self) -> bool {
+        self.machine.as_ref().is_some_and(|machine| matches!(machine.connection, Connection::Here(_)))
     }
 
     fn machine_name(&self) -> &str {
@@ -279,11 +394,12 @@ impl<'s> Run<'s> {
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
             if since.elapsed() > PERSISTENCE {
-                let hint = if self.is_ordered { ". The run may go on there: `everytest attach` picks it up" } else { "" };
-                return Err(Error::Setup(format!(
-                    "no connection to {name} for {} minutes: {why}{hint}",
-                    PERSISTENCE.as_secs() / 60
-                )));
+                let problem = format!("no connection to {name} for {} minutes: {why}", PERSISTENCE.as_secs() / 60);
+                if !self.is_ordered {
+                    return Err(Error::Setup(problem));
+                }
+                eprintln!("  ! {problem}. The run may go on there: `everytest attach` picks it up");
+                return Ok(Ending::Lost);
             }
             let minutes = since.elapsed().as_secs() / 60;
             if minutes > told {
@@ -413,10 +529,11 @@ impl<'s> Run<'s> {
 
     async fn order(&mut self) -> Attempt<()> {
         let mut options = self.options.clone().unwrap_or_default();
-        options
-            .env
-            .retain(|name, _| TOLD.contains(&name.as_str()) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family)));
-        options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
+        options.env.retain(|name, _| is_told(name));
+        options.env.extend(self.given.clone());
+        if !self.is_here() {
+            options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
+        }
         if let Some(reference) = &options.only_changed {
             options.changed = Some(changed_since(reference, &self.directory)?);
         }
@@ -432,7 +549,7 @@ impl<'s> Run<'s> {
         }
         // From here on it may run, even if the connection breaks right now.
         self.is_ordered = true;
-        let order = Order::Run { run: self.name.clone(), from: self.seen, options };
+        let order = Order::Run { run: self.name.clone(), from: self.seen, options, tells: self.tells.clone() };
         self.link()?.send(&order, &[]).await
     }
 
@@ -557,6 +674,12 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
+            if self.is_here() {
+                eprintln!(
+                    "  ! Packages are not copied into the sandbox; `setup` in everytest.yml can install them, like `run: npm ci`"
+                );
+                return Ok(());
+            }
             eprintln!(
                 "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
             );
@@ -567,9 +690,15 @@ impl<'s> Run<'s> {
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
-            eprintln!(
-                "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
-            );
+            if self.is_here() {
+                eprintln!(
+                    "  ! The project reads {missing}, which the sandbox does not have. `secrets` in everytest.yml lets it in"
+                );
+            } else {
+                eprintln!(
+                    "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+                );
+            }
         }
         Ok(())
     }
@@ -577,7 +706,6 @@ impl<'s> Run<'s> {
     /// The variables that are set here, do not travel, and are read by the project's own code.
     fn variables_used(&self) -> HashSet<String> {
         let given = self.options.as_ref().map(|options| &options.env);
-        let is_told = |name: &str| TOLD.contains(&name) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family));
         let entries = list(&self.root).map(|listing| listing.entries).unwrap_or_default();
         let is_code = |path: &str| [".ts", ".js", ".mjs", ".cjs", ".tsx", ".mts", ".cts"].iter().any(|end| path.ends_with(end));
         let mut used = HashSet::new();
@@ -586,7 +714,8 @@ impl<'s> Run<'s> {
             // It may be read as `process.env.NAME`, `process.env['NAME']` or `const { NAME } = process.env`.
             if text.contains("process.env") {
                 let names = given.into_iter().flat_map(|given| given.keys());
-                used.extend(names.filter(|name| !is_told(name) && names_word(&text, name)).cloned());
+                let is_new = |name: &&String| !is_told(name) && !self.given.contains_key(*name) && names_word(&text, name);
+                used.extend(names.filter(is_new).cloned());
             }
         }
         used
@@ -608,6 +737,7 @@ fn names_word(text: &str, word: &str) -> bool {
 async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
     let folder = file.and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| env::current_dir().unwrap_or_default());
     match &machine.connection {
+        Connection::Here(variables) => Ok(Way::Here(variables.clone())),
         Connection::Command(command) => {
             if let Some(by) = file {
                 let named = Named { name: command, content: command.as_bytes(), by };

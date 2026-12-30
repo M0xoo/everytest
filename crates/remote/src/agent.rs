@@ -6,13 +6,14 @@
 use std::{
     env, fs,
     fs::File,
-    io::{BufRead, BufReader as Lines, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader as Lines, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    process::{Command, Stdio},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, session, session::Reply};
 use tokio::{
     io::BufReader,
     sync::mpsc,
@@ -22,7 +23,7 @@ use tokio::{
 
 use crate::{
     files::{compare, left, pack, unpack, write},
-    wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, receive, send},
+    wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
 /// How often it says that it is there.
@@ -47,6 +48,8 @@ struct Home {
     /// What tests changed since then, and went to the other computer.
     fetched: PathBuf,
     runs: PathBuf,
+    /// Whether a run ends when whoever started it is gone.
+    is_bound: bool,
 }
 
 impl Home {
@@ -74,7 +77,7 @@ impl Home {
         let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
-        Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs })
+        Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })
     }
 
     fn log(&self, run: &str) -> PathBuf {
@@ -108,6 +111,7 @@ impl Home {
         for log in logs.iter().skip(REMEMBERED - 1).filter(|log| !session::is_going_on(log)) {
             let _ = fs::remove_file(session::mark(log));
             let _ = fs::remove_file(stopped(log));
+            let _ = fs::remove_file(told(log));
             let _ = fs::remove_file(log);
         }
     }
@@ -230,6 +234,7 @@ async fn serve() -> Result<()> {
             let _ = outbox.try_send((Answer::Alive {}, Vec::new()));
         }
     };
+    let bound = OnceLock::new();
     let listen = async {
         let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
@@ -238,12 +243,18 @@ async fn serve() -> Result<()> {
             if let Err(error) = agent.obey(order, bytes).await {
                 let _ = outbox.send((Answer::Problem(error.to_string()), Vec::new())).await;
             }
+            if let Some(home) = agent.home.as_ref().filter(|home| home.is_bound) {
+                bound.get_or_init(|| Arc::clone(home));
+            }
         }
     };
     tokio::select! {
         () = speak => {}
         () = pulse => {}
         () = listen => {}
+    }
+    if let Some(home) = bound.get().filter(|home| home.is_in_use()) {
+        let _ = session::stop(Some(&home.directory)).await;
     }
     // Reading from stdin cannot be cancelled, and would keep this process.
     std::process::exit(0)
@@ -302,9 +313,13 @@ impl Agent {
                 let written = unpack(&bytes).and_then(|content| write(&home.root, &entry.path, entry.kind, &content));
                 written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
             }
-            Order::Run { run, from, options } => {
+            Order::Run { run, from, options, tells } => {
                 let home = self.home()?;
                 start(&home, &run, *options).await?;
+                if let Some(tells) = tells {
+                    tell(tells, home.log(&run))
+                        .map_err(|source| Error::Io { context: "nothing can tell the server about this run".into(), source })?;
+                }
                 tokio::spawn(follow(home.log(&run), from, self.outbox.clone()));
             }
             Order::Follow { run, from } => {
@@ -352,7 +367,8 @@ impl Agent {
 }
 
 /// Starts a run, unless an earlier connection did.
-async fn start(home: &Home, run: &str, options: Options) -> Result<()> {
+async fn start(home: &Home, run: &str, mut options: Options) -> Result<()> {
+    options.ground.root = Some(home.root.clone());
     let log = home.log(run);
     home.forget_old_runs();
     // Another connection may have been faster with the same folder.
@@ -360,6 +376,23 @@ async fn start(home: &Home, run: &str, options: Options) -> Result<()> {
         sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+
+/// Is there once something tells a server about the run with this log.
+fn told(log: &Path) -> PathBuf {
+    log.with_extension("told")
+}
+
+/// Starts what tells a server about a run, unless an earlier connection did. It goes on when this connection ends.
+fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
+    match File::create_new(told(&log)) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
+        begun => begun?,
+    };
+    let mut command = Command::new(env::current_exe()?);
+    let mut process = session::detached(command.arg("tell").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))?;
+    let telling = serde_json::to_vec(&Telling { tells, log })?;
+    process.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(&telling))
 }
 
 /// Tells what a run said and says, without the first `from` replies.
@@ -427,7 +460,7 @@ fn results(home: &Home, run: &str) -> Vec<crate::wire::Result> {
     let leaves = leaves.and_then(|line| serde_json::from_str(&line).ok());
     let Some(Reply::Leaves(leaves)) = leaves else { return Vec::new() };
     // Some file systems only know seconds.
-    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves)
+    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves, &made(&home.root))
 }
 
 #[cfg(test)]

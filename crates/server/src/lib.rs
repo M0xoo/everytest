@@ -3,6 +3,7 @@
 mod accounts;
 mod api;
 mod client;
+mod cloud;
 mod config;
 mod http;
 mod jobs;
@@ -12,10 +13,12 @@ mod projects;
 mod runs;
 mod secret;
 mod send;
+mod shells;
 mod store;
 mod story;
 mod teams;
 
-pub use client::{allow, login, logout};
+pub use client::{allow, login, logout, show};
+pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;
-pub use send::{Proof, Sender};
+pub use send::{Proof, Sender, tell};

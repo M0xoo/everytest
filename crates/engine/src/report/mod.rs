@@ -75,7 +75,7 @@ struct Entry<'a> {
 
 /// Whether a test's first error says that its time was up.
 pub fn is_out_of_time(message: &str) -> bool {
-    message.starts_with("Test timeout of ")
+    message.starts_with("Test timeout of ") || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
 }
 
 /// A test that ran once.
@@ -302,6 +302,13 @@ impl<'a> Report<'a> {
             .collect();
         let summary = format!("{} {}", shown.join(", "), self.paint("2", &format!("({})", seconds(elapsed))));
         if self.reporters.screen != Screen::Nothing {
+            let reasons = self.reasons_to_skip();
+            if !reasons.is_empty() {
+                self.console.line("");
+            }
+            for (reason, count) in reasons {
+                self.console.line(format_args!("  {}", self.paint("36", &format!("{count} skipped: {reason}"))));
+            }
             self.console.line(format_args!("\n  {summary}"));
         }
         if self.reporters.github {
@@ -312,6 +319,22 @@ impl<'a> Report<'a> {
         let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0);
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
+    }
+
+    /// Why tests were skipped, each reason once with the number of its tests.
+    fn reasons_to_skip(&self) -> Vec<(String, usize)> {
+        let mut reasons: Vec<(String, usize)> = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Skipped) {
+            let skip = entry.annotations().iter().rfind(|note| matches!(note["type"].as_str(), Some("skip" | "fixme")));
+            let reason = skip.and_then(|note| note["description"].as_str()).unwrap_or_default();
+            let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            let reason = if reason.is_empty() { "no reason given".to_owned() } else { reason };
+            match reasons.iter_mut().find(|(known, _)| *known == reason) {
+                Some((_, count)) => *count += 1,
+                None => reasons.push((reason, 1)),
+            }
+        }
+        reasons
     }
 
     /// Gives the run to the reporters that Playwright has to do, and answers whether they are content with it.

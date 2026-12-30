@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::story::Reason;
 
+/// How much one request can have, in bytes. Many a place that runs functions takes no more.
+pub const LARGEST: usize = 4 << 20;
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
 /// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
@@ -195,7 +197,7 @@ pub struct MadeKey {
 }
 
 /// What a key is for: `GET /v1/key`, asked with it.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
@@ -278,6 +280,8 @@ pub struct JobKey {
     pub key: String,
 }
 
+/// `POST /v1/runs/{id}/token` answers a [`JobKey`] that can only tell what happens in this run.
+///
 /// Asked with a key: `POST /v1/runs` begins a run, or goes on with the one that has this id already.
 #[derive(Serialize, Deserialize)]
 pub struct NewRun {

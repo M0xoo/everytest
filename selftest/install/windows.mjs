@@ -59,7 +59,7 @@ for (const shell of ['powershell', 'pwsh']) {
     const { bin, run, install } = user();
     const { all, status } = install({}, shell);
     assert.equal(status, 0, all);
-    assert.match(all, /Installed everytest \d.*, with the plugins android, database, desktop/);
+    assert.match(all, /Installed everytest \d.*, with the plugins android, (\w+, )*database, desktop\b/);
     assert.ok(existsSync(join(bin, 'everytest-desktop.exe')));
     const checked = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
     assert.match(checked.all, /1 passed/);
@@ -83,11 +83,15 @@ test('updates while it runs, and keeps other plugins', async () => {
   install();
   writeFileSync(join(bin, 'everytest-mine.exe'), 'a plugin of my own');
   const running = spawn(join(bin, 'everytest-desktop.exe'), { stdio: ['pipe', 'ignore', 'inherit'] });
-  const { all, status } = install();
-  assert.equal(status, 0, all);
-  assert.equal(running.exitCode, null);
-  running.stdin.end();
-  await new Promise((resolve) => running.on('exit', resolve));
+  try {
+    const { all, status } = install();
+    assert.equal(status, 0, all);
+    assert.equal(running.exitCode, null);
+    running.stdin.end();
+    await new Promise((resolve) => running.on('exit', resolve));
+  } finally {
+    running.kill();
+  }
   assert.equal(readFileSync(join(bin, 'everytest-mine.exe'), 'utf8'), 'a plugin of my own');
   install();
   assert.deepEqual(readdirSync(bin).filter((name) => name.startsWith('.')), []);
@@ -99,6 +103,16 @@ test('takes a version and a folder', () => {
   assert.match(all, /\/download\/v1\.2\.3/);
   assert.match(all, /Put this folder on your PATH: .*my tools\\bin/);
   assert.ok(existsSync(join(path, 'my tools/bin/everytest.exe')));
+});
+
+test('takes the preview unless told otherwise, and says so', () => {
+  const { install } = user();
+  const preview = install().all;
+  assert.match(preview, /\/download\/preview/);
+  assert.match(preview, /^This is a preview\.\r?$/m);
+  const latest = install({ EVERYTEST_VERSION: 'latest' }).all;
+  assert.match(latest, /\/latest\/download/);
+  assert.doesNotMatch(latest, /preview/);
 });
 
 test('a download that was cut changes nothing', () => {
@@ -134,11 +148,16 @@ test('says what is wrong', () => {
 test('puts it on the PATH once, and keeps what is there', { skip: !process.env.CI && 'only where the computer is thrown away' }, () => {
   const { bin, install, run } = user();
   const read = `(Get-Item HKCU:\\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')`;
-  run(`Set-ItemProperty HKCU:\\Environment Path '%USERPROFILE%\\mine;C:\\other' -Type ExpandString`);
+  const mine = `Set-ItemProperty HKCU:\\Environment Path '%USERPROFILE%\\mine;C:\\other' -Type ExpandString`;
+  const all = `${bin.replaceAll('/', '\\')};%USERPROFILE%\\mine;C:\\other`;
+  run(mine);
   const both = run(`irm ${server}/install.ps1 | iex; irm ${server}/install.ps1 | iex; everytest --version`, { EVERYTEST_NO_MODIFY_PATH: '' });
   assert.match(both.stdout, /^everytest \d/m, both.all);
   install({ EVERYTEST_NO_MODIFY_PATH: '' });
-  assert.equal(run(read).stdout.trim(), `${bin.replaceAll('/', '\\')};%USERPROFILE%\\mine;C:\\other`);
+  assert.equal(run(read).stdout.trim(), all);
+  // On the PATH of one terminal, others do not find it yet.
+  run(`${mine}; $env:Path = '${bin.replaceAll('/', '\\')};' + $env:Path; irm ${server}/install.ps1 | iex`, { EVERYTEST_NO_MODIFY_PATH: '' });
+  assert.equal(run(read).stdout.trim(), all);
 });
 
 test('npx everytest check, with nothing installed', () => {

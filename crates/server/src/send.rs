@@ -8,14 +8,19 @@ use std::{
     env,
     fs::File,
     io::{ErrorKind, Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+use everytest_engine::{
+    Output,
+    session::{self, Reply},
+};
 use everytest_protocol::{
-    event::{EVENTS, Event, PICTURES, Shown},
+    event::{EVENTS, Event, PICTURES, Run, Shown},
     machines::Wants,
 };
+use everytest_remote::{Telling, Tells};
 use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
@@ -27,7 +32,7 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{Begun, Heard, JOBS, JobKey, NewJob, NewRun, Refusal},
+    api::{Begun, Heard, JOBS, JobKey, LARGEST, NewJob, NewRun, Refusal},
     client::{Server, chosen, file, read},
 };
 
@@ -41,7 +46,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const BATCH: usize = 1 << 20;
 
 /// Why something did not arrive.
-enum Failed {
+pub enum Failed {
     /// It never will.
     Refused(String),
     /// It may if it is tried again.
@@ -69,6 +74,11 @@ fn variable(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// The server that `EVERYTEST_SERVER` names, or the only one that this user knows.
+pub fn server() -> Result<Server, everytest_engine::Error> {
+    Server::at(&chosen(variable("EVERYTEST_SERVER").as_deref(), &read(&file()?)?)?)
+}
+
 /// Sends the run of this command.
 pub struct Sender {
     folder: mpsc::UnboundedSender<PathBuf>,
@@ -87,9 +97,8 @@ impl Sender {
                 Some(folder) = folders.recv() => folder,
                 _ = is_over.wait_for(|is_over| *is_over) => return Ok(None),
             };
-            let address = file().and_then(|file| chosen(variable("EVERYTEST_SERVER").as_deref(), &read(&file)?));
-            let server = address.and_then(|address| Server::at(&address)).map_err(|error| error.to_string())?;
-            send(Sending::new(server, proof, folder), is_over).await
+            let server = server().map_err(|error| error.to_string())?;
+            send(&mut Sending::new(server, proof, folder), is_over).await
         });
         Self { folder, over, sending }
     }
@@ -106,15 +115,85 @@ impl Sender {
     pub async fn finish(self) {
         self.over.send_replace(true);
         match self.sending.await {
-            Ok(Ok(Some(page))) => eprintln!("  This run: {page}"),
-            Ok(Ok(None)) => {}
-            Ok(Err(reason)) => eprintln!("  ! the server does not have all of this run: {reason}"),
-            Err(error) => eprintln!("  ! the server does not have all of this run: {error}"),
+            Ok(sent) => say(sent),
+            Err(error) => say(Err(error.to_string())),
         }
     }
 }
 
-async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<Option<String>, String> {
+/// Says where a run is now, or why it is not.
+pub fn say(sent: Result<Option<String>, String>) {
+    match sent {
+        Ok(Some(page)) => eprintln!("  This run: {page}"),
+        Ok(None) => {}
+        Err(reason) => eprintln!("  ! the server does not have all of this run: {reason}"),
+    }
+}
+
+/// Tells a server about a run for another computer, from the machine that it is on. It ends with the run.
+pub async fn tell() -> everytest_engine::Result<()> {
+    let odd = |problem: String| everytest_engine::Error::Setup(format!("this is for EveryTest itself: {problem}"));
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(|error| odd(error.to_string()))?;
+    let Telling { tells: Tells { server, run, key }, log } =
+        serde_json::from_str(&text).map_err(|error| odd(error.to_string()))?;
+    let mut sending = Sending::new(Server::at(&server)?, Proof::Key(key), PathBuf::new());
+    sending.follow(run.clone());
+    let _beat = Beat::new(&sending, &run);
+    sending.folder = loop {
+        // Asked first: what is there afterwards is all.
+        let goes_on = session::is_going_on(&log);
+        match kept(&log) {
+            Some(folder) => break folder,
+            None if goes_on => sleep(PAUSE).await,
+            None => return Ok(()),
+        }
+    };
+    let (over, is_over) = watch::channel(false);
+    let watching = tokio::spawn(async move {
+        while session::is_going_on(&log) {
+            sleep(PAUSE).await;
+        }
+        over.send_replace(true);
+        over.closed().await;
+    });
+    let sent = send(&mut sending, is_over).await;
+    watching.abort();
+    sent.map(drop).map_err(everytest_engine::Error::Setup)
+}
+
+/// The folder that the run with this log is kept in, once it said so.
+fn kept(log: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(log).ok()?;
+    text.lines().find_map(|line| match serde_json::from_str(line) {
+        Ok(Reply::Output(Output::Kept(folder))) => Some(folder),
+        _ => None,
+    })
+}
+
+/// Lets the server hear that a run goes on, also when nothing happens in it. Ends with this.
+pub struct Beat(JoinHandle<()>);
+
+impl Beat {
+    pub fn new(sending: &Sending, id: &str) -> Self {
+        let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/events?from=0"));
+        let request = request.bearer_auth(sending.key.as_deref().unwrap_or_default());
+        Self(tokio::spawn(async move {
+            while let Some(request) = request.try_clone() {
+                let _ = request.send().await;
+                sleep(SIGN_OF_LIFE).await;
+            }
+        }))
+    }
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub async fn send(sending: &mut Sending, mut over: watch::Receiver<bool>) -> Result<Option<String>, String> {
     let mut late = None;
     loop {
         // Asked first: what is there afterwards is all.
@@ -123,7 +202,7 @@ async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<O
             late = Some(Instant::now() + PATIENCE);
         }
         match sending.go_on(is_over).await {
-            Ok(()) if is_over => return Ok(sending.page),
+            Ok(()) if is_over => return Ok(sending.page.clone()),
             Err(Failed::Refused(reason)) => return Err(reason),
             Err(Failed::Unreachable(reason)) if late.is_some_and(|late| Instant::now() > late) => return Err(reason),
             Ok(()) | Err(Failed::Unreachable(_)) => {}
@@ -135,15 +214,15 @@ async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<O
     }
 }
 
-struct Sending {
-    server: Server,
+pub struct Sending {
+    pub server: Server,
     proof: Proof,
     /// What it is asked with, once that is known.
-    key: Option<String>,
-    folder: PathBuf,
+    pub key: Option<String>,
+    pub folder: PathBuf,
     /// The id of the run there, once it has begun.
     id: Option<String>,
-    page: Option<String>,
+    pub page: Option<String>,
     /// How much of the file was read.
     read: u64,
     /// Lines that the server does not have.
@@ -155,7 +234,7 @@ struct Sending {
 }
 
 impl Sending {
-    fn new(server: Server, proof: Proof, folder: PathBuf) -> Self {
+    pub fn new(server: Server, proof: Proof, folder: PathBuf) -> Self {
         Self {
             server,
             proof,
@@ -169,6 +248,14 @@ impl Sending {
             pictures: HashSet::new(),
             said: Instant::now(),
         }
+    }
+
+    /// Goes on with the run that has this id there.
+    fn follow(&mut self, id: String) {
+        if let Proof::Key(key) = &self.proof {
+            self.key = Some(key.clone());
+        }
+        self.id = Some(id);
     }
 
     /// Sends what is new.
@@ -227,11 +314,16 @@ impl Sending {
 
     async fn begin(&mut self) -> Result<String, Failed> {
         let first = self.waiting.first().and_then(|line| serde_json::from_str(line).ok());
+        let Some(Event::Run(run)) = first else { return Err(Failed::Refused("nobody knows what ran".into())) };
+        self.enlist(run, 0).await
+    }
+
+    /// Tells the server of a run.
+    pub async fn enlist(&mut self, run: Run, machines: u32) -> Result<String, Failed> {
         self.key = Some(match &self.proof {
             Proof::Key(key) => key.clone(),
             Proof::Job { project } => self.job(project).await?,
         });
-        let Some(Event::Run(run)) = first else { return Err(Failed::Refused("nobody knows what ran".into())) };
         let run = NewRun {
             id: run.id,
             branch: run.branch,
@@ -239,7 +331,7 @@ impl Sending {
             person: run.person,
             agent: run.agent,
             ci: run.ci,
-            machines: 0,
+            machines,
             wants: Wants::default(),
         };
         let run = serde_json::to_vec(&run).map_err(|error| Failed::Refused(error.to_string()))?;
@@ -304,8 +396,10 @@ impl Sending {
         if self.pictures.contains(&name) {
             return Ok(());
         }
-        // Those of tests that passed may be gone already to make room.
-        if let Ok(bytes) = fs::read(self.folder.join(PICTURES).join(&name)).await {
+        // Those of tests that passed may be gone already to make room. One that is too large is missing there, and the rest is not.
+        if let Ok(bytes) = fs::read(self.folder.join(PICTURES).join(&name)).await
+            && bytes.len() <= LARGEST
+        {
             let path = format!("/v1/runs/{id}/pictures/{name}");
             self.ask::<()>(self.server.request(Method::PUT, &path).body(bytes)).await?;
         }
@@ -313,7 +407,7 @@ impl Sending {
         Ok(())
     }
 
-    async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
+    pub async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
         let unreachable = |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", error.without_url()));
         let request = match &self.key {

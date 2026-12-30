@@ -80,13 +80,13 @@ export async function serve(shape: Shape, more = ''): Promise<Server & { end(): 
   writeFileSync(
     join(folder, 'server.yml'),
     `listen: 127.0.0.1:${await freePort()}
-store: { plugin: store, file: everytest.db }
+storage: { plugin: storage, file: everytest.db }
 sign-in:
   stand-in:
     plugin: oauth
     title: The stand-in
     client-id: everytest
-    client-secret-env: STAND_IN_SECRET
+    client-secret: { secret: STAND_IN_SECRET }
     authorize-url: ${service.address}/authorize
     token-url: ${service.address}/token
     person-url: ${service.address}/person
@@ -112,6 +112,7 @@ ${more}`,
     async start() {
       running = await start();
     },
+    pid: () => running.process.pid!,
     twin() {
       const config = readFileSync(join(folder, 'server.yml'), 'utf8');
       writeFileSync(join(folder, 'twin.yml'), config.replace(/listen: .*/, 'listen: 127.0.0.1:0'));

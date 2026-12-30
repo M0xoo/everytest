@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Filter, Options, Output, session};
+use everytest_engine::{Error, Filter, KEEP_AFTER, Options, Output, session};
 use everytest_protocol::{Action, VIEW};
 use everytest_remote as remote;
 use rmcp::{
@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{run_here, text_environment};
+use crate::{BUSY, run_here, text_environment};
 
 type Outcome<T> = everytest_engine::Result<T>;
 
@@ -33,8 +33,10 @@ EveryTest runs Playwright test files, and tests terminal programs, Android and i
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
 - Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
-- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
-run alone that took a second or more to get to the failing step waits there, and the same call carries on from it.
+- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. If \
+only one test ran, and took a second or more to get to the failing step, it waits there and the same call carries on \
+from it. Once the rest passes, that call also runs the whole test from the start: only such a run proves a fix. \
+`from_start` skips the carrying on.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
 - What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
 
@@ -97,6 +99,9 @@ struct RunTests {
     update_snapshots: bool,
     /// A machine of `machines.yml` to run them on, such as `office`, or an address: `ssh://me@host`. This computer if left out.
     on: Option<String>,
+    /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
+    #[serde(default)]
+    from_start: bool,
     /// The folder of the config, if it is not the one the server runs in.
     directory: Option<PathBuf>,
 }
@@ -199,8 +204,9 @@ impl Server {
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,
             overrides,
-            keep_after: Some(1000),
+            keep_after: (!asked.from_start).then_some(KEEP_AFTER),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
         answer(context, async |show| {
@@ -212,7 +218,7 @@ impl Server {
             if env::var_os("CI").is_none() {
                 match session::run(&directory, &options, &show).await {
                     Ok(Some(outcome)) => return outcome,
-                    Ok(None) => {}
+                    Ok(None) => show(Output::Err(format!("{BUSY}\n"))),
                     Err(error) => show(Output::Err(format!("  ! {error}\n"))),
                 }
             }

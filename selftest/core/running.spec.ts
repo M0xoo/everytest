@@ -255,3 +255,66 @@ test('counts', () => expect(twice(2)).toBe(4));`,
     });
   }
 });
+
+const LIMIT = 'Test timeout of 500ms exceeded.';
+/** How each test ends whose time is up, and what it says first. Each as Playwright has it. */
+const LIMITS = [
+  ['a call', `await page.locator('#nowhere').click();`, 'timedOut', LIMIT],
+  ['a call that is caught', `await page.locator('#nowhere').click().catch(() => {});`, 'timedOut', LIMIT],
+  ['a call with a limit of its own', `await page.locator('#nowhere').click({ timeout: 50 });`, 'failed', '#nowhere'],
+  ['a check', `await expect(page.locator('#nowhere')).toBeVisible();`, 'timedOut', LIMIT],
+  ['a check of values', `await expect.poll(() => 1).toBe(2);`, 'failed', 'expect(received)'],
+  ['nothing', `await new Promise(() => {});`, 'timedOut', LIMIT],
+  ['nothing, after a soft check', `expect.soft(1).toBe(2); await new Promise(() => {});`, 'failed', 'expect(received)'],
+  ['meant to fail', `test.fail(); await new Promise(() => {});`, 'timedOut', LIMIT],
+  ['late, without having waited', `const end = Date.now() + 510; while (Date.now() < end);`, 'passed', undefined],
+  ['late, then it throws', `const end = Date.now() + 510; while (Date.now() < end); throw new Error('mine');`, 'failed', 'mine'],
+] as const;
+for (const runtime of ['native', 'node']) {
+  test(`a test whose time is up: ${runtime}`, async ({ project }) => {
+    const tests = LIMITS.map(([title, body]) => `test('${title}', async ({ page }) => { test.setTimeout(500); ${body} });`);
+    project.write({ 'a.spec.ts': `import { test, expect } from '@playwright/test';\n${tests.join('\n')}` });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { stdout } = await project.check('--reporter=json');
+    const results = JSON.parse(stdout).suites[0].specs.map((spec) => [spec.title, spec.tests[0].status, spec.tests[0].results[0]]);
+    expect(results.map(([title, , { status }]) => [title, status])).toEqual(LIMITS.map(([title, , status]) => [title, status]));
+    results.forEach(([, , { errors }], at) => expect(errors[0]?.message.includes(LIMITS[at][3])).toBe(LIMITS[at][3] && true));
+    expect(results.filter(([, verdict]) => verdict === 'expected').map(([title]) => title)).toEqual(['late, without having waited']);
+  });
+}
+
+test('many files are read ahead by several workers, and each stays itself', async ({ project }) => {
+  const names = Array.from({ length: 40 }, (_, i) => `${i + 10}.spec.ts`);
+  const text = (name: string) => `import { test } from 'everytest';\ntest('is ${name}', () => {});`;
+  project.write(Object.fromEntries(names.map((name) => [name, text(name)])));
+  const passed = (said: string) => [...said.matchAll(/✓ (\S+):2 › is (\S+)/g)].map(([, file, title]) => `${file} ${title}`).sort();
+  const all = names.map((name) => `${name} ${name}`);
+  expect(passed((await project.check('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
+
+  // One that is broken is named, as when files are read one by one.
+  project.write({ '30.spec.ts': 'test(' });
+  const [several, one] = [await project.check('-j', '4'), await project.check('-j', '1')];
+  expect(several.said).toContain('30.spec.ts');
+  expect(several.said.match(/30\.spec\.ts.*/g)).toEqual(one.said.match(/30\.spec\.ts.*/g));
+  expect([several.exitCode, one.exitCode]).toEqual([1, 1]);
+
+  // A session runs what a file says now.
+  project.write({ '30.spec.ts': text('30.spec.ts') });
+  expect(passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
+  project.edit('30.spec.ts', 'is 30.spec.ts', 'is changed');
+  const changed = passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout);
+  expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
+});
+
+test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
+  const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
+  project.write({
+    'one.ts': "export const who = 'one';",
+    'two.ts': "export const who = 'two';",
+    'tsconfig.json': paths('one'),
+    'a.spec.ts': "import { test } from 'everytest';\nimport { who } from '@/who';\ntest(`is ${who}`, () => {});",
+  });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is one');
+  project.write({ 'tsconfig.json': paths('two') });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is two');
+});

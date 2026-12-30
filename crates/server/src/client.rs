@@ -33,7 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Where this user is signed in, by the address of the server.
 #[derive(Default, Serialize, Deserialize)]
-struct Known(BTreeMap<String, Entry>);
+pub struct Known(BTreeMap<String, Entry>);
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -41,13 +41,13 @@ struct Entry {
     token: String,
 }
 
-struct Server {
+pub struct Server {
     http: Client,
-    address: String,
+    pub address: String,
 }
 
 impl Server {
-    fn at(address: &str) -> Result<Self> {
+    pub fn at(address: &str) -> Result<Self> {
         let wrong = |problem: &str| Error::Setup(format!("{address} {problem}"));
         let url = Url::parse(address).map_err(|_| wrong("is not the address of a server, such as https://tests.acme.com"))?;
         if !is_safe(&url) {
@@ -59,7 +59,7 @@ impl Server {
         Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http.request(method, format!("{}{path}", self.address))
     }
 
@@ -85,11 +85,13 @@ impl Server {
 }
 
 /// The server that is meant when only one is known.
-fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
+pub fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
     match (server, known.0.keys().collect::<Vec<_>>().as_slice()) {
         (Some(server), _) => Ok(server.to_owned()),
         (None, [only]) => Ok((*only).clone()),
-        (None, []) => Err(Error::Setup("say which server with --server, such as --server https://tests.acme.com".into())),
+        (None, []) => Err(Error::Setup(
+            "say which server with --server or EVERYTEST_SERVER, such as --server https://tests.acme.com".into(),
+        )),
         (None, several) => {
             let several: Vec<_> = several.iter().map(|server| server.as_str()).collect();
             Err(Error::Setup(format!("say which server with --server: {}", several.join(", "))))
@@ -102,8 +104,9 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let file = file()?;
     let server = Server::at(&chosen(server, &read(&file)?)?)?;
     let about: About = server.ask(server.request(Method::GET, ABOUT)).await?;
-    let ways = about.sign_in.join(", ");
-    let way = match (with, about.sign_in.as_slice()) {
+    let offered: Vec<_> = about.sign_in.into_iter().map(|way| way.id).collect();
+    let ways = offered.join(", ");
+    let way = match (with, offered.as_slice()) {
         (Some(with), ways) if ways.iter().any(|way| way == with) => with,
         (Some(with), _) => return Err(Error::Setup(format!("{} has no {with} to sign in with, only {ways}", server.address))),
         (None, [only]) => only,
@@ -194,12 +197,12 @@ async fn hear(mut stream: TcpStream) -> Option<std::result::Result<String, Strin
     brought
 }
 
-fn file() -> Result<PathBuf> {
+pub fn file() -> Result<PathBuf> {
     let settings = settings().ok_or_else(|| Error::Setup("there is no home directory to keep your sign-in in".into()))?;
     Ok(settings.join("servers.json"))
 }
 
-fn read(file: &Path) -> Result<Known> {
+pub fn read(file: &Path) -> Result<Known> {
     let text = match fs::read(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Known::default()),

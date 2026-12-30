@@ -121,9 +121,19 @@ struct Outgoing<'a, P> {
 type Reply = Result<Json>;
 
 /// What the browser says over one connection, in its order.
-enum Heard {
+pub enum Heard {
     Event(Event),
-    Reply(oneshot::Sender<Reply>, Reply),
+    Reply(Answer),
+}
+
+/// The reply to a command, for the one who sent it.
+pub struct Answer(oneshot::Sender<Reply>, Reply);
+
+impl Answer {
+    pub fn tell(self) {
+        // Nobody may wait for it any more.
+        drop(self.0.send(self.1));
+    }
 }
 
 /// Receives the events of a connection. Replies wait in the same line, so that nobody goes on before what happened
@@ -133,12 +143,16 @@ pub struct Line(mpsc::UnboundedReceiver<Heard>);
 impl Line {
     pub async fn recv(&mut self) -> Option<Event> {
         loop {
-            match self.0.recv().await? {
+            match self.next().await? {
                 Heard::Event(event) => return Some(event),
-                // Nobody may wait for it any more.
-                Heard::Reply(waiting, reply) => drop(waiting.send(reply)),
+                Heard::Reply(answer) => answer.tell(),
             }
         }
+    }
+
+    /// What is next, for those who may have to hold it back. A reply is told by them.
+    pub async fn next(&mut self) -> Option<Heard> {
+        self.0.recv().await
     }
 }
 
@@ -311,9 +325,14 @@ impl Cdp {
 
     /// Leaves a browser that goes on without us.
     pub fn hang_up(&self) {
+        self.say_goodbye();
+        self.end();
+    }
+
+    /// Says nothing more, and still hears what is on its way.
+    pub fn say_goodbye(&self) {
         // Nothing to say is how whoever writes knows that it is over.
         let _ = self.writer.send(Vec::new());
-        self.end();
     }
 
     /// The browser says nothing more.
@@ -336,20 +355,20 @@ impl Cdp {
                 };
                 let line = session.and_then(|session| routes.sessions.get(&session));
                 let unheard = match line {
-                    Some(line) => line.send(Heard::Reply(waiting, reply)).err().map(|unheard| unheard.0),
-                    None => Some(Heard::Reply(waiting, reply)),
+                    Some(line) => line.send(Heard::Reply(Answer(waiting, reply))).err().map(|unheard| unheard.0),
+                    None => Some(Heard::Reply(Answer(waiting, reply))),
                 };
-                if let Some(Heard::Reply(waiting, reply)) = unheard {
+                if let Some(Heard::Reply(Answer(waiting, reply))) = unheard {
                     let _ = waiting.send(reply);
                 }
             }
         } else if let Some(method) = incoming.method {
             let event = Event { session: incoming.session_id.unwrap_or_default(), method, params: incoming.params };
-            if event.session.is_empty() {
+            if let Some(events) = routes.sessions.get(&event.session) {
+                let _ = events.send(Heard::Event(event));
+            } else if event.session.is_empty() {
                 routes.notice(event);
                 self.dismiss(routes);
-            } else if let Some(events) = routes.sessions.get(&event.session) {
-                let _ = events.send(Heard::Event(event));
             }
         }
     }
@@ -368,7 +387,7 @@ impl Cdp {
         self.routes.lock().unwrap().closed
     }
 
-    /// Receives the events of one attached target.
+    /// Receives the events of one attached target, or of a connection without targets if `session` is empty.
     pub fn subscribe(&self, session: &str) -> Line {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.routes.lock().unwrap().sessions.insert(session.to_owned(), sender);
@@ -455,10 +474,12 @@ impl Cdp {
     /// and awaited together.
     pub fn send(&self, session: Option<&str>, method: &str, params: impl Serialize) -> Pending {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let bytes = match serde_json::to_vec(&Outgoing { id, method, params, session_id: session }) {
-            Ok(bytes) => bytes,
-            Err(error) => return Pending::Failed(PluginError::internal(error)),
-        };
+        let bytes =
+            match serde_json::to_vec(&Outgoing { id, method, params, session_id: session.filter(|session| !session.is_empty()) })
+            {
+                Ok(bytes) => bytes,
+                Err(error) => return Pending::Failed(PluginError::internal(error)),
+            };
         let (sender, receiver) = oneshot::channel();
         let mut routes = self.routes.lock().unwrap();
         if routes.closed || self.writer.send(bytes).is_err() {

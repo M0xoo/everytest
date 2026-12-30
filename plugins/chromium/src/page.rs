@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{Events, PluginError, Result, from_json};
+use everytest_plugin_sdk::{Events, PluginError, Result, from_json, phases};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
@@ -22,6 +22,8 @@ use crate::{
 
 /// How long a page may stay busy once it is loaded.
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long a window that was opened may take to get the document it was opened for, before it gets another one.
+const FIRST_DOCUMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Page {
     pub target: String,
@@ -35,6 +37,8 @@ pub struct Page {
     viewport: Mutex<Option<(f64, f64)>>,
     is_touched: AtomicBool,
     has_binding: AtomicBool,
+    /// It was opened by somebody else, who may have it load something.
+    is_opened: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +75,7 @@ impl Page {
     /// A tab that a page opened, which waits for [`Self::begin`].
     pub fn waiting(cdp: &Arc<Cdp>, target: String, session: String) -> Self {
         let tab = Tab::hold(cdp, &target, session);
-        Self::of(target, tab)
+        Self { is_opened: true.into(), ..Self::of(target, tab) }
     }
 
     /// A tab that was there before us.
@@ -80,14 +84,13 @@ impl Page {
         Ok(Self::of(target, tab))
     }
 
-    /// Stands for a service worker, which runs scripts without a document.
+    /// Stands for a service worker, which runs scripts without a document. It waits until it is let go.
     pub fn service(cdp: &Arc<Cdp>, target: String, session: String, url: String) -> Self {
         let page = Self::waiting(cdp, target, session);
         page.tab.state.send_modify(|state| {
             state.is_service = true;
             state.main_mut().url = url;
         });
-        page.tab.let_go();
         page
     }
 
@@ -101,6 +104,7 @@ impl Page {
             viewport: Mutex::default(),
             is_touched: AtomicBool::default(),
             has_binding: AtomicBool::default(),
+            is_opened: AtomicBool::default(),
         }
     }
 
@@ -278,6 +282,9 @@ impl Page {
             loader_id: Option<String>,
             error_text: Option<String>,
         }
+        if self.is_opened.swap(false, Ordering::Relaxed) {
+            self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
+        }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let mut wanted = json!({ "url": url, "frameId": frame });
         if let Some(referrer) = referrer {
@@ -312,12 +319,21 @@ impl Page {
         Ok(())
     }
 
+    /// Lets a window get its first document. Chromium crashes when another one takes its place before that.
+    async fn let_open(&self, deadline: Instant) {
+        // Once the page answers, it is known whether something is on its way.
+        let _ = timeout_at(deadline, self.send("Page.getFrameTree", json!({}))).await;
+        let _ = self.wait(deadline, String::new, |state| !state.main().navigating).await;
+    }
+
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
     async fn start_up(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
-            let deadline = Instant::now() + START_UP_TIMEOUT;
+            let began = Instant::now();
             // One that stays busy is taken as it is.
-            let _: Result<Option<()>> = self.inject_in(frame, "idle", RawValue::NULL, deadline).await;
+            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, began + START_UP_TIMEOUT);
+            let _ = idle.await;
+            phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
         }
     }
 
@@ -370,7 +386,8 @@ impl Page {
     pub async fn settle(&self, frame: &str, deadline: Instant) -> Result<()> {
         let is_settled =
             |state: &State| !state.main().navigating && state.frames.get(frame).is_none_or(|frame| !frame.navigating);
-        self.wait(deadline, || "the navigation this started did not commit".into(), is_settled).await
+        let settled = self.wait(deadline, || "the navigation this started did not commit".into(), is_settled);
+        phases::spend(phases::LOAD, settled).await
     }
 
     pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {

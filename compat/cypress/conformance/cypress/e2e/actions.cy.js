@@ -8,8 +8,6 @@ const record = (body) =>
       // Whether the window gets the focus again depends in Cypress on the test before.
       // Up to 15 it takes luck whether the browser tells of a selection before the next key.
       if (event.target === window || (type === 'select' && ${major < 16})) return;
-      // Up to 15 it takes luck whether Cypress sends these itself or the browser does.
-      if (event instanceof FocusEvent) return window.log.push([type, event.target.id || event.target.nodeName, event.bubbles].join(' '));
       const more = event instanceof KeyboardEvent ? [event.key, event.code, event.which, event.location, event.ctrlKey, event.shiftKey, event.altKey, event.metaKey]
         : event instanceof InputEvent ? [event.inputType, event.data]
         : event instanceof MouseEvent ? [event.button, event.buttons, event.detail, Math.round(event.clientX), Math.round(event.clientY), event.pointerType ?? null] : [];
@@ -205,6 +203,25 @@ describe('the keyboard', () => {
     cy.get('p').type('x');
   });
 
+  it('types into the field that a press on what is around it focuses', () => {
+    show('<div id="around" style="width:200px"><input id="f" value="ab" style="width:190px"></div><script>heard = []; for (const name of ["focus", "input", "change", "blur"]) f.addEventListener(name, () => heard.push(name + f.value))</script>');
+    cy.get('#around').type('cd');
+    cy.get('#f').should('have.value', 'abcd').then(($f) => { note('focused', $f[0].ownerDocument.activeElement); }).blur();
+    cy.window().then(({ heard }) => note('heard', [...heard]));
+  });
+
+  it('types into the field in a label', () => {
+    show('<label id="around">Name <input id="f"></label>');
+    cy.get('#around').type('abc');
+    cy.get('#f').should('have.value', 'abc');
+  });
+
+  it('refuses what is around a field that the press misses', () => {
+    failsWith('not a typeable element');
+    show('<div id="around" style="height:300px"><input id="f"></div>');
+    cy.get('#around').type('abc');
+  });
+
   it('refuses a key nobody knows', () => {
     failsWith('not recognized');
     show('<input>');
@@ -389,6 +406,11 @@ describe('other things done to elements', () => {
     events();
     cy.get('#i').blur();
     events('blur');
+  });
+
+  it('refuses to take the focus from a number', () => {
+    failsWith('failed because it requires');
+    cy.wrap(5).blur();
   });
 
   it('refuses the focus for what cannot have it', () => {

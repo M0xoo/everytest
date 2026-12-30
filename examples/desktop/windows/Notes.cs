@@ -68,6 +68,7 @@ sealed class NotesForm : Form {
         Controls.Add(menu);
         MainMenuStrip = menu;
         Summarize();
+        Effects.Watch(this);
     }
 
     protected override void OnShown(EventArgs e) {

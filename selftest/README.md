@@ -42,6 +42,13 @@ test('says which test failed', async ({ project }) => {
 });
 ```
 
+## How a page looks
+
+`audit(page)` in [`audit.ts`](audit.ts) says what is broken on the page that is open: text that sticks out of its card or is cut off,
+things on top of each other, controls that cannot be reached, focus that is not seen, too little contrast. The part `looks` asks it
+about every page in four widths, light and dark, and with text at 200 %. A new page goes there with the hardest things it can be
+given, those in `looks/words.ts`; a new rule gets two pages in `looks/rules.spec.ts`, one with the fault and one that is fine.
+
 ## A new spec
 
 It has to be able to fail. Plant the bug it looks for in a copy of the code, and see it fail before you trust it.

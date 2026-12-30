@@ -20,7 +20,7 @@ const FILES = [
 const STAGES = [
   ['the global setup', { 'setup.ts': `export default async () => { ${NEVER} };` }, `globalSetup: './setup.ts',`, 'The global setup did not end'],
   ['the global teardown', { 'setup.ts': `export default async () => { ${NEVER} };` }, `globalTeardown: './setup.ts',`, 'The global teardown did not end'],
-  ['a file', { 'b.spec.ts': `${NEVER}` }, '', 'Loading b.spec.ts did not end'],
+  ['a file', { 'b.spec.ts': `import 'node:fs'; ${NEVER}` }, '', 'Loading b.spec.ts did not end'],
   ['a loop in a file', { 'b.spec.ts': `while (true) {}` }, '', 'Loading b.spec.ts did not end'],
 ] as const;
 
@@ -55,7 +55,7 @@ for (const runtime of ['native', 'node']) {
   test(`every stage has a limit of its own: ${runtime}`, async ({ project }) => {
     project.write({ 'a.spec.ts': `import { test } from '@playwright/test';\ntest('a', () => {});`, 'setup.ts': `export default async () => { ${NEVER} };` });
     project.env.EVERYTEST_RUNTIME = runtime;
-    for (const [config, stage] of [[`export default { globalSetup: './setup.ts' };`, 'The global setup'], [`${NEVER} export default {};`, 'Loading the config']]) {
+    for (const [config, stage] of [[`export default { globalSetup: './setup.ts' };`, 'The global setup'], [`import 'node:fs'; ${NEVER} export default {};`, 'Loading the config']]) {
       project.write({ 'everytest.config.ts': config });
       const { said, exitCode } = await project.check('--stage-timeout', '1500');
       expect(said).toContain(`${stage} took longer than 1.5 s`);

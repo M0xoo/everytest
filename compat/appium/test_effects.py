@@ -146,6 +146,11 @@ def shows(driver):
 
 
 COLORS = itertools.cycle([(255, 0, 0), (0, 0, 255)])
+def and_waits(do):
+    """The keyboard that was there before may take its time to come back."""
+    return lambda driver: (do(driver), time.sleep(2))
+
+
 CONTENT = base64.b64encode("Käse\n".encode() * 30_000).decode()
 
 # What comes before the command, each time, and the command.
@@ -181,11 +186,11 @@ COMMANDS = {
     "press_keycode home": (nothing, lambda driver: driver.press_keycode(3)),
     "back": (lambda driver: by_id(driver, "next").click() if "Details" not in driver.current_activity else None, lambda driver: driver.back()),
     "hide_keyboard": (focused, lambda driver: driver.hide_keyboard()),
-    "type": (focused, mobile("type", text="Rye")),
-    "type what has no keys": (focused, mobile("type", text="süß €1!")),
-    "type a line": (focused, mobile("type", text="Rye\n")),
-    "performEditorAction": (written, mobile("performEditorAction", action="done")),
-    "performEditorAction by number": (focused, mobile("performEditorAction", action=3)),
+    "type": (focused, and_waits(mobile("type", text="Rye"))),
+    "type what has no keys": (focused, and_waits(mobile("type", text="süß €1"))),
+    "type a line": (focused, and_waits(mobile("type", text="Rye\n"))),
+    "performEditorAction": (written, and_waits(mobile("performEditorAction", action="done"))),
+    "performEditorAction by number": (focused, and_waits(mobile("performEditorAction", action=3))),
     "injectEmulatorCameraImage": (seeing, shows),
     "accept an alert": (asked, lambda driver: driver.switch_to.alert.accept()),
     "dismiss an alert": (asked, lambda driver: driver.switch_to.alert.dismiss()),

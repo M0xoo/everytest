@@ -23,6 +23,8 @@ use crate::{
 
 const APP: &[u8] = include_bytes!("../companion/companion.apk");
 const PACKAGE: &str = "org.everytest.companion";
+/// How often to look whether the usual keyboard is back.
+const COMES_BACK_IN: usize = 40;
 const COMES_WITHIN: Duration = Duration::from_secs(10);
 
 /// What an app may be told that the key of the keyboard for it was pressed, by its number in Android's `EditorInfo`.
@@ -169,7 +171,11 @@ impl Session {
             Err(failure) => Err(failure),
         };
         let back = usual.map(|usual| format!("ime set {}; ", quoted(usual))).unwrap_or_default();
-        let returned = self.shell(&format!("{back}ime disable {ours}")).await;
+        // The usual one takes a moment to start, and until then an app has more room than it will have.
+        let shown = "dumpsys input_method | grep -q mInputShown=true";
+        let waiting = format!("for turn in $(seq {COMES_BACK_IN}); do {shown} && break; sleep 0.05; done");
+        let back = format!("{shown}; shown=$?; {back}ime disable {ours}; [ $shown = 0 ] && {waiting}; true");
+        let returned = self.shell(&back).await;
         self.act("endForward", port.into()).await?;
         self.did();
         let (_companion, did) = did?;

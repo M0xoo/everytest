@@ -14,7 +14,9 @@ export default {
   repaired: REPAIRED,
   /** The phone's own log starts empty and has room for a long run, so that it has what one run did, and all of it. */
   reset: () => ['-G16M', '-c'].forEach((option) => adb('logcat', '-b', 'events', option)),
-  look: (folder) => writeFileSync(join(folder, 'log'), adb('logcat', '-b', 'events', '-d', '-v', 'brief', '-s', 'wm_create_activity', 'wm_finish_activity')),
+  look: (folder) => writeFileSync(join(folder, 'log'), adb('logcat', '-b', 'events', '-d', '-v', 'brief', '-s', 'wm_create_activity', 'wm_finish_activity', 'wm_activity_launch_time')),
+  /** How long the settings took to open their screens: Android times that itself, whoever asked for it. */
+  app: (lines) => lines('log').reduce((sum, line) => sum + Number(/wm_activity_launch_time.*com\.android\.settings\S*,(\d+)\]/.exec(line)?.[1] ?? 0), 0) / 1000,
   /** Which screens of the settings the phone opened, and which it closed because of Back. The first one opens as often as a tool starts the app. */
   effect: (lines) => lines('log').flatMap((line) => {
     const screen = /com\.android\.settings[\w.]*\/[\w.$]+/.exec(line)?.[0];

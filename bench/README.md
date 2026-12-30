@@ -29,7 +29,8 @@ The bar is met when EveryTest is faster and its own time is at most half. The ti
 tests themselves ask for, such as `waitForTimeout`: a row has them as `app` and `own`.
 
 The app's time is measured in a run of its own, `appRun`, with one test at a time: recording it takes time too. Tests that run at once have none,
-as their app times overlap. A wait for a change of colour is the app's time.
+as their app times overlap. A wait for a change of colour is the app's time. On Android it is how long the system says that the app's screens
+took to open, read after each run; the shorter one of the two tools counts.
 
 ## The kinds of run
 

@@ -1,7 +1,7 @@
 [
   {
     "name": "run",
-    "description": "Run one statement, with a value for each `?` in it; answers how many rows it changed",
+    "description": "Run one statement, with a value for each `?` or `$1` in it; answers how many rows it changed",
     "kind": "act"
   },
   {
@@ -16,7 +16,7 @@
   },
   {
     "name": "query",
-    "description": "The rows that a statement answers, with a value for each `?` in it",
+    "description": "The rows that a statement answers, with a value for each `?` or `$1` in it",
     "kind": "select"
   },
   {
@@ -42,6 +42,11 @@
   {
     "name": "count",
     "description": "How many rows there are",
+    "kind": "read"
+  },
+  {
+    "name": "address",
+    "description": "Where the database is, for the app to connect to",
     "kind": "read"
   },
   {

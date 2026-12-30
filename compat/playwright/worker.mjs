@@ -143,6 +143,7 @@ async function collectAll({ projects, filters, ...given }) {
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
             id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
@@ -199,6 +200,9 @@ class RunningTest {
   expected = 'passed';
   #timer;
   #expire;
+  #slot = null;
+  #apart = 0;
+  #isFinished = false;
 
   constructor(test, project, file, attempt, round) {
     this.test = test;
@@ -241,12 +245,41 @@ class RunningTest {
     if (type === 'slow') this.setTimeout(this.limit * 3);
   }
 
-  /** Restarts the clock from the beginning of the test with a new limit. */
+  /** Counts a new limit from the beginning of the test, or of the fixture that has time of its own. */
   setTimeout(limit) {
-    this.limit = limit;
-    this.deadline = limit ? this.startedAt + limit : Infinity;
+    if (this.#slot) this.#slot.limit = limit;
+    else this.limit = limit;
+    this.#wind();
+  }
+
+  /** Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit. */
+  async apart(name, limit, work) {
+    const before = this.#slot;
+    const began = now();
+    this.#slot = { name, began, limit };
+    this.#wind();
+    try {
+      return await work();
+    } finally {
+      if (before) before.began += now() - began;
+      else this.#apart += now() - began;
+      this.#slot = before;
+      this.#wind();
+    }
+  }
+
+  /** Gives what cleans up its own time. */
+  allowCleanUp(time) {
+    this.#slot = null;
+    this.setTimeout(now() - this.startedAt - this.#apart + time);
+    this.expired = new Promise(() => {});
+  }
+
+  #wind() {
+    const { began, limit } = this.#slot ?? { began: this.startedAt + this.#apart, limit: this.limit };
+    this.deadline = limit ? began + limit : Infinity;
     clearTimeout(this.#timer);
-    if (!limit) return;
+    if (!limit || this.#isFinished) return;
     // Calls into the engine give up at the deadline and say why, so let them speak too.
     this.#timer = setTimeout(() => {
       this.checkTime();
@@ -256,7 +289,9 @@ class RunningTest {
 
   /** Notices that the time ended while the test was waiting. One that is late without having waited is not out of time, as in Playwright. */
   checkTime() {
-    if (now() >= this.deadline) this.outOfTime ??= new Error(`Test timeout of ${this.limit}ms exceeded.`);
+    if (now() < this.deadline) return;
+    const { name, limit } = this.#slot ?? {};
+    this.outOfTime ??= new Error(name ? `Fixture "${name}" timeout of ${limit}ms exceeded during setup.` : `Test timeout of ${this.limit}ms exceeded.`);
   }
 
   /** Stops waiting for the test. */
@@ -265,11 +300,12 @@ class RunningTest {
   }
 
   finish() {
+    this.#isFinished = true;
     clearTimeout(this.#timer);
   }
 }
 
-const isOutOfTime = (error) => String(error?.message).startsWith('Test timeout of ');
+const isOutOfTime = (error) => /^(Test|Fixture ".*") timeout of /.test(error?.message);
 
 class TestRun {
   #chance = new Chance();
@@ -450,10 +486,8 @@ class TestRun {
     running.info.status = this.skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
     running.info.error = errors[0];
     // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
-    const spent = now() - running.startedAt;
     if (!this.skipped || this.ready) {
-      running.setTimeout(spent + this.project.timeout);
-      running.expired = new Promise(() => {});
+      running.allowCleanUp(this.project.timeout);
       for (const suite of this.suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.#attempt(() => this.#call(hook.body, hook.layers));
     }
     const pageErrors = running.errorSources.flatMap((read) => read());

@@ -17,6 +17,8 @@ use crate::{
     wire::{Entry, Kind, Left, Result as Found},
 };
 
+/// What is ignored stays so in upper and lower case, whatever the disk says.
+const ANY_CASE: [&str; 2] = ["-c", "core.ignorecase=true"];
 /// Folders that are never a part of a project.
 const NEVER: &[&str] = &[".git", "node_modules"];
 
@@ -48,9 +50,10 @@ fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
 pub fn list(root: &Path) -> Result<Listing> {
     let mut paths = Vec::new();
     let mut secrets = Vec::new();
+    let mut kinds = HashMap::new();
     if root.ancestors().any(|folder| folder.join(".git").exists()) {
         // Without Git nobody knows what it ignores, and that may be a secret.
-        collect(root, "", &mut paths, &mut secrets).map_err(|error| {
+        collect(root, "", &mut paths, &mut secrets, &mut kinds).map_err(|error| {
             Error::Setup(format!(
                 "nothing was sent, as Git does not say which files of {} it ignores:\n\n    {error}",
                 root.display()
@@ -62,7 +65,7 @@ pub fn list(root: &Path) -> Result<Listing> {
         secrets.extend(paths.extract_if(.., |path| is_secret(path)));
     }
     // What EveryTest keeps for itself, each computer has its own.
-    paths.retain(|path| !path.split('/').any(|name| name == ".everytest"));
+    paths.retain(|path| !is_own(path));
     paths.sort_unstable();
     paths.dedup();
     let unnamed = paths.extract_if(.., |path| path.contains(char::REPLACEMENT_CHARACTER)).collect();
@@ -71,26 +74,47 @@ pub fn list(root: &Path) -> Result<Listing> {
         let context = format!("cannot read {path} on this computer, so nothing was sent");
         entry(root, path).map_err(|source| Error::Io { context, source }).transpose()
     };
-    let entries = paths.into_iter().filter_map(read).collect::<Result<_>>()?;
+    let mut entries = paths.into_iter().filter_map(read).collect::<Result<Vec<_>>>()?;
+    for entry in entries.iter_mut().filter(|entry| entry.kind == Kind::File) {
+        entry.kind = kinds.get(&entry.path).copied().unwrap_or(Kind::File);
+    }
     Ok(Listing { entries, secrets, unnamed })
 }
 
-/// Lists a repository and those inside of it.
-fn collect(root: &Path, folder: &str, paths: &mut Vec<String>, secrets: &mut Vec<String>) -> io::Result<()> {
+/// Lists a repository and those inside of it. `kinds` gets what Git knows of a file and the disk does not say, as on Windows.
+fn collect(
+    root: &Path,
+    folder: &str,
+    paths: &mut Vec<String>,
+    secrets: &mut Vec<String>,
+    kinds: &mut HashMap<String, Kind>,
+) -> io::Result<()> {
     let here = root.join(folder);
-    let known = git(&here, &["ls-files", "-z", "--cached"])?;
+    let staged = git(&here, &["ls-files", "-z", "--stage"])?;
+    let is_off = |setting| git(&here, &["config", "--type=bool", setting]).is_ok_and(|value| value.trim() == "false");
+    let (programs, links) = (is_off("core.fileMode"), is_off("core.symlinks"));
+    let mut known = Vec::new();
+    for (about, name) in staged.split('\0').filter_map(|line| line.split_once('\t')) {
+        let path = format!("{folder}{name}");
+        if programs && about.starts_with("100755") {
+            kinds.insert(path.clone(), Kind::Program);
+        } else if links && about.starts_with("120000") {
+            kinds.insert(path.clone(), Kind::Link);
+        }
+        known.push(path);
+    }
     let new = git(&here, &["ls-files", "-z", "--others", "--exclude-standard"])?;
     let named =
         |text: &str| text.split('\0').filter(|name| !name.is_empty()).map(|name| format!("{folder}{name}")).collect::<Vec<_>>();
     let (hidden, new): (Vec<_>, Vec<_>) = named(&new).into_iter().partition(|path| is_secret(path));
     secrets.extend(hidden);
-    for path in named(&known).into_iter().chain(new) {
+    for path in known.into_iter().chain(new) {
         let full = root.join(&path);
         if full.is_dir() && !full.is_symlink() {
             // Git names another repository, and not what is in it.
             if full.join(".git").exists() {
                 let inner = format!("{}/", path.trim_end_matches('/'));
-                collect(root, &inner, paths, secrets)?;
+                collect(root, &inner, paths, secrets, kinds)?;
             }
         } else {
             paths.push(path);
@@ -183,6 +207,11 @@ pub fn place(root: &Path, path: &str) -> io::Result<PathBuf> {
         _ => None,
     });
     let parts: Vec<_> = parts.collect::<Option<_>>().ok_or_else(refused)?;
+    // Another way to write a path would pass for another file.
+    let is_plain = parts.iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("/") == path;
+    if !is_plain || cfg!(windows) && path.contains(':') {
+        return Err(refused());
+    }
     let Some((name, folders)) = parts.split_last() else { return Err(refused()) };
     let mut full = root.to_owned();
     for folder in folders {
@@ -243,6 +272,23 @@ fn set_program(_file: &Path, _is_program: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether nothing from the other side may be written here, whatever Git says, unless it was sent.
+pub fn is_private(path: &str) -> bool {
+    let path = path.to_lowercase();
+    path.split('/').any(|name| NEVER.contains(&name)) || is_own(&path) || is_secret(&path)
+}
+
+/// Whether a path, as far as it is there, has the names that the disk has. Most disks of a Mac and of Windows take others too.
+pub fn is_as_named(full: &Path) -> bool {
+    let there = full.ancestors().find(|path| path.symlink_metadata().is_ok());
+    there.is_none_or(|there| there.is_symlink() || there.canonicalize().is_ok_and(|real| real == there))
+}
+
+/// Whether EveryTest keeps this for itself.
+fn is_own(path: &str) -> bool {
+    path.split('/').any(|name| name == ".everytest")
+}
+
 /// Deletes what was sent before and is no longer there, and answers which of `entries` are missing or different.
 pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<Vec<usize>> {
     fs::create_dir_all(root)?;
@@ -261,8 +307,9 @@ pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<V
     Ok(entries.iter().enumerate().filter(|(_, wanted)| differs(wanted)).map(|(index, _)| index).collect())
 }
 
-/// What a run left: files written since it began that are not as they were sent.
-pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf]) -> Vec<Found> {
+/// What a run left: files written since it began that are not as they were sent. Those that a setup
+/// `made` stay there.
+pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf], made: &HashSet<PathBuf>) -> Vec<Found> {
     let sent: HashMap<&str, &Entry> = sent.iter().map(|entry| (entry.path.as_str(), entry)).collect();
     let found = walk(root, Some(since)).into_iter().filter_map(|path| {
         let now = entry(root, path).ok().flatten().filter(|entry| entry.kind != Kind::Link)?;
@@ -270,6 +317,11 @@ pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf]) 
             return None;
         }
         let left = kind_of(&root.join(&now.path), leaves);
+        if left == Left::Changed
+            && (is_own(&now.path) || !sent.contains_key(now.path.as_str()) && made.contains(&root.join(&now.path)))
+        {
+            return None;
+        }
         Some(Found { path: now.path, hash: now.hash, left })
     });
     found.collect()
@@ -298,8 +350,9 @@ pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
     let is_ignored = |path: &&&str| {
         let full = root.join(path);
         let folder = full.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(root);
-        let asked = Command::new("git").arg("-C").arg(folder).args(["check-ignore", "-q", "--"]).arg(&full).output();
-        asked.is_ok_and(|output| output.status.code() != Some(1))
+        let asked =
+            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full).output();
+        !asked.is_ok_and(|output| output.status.code() == Some(1))
     };
     paths.iter().filter(is_ignored).map(|path| (*path).to_owned()).collect()
 }
@@ -307,7 +360,7 @@ pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
 /// `None` if Git refuses to answer.
 fn ignored_at_once(root: &Path, paths: &[&str]) -> Option<HashSet<String>> {
     let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(["check-ignore", "-z", "--stdin"]);
+    command.arg("-C").arg(root).args(ANY_CASE).args(["check-ignore", "-z", "--stdin"]);
     let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let given = paths.join("\0");
     if let Some(mut input) = process.stdin.take() {
@@ -339,8 +392,20 @@ mod tests {
     fn writes_only_inside_of_the_project() {
         let root = std::env::temp_dir().join(format!("everytest-files-{}", std::process::id()));
         fs::create_dir_all(root.join("in")).unwrap();
-        for path in ["../out", "/etc/passwd", "", "in/../../out", ".git/hooks/pre-commit", "in/.GIT/config", ".git./x", "git~1/x"]
-        {
+        for path in [
+            "../out",
+            "/etc/passwd",
+            "",
+            "in/../../out",
+            ".git/hooks/pre-commit",
+            "in/.GIT/config",
+            ".git./x",
+            "git~1/x",
+            "in//a",
+            "in/./a",
+            "./a",
+            "in/a/",
+        ] {
             assert!(write(&root, path, Kind::File, b"x").is_err(), "{path}");
         }
         #[cfg(unix)]
@@ -351,6 +416,13 @@ mod tests {
         write(&root, "in/a", Kind::File, b"x").unwrap();
         assert_eq!(fs::read(root.join("in/a")).unwrap(), b"x");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn knows_what_nobody_else_may_write() {
+        let closed = ["node_modules/a.js", "a/NODE_MODULES/b.js", ".npmrc", "a/.EnvRC", ".everytest/setup/note"];
+        assert!(closed.iter().all(|path| is_private(path)));
+        assert!(!["test-results/a.txt", "a.spec.ts-snapshots/b.png", ".env.example"].iter().any(|path| is_private(path)));
     }
 
     #[test]
@@ -388,6 +460,32 @@ mod tests {
         fs::write(root.join(".git/config"), "[broken").unwrap();
         let problem = list(&root).err().unwrap().to_string();
         assert!(problem.contains("nothing was sent") && problem.contains("config"), "{problem}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn takes_from_git_what_the_disk_does_not_say() {
+        let root = std::env::temp_dir().join(format!("everytest-kinds-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (path, content) in [("a.txt", "1"), ("link", "a.txt"), ("new.sh", "2"), ("run.sh", "3")] {
+            write(&root, path, Kind::File, content.as_bytes()).unwrap();
+        }
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["add", "a.txt", "link", "run.sh"]).unwrap();
+        for (mode, path) in [("100755", "run.sh"), ("120000", "link")] {
+            let object = git(&root, &["hash-object", path]).unwrap();
+            git(&root, &["update-index", "--cacheinfo", &format!("{mode},{},{path}", object.trim())]).unwrap();
+        }
+        let kinds = |on_disk: &str| {
+            for setting in ["core.fileMode", "core.symlinks"] {
+                git(&root, &["config", setting, on_disk]).unwrap();
+            }
+            list(&root).unwrap().entries.into_iter().map(|entry| entry.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds("true"), [Kind::File; 4]);
+        // As Git sets it on Windows.
+        assert_eq!(kinds("false"), [Kind::File, Kind::Link, Kind::File, Kind::Program]);
         fs::remove_dir_all(root).unwrap();
     }
 

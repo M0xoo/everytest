@@ -2,7 +2,6 @@ name: Why the app runs slower under us
 on:
   push:
     branches: [app-slower-trial]
-    paths: [.github/workflows/flashwright.yml]
 permissions:
   contents: read
 concurrency:

@@ -227,6 +227,40 @@ describe('a button', () => {
     cy.document().then((doc) => { note('focus', doc.activeElement.tagName); });
   });
 
+  it('says the same click for a key as for a press', () => {
+    show(`<div id="d"><button id="b" type="button">b</button><button id="s">s</button><a id="a" href="#x">a</a><input id="c" type="checkbox"><input id="r" type="radio"><input id="p" type="button" value="p"></div><script>
+      log = [];
+      const say = (where) => (event) => log.push([where, event.target.id, event.constructor.name, event.isTrusted, event.bubbles, event.cancelable, event.composed, event.detail, event.button, event.buttons, event.clientX > 0, event.view === window].join(' '));
+      window.addEventListener('click', say('first'), true);
+      document.addEventListener('click', say('last'));
+    </script>`);
+    for (const id of ['b', 's', 'a', 'c', 'r', 'p']) for (const [name, key] of [['enter', '{enter}'], ['space', ' ']]) {
+      cy.get(`#${id}`).focus().type(key);
+      cy.window().then((win) => { note(`${name} on ${id}`, win.log.splice(0)); });
+    }
+  });
+
+  it('keeps the focus where its press leaves it', () => {
+    const acts = {
+      'is disabled': 'b.disabled = true',
+      'is disabled and asks for the focus': 'b.disabled = true; b.focus()',
+      'is disabled and asks soon': 'b.disabled = true; Promise.resolve().then(() => b.focus())',
+      'is disabled and asks later': 'b.disabled = true; setTimeout(() => b.focus(), 50)',
+      'is hidden and asks for the focus': 'b.style.display = "none"; b.focus()',
+      'is hidden and asks later': 'b.style.display = "none"; setTimeout(() => b.focus(), 50)',
+      'comes anew': 'b.outerHTML = b.outerHTML',
+      'moves': 'document.body.append(b)',
+    };
+    for (const type of ['mousedown', 'click']) for (const [name, act] of Object.entries(acts)) {
+      show(page('').replace('</script>', `b.on${type} = () => { ${act} };</script>`));
+      cy.get('#i').focus();
+      cy.get('#b').click();
+      cy.wait(150);
+      said(`${name}, ${type}`);
+      cy.document().then((doc) => { note('focus', doc.activeElement.tagName); });
+    }
+  });
+
   it('waits for a clock', () => {
     show(page('setTimeout(() => { document.title = "later"; }, 100)'));
     cy.get('#b').then(($b) => {
@@ -243,5 +277,90 @@ describe('a label', () => {
     show('<label id="l">x<input id="r" type="radio"></label><script>log = []; r.onclick = (e) => log.push([e.detail, e.isTrusted, e.constructor.name, e.clientX > 0]);</script>');
     cy.get('#l').click('left').dblclick('left');
     cy.window().then((win) => { note('press', win.log); });
+  });
+});
+
+describe('a field that was typed into', () => {
+  const PAGE = `<input id="i"><input id="j"><button id="b">b</button><script>
+    log = [];
+    for (const type of ['change', 'blur', 'focusout', 'focus', 'focusin']) window.addEventListener(type, (event) => {
+      if (event.target !== window) log.push([type, event.target.id, event.isTrusted].join(' '));
+    }, true);
+  </script>`;
+  const leaves = {
+    'goes': (win) => win.i.remove(),
+    'goes with all around it': (win) => { win.document.body.innerHTML = ''; },
+    'is replaced': (win) => { win.i.outerHTML = '<input id="i">'; },
+    'moves': (win) => win.document.body.append(win.i),
+    'is hidden': (win) => { win.i.style.display = 'none'; },
+    'is disabled': (win) => { win.i.disabled = true; },
+    'loses the focus': (win) => win.i.blur(),
+    'loses it to another': (win) => win.j.focus(),
+    'gets a text of the page': (win) => { win.i.value = 'page'; win.i.blur(); },
+  };
+  for (const [name, leave] of Object.entries(leaves)) {
+    it(name, () => {
+      show(PAGE);
+      cy.get('#i').type('ab');
+      cy.window().then((win) => { win.log.splice(0); leave(win); });
+      cy.wait(100);
+      cy.window().then((win) => { note('events', win.log); });
+    });
+  }
+
+  it('gets the focus again', () => {
+    show(PAGE);
+    cy.get('#i').type('ab');
+    cy.window().then((win) => { win.log.splice(0); });
+    cy.get('#i').focus();
+    cy.get('#i').type('c');
+    cy.get('#i').click();
+    cy.get('#i').blur();
+    cy.window().then((win) => { note('events', win.log); });
+  });
+
+  it('goes when something else is pressed', () => {
+    show(PAGE.replace('</script>', 'b.onclick = () => i.remove();</script>').replace('<button', '<button onmousedown="event.preventDefault()"'));
+    cy.get('#i').type('ab');
+    cy.window().then((win) => { win.log.splice(0); });
+    cy.get('#b').click();
+    cy.window().then((win) => { note('events', win.log); });
+  });
+});
+
+describe('typing by force', () => {
+  const FIELDS = {
+    'a field that is disabled': '<input id="i" value="v" disabled>',
+    'a text area that is disabled': '<textarea id="i" disabled>v</textarea>',
+    'a field that only shows': '<input id="i" value="v" readonly>',
+    'a field in a fieldset that is disabled': '<fieldset disabled><input id="i" value="v"></fieldset>',
+    'a field that is hidden': '<input id="i" value="v" style="display: none">',
+    'a disabled field in what can have the focus': '<div id="d" tabindex="0"><input id="i" value="v" disabled></div>',
+  };
+  for (const [name, field] of Object.entries(FIELDS)) {
+    it(name, () => {
+      show(`<input id="j">${field}<script>
+        log = [];
+        for (const type of ['pointerdown', 'mousedown', 'click', 'focus', 'blur', 'keydown', 'keypress', 'beforeinput', 'textInput', 'input', 'keyup', 'change']) window.addEventListener(type, (event) => {
+          if (event.target !== window) log.push([type, event.target.id || event.target.localName, event.key, event.target.value].join(' '));
+        }, true);
+      </script>`);
+      cy.get('#j').focus();
+      cy.get('#i').type('ab{backspace}{enter}', { force: true });
+      cy.get('#i').then(($i) => { note('value', $i.val()); });
+      cy.document().then((doc) => { note('focus', doc.activeElement.id || doc.activeElement.localName); });
+      cy.window().then((win) => { note('events', win.log); });
+      cy.get('#i').clear({ force: true });
+      cy.get('#i').then(($i) => { note('cleared', $i.val()); });
+    });
+  }
+});
+
+describe('scroll bars', () => {
+  it('take room', () => {
+    show('<div id="d" style="width: 100px; height: 100px; overflow: auto"><p style="height: 500px">x</p></div>');
+    cy.window().then((win) => { note('of a box', win.d.offsetWidth - win.d.clientWidth); });
+    show('<p style="height: 5000px">x</p>');
+    cy.window().then((win) => { note('of the page', win.innerWidth - win.document.documentElement.clientWidth); });
   });
 });

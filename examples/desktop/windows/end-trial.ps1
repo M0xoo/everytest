@@ -39,7 +39,12 @@ while ((Get-Date) -lt $end) {
   }
   $round.WaitForExit()
   if ($said) { $slowest = [Math]::Max($slowest, ((Get-Date) - $said).TotalMilliseconds) }
-  if (-not (Select-String -Path $out -Pattern "$Repeat passed" -Quiet)) { $failed++; Get-Content $out -Tail 30; Get-Content "$PWD\err.txt" -Tail 10 }
+  if (-not (Select-String -Path $out -Pattern "$Repeat passed" -Quiet)) { $failed++; Select-String -Path $out -Pattern "✗|plugin|closed|failed|Error" | Select-Object -First 25 | ForEach-Object { $_.Line }; Get-Content "$PWD\err.txt" -Tail 10
+    foreach ($dump in Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue) {
+      & $cdb -z $dump.FullName -lines -c ".ecxr; kn 60; !analyze -v; ~*kn 40; q" *> "stacks/crash-$rounds-$($dump.Name).txt"
+      "crash: stacks/crash-$rounds-$($dump.Name).txt"
+      Remove-Item $dump.FullName
+    } }
   if ($held -ge 3) { break }
 }
 "rounds $rounds, held $held, not passed $failed, slowest end after the summary $([int]$slowest) ms"

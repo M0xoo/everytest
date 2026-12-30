@@ -27,17 +27,19 @@ echo "playwright: $(theirs 3)"; alone; kept
 $isMac || exit 0
 # the recorder has to find an app that runs
 "$PWD/$electron" "$PWD/example/app" --fast > alone.txt 2>&1 & running=$!; sleep 3; sampled 5 || { apps; ps -Ao pid,command | grep Electron | head -5; echo 'NOTHING RECORDED'; exit 1; }; kill $running
-slow() { grep -aqE 'CLOSE.* (1[5-9]|[2-9][0-9]|1[0-9]{2})[0-9]{2} '; }
+# every close of the line took 1.9 s or more
+slow() { grep -a CLOSE | awk '{ n = 0; bad = 0; for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) { n++; if ($i < 1900) bad = 1 } } END { exit !(n >= 2 && !bad) }'; }
 seen=; launched=0
 while [ $SECONDS -lt 2700 ]; do
   TIMES=3 perl -e 'alarm 200; exec @ARGV' "$main" check --no-session --workers=4 --fully-parallel --repeat-each=40 -c own.config.ts own/slow.spec.ts > many.txt 2>&1
   launched=$((launched + 123)); took=$(before 3)
   echo "$(date +%T) after $launched starts: $(tail -1 many.txt), slow in it: $(grep -aE 'CLOSE' many.txt | grep -cE ' (1[5-9]|[2-9][0-9]|1[0-9]{2})[0-9]{2} '); $took"
-  if echo "$took" | slow || slow < many.txt; then seen=1; break; fi
+  if echo "$took" | slow && before 3 | slow; then seen=1; break; fi
 done
 [ -n "$seen" ] || { echo 'NEVER SLOW'; exit 1; }
 echo "== in that state, $(date +%T)"
 echo "main: $(before 3)"; echo "playwright: $(theirs 3)"
 kept; kept
-echo "main again: $(before 2)"
+again=$(before 3); echo "main again: $again"
+echo "$again" | slow || { echo "THE STATE WAS GONE AT THE END"; exit 1; }
 exit 0

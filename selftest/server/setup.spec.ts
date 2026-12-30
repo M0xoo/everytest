@@ -92,9 +92,9 @@ test('a link is over after 15 minutes', async ({ own, request, terminal }) => {
   const secret = (await own.begin()).split('/').pop();
   const later = `const { DatabaseSync } = require('node:sqlite');
     const store = new DatabaseSync(process.argv[1]);
-    const { expires } = store.prepare("SELECT expires FROM entries WHERE key = 'owner-link'").get();
+    const { expires } = store.prepare("SELECT expires FROM entries WHERE key = 'owner/link'").get();
     console.log(expires - Math.floor(Date.now() / 1000));
-    store.prepare("UPDATE entries SET expires = expires - 900 WHERE key = 'owner-link'").run();`;
+    store.prepare("UPDATE entries SET expires = expires - 900 WHERE key = 'owner/link'").run();`;
   const { stdout, stderr } = await terminal.exec(['node', '-e', later, join(own.folder, 'everytest.db')]);
   expect(Number(stdout), stderr).toBeGreaterThan(14 * 60);
   expect(Number(stdout)).toBeLessThanOrEqual(15 * 60);
@@ -106,7 +106,7 @@ test('keeps no link, only what proves it', async ({ own }) => {
   const kept = ['everytest.db', 'everytest.db-wal', 'server.yml'].map(name => join(own.folder, name)).filter(existsSync);
   expect(kept.length).toBeGreaterThan(1);
   const all = kept.map(file => readFileSync(file, 'latin1')).join('\n');
-  expect(all).toContain('owner-link');
+  expect(all).toContain('owner/link');
   expect(all).not.toContain(secret);
 });
 

@@ -102,7 +102,7 @@ export async function prepare(called, choose) {
       const next = `${tools.indexOf(tool)}, ${how.warm}`;
       if (suite.isHeldByOne && holder !== next) {
         stopSessions();
-        suite.free?.();
+        await suite.free?.();
         holder = next;
         if (how.warm) await bench.run(tool, { ...how, isCounted: false });
       }

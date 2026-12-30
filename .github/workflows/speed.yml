@@ -6,7 +6,7 @@ on:
     inputs:
       suites:
         description: Which suites, separated by spaces; `web-long@selenium` is the long one against Selenium only
-        default: web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android ios
+        default: web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android android-appium android-appium-usual ios
       rounds:
         description: How often each tool runs each suite
         default: "7"
@@ -27,7 +27,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android ios' }}
+          SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android android-appium android-appium-usual ios' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

@@ -57,6 +57,9 @@ On the web both tools have to start the same browser: another one, or another ve
 server look up, in runs that do not count for time, which program opened its page. Cypress cannot drive the headless shell of `web`, so
 `web-chrome` runs the same tests with a whole Chrome in both.
 
+`android-appium` runs the same tests, written for Appium, against its server and against `everytest appium`; `android-appium-usual` does so with
+Appium's usual settings, where it waits until the app is idle.
+
 On a phone a long suite takes minutes a run, so it is only measured from the start, without a session.
 
 An app that keeps something between runs has a `reset`, which is called before each.

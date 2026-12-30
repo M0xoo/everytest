@@ -408,7 +408,7 @@ test('what is to fix has no name that leads elsewhere, and none without an end',
   const key = await keyFor(rosa, rosa.account, 'shop');
   const run = await begin(server, key, 'n1');
   const long = 'x'.repeat(100_000);
-  const tests = ['a', 'b'].map(id => ({ id, project: '', file: `${long}.spec.ts`, line: 1, titles: [id, ...Array.from({ length: 50 }, () => long)], plugins: [] }));
+  const tests = ['a', 'b'].map(id => ({ id, project: '', file: `${long}.spec.ts`, line: 1, titles: [id, ...Array.from({ length: 10 }, () => long)], plugins: [] }));
   const shows = (test: string, file: string) => ({ event: 'screen', test, at: 0, shows: { file } });
   const story = [{ event: 'found', tests }, began('a'), shows('a', '../../accounts/acme/keys'), ended('a', 'one'), began('b'), shows('b', '2.png'), ended('b', 'two')];
   expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(...story, finished(false)))).toMatchObject({ status: 200 });

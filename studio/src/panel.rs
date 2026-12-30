@@ -129,6 +129,7 @@ fn note(state: &State, test: &Test) -> Option<String> {
         Status::Passed if test.failures == 1 => "It failed once before it passed".to_owned(),
         Status::Passed if test.is_flaky() => format!("It failed {} times before it passed", test.failures),
         Status::Passed if !test.errors.is_empty() => "It failed, as the test says it should".to_owned(),
+        Status::Passed if test.steps.is_empty() => "This test has no steps".to_owned(),
         Status::Stopped => "The run was stopped here".to_owned(),
         Status::New if state.opened.is_some() => "It did not run".to_owned(),
         _ => return None,

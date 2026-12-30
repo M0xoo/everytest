@@ -493,6 +493,30 @@ fn every_failure_of_a_test_is_explained() {
 }
 
 #[test]
+fn a_failed_check_says_what_was_there_instead() {
+    let title = "expect(page.getByLabel('Name')).toHaveValue()";
+    let message = format!("Error: {title} failed\n\nExpected: \"Ada\"\nReceived: \"Bob\"");
+    let (window, root) = opened(&[
+        began("saves", 0),
+        step("saves", 1, title),
+        step_ended("saves", 1, Some(&message)),
+        ended("saves", "failed", false, &[&message]),
+        finished(false),
+    ]);
+    assert!(reads(&window, "Expected: \"Ada\"\nReceived: \"Bob\""));
+    assert!(!reads(&window, "Expect("));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_test_without_steps_says_so() {
+    let (window, root) = opened(&[began("saves", 0), ended("saves", "passed", true, &[]), finished(true)]);
+    assert!(reads(&window, "This test has no steps"));
+    assert!(!reads(&window, "No picture of it was kept"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn what_was_printed_is_there() {
     let printed = |text: &str, is_error: bool| json!({ "event": "printed", "text": text, "is_error": is_error });
     let (mut window, root) = opened(&[

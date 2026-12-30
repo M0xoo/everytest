@@ -174,7 +174,8 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, total: f64, room: f
                 if let Some(image) = state.small(look) {
                     shown = shown.pixels_fit(image.pixels(), SurfaceFit::Fill);
                 }
-                shown = shown.border(0.5, paint.line);
+                // Over the picture, as a white page has no edge of its own.
+                shown = shown.child(el().size(wide, PICTURE).absolute(0.0, 0.0).radius(2.0).border(1.0, paint.line));
             }
         }
         if failed.is_some_and(|failed| time > failed) {

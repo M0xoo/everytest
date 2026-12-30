@@ -572,7 +572,7 @@ const scrollSlowly = (target, { left, top }, options) =>
   new Promise((resolve) => {
     const from = isWindow(target) ? { left: target.scrollX, top: target.scrollY } : { left: target.scrollLeft, top: target.scrollTop };
     const { duration = 0 } = options;
-    const go = (part) => target.scrollTo({ left: from.left + (left - from.left) * part, top: from.top + (top - from.top) * part, behavior: 'instant' });
+    const go = (part) => target.scrollTo({ left: Math.round(from.left + (left - from.left) * part), top: Math.round(from.top + (top - from.top) * part), behavior: 'instant' });
     if (!duration) {
       go(1);
       return resolve();

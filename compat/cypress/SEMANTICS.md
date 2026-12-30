@@ -77,7 +77,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `type` presses its element and sends the keys to what has the focus then. If the page prevents the `mousedown`, that is what had it before;
   if nothing has it, the command fails.
 - `scrollTo` reckons its places from the content width of a box before 16, without padding and as if scroll bars took no room, and from
-  the `clientWidth` in 16; of a page from the smaller one of `html` and `body`.
+  the `clientWidth` in 16; of a page from the smaller one of `html` and `body`. It scrolls to whole pixels.
 - What a press cannot focus, as something that its `mousedown` hid, hears `focus` and `focusin` all the same.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.

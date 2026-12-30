@@ -547,6 +547,7 @@ describe('scroll bars', () => {
 
   const boxes = {
     plain: '',
+    'of an odd size': 'width: 201px; height: 201px',
     'with a border': 'border: 10px solid',
     'with padding': 'padding: 20px',
     'with both': 'border: 10px solid; padding: 20px',

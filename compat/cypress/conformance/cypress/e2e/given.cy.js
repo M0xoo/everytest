@@ -485,6 +485,17 @@ describe('a focus that a page takes its own way', () => {
     said('by a script');
   });
 
+  for (const type of ['pointerdown', 'mousedown', 'focusout', 'mouseup']) {
+    it(`for what is pressed, on ${type}`, () => {
+      show(page('<div id="d" tabindex="0">d</div><button id="b">b</button>', `window.addEventListener("${type}", () => b.focus());`));
+      cy.get('#d').focus();
+      cy.get('#b').click();
+      said('press');
+      cy.get('#b').click();
+      said('press again');
+    });
+  }
+
   const typed = { 'a field': '<input id="x">', 'a box': '<div id="x" tabindex="0">x</div>', 'a button': '<button id="x">x</button>', 'an editor': '<div id="x" contenteditable>x</div>' };
   for (const [name, element] of Object.entries(typed)) for (const [from, start] of [['a button', '#b'], ['a field', '#i'], ['nothing', null]]) {
     it(`for ${name} whose press is prevented, from ${from}`, () => {

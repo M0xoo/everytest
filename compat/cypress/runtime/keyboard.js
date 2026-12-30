@@ -346,12 +346,13 @@ const typed = async (command, subject, text, options) => {
     moveTo(options.force ? element : target, point);
     let isTold = false;
     press(options.force ? element : target, point, { isForced: Boolean(options.force), onFocus: (hasFocus) => { isTold = hasFocus; } });
-    if (options.force ? !isTold && !isDisabled(element) : !isInside(activeOf(doc), element)) focusByPress(element);
-    // What is no field itself may give the focus to one inside.
-    if (!options.force && !isTypeable(first) && [null, doc.body].includes(activeOf(doc))) {
+    if (options.force && !isTold && !isDisabled(element)) focusByPress(element);
+    // The keys go to what has the focus now, whatever that is.
+    if (!options.force && [null, doc.body].includes(activeOf(doc))) {
+      if (isTextField(first) || first.isContentEditable) stop(`\`cy.type()\` failed because it targeted a disabled element.\n\nThe element typed into was:\n\n  > ${shortHtml(first)}\n\nEnsure the element does not have an attribute named \`disabled\` before typing into it.`);
       stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${shortHtml(first)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
     }
-    const field = isTextField(element) ? element : activeOf(doc);
+    const field = isTextField(element) && options.force ? element : activeOf(doc);
     if (field && isTextField(field) && !carets.has(field)) setCaret(field, field.value.length);
     await page.nextFrame();
     await breathe();

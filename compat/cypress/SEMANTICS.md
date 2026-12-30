@@ -72,6 +72,12 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - A page that calls `focus()` on something visible that is disabled and has a `tabindex`, or is in a disabled `fieldset` or in what is
   `inert`, takes the focus from what had it. The element hears `focus` and `focusin` each time, and nothing has the focus. React does
   this to a button that its own press disables.
+- A page that calls `focus()` on its `body` changes nothing. If it gives the focus to a button while that is pressed, the button hears
+  `focus` and `focusin` twice.
+- `type` presses its element and sends the keys to what has the focus then. If the page prevents the `mousedown`, that is what had it before;
+  if nothing has it, the command fails.
+- `scrollTo` reckons its places from the content width of a box before 16, without padding and as if scroll bars took no room, and from
+  the `clientWidth` in 16; of a page from the smaller one of `html` and `body`.
 - What a press cannot focus, as something that its `mousedown` hid, hears `focus` and `focusin` all the same.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.

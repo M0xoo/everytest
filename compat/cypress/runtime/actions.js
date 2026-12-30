@@ -34,7 +34,7 @@ const sayMoved = (element, type, bubbling) => {
   element.dispatchEvent(new FocusEvent(bubbling, { view, bubbles: true }));
 };
 /** Cypress moves the focus to what is disabled too, if it has a tabindex. The browser does not, so nothing has it then. */
-const takesFocus = (element) => isFocusable(element) && (!isDisabled(element) || element.matches('[tabindex], [contenteditable]'));
+const takesFocus = (element) => isFocusable(element) && !['body', 'html'].includes(nameOf(element)) && (!isDisabled(element) || element.matches('[tabindex], [contenteditable]'));
 /** A window that does not have the focus gets no events when it moves. Cypress sends them itself then, also when the page moves it. */
 const sayFocus = (win) => {
   const { document: doc } = win;
@@ -63,7 +63,8 @@ const sayFocus = (win) => {
       if (hears(this, 'focus', () => focus.apply(this, options)) || before === this) return;
       if (focused() !== this) {
         if (!takesFocus(this) || !isVisible(this)) return;
-        before?.blur();
+        if (before && focused() !== before) sayMoved(before, 'blur', 'focusout');
+        else before?.blur();
       } else if (before) sayMoved(before, 'blur', 'focusout');
       sayMoved(this, 'focus', 'focusin');
     };
@@ -269,6 +270,7 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
     return under;
   };
   const disabled = isDisabled(element);
+  const { activeElement: had } = element.ownerDocument;
   const pointerDown = send(element, 'PointerEvent', 'pointerdown', { ...init, ...POINTER, buttons, pressure: 0.5, detail: 0 });
   let hasFocus = false;
   if (!pointerDown.isPrevented) {
@@ -280,7 +282,11 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
       if (['body', 'html'].includes(nameOf(focusable))) {
         leave(activeElement);
         activeElement?.blur?.();
-      } else focusByPress(focusable);
+      } else {
+        // It is said again when the page gave it the focus for this press.
+        if (activeElement === focusable && had !== focusable) sayMoved(focusable, 'focus', 'focusin');
+        focusByPress(focusable);
+      }
       hasFocus = true;
       placeCaret(element, activeElement);
     }
@@ -593,13 +599,26 @@ action('scrollTo', async function (subject, first, second, third) {
   const target = isWhole ? page.window : found;
   const box = isWhole ? page.document.scrollingElement : target;
   const sizes = () => ({ wide: box.scrollWidth, high: box.scrollHeight, across: isWhole ? page.window.innerWidth : box.clientWidth, down: isWhole ? page.window.innerHeight : box.clientHeight });
+  /** What it reckons the way with: before 16 a box counts without its padding, and as if its bars took no room. */
+  const reckoned = () => {
+    if (isWhole) {
+      const { documentElement: root, body } = page.document;
+      const most = (name) => Math.max(root[name], body?.[name] ?? 0);
+      const least = (name) => Math.min(root[name], body?.[name] ?? Infinity);
+      return { wide: most('scrollWidth'), high: most('scrollHeight'), across: least('clientWidth'), down: least('clientHeight') };
+    }
+    if (isVersion(16)) return sizes();
+    const style = styleOf(box);
+    const within = (whole, ...sides) => sides.reduce((rest, side) => rest - Number.parseFloat(style[`padding${side}`]) - Number.parseFloat(style[`border${side}Width`]), whole);
+    return { ...sizes(), across: within(box.offsetWidth, 'Left', 'Right'), down: within(box.offsetHeight, 'Top', 'Bottom') };
+  };
   if (options.ensureScrollable !== false && !options.force) {
     await retry(() => {
       const { wide, high, across: seenAcross, down: seenDown } = sizes();
       if (isWhole ? wide <= seenAcross && high <= seenDown : !isScrollable(target)) stop(failure(this, `this element is not scrollable:\n\n\`${isWhole ? '<window>' : shortHtml(target)}\`\n\nMake sure you're targeting the correct element or use \`{ensureScrollable: false}\` to disable the scrollable check.`).replace(/\n\nFix this problem.*$/, ''));
     }, options.timeout ?? setting('defaultCommandTimeout'));
   }
-  const now = sizes();
+  const now = reckoned();
   let left;
   let top;
   if (across in POSITIONS && typeof across === 'string') {

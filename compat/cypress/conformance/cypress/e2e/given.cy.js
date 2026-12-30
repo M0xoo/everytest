@@ -451,6 +451,51 @@ describe('a page that asks for the focus', () => {
   }
 });
 
+describe('a focus that a page takes its own way', () => {
+  const page = (body, act = '') => `${body}<script>
+    log = [];
+    for (const type of ['mousedown', 'focus', 'focusin', 'blur', 'focusout', 'keydown', 'input', 'change', 'click']) window.addEventListener(type, (event) => {
+      if (event.target !== window) log.push([type, event.target.id || event.target.localName, event.isTrusted, document.activeElement.id].join(' '));
+    }, true);
+    ${act}
+  </script>`;
+  const said = (name) => cy.window().then((win) => { note(name, [win.log.splice(0), win.document.activeElement.id]); });
+
+  it('by the page itself', () => {
+    show(page('<input id="i"><button id="b">b</button>'));
+    cy.window().then((win) => { win.document.body.focus(); });
+    said('from nothing');
+    cy.get('#i').focus();
+    cy.window().then((win) => { win.document.body.focus(); });
+    said('from a field');
+    cy.window().then((win) => { win.document.documentElement.focus(); });
+    said('to the root');
+  });
+
+  it('while the focus moves', () => {
+    show(page('<div id="d" tabindex="0">d</div><button id="b">b</button><button id="o">o</button>', 'd.addEventListener("focusout", () => b.focus());'));
+    cy.get('#d').focus();
+    said('begin');
+    cy.get('#b').click();
+    said('to what is pressed');
+    cy.get('#d').focus();
+    cy.get('#o').click();
+    said('to something else');
+    cy.window().then((win) => { win.d.focus(); win.log.splice(0); win.b.focus(); });
+    said('by a script');
+  });
+
+  const typed = { 'a field': '<input id="x">', 'a box': '<div id="x" tabindex="0">x</div>', 'a button': '<button id="x">x</button>', 'an editor': '<div id="x" contenteditable>x</div>' };
+  for (const [name, element] of Object.entries(typed)) for (const [from, start] of [['a button', '#b'], ['a field', '#i'], ['nothing', null]]) {
+    it(`for ${name} whose press is prevented, from ${from}`, () => {
+      show(page(`<button id="b">b</button><input id="i">${element}`, 'x.addEventListener("mousedown", (event) => event.preventDefault());'));
+      if (start) cy.get(start).focus();
+      cy.get('#x').type('a{downarrow}');
+      said('type');
+    });
+  }
+});
+
 describe('Enter in a form', () => {
   const INSIDE = {
     button: '<button id="x" type="button">x</button>',

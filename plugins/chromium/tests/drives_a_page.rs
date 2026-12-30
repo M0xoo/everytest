@@ -653,6 +653,23 @@ fn only_a_password_in_a_frame_is_a_secret() {
 }
 
 #[test]
+fn measures_what_a_click_opened_once_it_is_in_its_place() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "requestAnimationFrame(() => (menu.style.top = '300px'))";
+    let html = format!(
+        "<button onclick=\"{script}\">Open</button><p id=menu style='position: absolute; top: 100px; margin: 0'>Menu</p>"
+    );
+    for _ in 0..5 {
+        plugin.call(session, "goto", page(&html)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Open") })).unwrap();
+        let menu = json!([{ "kind": "css", "value": "#menu" }]);
+        let place = plugin.call(session, "read", json!({ "target": menu, "property": "box" })).unwrap();
+        assert_eq!(place["y"], 300.0, "{place}");
+    }
+}
+
+#[test]
 fn looks_again_which_frame_matches() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

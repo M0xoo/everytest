@@ -301,7 +301,11 @@ class RunningTest {
     // Calls into the engine give up at the deadline and say why, so let them speak too.
     this.#timer = setTimeout(() => {
       this.checkTime();
-      this.#timer = setTimeout(() => this.#expire(this.outOfTime), 100);
+      this.#timer = setTimeout(() => {
+        // The first look came too early if the timer was ahead of the clock.
+        this.checkTime();
+        this.#expire(this.outOfTime);
+      }, 100);
     }, Math.max(0, this.deadline - now()));
   }
 

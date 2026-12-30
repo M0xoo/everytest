@@ -2,6 +2,7 @@
 // usage: node compare.mjs <everytest binary>   (with @playwright/test installed here)
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { stripVTControlCharacters } from 'node:util';
 
 const directory = import.meta.dirname;
 const run = (command, args) => {
@@ -13,6 +14,23 @@ const run = (command, args) => {
 };
 
 const reference = new Map();
+/** What went wrong in every attempt of a test, by its name: a test that passes in the end says nothing of it otherwise. */
+const wrong = { playwright: new Map(), everytest: new Map() };
+const collect = (tool, suite, titles = []) => {
+  for (const spec of suite.specs ?? []) {
+    const attempts = spec.tests.flatMap(({ results }) => results.filter(({ status }) => status !== 'passed' && status !== 'skipped'));
+    wrong[tool].set([spec.file, ...titles, spec.title].join(' › '), attempts);
+  }
+  for (const child of suite.suites ?? []) collect(tool, child, [...titles, child.title]);
+};
+const explain = (name) => {
+  for (const [tool, tests] of Object.entries(wrong)) {
+    for (const { status, retry, duration, errors } of tests.get(name) ?? []) {
+      const said = errors.map(({ message, location }) => `${stripVTControlCharacters(message ?? '')}${location ? `\nat line ${location.line}` : ''}`);
+      console.log(`    ${tool}, try ${retry + 1}, ${status} after ${duration} ms: ${said.join('\n').replaceAll('\n', '\n      ')}`);
+    }
+  }
+};
 const NAMES = { expected: 'passed', unexpected: 'failed', flaky: 'flaky', skipped: 'skipped' };
 const visit = (suite, titles) => {
   for (const spec of suite.specs ?? []) {
@@ -29,10 +47,15 @@ const visit = (suite, titles) => {
 const playwright = ['node_modules/@playwright/test/cli.js', 'test'];
 run(process.execPath, [...playwright, 'pictures', '--update-snapshots=missing']);
 const theirs = run(process.execPath, playwright);
-for (const file of JSON.parse(theirs.stdout).suites) visit(file, []);
+for (const file of JSON.parse(theirs.stdout).suites) {
+  visit(file, []);
+  collect('playwright', file);
+}
 
 const mine = run(process.argv[2], ['check', ...process.argv.slice(3)]);
 if (!existsSync(`${directory}/.everytest/last-run.json`)) throw new Error(mine.stdout + mine.stderr);
+// Another reporter may have been asked for.
+if (mine.stdout.startsWith('{')) for (const file of JSON.parse(mine.stdout).suites) collect('everytest', file);
 const verdicts = new Map(
   JSON.parse(readFileSync(`${directory}/.everytest/last-run.json`, 'utf8')).tests.map(({ title, verdict }) => {
     return [[title.match(/(?:tests\/)?([\w.-]+\.(?:tsx?|mjs)):\d+/)[1], title.split(' › ').slice(2).join(' › ')].join(' › '), verdict];
@@ -57,10 +80,12 @@ for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (reference.get(name) === verdicts.get(name)) continue;
   if (isByChance(name)) {
     console.log(`${name}: flaky in Playwright, which does not wait for the drawing`);
+    explain(name);
     continue;
   }
   differences++;
   console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);
+  explain(name);
 }
 console.log(`${reference.size} tests, ${differences} judged differently`);
 process.exitCode = differences ? 1 : 0;

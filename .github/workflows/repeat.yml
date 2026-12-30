@@ -6,23 +6,30 @@ permissions:
   contents: read
 jobs:
   build:
-    name: the preview's own package
     runs-on: ubuntu-24.04
-    permissions:
-      actions: read
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        include:
+          - { name: ours, commit: 6cf178ee632d2d791f56f1cc73a33e971fdb4471 }
+    name: build ${{ matrix.name }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
-          gh run download 52853194124 -R "$GITHUB_REPOSITORY" -n built-linux-x86_64
-          echo "251c419efe4e09e566ff13e4d0b4eace9b6534729327ebc09ddcca93b2829431  everytest-linux-x86_64.tar.gz" | sha256sum -c
-          mkdir built && tar -xzf everytest-linux-x86_64.tar.gz && mv everytest-linux-x86_64 built/ours
-          test "$(built/ours/everytest --version | grep -o '0.0.1-preview.*')" = 0.0.1-preview.43d309ba
-          tar -cf built-ours.tar built
+          cargo build --release --locked
+          mkdir -p built/$NAME
+          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/$NAME/ \;
+          tar -cf built-$NAME.tar built
         env:
-          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ matrix.name }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: built-ours
-          path: built-ours.tar
+          name: built-${{ matrix.name }}
+          path: built-${{ matrix.name }}.tar
           retention-days: 3
   people:
     needs: build
@@ -35,6 +42,24 @@ jobs:
         include:
           - { project: next-intl, node: 26.15.1, shard: '', rounds: 3 }
           - { project: survey-library, node: 22, shard: '', rounds: 1 }
+          - { project: documenso-api, node: 24, shard: '', rounds: 1 }
+          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '1/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '3/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '4/4', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '1/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '2/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '3/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '4/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '5/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '6/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '7/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '8/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '9/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '10/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '11/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '12/12', rounds: 1 }
     name: ${{ matrix.project }} ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

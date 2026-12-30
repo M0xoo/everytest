@@ -25,16 +25,20 @@ while ((Get-Date) -lt $end -and $crashes -lt 3) {
     Start-Sleep 4
     $plugin = Get-Process everytest-desktop | Select-Object -First 1
     & $cdb -pv -p $plugin.Id -c "!heap -p; q" *> stacks/control-heap.txt
-    if (-not (Select-String -Path stacks/control-heap.txt -Pattern "page heap|DPH_HEAP_ROOT|NormalHeap" -Quiet)) { Get-Content stacks/control-heap.txt -Tail 20; "the page heap is not on"; exit 1 }
+    if (-not (Select-String -Path stacks/control-heap.txt -Pattern "PAGE_HEAP" -Quiet)) { Get-Content stacks/control-heap.txt -Tail 20; "the page heap is not on"; exit 1 }
   }
   if (-not $round.WaitForExit(180000)) { "round $rounds took 3 minutes"; Stop-Process -Name everytest-desktop -Force; $round.WaitForExit(20000) | Out-Null }
-  "round ${rounds}: code $($round.ExitCode) $((Select-String -Path out.txt,err.txt -Pattern 'passed \(|failed,|starts,' | Select-Object -Last 1).Line)"
+  $said = Select-String -Path out.txt,err.txt -Pattern "passed|starts," | Select-Object -Last 1
+  "round ${rounds}: code $($round.ExitCode) $($said.Line)"
   foreach ($dump in Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue) {
     $crashes++
     $to = "stacks/crash-$rounds-$($dump.Name).txt"
     & $cdb -z $dump.FullName -lines -c ".ecxr; .exr -1; r; kn 60; ~*kn 40; q" *> $to
     $at = Select-String -Path $to -Pattern "Attempt to \w+ (?:from|to) address ([0-9a-f``]+)" | Select-Object -First 1
-    if ($at) { & $cdb -z $dump.FullName -lines -c "!heap -p -a $($at.Matches[0].Groups[1].Value); q" *>> $to }
+    if ($at) {
+      $address = $at.Matches[0].Groups[1].Value
+      & $cdb -z $dump.FullName -lines -c "!heap -p -a $address; q" *>> $to
+    }
     "crash: $to"
     Remove-Item $dump.FullName
   }

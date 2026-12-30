@@ -108,6 +108,9 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: TypeScript from stdin as JavaScript
+    #[command(hide = true)]
+    Untyped { file: PathBuf },
     /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
     #[command(hide = true)]
     ForCypress { output: PathBuf, files: Vec<PathBuf> },
@@ -162,18 +165,21 @@ enum ServerCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be, such as `connection`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci`
         kind: String,
-        /// Where to put it, such as `tools/our-tunnel.mjs`
+        /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
     },
     /// Run what the plugins of EveryTest itself have to pass
     Check {
         /// Its name, or where its file is
         plugin: String,
-        /// Its options, as they would be in `machines.yml`, such as `host=build-box`
+        /// Its options, as they would be in the file that names it, such as `host=build-box`
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
+        /// What to try it with: files for a `format`, names of secrets that it knows for `secrets`
+        #[arg(last = true)]
+        files: Vec<PathBuf>,
     },
 }
 
@@ -285,7 +291,8 @@ struct CheckArgs {
     /// Start everything from scratch and leave nothing running; the default when `CI` is set
     #[arg(long)]
     no_session: bool,
-    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
+    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`, or the
+    /// name of a plugin
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
@@ -343,11 +350,12 @@ async fn main() -> ExitCode {
             server::link(&config, name).await.map(|()| true)
         }
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
-        Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
+        Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::Untyped { file } => untyped(&file).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
             everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
@@ -369,6 +377,14 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
         remote::Ending::Stopped => std::process::exit(130),
         ending => Ok(ending == remote::Ending::Passed),
     }
+}
+
+fn untyped(file: &Path) -> Result<()> {
+    let source = std::io::read_to_string(std::io::stdin())
+        .map_err(|source| Error::Io { context: "cannot read the source".into(), source })?;
+    let code = everytest_cypress::untyped(&source, file).map_err(|error| Error::Setup(format!("{}: {error}", file.display())))?;
+    print!("{code}");
+    Ok(())
 }
 
 /// Whether a run has all that `everytest.yml` asks for.
@@ -448,16 +464,23 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(
-            remote::check(&on, &on, &directory, options, given.unwrap_or_default(), None, &|output| output.print()).await,
-        );
+        let given = given.unwrap_or_default();
+        let run = || async {
+            let show = |output: Output| output.print();
+            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await)
+        };
+        return until_agreed(run).await;
     }
     if let Some(given) = given {
         if proof.is_some() {
             eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
         }
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
+        let run = || async {
+            let show = |output: Output| output.print();
+            shown_afar(remote::check_here(&directory, options.clone(), given.clone(), &show).await)
+        };
+        return until_agreed(run).await;
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
@@ -466,11 +489,21 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = check_here(directory, options, use_session, show).await;
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
     passed
+}
+
+/// Runs, and does it again after somebody agreed to a plugin.
+async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
+    loop {
+        match run().await {
+            Err(Error::Asks(question)) => question.ask()?,
+            outcome => return outcome,
+        }
+    }
 }
 
 async fn check_here(

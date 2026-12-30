@@ -259,6 +259,21 @@ test('what is exactly at a limit still runs, and nothing after it', async ({ lim
   }
 });
 
+test('short runs count their seconds, not a minute each', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 3, longest: 1', ', least: 0');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  for (const name of ['a', 'b', 'c']) {
+    const run = await Run.begin(server, key, name, 2);
+    await run.is('running');
+    await run.finish();
+    await expect.poll(() => Object.keys(kept(server, 'spent/')[0].going)).toEqual([]);
+  }
+  // Six machines were on, each for a moment.
+  expect(starts(server)).toHaveLength(6);
+  expect(await usage(rosa, 'rosa')).toMatchObject({ used: 1, of: 3 });
+});
+
 test('runs of different people that come at the same moment do not pass the budget or the number of machines', async ({ limited, person, request }) => {
   const budget = await limited('budget: 8, longest: 1', ', start: 3, minute: 1');
   const machines = await limited('machines: 2');
@@ -439,7 +454,7 @@ test('several machines share the last minutes and the rest of the budget', async
   const rosa = await enter(minutes, person, request, 'rosa');
   const run = await Run.begin(minutes, await keyFor(rosa, 'rosa'), 'a', 2);
   await run.is('running');
-  expect(starts(minutes).map(line => line.split(' ')[2])).toEqual(['2', '2']);
+  expect(starts(minutes).map(line => line.split(' ')[2])).toEqual(['2.5', '2.5']);
   const few = await limited('minutes: 2, longest: 10');
   const ben = await enter(few, person, request, 'ben');
   await (await Run.begin(few, await keyFor(ben, 'ben'), 'a', 4)).is('running', 'it has 2 of the 4 machines it wanted: only 2 min were left');

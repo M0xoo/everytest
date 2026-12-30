@@ -115,9 +115,10 @@ fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
         let is_pause = |segment: &Segment| segment.kind == phase::SLEEP && !matches!(segment.detail, Some("slowMo" | "delay"));
         while let Some(at) = rest.iter().position(is_pause) {
             rest = &rest[at..];
-            // The way to the plugin and back lies in the middle of a pause.
-            let is_part =
-                |segment: &&Segment| is_pause(segment) || (segment.kind == phase::ENGINE && segment.to - segment.from < 300);
+            // The way to the plugin and back lies in the middle of a pause, and a moment that nobody explains.
+            let is_way =
+                |segment: &Segment| matches!(segment.kind, phase::ENGINE | phase::UNEXPLAINED) && segment.to - segment.from < 300;
+            let is_part = |segment: &&Segment| is_pause(segment) || is_way(segment);
             let mut parts = rest.iter().take_while(is_part).count();
             while rest[parts - 1].kind != phase::SLEEP {
                 parts -= 1;
@@ -396,6 +397,25 @@ mod tests {
         let finding = found(Cause::FixedPause, json!([paused("a")]));
         assert_eq!((finding.saves_ms, finding.place.as_deref()), (1000.0, Some("a.spec.ts:3")));
         assert_eq!(finding.evidence, "a fixed pause of 1.0 s: the step after it had nothing to wait for");
+    }
+
+    #[test]
+    fn a_moment_that_nobody_explains_does_not_make_two_pauses_of_one() {
+        // A slow computer takes a moment before the plugin gets to it, a fast one takes none that can be measured.
+        for moment in [0.0, 0.1, 5.0] {
+            let mut ran = paused("a");
+            let told = json!([
+                { "kind": "sleep", "at": 100, "ms": 1000 },
+                { "kind": "engine", "at": 100.1, "ms": 990 },
+                { "kind": "unexplained", "at": 100.2, "ms": 989 },
+                { "kind": "sleep", "at": 100.2 + moment, "ms": 980 },
+                { "kind": "sleep", "at": 300, "ms": 780.2 + moment, "detail": phase::UNCHANGED },
+            ]);
+            ran["steps"][0]["phases"] = told;
+            let finding = found(Cause::FixedPause, json!([ran]));
+            assert!(!finding.is_at_most, "{moment}: {}", finding.evidence);
+            assert_eq!(finding.evidence, "a fixed pause of 1.0 s: the page did not change any more after 200 ms");
+        }
     }
 
     #[test]

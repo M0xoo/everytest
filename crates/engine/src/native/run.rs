@@ -354,6 +354,7 @@ impl Worker {
                             retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
                             round,
                             plugins: plugins.clone(),
+                            aside: None,
                         };
                         chosen.push((described, test.is_chosen()));
                     }
@@ -987,8 +988,7 @@ impl Attempt<'_> {
 
     /// Runs the test again from where it stopped.
     async fn carry_on(&mut self, index: TestIndex) -> CarriedOn {
-        let refused =
-            |problem: String| CarriedOn { problem: Some(problem), result: None, saved: 0.0, stuck: false, repeated: None };
+        let refused = |problem: String| CarriedOn { problem: Some(problem), result: None, stuck: false, repeated: None };
         if self.worker.live.is_some() {
             return self.step(index).await.unwrap_or_else(refused);
         }
@@ -1001,7 +1001,10 @@ impl Attempt<'_> {
             let connections = self.running.connections.borrow().clone();
             return refused(match connections.iter().find_map(|connection| connection.same_app(&self.worker.directory)) {
                 Some(app) if !has_changed => format!("neither the test nor {app} has changed. Did you build it?"),
-                _ => "it uses more than one page, or something that cannot be repeated".into(),
+                _ if before.uses_plugins.get() => {
+                    "the test uses a terminal, an app or another plugin, and only a page can be loaded again".into()
+                }
+                _ => "the test uses more than one page, and only one can be loaded again".into(),
             });
         };
         if self.worker.keep_after.is_none_or(|least| saved < least) {
@@ -1066,7 +1069,7 @@ impl Attempt<'_> {
         } else if journal.diverged.get() || journal.is_replaying() {
             Some("the test changed before the step it stopped at")
         } else if !self.errors.is_empty() && !is_ahead && !journal.has_got_there() {
-            Some("an earlier step fails now")
+            Some("an earlier step failed when it was done again")
         } else if !self.errors.is_empty() && !is_ahead {
             stuck = journal.is_stuck();
             Some("it stopped at the same step again")
@@ -1081,7 +1084,7 @@ impl Attempt<'_> {
         let is_kept = self.is_worth_keeping();
         self.leave_so_far().await;
         self.pause();
-        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved, stuck, repeated }
+        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), stuck, repeated }
     }
 
     /// Does what the file of a live test says now, with the fixtures as the steps before left them.
@@ -1092,7 +1095,7 @@ impl Attempt<'_> {
             return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
         }
         modules.forget(&file);
-        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), saved: 0.0, stuck: false, repeated: None });
+        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), stuck: false, repeated: None });
         let test = match self.worker.load(&file).await {
             Ok(tests) => tests.first().cloned().ok_or("the file has no test")?,
             Err(refusal) => {

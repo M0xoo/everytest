@@ -119,7 +119,7 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let secret = random()?;
     let page = format!("{}{SIGN_IN}{way}?port={port}&challenge={}", server.address, hash(&secret));
     println!("  Sign in here, if your browser does not open by itself:\n\n    {page}\n");
-    show(&page);
+    browse(&page);
     let late = |_| Error::Setup("nobody signed in within 10 minutes".into());
     let code = timeout(SIGNING_IN, wait(&listener)).await.map_err(late)??;
 
@@ -146,6 +146,36 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     let ended: Result<()> = server.ask(server.request(Method::DELETE, TOKENS).bearer_auth(entry.token)).await;
     ended.map_err(|error| Error::Setup(format!("signed out on this computer only, as the server did not hear it: {error}")))?;
     println!("  signed out of {}", server.address);
+    Ok(())
+}
+
+/// Prints what became of the run whose page has this address.
+pub async fn show(address: &str) -> Result<()> {
+    let no_page = || Error::Setup(format!("{address} is not the address of a run, such as https://tests.acme.com/runs/r_…"));
+    let (place, id) = address.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
+        return Err(no_page());
+    }
+    let server = Server::at(place)?;
+    // A key only goes to the server that it is for, whoever wrote the address.
+    let variable = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
+    let named = variable("EVERYTEST_SERVER").and_then(|named| Server::at(&named).ok());
+    let key = variable("EVERYTEST_KEY").filter(|_| named.is_some_and(|named| named.address == server.address));
+    let token = || read(&file().ok()?).ok()?.0.remove(&server.address).map(|entry| entry.token);
+    let proof = key.or_else(token).ok_or_else(|| {
+        let how = "`everytest login --server`, or EVERYTEST_SERVER and EVERYTEST_KEY with a key of its project";
+        Error::Setup(format!("nothing here opens {}: use {how}", server.address))
+    })?;
+    let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
+    let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
+    let answer = request.send().await.map_err(failed)?;
+    if !answer.status().is_success() {
+        let status = answer.status();
+        let said = answer.bytes().await.unwrap_or_default();
+        let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
+        return Err(Error::Setup(format!("{}: {refusal}", server.address)));
+    }
+    print!("{}", answer.text().await.map_err(failed)?);
     Ok(())
 }
 
@@ -186,7 +216,7 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
 }
 
 /// Opens a page in the browser. If that fails, the address is on the screen.
-fn show(page: &str) {
+fn browse(page: &str) {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {

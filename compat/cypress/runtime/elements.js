@@ -2,7 +2,8 @@
 
 /** jQuery that looks at the page, not at the tests. */
 const isJQuery = (value) => Boolean(value?.jquery && typeof value.toArray === 'function');
-const isElement = (value) => value?.nodeType === 1;
+// An assertion of chai throws when it is asked for what it does not have.
+const isElement = (value) => Object(value) === value && 'nodeType' in value && value.nodeType === 1;
 const isElements = (value) => (isJQuery(value) ? value.length > 0 && value.toArray().every(isElement) : isElement(value));
 const isDocument = (value) => value?.nodeType === 9;
 const isWindow = (value) => {

@@ -34,5 +34,4 @@ jobs:
           path: |
             ${{ runner.temp }}/bench/flashwright.json
             ${{ runner.temp }}/bench/time
-            ${{ runner.temp }}/bench/all
           retention-days: 14

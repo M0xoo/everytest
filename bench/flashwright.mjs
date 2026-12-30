@@ -205,6 +205,7 @@ const isShared = (name) => name === 'EveryTest, shared' || name === 'Flashwright
 
 if (options.time) {
   must('node', [join(options.time, 'relay.mjs'), 'install', shell.replace(/.chromium-.*/, '')], root);
+  mkdirSync(join(root, 'time'), { recursive: true });
   server = await serve(join(here, 'todomvc/serve.mjs'));
   const record = async (name, folder, more = {}) => {
     mkdirSync(folder, { recursive: true });
@@ -218,11 +219,26 @@ if (options.time) {
   const place = (kind, name, end) => join(root, kind, isShared(name) ? 'shared' : 'new', `${label(name)}${end}`);
   const argsOf = (name) => { const at = place('time', name, '-1'); return join(at, readdirSync(at).find((file) => file.endsWith('.args'))); };
   const theirs = (name) => TIMED.find((other) => other.startsWith('Flashwright') && isShared(other) === isShared(name));
-  for (let round = 1; round <= 12; round++) {
-    for (const name of TIMED) await record(name, place('time', name, `-${round}`));
-    for (const name of TIMED.filter((one) => one.startsWith('EveryTest'))) await record(name, place('time', name, `_flags-${round}`), { TIME_ARGS_OF: argsOf(theirs(name)) });
+  const STREAM = '--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding,ScriptStreaming', LIMIT = '--renderer-process-limit=1';
+  const ARMS = {
+    'shared': ['EveryTest, shared', ''], 'shared, no streaming': ['EveryTest, shared', STREAM], 'shared, one process': ['EveryTest, shared', LIMIT],
+    'shared, both': ['EveryTest, shared', `${STREAM} ${LIMIT}`], 'Flashwright': ['Flashwright', ''],
+    'new': ['EveryTest', ''], 'new, no streaming': ['EveryTest', STREAM], 'Flashwright, strict': ['Flashwright, strict', ''],
+  };
+  const arms = Object.entries(ARMS);
+  for (const [workers, rounds] of [[1, 30], [4, 20]]) {
+    const seconds = Object.fromEntries(arms.map(([arm]) => [arm, []]));
+    for (let round = 0; round <= rounds; round++) for (let at = 0; at < arms.length; at++) {
+      const [arm, [name, more]] = arms[(at + round) % arms.length];
+      const { seconds: took } = await run(name, ['-j', String(workers)], { env: { BROWSER_ADD: more } });
+      if (round) seconds[arm].push(took);
+    }
+    console.log(`\nwhole runs, no recorder, ${workers} workers, ${rounds} rounds, first run\n\n| | middle, s | against its base, ratio (99 % range) | against Flashwright with the same isolation |\n|---|---|---|---|`);
+    const against = (arm, base) => { const ratios = seconds[arm].map((took, round) => took / seconds[base][round]), [low, high] = between(ratios); return `${middle(ratios).toFixed(3)} (${low.toFixed(3)}-${high.toFixed(3)})`; };
+    for (const [arm] of arms) console.log(`| ${arm} | ${middle(seconds[arm]).toFixed(3)} | ${against(arm, /^shared/.test(arm) ? 'shared' : /^new/.test(arm) ? 'new' : arm)} | ${against(arm, /^(shared|Flashwright$)/.test(arm) ? 'Flashwright' : 'Flashwright, strict')} |`);
+    writeFileSync(join(root, 'time', `switches-${workers}.json`), JSON.stringify(seconds));
   }
-  for (const round of [1, 2]) for (const name of TIMED) await record(name, place('all', name, `-${round}`), { TIME_ALL: '1' });
+  for (let round = 1; round <= 6; round++) for (const [arm, [name, more]] of arms) await record(name, join(root, 'time', isShared(name) ? 'shared' : 'new', `${label(arm)}-${round}`), { BROWSER_ADD: more });
   await stop(server);
   for (const kind of ['new', 'shared']) {
     console.log(`\nthe app's time, ${kind === 'new' ? 'a new context for each test' : 'one context for all tests'}, 1 worker\n`);

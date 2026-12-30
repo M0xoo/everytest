@@ -1,0 +1,184 @@
+// install.ps1 and the npm package on Windows, from what target/dist has: `node --test selftest/install/windows.mjs`.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+
+const port = 48613;
+const server = `http://localhost:${port}`;
+const installer = join(import.meta.dirname, '../../install.ps1');
+const homes = [];
+let serving;
+
+before(async () => {
+  serving = spawn(process.execPath, [join(import.meta.dirname, 'server.mjs'), `${port}`], { stdio: 'inherit' });
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(`${server}/everytest`).then(({ ok }) => ok, () => false)) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('the server did not start');
+});
+after(() => {
+  serving.kill();
+  for (const home of homes) rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+});
+
+/** A user folder and a project of somebody who has nothing yet. */
+function user() {
+  const path = realpathSync.native(mkdtempSync(join(tmpdir(), 'everytest-home-')));
+  homes.push(path);
+  const project = join(path, 'shop');
+  mkdirSync(join(project, 'tests'), { recursive: true });
+  writeFileSync(join(project, 'package.json'), '{ "name": "shop", "private": true }\n');
+  const hello = `import { test, expect } from 'everytest';\ntest('adds', () => { expect(1 + 1).toBe(2); });\n`;
+  writeFileSync(join(project, 'tests/hello.spec.ts'), hello);
+  const env = {
+    ...process.env,
+    USERPROFILE: path,
+    EVERYTEST_DOWNLOADS: server,
+    EVERYTEST_NO_MODIFY_PATH: '1',
+    npm_config_registry: server,
+    npm_config_update_notifier: 'false',
+  };
+  const run = (command, more = {}, shell = 'powershell') => {
+    const said = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
+      cwd: project,
+      env: { ...env, ...more },
+      encoding: 'utf8',
+    });
+    return { ...said, all: said.stdout + said.stderr };
+  };
+  const install = (more, shell) => run(`irm ${server}/install.ps1 | iex`, more, shell);
+  return { path, project, bin: join(path, '.everytest/bin'), run, install };
+}
+
+for (const shell of ['powershell', 'pwsh']) {
+  test(`${shell} installs it, and the first test runs`, () => {
+    const { bin, run, install } = user();
+    const { all, status } = install({}, shell);
+    assert.equal(status, 0, all);
+    assert.match(all, /Installed everytest \d.*, with the plugins android, (\w+, )*database, desktop\b/);
+    assert.ok(existsSync(join(bin, 'everytest-desktop.exe')));
+    const checked = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
+    assert.match(checked.all, /1 passed/);
+    assert.equal(checked.status, 0);
+  });
+}
+
+test('says that a kind of test is not there yet', () => {
+  const { project, bin, run, install } = user();
+  install();
+  for (const [fixture, what] of [['page', 'web pages'], ['terminal', 'programs in a terminal']]) {
+    writeFileSync(join(project, 'tests/hello.spec.ts'), `import { test } from 'everytest';\ntest('needs it', async ({ ${fixture} }) => {});\n`);
+    const { all, status } = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
+    assert.ok(all.includes(`EveryTest cannot test ${what} on Windows yet`), all);
+    assert.equal(status, 1);
+  }
+});
+
+test('updates while it runs, and keeps other plugins', async () => {
+  const { bin, install } = user();
+  install();
+  writeFileSync(join(bin, 'everytest-mine.exe'), 'a plugin of my own');
+  const running = spawn(join(bin, 'everytest-desktop.exe'), { stdio: ['pipe', 'ignore', 'inherit'] });
+  try {
+    const { all, status } = install();
+    assert.equal(status, 0, all);
+    assert.equal(running.exitCode, null);
+    running.stdin.end();
+    await new Promise((resolve) => running.on('exit', resolve));
+  } finally {
+    running.kill();
+  }
+  assert.equal(readFileSync(join(bin, 'everytest-mine.exe'), 'utf8'), 'a plugin of my own');
+  install();
+  assert.deepEqual(readdirSync(bin).filter((name) => name.startsWith('.')), []);
+});
+
+test('takes a version and a folder', () => {
+  const { path, install } = user();
+  const { all } = install({ EVERYTEST_VERSION: '1.2.3', EVERYTEST_INSTALL: join(path, 'my tools') });
+  assert.match(all, /\/download\/v1\.2\.3/);
+  assert.match(all, /Put this folder on your PATH: .*my tools\\bin/);
+  assert.ok(existsSync(join(path, 'my tools/bin/everytest.exe')));
+});
+
+test('takes the preview unless told otherwise, and says so', () => {
+  const { install } = user();
+  const preview = install().all;
+  assert.match(preview, /\/download\/preview/);
+  assert.match(preview, /^This is a preview\.\r?$/m);
+  const latest = install({ EVERYTEST_VERSION: 'latest' }).all;
+  assert.match(latest, /\/latest\/download/);
+  assert.doesNotMatch(latest, /preview/);
+});
+
+test('a download that was cut changes nothing', () => {
+  const { bin, install } = user();
+  install();
+  const before = readFileSync(join(bin, 'everytest.exe'));
+  const { all, status } = install({ EVERYTEST_DOWNLOADS: `${server}/cut` });
+  assert.match(all.replace(/\s+/g, ' '), /not installed: the download of .* is damaged/);
+  assert.equal(status, 1);
+  assert.ok(readFileSync(join(bin, 'everytest.exe')).equals(before));
+  assert.deepEqual(readdirSync(bin).filter((name) => name.startsWith('.')), []);
+});
+
+test('the installer itself, cut anywhere, does nothing', () => {
+  const { path, project, run } = user();
+  const script = readFileSync(installer, 'utf8').trimEnd();
+  const parts = Array.from({ length: 20 }, (_, part) => script.slice(0, Math.floor((script.length * part) / 20)));
+  writeFileSync(join(project, 'parts.json'), JSON.stringify(parts));
+  run('foreach ($part in (Get-Content -Raw parts.json | ConvertFrom-Json)) { try { iex $part } catch {} }');
+  assert.equal(existsSync(join(path, '.everytest')), false);
+});
+
+test('says what is wrong', () => {
+  const { install, run } = user();
+  const nowhere = install({ EVERYTEST_DOWNLOADS: `${server}/nowhere` });
+  assert.match(nowhere.all.replace(/\s+/g, ' '), /not installed: cannot download/);
+  assert.equal(nowhere.status, 1);
+  const unknown = run(`$env:PROCESSOR_ARCHITEW6432 = 'x86'; irm ${server}/install.ps1 | iex`);
+  assert.match(unknown.all.replace(/\s+/g, ' '), /there is no build for x86 processors yet/);
+});
+
+// It changes the PATH of who runs it.
+test('puts it on the PATH once, and keeps what is there', { skip: !process.env.CI && 'only where the computer is thrown away' }, () => {
+  const { bin, install, run } = user();
+  const read = `(Get-Item HKCU:\\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')`;
+  const mine = `Set-ItemProperty HKCU:\\Environment Path '%USERPROFILE%\\mine;C:\\other' -Type ExpandString`;
+  const all = `${bin.replaceAll('/', '\\')};%USERPROFILE%\\mine;C:\\other`;
+  run(mine);
+  const both = run(`irm ${server}/install.ps1 | iex; irm ${server}/install.ps1 | iex; everytest --version`, { EVERYTEST_NO_MODIFY_PATH: '' });
+  assert.match(both.stdout, /^everytest \d/m, both.all);
+  install({ EVERYTEST_NO_MODIFY_PATH: '' });
+  assert.equal(run(read).stdout.trim(), all);
+  // On the PATH of one terminal, others do not find it yet.
+  run(`${mine}; $env:Path = '${bin.replaceAll('/', '\\')};' + $env:Path; irm ${server}/install.ps1 | iex`, { EVERYTEST_NO_MODIFY_PATH: '' });
+  assert.equal(run(read).stdout.trim(), all);
+});
+
+test('npx everytest check, with nothing installed', () => {
+  const { all, status } = user().run('npx.cmd --yes everytest check; exit $LASTEXITCODE');
+  assert.match(all, /1 passed/);
+  assert.equal(status, 0);
+});
+
+for (const [manager, add, start] of [
+  ['npm', 'npm.cmd install --save-dev everytest', 'npx.cmd everytest check'],
+  ['pnpm', `Set-Content .npmrc 'registry=${server}'; pnpm.cmd add -D everytest`, 'pnpm.cmd exec everytest check'],
+  ['yarn', 'Set-Content yarn.lock $null; yarn.cmd add -D everytest', 'yarn.cmd everytest check'],
+  ['bun', 'bun add -d everytest', 'bun x everytest check'],
+]) {
+  test(`${manager} installs it for a project`, () => {
+    const { run } = user();
+    const yarn = { YARN_NPM_REGISTRY_SERVER: server, YARN_UNSAFE_HTTP_WHITELIST: 'localhost', YARN_ENABLE_TELEMETRY: '0' };
+    const added = run(`${add}; exit $LASTEXITCODE`, yarn);
+    assert.equal(added.status, 0, added.all);
+    const { all, status } = run(`${start}; exit $LASTEXITCODE`, yarn);
+    assert.match(all, /1 passed/);
+    assert.equal(status, 0);
+  });
+}

@@ -13,9 +13,10 @@ const port = Number(process.argv[2]);
 function described() {
   const versions = {};
   if (!existsSync(join(dist, 'npm'))) return { name: 'everytest', versions };
-  for (const file of readdirSync(join(dist, 'npm')).filter((name) => name.endsWith('.tgz'))) {
-    const path = join(dist, 'npm', file);
-    const manifest = JSON.parse(execFileSync('tar', ['-xzOf', path, 'package/package.json'], { encoding: 'utf8' }));
+  const folder = join(dist, 'npm');
+  for (const file of readdirSync(folder).filter((name) => name.endsWith('.tgz'))) {
+    const path = join(folder, file);
+    const manifest = JSON.parse(execFileSync('tar', ['-xzOf', file, 'package/package.json'], { cwd: folder, encoding: 'utf8' }));
     const integrity = `sha512-${createHash('sha512').update(readFileSync(path)).digest('base64')}`;
     versions[manifest.version] = { ...manifest, dist: { tarball: `http://localhost:${port}/everytest/-/${file}`, integrity } };
   }
@@ -31,10 +32,15 @@ createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
     return response.end(JSON.stringify(described()));
   }
+  if (path === '/install.ps1') {
+    response.setHeader('content-type', 'application/octet-stream');
+    return response.end(readFileSync(join(import.meta.dirname, '../..', path)));
+  }
   const cut = path.startsWith('/cut/');
   const file = join(dist, path.startsWith('/everytest/-/') ? 'npm' : '', basename(path));
-  const known = /^(\/cut)?\/(latest\/download|download\/v[^/]+|everytest\/-)\/[^/]+$/.test(path) && existsSync(file);
+  const known = /^(\/cut)?\/(latest\/download|download\/(?:v[^/]+|preview)|everytest\/-)\/[^/]+$/.test(path) && existsSync(file);
   if (!known) return response.writeHead(404).end();
+  if (path === '/download/preview/SHA256SUMS') response.write('# This is a preview.\n');
   const bytes = readFileSync(file);
   response.end(cut && file.endsWith('.gz') ? bytes.subarray(0, bytes.length / 2) : bytes);
 }).listen(port);

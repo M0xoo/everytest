@@ -121,6 +121,11 @@ This repository has a suite that [runs under both](compat/playwright/conformance
 `everytest check flow.yaml` runs a flow of Maestro as it is, on an Android emulator. [`compat/maestro`](compat/maestro) has flows
 that are compared with Maestro itself.
 
+## Coming from Appium
+
+`everytest appium` answers Appium's clients in Appium's place, on Android. Tests in any language stay as they are.
+[`compat/appium`](compat/appium) compares both servers by what they do to the app.
+
 ## For coding agents
 
 - **A failure has what is needed to fix it**, as in the picture above: the closest matches, the steps so far, errors in the page,

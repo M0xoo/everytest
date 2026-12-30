@@ -46,13 +46,17 @@ each command that changes something is judged by its effect: the log of the app,
 rotation and the keyboard, all read with `adb` and not through the server. The effect has to be the same with both, after the first
 and after the second time, and an EveryTest that says "done" and does nothing has to be caught. How fast a finger moves is not
 compared, only where it goes and whether it is held. Places may be two pixels apart, and a list that was flung three rows: with Appium
-alone the same gesture ended at row 7 in one run and at row 10 in another.
+alone the same gesture ended at row 4 in one run and at row 10 in another. What Appium itself does in several ways over several rounds is
+counted apart, and the keyboard of an earlier test does not count where neither tool changed it.
 
 `test_moving.py` touches what is still on its way: a sheet that slides in, rows that push others down, a screen that another one with
 the same id replaces, a button that is off at first. What counts is what was hit. Where Appium itself fails, or does not do the same
 each time, that is counted apart and not as proven. Each also runs while the emulator is so busy that it is slow.
 
-`test_web.py` does the same for a page in a web view, which says in the log of the app what is done to it.
+`test_fingers.py` needs a phone that knows a finger, which `python test_fingers.py` teaches it. The phone keeps a PIN after that, so it
+runs on one of its own.
+
+`test_web.py` does the same as the commands for a page in a web view, which says in the log of the app what is done to it.
 
 `used.json` says how often each of 35 projects makes a call, without their names, and which tests prove that call. From it comes how
 much of what they use is proven, and by name what is not.
@@ -69,7 +73,7 @@ Counted in the end-to-end tests of 35 open source projects, by how many of them 
 | 15 to 19 | `-android uiautomator`, page source, links, the keyboard |
 | 10 to 14 | contexts of web views, activities, alerts, iOS predicates, orientation, install and remove, settings, implicit wait, state of an app |
 | 5 to 9 | clipboard, is selected, iOS class chains, reset, files, by name, `UiScrollable`, biometrics, logs |
-| fewer | network, background, recording, notifications, place on earth, lock |
+| fewer | network, background, recording, notifications, place on earth, facts about the device, gestures by `mobile:` commands, lock |
 
 In XPath they use `contains`, `or`, `and`, `starts-with`, `not`, `following-sibling`, `ancestor`, `normalize-space` and `text`; in
 `UiSelector` `resourceId`, `text`, `textContains`, `description`, `className`, `scrollable` and `childSelector`.

@@ -21,7 +21,7 @@ Pick a test and press `⌘R`. You see its screen as it changes, its steps in pla
 
 `Code` shows the same run in the test file: how long each line took, and where it stopped. `Output` is what the whole run printed.
 
-A test that failed before it passed is `flaky`. One with `test.fail()` is right when it fails and wrong when it passes, as on the command line.
+A test that failed before it passed is `flaky`. One with `test.fail()` is right when it fails and wrong when it passes, as on the command line. One that is [set aside](/docs/failures/) says until when, and why.
 
 ## Open an earlier run
 

@@ -162,14 +162,14 @@ try {
   const told = events(await check('c.spec.ts', '--watch', '--retries=1', '-j1'));
   const named = new Map(told.find(({ event }) => event === 'found').tests.map(({ id, titles }) => [id, titles.at(-1)]));
   const results = told.filter(({ event }) => event === 'ended');
-  assert.deepEqual(results.map(({ test, status, is_ok, errors }) => [named.get(test), status, is_ok, errors.length]), [
-    ['fails as it should', 'failed', true, 1],
-    ['passes though it should not', 'passed', false, 1],
-    ['passes at last', 'failed', false, 1],
-    ['is left out', 'skipped', true, 0],
+  assert.deepEqual(results.map(({ test, status, is_failure, errors }) => [named.get(test), status, is_failure, errors.length]), [
+    ['fails as it should', 'failed', false, 1],
+    ['passes though it should not', 'passed', true, 1],
+    ['passes at last', 'failed', true, 1],
+    ['is left out', 'skipped', false, 0],
     // Second tries come after all others.
-    ['passes though it should not', 'passed', false, 1],
-    ['passes at last', 'passed', true, 0],
+    ['passes though it should not', 'passed', true, 1],
+    ['passes at last', 'passed', false, 0],
   ]);
   rmSync(at('c.spec.ts'));
   for (const name of kept().slice(2)) rmSync(join(runs, name), { recursive: true });

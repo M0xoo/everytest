@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        part: [1]
+        app: [page, scene]
     runs-on: macos-26
     timeout-minutes: 70
     steps:
@@ -43,9 +43,12 @@ jobs:
           xcrun simctl bootstatus "$PHONE" -b > /dev/null
           export JAVA_HOME="$JAVA_HOME_17_arm64"
           pip3 install --quiet --break-system-packages pyyaml==6.0.3
-          python3 compat/maestro/dark.py "$PHONE" - "$PWD/target/release/everytest" - "$SHOTS" "$RUNNER_TEMP"/{page,page-goes-on,scene}/Effects.app
-          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/scene/Effects.app" --only '^(dark|dark-toggled)$' --output shots/effects.json \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest"
+          # Maestro goes first here, on a phone that was only just started, as in the runs that failed.
+          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/${{ matrix.app }}/Effects.app" --only '^dark$' --output shots/effects.json \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" || red=1
+          xcrun simctl io "$PHONE" screenshot shots/after.png
+          python3 compat/maestro/dark.py "$PHONE" - "$PWD/target/release/everytest" - "$SHOTS" "$RUNNER_TEMP"/{page,scene}/Effects.app
+          test -z "${red:-}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: {name: dark, path: shots}
+        with: {name: "dark-${{ matrix.app }}", path: shots}

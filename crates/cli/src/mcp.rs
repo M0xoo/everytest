@@ -180,6 +180,7 @@ struct ReadDocs {
     /// - ios
     /// - desktop
     /// - playwright
+    /// - appium
     /// - command-line
     /// - failures
     /// - carry-on

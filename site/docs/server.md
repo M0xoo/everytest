@@ -5,7 +5,28 @@ description: Run a server that knows who is in your team, and sign in to it.
 
 > This is not in a release yet. So far people can sign in, form teams, and see the runs that a key sent; the server does not run tests itself yet.
 
-A server is one program and one file. Write `server.yml`:
+A server is one program and one file. In an empty folder, on the computer where it will run:
+
+```sh
+everytest server setup
+everytest server
+```
+
+`setup` asks for two things: the address that others will use, and your name. To try the server on this computer only, press Enter twice. It checks that the port is free, that the disk has room and that the address is known, and tells you what to do if not. Then it writes `server.yml` and prints a link.
+
+The link signs you in as the owner. It works once, within 15 minutes. Give it to the command on your own computer:
+
+```sh
+everytest login --link https://tests.acme.com/v1/owner/…
+```
+
+If the link is over, or you need to sign in on another computer, run `everytest server link` next to `server.yml`. Each new link ends the one before. Whoever can run commands there can sign in as the owner, so choose who may use that computer.
+
+For scripts, all answers are options: `everytest server setup --address https://tests.acme.com --listen 127.0.0.1:4300 --name Ada`.
+
+## How your team signs in
+
+The link is only for the owner. Before others can sign in, add a way to `server.yml` and start the server again:
 
 ```yaml server.yml
 listen: 127.0.0.1:4300
@@ -20,12 +41,6 @@ sign-in:
     client-secret: { secret: GITHUB_SECRET }
 ```
 
-Then start it next to that file:
-
-```sh
-everytest server
-```
-
 | | |
 |---|---|
 | `listen` | The address and port on this computer. The server speaks HTTP, so put a proxy with a certificate in front of it |
@@ -36,7 +51,7 @@ everytest server
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
-| `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
+| `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read. If you name none, only the owner can sign in |
 
 ## Signing in
 
@@ -76,6 +91,14 @@ EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytes
 At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
+
+To read what became of a run without a browser, such as from a coding agent, give its address to `everytest show`:
+
+```sh
+everytest show https://tests.acme.com/runs/r_…
+```
+
+It prints what failed, where and why, and how to run it again. It needs `everytest login`, or the same two variables: a key opens the runs of its project, and only goes to the server that `EVERYTEST_SERVER` names.
 
 ### From CI without a key
 

@@ -31,7 +31,8 @@ test('a test finds nothing of the one before it', async ({ project, place }) => 
     'a.spec.ts': `import { expect, test } from 'everytest';
 const left = () => ({ cookie: document.cookie, local: localStorage.length, session: sessionStorage.length });
 const isAllowed = () => navigator.permissions.query({ name: 'geolocation' }).then(({ state }) => state);
-for (const name of ['first', 'second']) {
+// More than there are browsers that wait, so some get one that was used.
+for (const name of ['first', 'second', 'third', 'fourth']) {
   test(name, async ({ page, context }) => {
     await page.goto('${place.url}');
     expect(await page.evaluate(left)).toEqual({ cookie: '', local: 0, session: 0 });
@@ -52,9 +53,9 @@ for (const name of ['first', 'second']) {
   });
   const { said, exitCode } = await project.check();
   expect(exitCode, said).toBe(0);
-  expect(said).toContain('2 passed');
-  // What the first test loaded was not kept for the second.
-  expect(place.asked.filter((path) => path === '/kept.js')).toHaveLength(2);
+  expect(said).toContain('4 passed');
+  // What one test loaded was not kept for the next.
+  expect(place.asked.filter((path) => path === '/kept.js')).toHaveLength(4);
 });
 
 test('contexts of one test share nothing', async ({ project, place }) => {

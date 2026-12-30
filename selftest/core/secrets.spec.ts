@@ -83,9 +83,11 @@ test('answers of the MCP server', async ({ project, terminal }) => {
 // What a test types into another field is there to be read.
 const TYPES = `import { test, expect } from 'everytest';
 test.use({ trace: 'on' });
-test.beforeEach(({ page }) => page.setContent('<input aria-label="Name"><input type="password" aria-label="Password"><p></p>'));
+test.beforeEach(async ({ page }) => {
+  await page.goto('data:text/html,<input aria-label="Name"><input type="password" aria-label="Password"><p></p>');
+});
 test('fills it in', async ({ page }) => {
-  await page.getByLabel('Name').fill('typed-by-ada');
+  await page.getByLabel('Name').fill(process.env.NAME!);
   await page.getByLabel('Password').fill(process.env.GIVEN!);
   await expect(page.getByLabel('Password')).toHaveValue('something else', { timeout: 200 });
 });
@@ -101,14 +103,16 @@ for (const runtime of [null, 'node']) {
   for (const reporter of ['list', 'json', 'junit', 'blob']) {
     test(`a password that a test types, ${reporter}${runtime ? ' in Node' : ''}`, async ({ project }) => {
       project.write({ 'a.spec.ts': TYPES });
-      project.env.GIVEN = SECRET;
-      project.env.EVERYTEST_RUNTIME = runtime;
+      Object.assign(project.env, { GIVEN: SECRET, NAME: 'typed-by-ada', EVERYTEST_RUNTIME: runtime });
       const { said, exitCode } = await project.check(`--reporter=${reporter}`);
       expect(exitCode).toBe(1);
       expect(said).not.toContain(SECRET);
 
+      const run = project.read('.everytest/last-run.json');
+      expect(run).toContain("fill('typed-by-ada')");
+      expect(run).toContain('toHaveValue() failed');
+      expect(run).toContain('toHaveText() failed');
       const files = filesIn(project.directory).filter((path) => !path.endsWith('.spec.ts'));
-      expect(files.some((path) => read(path).includes('typed-by-ada'))).toBe(true);
       expect(files.filter((path) => read(path).includes(SECRET))).toEqual([]);
     });
   }

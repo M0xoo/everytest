@@ -884,7 +884,8 @@ impl Tab {
                 if context.aux_data.is_default {
                     frame.main = Some(context.id);
                 } else if context.name == WORLD {
-                    frame.injected = Some(context.id);
+                    // A frame inside that looks at this one may bring a second, without our script.
+                    frame.injected.get_or_insert(context.id);
                 }
             }
             "Runtime.executionContextDestroyed" => {
@@ -1035,5 +1036,30 @@ fn describe_problem(event: &Event) -> Option<String> {
             (console.r#type == "error").then(|| console.args.into_iter().filter_map(text).collect::<Vec<_>>().join(" "))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The events are those of Chrome 131, when our script in a frame names `top`.
+    #[tokio::test]
+    async fn a_second_world_with_our_name_does_not_take_the_place_of_ours() {
+        let (cdp, _outgoing) = Cdp::new();
+        let (tab, _replies) = Tab::join_in(&cdp, State::default(), "s".to_owned());
+        let page = Frame { session: "s".to_owned(), ..Frame::default() };
+        let mut state = State { frames: HashMap::from([("page".to_owned(), page)]), ..State::default() };
+        let mut world_after = |method: &str, params: Value| {
+            let event = Event { session: "s".to_owned(), method: method.to_owned(), params: to_json(&params).ok() };
+            tab.apply(&mut state, &event, &mut Vec::new());
+            state.frames["page"].context(World::Injected)
+        };
+        let created =
+            |id: i64| json!({ "context": { "id": id, "name": WORLD, "auxData": { "frameId": "page", "isDefault": false } } });
+        assert_eq!(world_after("Runtime.executionContextCreated", created(4)), Some(4));
+        assert_eq!(world_after("Runtime.executionContextCreated", created(14)), Some(4));
+        assert_eq!(world_after("Runtime.executionContextDestroyed", json!({ "executionContextId": 4 })), None);
+        assert_eq!(world_after("Runtime.executionContextCreated", created(16)), Some(16));
     }
 }

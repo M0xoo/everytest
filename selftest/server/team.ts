@@ -7,7 +7,7 @@ import { freePort } from '../project';
 
 export { expect };
 
-const everytest = process.env.EVERYTEST_UNDER_TEST!;
+export const everytest = process.env.EVERYTEST_UNDER_TEST!;
 if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
 
 export const SECRET = 'the-secret-of-the-stand-in';
@@ -47,7 +47,7 @@ export interface Person {
 }
 
 /** Starts a program and waits for the address that it says it listens on. */
-async function started(command: string[], cwd: string, env: Record<string, string>): Promise<{ process: ChildProcess; address: string }> {
+export async function started(command: string[], cwd: string, env: Record<string, string>): Promise<{ process: ChildProcess; address: string }> {
   const child = spawn(command[0], command.slice(1), { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let said = '';
   const address = await new Promise<string>((resolve, reject) => {
@@ -64,7 +64,7 @@ async function started(command: string[], cwd: string, env: Record<string, strin
   return { process: child, address };
 }
 
-async function ended(child: ChildProcess) {
+export async function ended(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exit = new Promise(resolve => child.once('exit', resolve));
   child.kill();

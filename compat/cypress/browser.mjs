@@ -106,7 +106,7 @@ export class Tab {
     const settings = { viewport: { width: config.viewportWidth, height: config.viewportHeight } };
     // Without it a page may read frames and answers of other origins.
     const args = [...ONE_PROCESS, ...(config.chromeWebSecurity === false ? ['--disable-web-security'] : [])];
-    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, headed: config.headed, ...(config.showsScrollbars && { ignored: ['--hide-scrollbars'] }) } } });
+    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, headed: config.headed, ignored: ['--hide-scrollbars'] } } });
     connection.listen(PLUGIN, tab.#session, (event, data) => {
       if (event === 'cdp') tab.#event(data.data ?? data);
     });

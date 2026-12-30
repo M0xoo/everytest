@@ -120,7 +120,7 @@ fn is_program(file: &Path) -> bool {
 
 /// Starts a plugin only to ask what it is.
 pub async fn describe(program: &Path, name: &str) -> Result<Manifest> {
-    Ok(Plugin::start(program, name).await?.manifest)
+    Ok(Plugin::start(program, name).await?.manifest.clone())
 }
 
 /// Where the programs are that came with this one.

@@ -13,7 +13,7 @@ use sha1::{Digest, Sha1};
 
 use crate::{
     Error, Result, for_node,
-    report::identity,
+    report::{LAST_RUN, identity},
     worker::{Project, Shard, Test},
 };
 
@@ -106,6 +106,14 @@ pub fn failed_last(file: &Path) -> Option<HashSet<String>> {
     let open = ["failed", "did_not_run", "interrupted"];
     let failed = last["tests"].as_array()?.iter().filter(|test| test["verdict"].as_str().is_some_and(|it| open.contains(&it)));
     Some(texts(failed.map(|test| &test["id"]).collect()))
+}
+
+/// Whether the last run left `test` waiting where it stopped.
+pub fn waited_last(test: &Test, projects: &[Project], root: &Path) -> bool {
+    let last = fs::read(root.join(LAST_RUN)).ok().and_then(|last| serde_json::from_slice::<Json>(&last).ok());
+    let id = identity(test, projects, root);
+    last.and_then(|last| Some(last["tests"].as_array()?.iter().any(|test| test["id"] == *id && test["kept"] == true)))
+        .unwrap_or(false)
 }
 
 pub fn keep_failed(tests: &mut Vec<Test>, failed: &HashSet<String>, projects: &[Project], root: &Path) {

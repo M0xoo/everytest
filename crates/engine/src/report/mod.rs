@@ -62,6 +62,8 @@ pub struct Report<'a> {
     pub workers: usize,
     /// Whether the command that a failure names is all that was asked for.
     pub is_plain: bool,
+    /// Whether that command needs `--continue always` to carry on.
+    pub keeps_always: bool,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
     /// Another file for what failed, as Playwright writes it.
@@ -162,10 +164,11 @@ impl Entry<'_> {
     fn verdict(&self) -> Verdict {
         match self.result().map(|result| result.status) {
             None => Verdict::DidNotRun,
-            Some(Status::Skipped) => Verdict::Skipped,
             Some(Status::Interrupted) => Verdict::Interrupted,
             Some(Status::Failed) => Verdict::Failed,
-            Some(Status::Passed) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
+            // One that skips itself on a retry has failed, too.
+            Some(_) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
+            Some(Status::Skipped) => Verdict::Skipped,
             Some(Status::Passed) => Verdict::Passed,
         }
     }
@@ -203,6 +206,7 @@ impl<'a> Report<'a> {
             done: 0,
             workers: 1,
             is_plain: false,
+            keeps_always: false,
             stopped: None,
             last_run: None,
         }
@@ -483,7 +487,8 @@ impl<'a> Report<'a> {
         text.extend(result.views.iter().map(sight));
         let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
+        let always = if result.kept && self.is_plain && self.keeps_always { "--continue always " } else { "" };
+        let _ = write!(text, "\n    Run it again: everytest check {on}{always}{}:{}", file.display(), test.line);
         if result.kept {
             text.push_str("\n    It waits where it stopped, for ten minutes");
             text.push_str(if self.is_plain {

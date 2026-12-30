@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    fmt::Write,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -157,6 +158,14 @@ impl Kept {
     }
 }
 
+/// Who wants to see runs.
+#[derive(Clone)]
+pub enum Reader {
+    Somebody(String),
+    /// Whoever has a key sees the runs of its project.
+    Project(KeyFor),
+}
+
 /// Who may tell what happens in one run.
 #[derive(Serialize, Deserialize)]
 struct Teller {
@@ -215,6 +224,14 @@ fn run_key(account: &str, started: u64) -> String {
 
 fn backwards(time: u64) -> String {
     format!("{:015}", 999_999_999_999_999_u64.saturating_sub(time))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Leaving {}
+
+/// A run that is removed, until all that belongs to it is gone too.
+fn leaving_key(id: &str) -> String {
+    format!("leaving/{id}")
 }
 
 fn place_key(id: &str) -> String {
@@ -306,6 +323,10 @@ impl Accounts {
         loop {
             if let Some(known) = self.known(&id).await? {
                 return Ok(Begun { id, lines: known.run.value.lines, page });
+            }
+            // One that was removed had the same name, and nothing of it may get into this one.
+            if self.store.read::<Leaving>(leaving_key(&id)).await?.is_some() {
+                self.clear(&id).await?;
             }
             // Writing it too, a run cannot begin in a project that is deleted at the same moment.
             let project = touched_project(&self.store, &key.account, &key.project).await?;
@@ -560,13 +581,52 @@ impl Accounts {
         Ok(())
     }
 
-    pub async fn run(&self, me: &str, id: &str) -> Result<Run, Refused> {
-        let known = self.seen(me, id, Role::Viewer).await?;
+    async fn read_by(&self, reader: &Reader, id: &str) -> Result<Known, Refused> {
+        match reader {
+            Reader::Somebody(me) => self.seen(me, id, Role::Viewer).await,
+            Reader::Project(key) => self.own(key, id).await,
+        }
+    }
+
+    pub async fn run(&self, reader: &Reader, id: &str) -> Result<Run, Refused> {
+        let known = self.read_by(reader, id).await?;
         Ok(known.run.value.shown(&known.account))
     }
 
-    pub async fn picture(&self, me: &str, id: &str, name: &str) -> Result<Vec<u8>, Refused> {
-        self.seen(me, id, Role::Viewer).await?;
+    /// What became of a run and why, for a coding agent or a terminal.
+    pub async fn text(&self, reader: &Reader, id: &str) -> Result<String, Refused> {
+        let run = self.read_by(reader, id).await?.run.value;
+        let story = self.story(id, "").await?;
+        let state = serde_json::to_value(run.state()).map_err(PluginError::internal)?;
+        let mut text = format!("{} {}", run.project, state.as_str().unwrap_or_default());
+        for (what, value) in [("branch", &run.branch), ("commit", &run.commit)] {
+            if let Some(value) = value {
+                let _ = write!(text, ", {what} {value}");
+            }
+        }
+        let _ = writeln!(text, "\n{} of {} tests ran, {} failed", run.done, run.tests, run.failed);
+        if let Some(why) = &run.why {
+            let _ = writeln!(text, "{why}");
+        }
+        for reason in story.reasons() {
+            let _ = writeln!(text, "\n✗ {}\n  {}:{}", reason.titles.join(" › "), reason.file, reason.line);
+            if let (Some(step), Some(title)) = (reason.step, &reason.title) {
+                let _ = writeln!(text, "  step {step}: {title}");
+            }
+            for line in reason.error.lines() {
+                let _ = writeln!(text, "    {line}");
+            }
+            if reason.tests > 1 {
+                let _ = writeln!(text, "  {} more failed for the same reason", reason.tests - 1);
+            }
+            let _ = writeln!(text, "  again: everytest check {}:{}", reason.file, reason.line);
+        }
+        // Whoever sent the run chose the words, and they go to a terminal.
+        Ok(text.replace(|letter: char| letter.is_control() && letter != '\n', ""))
+    }
+
+    pub async fn picture(&self, reader: &Reader, id: &str, name: &str) -> Result<Vec<u8>, Refused> {
+        self.read_by(reader, id).await?;
         if !is_picture(name) {
             return Err(Refused::not_found("there is no such picture"));
         }
@@ -576,13 +636,22 @@ impl Accounts {
 
     pub async fn runs(
         &self,
-        me: &str,
+        reader: &Reader,
         account: &str,
         before: Option<u64>,
         limit: usize,
         project: Option<&str>,
     ) -> Result<Runs, Refused> {
-        self.enter(me, account, Role::Viewer).await?;
+        let project = match reader {
+            Reader::Somebody(me) => {
+                self.enter(me, account, Role::Viewer).await?;
+                project
+            }
+            Reader::Project(key) if key.account == account && project.is_none_or(|project| project == key.project) => {
+                Some(key.project.as_str())
+            }
+            Reader::Project(_) => return Err(Refused::forbidden("a key is only for the runs of its project")),
+        };
         let mut runs = Vec::new();
         let mut after = before.map(backwards);
         loop {
@@ -638,15 +707,15 @@ impl Accounts {
     }
 
     /// The lines of a run from the line `from` on. While it goes on, more of them come.
-    pub async fn follow(self: Arc<Self>, me: String, id: String, from: usize) -> Result<impl Stream<Item = String>, Refused> {
-        self.seen(&me, &id, Role::Viewer).await?;
+    pub async fn follow(self: Arc<Self>, reader: Reader, id: String, from: usize) -> Result<impl Stream<Item = String>, Refused> {
+        self.read_by(&reader, &id).await?;
         // Who asks again has whole batches most of the time, and what is before them is not read.
         let is_batch = self.store.read::<serde::de::IgnoredAny>(events_key(&id, from)).await?.is_some();
-        let begin = (self, me, id, if is_batch { from } else { 0 }, 0);
-        Ok(unfold(begin, move |(accounts, me, id, mut at, mut sent)| async move {
+        let begin = (self, reader, id, if is_batch { from } else { 0 }, 0);
+        Ok(unfold(begin, move |(accounts, reader, id, mut at, mut sent)| async move {
             loop {
                 // Asked again each time, as somebody may be taken out while they look.
-                let run = accounts.seen(&me, &id, Role::Viewer).await.ok()?.run.value;
+                let run = accounts.read_by(&reader, &id).await.ok()?.run.value;
                 if at >= run.lines {
                     if !matches!(run.state(), State::Waiting | State::Running) {
                         return None;
@@ -668,7 +737,7 @@ impl Accounts {
                 }
                 sent += rest.len();
                 if !rest.is_empty() {
-                    return Some((rest, (accounts, me, id, at, sent)));
+                    return Some((rest, (accounts, reader, id, at, sent)));
                 }
             }
         }))
@@ -712,6 +781,9 @@ impl Accounts {
     async fn forget(&self, id: &str) -> Result<(), PluginError> {
         while let Some(Known { account, key, place, run }) = self.known(id).await? {
             let mut changes = vec![removed(key, run.version), removed(place_key(id), place.version)];
+            // If the server ends before the rest is gone, the next one finds it by this.
+            let left = self.store.read::<Leaving>(leaving_key(id)).await?;
+            changes.extend(left.is_none().then(|| new(leaving_key(id), &Leaving {}, None)));
             let newest = newest_key(&account, &run.value.project, run.value.branch.as_deref());
             if let Some(found) = self.store.read::<Newest>(newest.clone()).await?.filter(|newest| newest.value.run == id) {
                 changes.push(removed(newest, found.version));
@@ -720,6 +792,19 @@ impl Accounts {
                 break;
             }
         }
+        self.clear(id).await
+    }
+
+    /// Goes on with what [`Self::forget`] could not finish.
+    pub async fn clear_rest(&self) -> Result<(), PluginError> {
+        for (id, _) in self.store.list::<Leaving>("leaving/").await? {
+            self.clear(&id).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes what belongs to a run that is gone itself.
+    async fn clear(&self, id: &str) -> Result<(), PluginError> {
         // Nobody writes them any more, so it goes on until there are none.
         loop {
             let lines = self.store.page::<serde::de::IgnoredAny>(&format!("events/{id}/"), None, AT_ONCE).await?;
@@ -729,7 +814,11 @@ impl Accounts {
             let changes = lines.into_iter().map(|(from, lines)| removed(format!("events/{id}/{from}"), lines.version));
             self.store.write(changes.collect()).await?;
         }
-        self.store.drop(file_name(id, "")).await
+        self.store.drop(file_name(id, "")).await?;
+        if let Some(left) = self.store.read::<Leaving>(leaving_key(id)).await? {
+            self.store.write(vec![removed(leaving_key(id), left.version)]).await?;
+        }
+        Ok(())
     }
 
     /// Removes the runs of an account, or only those of one of its projects.

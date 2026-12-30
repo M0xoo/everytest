@@ -960,6 +960,7 @@ dependencies = [
  "everytest-cypress",
  "everytest-engine",
  "everytest-maestro",
+ "everytest-proof",
  "everytest-protocol",
  "everytest-remote",
  "everytest-sandbox",
@@ -1220,6 +1221,17 @@ dependencies = [
  "regress",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "everytest-proof"
+version = "0.0.1"
+dependencies = [
+ "everytest-engine",
+ "everytest-playwright",
+ "everytest-protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

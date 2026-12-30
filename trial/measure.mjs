@@ -44,7 +44,7 @@ const BEFORE = 'owner_spares,batch,names';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
 Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_still: '', light_pictures: '', light_loaded: '', light_text: '' });
-Object.assign(VARIANTS, { light_joint: '', light_commit: '', light_cheap: '', light_none: '', light_late: '', light_kept: '', light_both: '', light_cold: '', light_small: '', light_together: '', light_first: '', light_blank: '', light_lean: '', light_caret: '', light_language: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '', light_goto: '' });
+Object.assign(VARIANTS, { light_joint: '', light_commit: '', light_cheap: '', light_none: '', light_late: '', light_kept: '', light_both: '', light_cold: '', light_small: '', light_together: '', light_first: '', light_blank: '', light_lean: '', light_caret: '', light_language: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '', light_goto: '', light_stream: '' });
 const counts = {};
 const asked = {};
 const started = {};

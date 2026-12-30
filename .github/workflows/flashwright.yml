@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: 24
       - run: |
-          for one in now:8ae0932186218a05755b8b97f3569085ef3e5c59 spare:a68324988f576cf16d233c0db0748b466a5fbef2; do
+          for one in now:8ae0932186218a05755b8b97f3569085ef3e5c59 spare:f76c6246bb146b3f65c7fc22a849b93016207305; do
             git worktree add -q --detach "$RUNNER_TEMP/${one%%:*}" "${one#*:}"
             (cd "$RUNNER_TEMP/${one%%:*}" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-${one%%:*}" cargo build --release --locked)
           done

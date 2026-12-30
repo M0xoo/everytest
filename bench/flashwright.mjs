@@ -42,7 +42,8 @@ const PAIRS = [
   ['EveryTest, spare', 'EveryTest, shared', 'the spare tab against main'],
 ];
 const TIMED = Object.keys(WAYS).filter((way) => way !== 'Playwright');
-const CASES = { '24 tests, 1 worker': ['-j', '1'], '24 tests, 4 workers': ['-j', '4'], 'one test': ['-j', '1', ONE] };
+const CASES = { '24 tests, 1 worker': ['-j', '1'], '24 tests, 4 workers': ['-j', '4'], '96 tests, 4 workers': ['-j', '4', '--repeat-each', '4'] };
+const expectedOf = (args) => TESTS * (args.includes('--repeat-each') ? 4 : 1);
 
 mkdirSync(root, { recursive: true });
 for (const [name, way] of Object.entries(WAYS)) {
@@ -122,13 +123,13 @@ const effect = {}, browsers = {};
 let reference;
 for (const [title, args] of Object.entries(CASES)) for (const warm of [false, true]) {
   seen();
-  await run('Playwright', args, { expected: args.includes(ONE) ? 1 : TESTS });
+  await run('Playwright', args, { expected: expectedOf(args) });
   reference = JSON.stringify(seen().stored);
   if (reference.length < 20) throw new Error('nothing was stored: the effect cannot be compared');
   for (const name of TIMED) {
-    if (warm) await run(name, args, { warm, expected: args.includes(ONE) ? 1 : TESTS }); // starts the session
+    if (warm) await run(name, args, { warm, expected: expectedOf(args) }); // starts the session
     seen();
-    await run(name, args, { warm, expected: args.includes(ONE) ? 1 : TESTS });
+    await run(name, args, { warm, expected: expectedOf(args) });
     const { stored, by } = seen();
     effect[`${title}, ${warm ? 'warm' : 'cold'}, ${name}`] = JSON.stringify(stored) === reference;
     (browsers[name] ??= new Set()).add(by.join(' and '));
@@ -160,7 +161,7 @@ const times = {};
 const keep = (title, name, seconds) => ((times[title] ??= {})[name] ??= []).push(seconds);
 for (let round = 0; round <= rounds; round++) { // the first fills caches and starts the sessions
   for (const [title, args] of Object.entries(CASES)) {
-    const expected = args.includes(ONE) ? 1 : TESTS;
+    const expected = expectedOf(args);
     const all = TIMED.flatMap((name) => [[name, false], [name, true]]);
     const first = (round * 3) % all.length;
     const order = [...all.slice(first), ...all.slice(0, first)];
@@ -169,7 +170,7 @@ for (let round = 0; round <= rounds; round++) { // the first fills caches and st
       const kind = warm ? 'with the browser running' : 'first run';
       const { seconds } = await run(name, args, { warm, expected });
       if (round) keep(`${title}, ${kind}`, name, seconds);
-      if (expected > 1 || !warm) continue;
+      continue;
       const again = await run(name, args, { warm, expected });
       if (round) keep(`${title}, right after the last`, name, again.seconds);
     }

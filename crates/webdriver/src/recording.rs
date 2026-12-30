@@ -27,8 +27,11 @@ pub struct Recording {
     folder: String,
 }
 
-/// How far a log was read: the time of the last line, and how many lines are from that very moment.
-pub type LogRead = (String, usize);
+/// How far a log was read: the last lines. Their times do not tell, as the clock of a device may be set back.
+pub type LogRead = Vec<String>;
+
+/// So many lines in a row are not there twice.
+const LAST_LINES: usize = 5;
 
 fn number(options: &Value, name: &str, usual: u64) -> Result<u64> {
     let given = &options[name];
@@ -74,23 +77,17 @@ fn moment(line: &str) -> Option<i64> {
 }
 
 /// The lines that were not read before, and how far that is.
-fn unread(said: &str, read: Option<&LogRead>) -> (Vec<String>, Option<LogRead>) {
-    let mut again = read.map_or(0, |(_, count)| *count);
-    let mut lines = Vec::new();
-    let mut last = read.cloned();
-    for line in said.lines().filter(|line| moment(line).is_some()) {
-        let time = &line[..18];
-        if again > 0 && read.is_some_and(|(read, _)| read == time) {
-            again -= 1;
-            continue;
-        }
-        last = match last {
-            Some((of, count)) if of == time => Some((of, count + 1)),
-            _ => Some((time.to_owned(), 1)),
-        };
-        lines.push(line.trim_end().to_owned());
-    }
-    (lines, last)
+fn unread(said: &str, read: Option<&LogRead>) -> (Vec<String>, LogRead) {
+    let all: Vec<_> = said.lines().filter(|line| moment(line).is_some()).map(str::trim_end).collect();
+    let read = read.map(Vec::as_slice).unwrap_or_default();
+    // Without them, the device has forgotten all that was read.
+    let begin = (read.len()..=all.len()).rev().find(|end| !read.is_empty() && all[end - read.len()..*end] == *read);
+    let last = if all.is_empty() {
+        read.to_vec()
+    } else {
+        all[all.len().saturating_sub(LAST_LINES)..].iter().map(|line| (*line).to_owned()).collect()
+    };
+    (all[begin.unwrap_or(0)..].iter().map(|line| (*line).to_owned()).collect(), last)
 }
 
 /// Joins the parts of a film, if there is something here that can.
@@ -166,13 +163,12 @@ impl Session {
         if kind != "logcat" {
             return Err(Failure::new(Kind::UnsupportedOperation, format!("the log `{kind}` is not supported by EveryTest yet")));
         }
-        let since = self.log_read.as_ref().map(|(time, _)| format!(" -T {}", quoted(time))).unwrap_or_default();
-        let said = self.shell(&format!("date '+%m-%d %H:%M:%S.%N'; logcat -d -v threadtime{since}")).await?;
+        let said = self.shell("date '+%m-%d %H:%M:%S.%N'; logcat -d -v threadtime").await?;
         let (now, said) = said.split_once('\n').unwrap_or_default();
         let here = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_millis() as i64;
         let now = moment(now).ok_or_else(|| Failure::unknown("the device does not say what time it is"))?;
         let (lines, read) = unread(said, self.log_read.as_ref());
-        self.log_read = read;
+        self.log_read = Some(read);
         let entry = |line: String| {
             let ago = now - moment(&line).unwrap_or(now);
             // It is from before the new year.
@@ -191,16 +187,16 @@ mod tests {
     fn reads_every_line_of_a_log_once() {
         let first = "--------- beginning of main\n12-29 10:00:00.100  1  1 I a: one\n12-29 10:00:00.200  1  1 I a: two\n";
         let (lines, read) = unread(first, None);
-        assert_eq!((lines.len(), &read), (2, &Some(("12-29 10:00:00.200".to_owned(), 1))));
-        // Another one from the same moment came in between.
-        let then = "12-29 10:00:00.200  1  1 I a: two\n12-29 10:00:00.200  1  1 I a: three\n";
-        let (lines, read) = unread(then, read.as_ref());
-        assert_eq!(
-            (&lines[..], &read),
-            (&["12-29 10:00:00.200  1  1 I a: three".to_owned()][..], &Some(("12-29 10:00:00.200".to_owned(), 2)))
-        );
-        let (lines, same) = unread(then, read.as_ref());
-        assert_eq!((lines.len(), &same), (0, &read));
+        assert_eq!(lines.len(), 2);
+        // Another one from the same moment, and one after the clock was set back.
+        let new = "12-29 10:00:00.200  1  1 I a: two\n12-29 09:59:59.000  1  1 I a: three\n";
+        let then = format!("{first}{new}");
+        let (lines, read) = unread(&then, Some(&read));
+        assert_eq!(lines, new.lines().collect::<Vec<_>>());
+        assert_eq!(unread(&then, Some(&read)), (Vec::new(), read.clone()));
+        let later = "12-29 11:00:00.000  1  1 I a: four";
+        assert_eq!(unread(later, Some(&read)).0, [later]);
+        assert_eq!(unread("", Some(&read)), (Vec::new(), read.clone()));
         assert_eq!(moment("01-01 00:00:01.500").unwrap() - moment("01-01 00:00:00.250").unwrap(), 1250);
         assert_eq!(moment("03-01 00:00:00.000").unwrap() - moment("02-29 00:00:00.000").unwrap(), 86_400_000);
     }

@@ -604,7 +604,7 @@ impl State {
                 }
                 self.choose_something();
             }
-            Event::Printed { text, is_error } => {
+            Event::Printed { text, is_error, .. } => {
                 if is_error {
                     self.last_error += &text;
                 }

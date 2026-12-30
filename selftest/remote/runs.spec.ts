@@ -1,5 +1,5 @@
 // What a run on another machine gives, next to the same run here.
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { counting, expect, test, type Office } from './office';
 
@@ -319,6 +319,21 @@ test.describe('a machine', () => {
     for (const file of ['.zprofile', '.profile']) writeFileSync(join(home(office), file), `printf '\\033]0;box\\007Loading... '\n`);
     expect((await office.run(AFAR)).exitCode).toBe(0);
   });
+
+  for (const named of ['', process.execPath]) {
+    test(named ? 'may name another Node than its own' : 'may have a Node that is too old', async ({ office }) => {
+      const old = join(office.folder, 'old');
+      mkdirSync(old);
+      writeFileSync(join(old, 'node'), '#!/bin/sh\n[ "$1" = --version ] && echo v18.19.1 && exit\necho "node: bad option: $1" >&2\nexit 9\n', { mode: 0o755 });
+      const login = `export PATH='${old}':"$PATH" EVERYTEST_NODE='${named}'\n`;
+      for (const file of ['.zprofile', '.profile']) writeFileSync(join(home(office), file), login);
+      const { exitCode, stderr } = await office.run(AFAR, { EVERYTEST_RUNTIME: 'node', EVERYTEST_NODE: process.execPath });
+      expect(exitCode, stderr).toBe(named ? 0 : 1);
+      if (named) return;
+      expect(stderr).toContain('`node` is 18.19.1');
+      expect(stderr).toContain('That is Node on box. EVERYTEST_NODE is not sent: set it there, in the profile of the login shell');
+    });
+  }
 
   test('may have a shell that takes no -lc', async ({ office }) => {
     const shell = join(office.folder, 'tcsh');

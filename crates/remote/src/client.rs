@@ -604,6 +604,11 @@ impl<'s> Run<'s> {
         if self.heard.contains("cannot start Node") {
             tell(show, format!("  ! Node is not on {name}, or the login shell there does not find it"));
         }
+        if self.heard.contains("this needs Node.js") {
+            eprintln!(
+                "  ! That is Node on {name}. EVERYTEST_NODE is not sent: set it there, in the profile of the login shell, or install a newer one"
+            );
+        }
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");

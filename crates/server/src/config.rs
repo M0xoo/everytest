@@ -26,6 +26,7 @@ struct File {
     keep_runs: u32,
     storage: Chosen,
     files: Option<Chosen>,
+    #[serde(default)]
     sign_in: BTreeMap<String, Chosen>,
     #[serde(default)]
     ci: BTreeMap<String, Chosen>,
@@ -84,6 +85,19 @@ pub struct Config {
     pub clock: Clock,
 }
 
+impl Config {
+    /// How others reach this server, which listens at `here`.
+    pub fn reached_at(&self, here: SocketAddr) -> Result<Url> {
+        match &self.address {
+            Some(address) => Ok(address.clone()),
+            None if here.ip().is_loopback() && here.port() != 0 => {
+                Url::parse(&format!("http://{here}")).map_err(|error| Error::Setup(error.to_string()))
+            }
+            None => Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into())),
+        }
+    }
+}
+
 pub fn read(file: &Path) -> Result<Config> {
     let text =
         fs::read_to_string(file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
@@ -97,9 +111,6 @@ pub fn read(file: &Path) -> Result<Config> {
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
     let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
-    if sign_in.is_empty() {
-        return Err(": `sign-in` has to name at least one way to sign in".into());
-    }
     if let Some(odd) = sign_in
         .keys()
         .chain(ci.keys())
@@ -125,13 +136,17 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
 
 /// Whether nobody on the way can read what is sent there.
 pub fn is_safe(address: &Url) -> bool {
-    let is_here = match address.host() {
+    address.scheme() == "https" || (address.scheme() == "http" && is_here(address))
+}
+
+/// Whether it leads to this computer.
+fn is_here(address: &Url) -> bool {
+    match address.host() {
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    };
-    address.scheme() == "https" || (address.scheme() == "http" && is_here)
+    }
 }
 
 #[cfg(test)]

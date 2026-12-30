@@ -412,11 +412,21 @@ impl Device {
         self.remark.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// Starts the app, and answers its process once it is in front.
-    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+    /// Notes that an app is no longer as it was installed.
+    async fn differs(&self, bundle: &str) {
         if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
             app.is_untouched = false;
         }
+    }
+
+    pub async fn allow(&self, bundle: &str, wanted: &Value) -> Result<()> {
+        self.differs(bundle).await;
+        permissions::set(&self.udid, bundle, wanted).await
+    }
+
+    /// Starts the app, and answers its process once it is in front.
+    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+        self.differs(bundle).await;
         self.touched();
         let mut command = vec!["launch"];
         command.extend(anew.then_some("--terminate-running-process"));

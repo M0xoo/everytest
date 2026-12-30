@@ -229,7 +229,7 @@ impl Phone {
         if wanted["clear"] == true {
             self.device.clear(bundle).await?;
         }
-        permissions::set(&self.device.udid, bundle, &wanted["permissions"]).await?;
+        self.device.allow(bundle, &wanted["permissions"]).await?;
         let arguments = wanted["arguments"].as_object().into_iter().flatten().flat_map(|(name, value)| {
             let is_named = value.is_boolean() || name.starts_with('-');
             let value = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
@@ -301,7 +301,7 @@ impl Phone {
             "stop" => self.stop().await,
             "clearData" => self.device.clear(text()?).await?,
             "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
-            "allow" => permissions::set(&self.device.udid, text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
+            "allow" => self.device.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
             // Whether to open it is up to the test then.
             "openUrl" if usage.args.get(1).is_some_and(|given| given["asks"] == true) => {
                 simctl::run(&["openurl", udid, text()?]).await?;

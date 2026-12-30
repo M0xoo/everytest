@@ -489,18 +489,29 @@ impl Modules {
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
+        let is_ours = self.is_ours(path);
         let gaps = reached.iter().flat_map(|(path, file)| {
             // Plugins have methods of their own, which only show when a test runs.
-            let unknown = file.methods.iter().filter(|(name, _)| !file.is_ours() && !is_known(name));
+            let unknown = file.methods.iter().filter(|(name, _)| !is_ours && !is_known(name));
             let unknown = unknown.map(|(name, at)| Obstacle { at: *at, what: format!("{name}()") });
             file.obstacles.iter().cloned().chain(unknown).map(|obstacle| Gap { file: path.clone(), obstacle })
         });
         Ok(gaps.collect())
     }
 
-    /// Whether a file was written for EveryTest, so that Node cannot run it.
+    /// Whether a file, or one that it imports, was written for EveryTest, so that Node cannot run it.
     pub fn is_ours(&self, path: &Path) -> bool {
-        self.files.borrow().get(path).is_some_and(|file| file.is_ours())
+        let files = self.files.borrow();
+        let mut reached = HashSet::from([path]);
+        let mut pending = vec![path];
+        while let Some(path) = pending.pop() {
+            let Some((_, file)) = files.get_key_value(path) else { continue };
+            if file.is_ours() {
+                return true;
+            }
+            pending.extend(file.files().filter(|path| reached.insert(path)));
+        }
+        false
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do

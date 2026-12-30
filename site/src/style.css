@@ -6,7 +6,8 @@ body{background:var(--bg);color:var(--ink);font:400 1.0625rem/1.55 "Host Grotesk
 a{color:inherit;text-underline-offset:.22em;text-decoration-thickness:1px}
 button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
 code,pre{font-family:"Geist Mono",monospace;font-variant-ligatures:none}
-:focus-visible{outline:2px solid currentColor;outline-offset:3px;border-radius:6px}
+:root{--ring:var(--ink)}.plug{--ring:#17191d}.end,.bays,.code:has(.out,.sh,.prompt){--ring:#eff1f4}
+:focus-visible{outline:2px solid var(--ring);outline-offset:3px;border-radius:6px}
 .wrap{width:min(1240px,100% - 64px);margin-inline:auto}
 nav.top{display:flex;align-items:center;gap:30px;height:76px}
 nav.top a{text-decoration:none}nav.top a:not(.brand):hover{text-decoration:underline}
@@ -100,7 +101,7 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:96px;color:#aeb5bf}fo
  .wrap{width:calc(100% - 40px)}nav.top{gap:16px;height:64px}nav.top .x{display:none}
  .lead{display:block}.lead .act{margin-top:22px}.hero{padding-bottom:44px}.order{padding-top:16px}.order li,.suite{grid-template-columns:minmax(0,1fr);gap:18px}.order li{padding:26px 0}.hero h1{font-size:14.2vw}.missing{aspect-ratio:3/4}
  .stage{height:43vw;margin-top:0}
- .bays{display:flex;gap:4px;overflow-x:auto;justify-content:safe center;padding:4px 20px 18px;scrollbar-width:none}
+ .bays{--ring:var(--ink);display:flex;gap:4px;overflow-x:auto;justify-content:safe center;padding:4px 20px 18px;scrollbar-width:none}
  .bays button{position:static;transform:none!important;color:var(--ink);min-height:44px;opacity:1}
  .demo,.head,.join,.plug .foot,.split,.split.rev{grid-template-columns:minmax(0,1fr)}
  .demo{margin-top:0}.flat{justify-content:flex-start}

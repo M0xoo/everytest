@@ -182,7 +182,7 @@ impl Kept {
 pub enum Reader {
     Somebody(String),
     /// Whoever has a key sees the runs of its project.
-    Project(KeyFor),
+    Project(Box<KeyFor>),
 }
 
 /// Who may tell what happens in one run.

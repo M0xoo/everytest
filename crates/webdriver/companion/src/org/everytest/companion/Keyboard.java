@@ -16,12 +16,8 @@ import java.util.Base64;
 /** A keyboard without keys, which writes into the field that has the focus. */
 public class Keyboard extends InputMethodService {
     private static final long COMES_WITHIN = 5000;
-    private static final long IS_WANTED_WITHIN = 1000;
     private static final Object changed = new Object();
     private static Keyboard current;
-
-    /** Whether the system wants to see it. */
-    private boolean isWanted;
 
     @Override
     public void onCreate() {
@@ -49,10 +45,6 @@ public class Keyboard extends InputMethodService {
 
     @Override
     public boolean onShowInputRequested(int flags, boolean isAgain) {
-        synchronized (changed) {
-            isWanted = true;
-            changed.notifyAll();
-        }
         return true;
     }
 
@@ -67,30 +59,35 @@ public class Keyboard extends InputMethodService {
         return false;
     }
 
-    /**
-     * What leads to the field, or null when none has the focus. After a keyboard that `isShown` the system wants to see this one, and
-     * forgets that when this one leaves before.
-     */
-    private static InputConnection field(boolean isShown) throws InterruptedException {
-        long begin = SystemClock.uptimeMillis();
+    /** What leads to the field, or null when none has the focus. */
+    private static InputConnection field() throws InterruptedException {
+        long end = SystemClock.uptimeMillis() + COMES_WITHIN;
         synchronized (changed) {
             while (true) {
-                long passed = SystemClock.uptimeMillis() - begin;
-                boolean isSettled = !isShown || passed >= IS_WANTED_WITHIN;
-                if (current != null && current.getCurrentInputStarted() && (current.isWanted || isSettled)) {
+                if (current != null && current.getCurrentInputStarted()) {
                     InputConnection field = current.getCurrentInputConnection();
                     EditorInfo about = current.getCurrentInputEditorInfo();
                     if (field != null && about != null && about.inputType != InputType.TYPE_NULL) return field;
                 }
-                if (passed >= COMES_WITHIN) return null;
-                changed.wait((isSettled ? COMES_WITHIN : IS_WANTED_WITHIN) - passed);
+                long left = end - SystemClock.uptimeMillis();
+                if (left <= 0) return null;
+                changed.wait(left);
             }
         }
     }
 
+    /** Has the system show it when it does not any more. */
+    static boolean show() throws InterruptedException {
+        if (field() == null || Build.VERSION.SDK_INT < 28) return false;
+        synchronized (changed) {
+            if (current != null) current.requestShowSelf(0);
+        }
+        return true;
+    }
+
     /** Whether there was a field to type into. */
-    static boolean type(String text, boolean isShown) throws InterruptedException {
-        InputConnection field = field(isShown);
+    static boolean type(String text) throws InterruptedException {
+        InputConnection field = field();
         if (field == null) return false;
         KeyCharacterMap keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
         for (int at = 0, end; at < text.length(); at = end) {
@@ -123,8 +120,8 @@ public class Keyboard extends InputMethodService {
     }
 
     /** Whether there was a field to do it in. */
-    static boolean act(int action, boolean isShown) throws InterruptedException {
-        InputConnection field = field(isShown);
+    static boolean act(int action) throws InterruptedException {
+        InputConnection field = field();
         if (field == null) return false;
         field.performEditorAction(action);
         arrive(field);

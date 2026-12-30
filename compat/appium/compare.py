@@ -36,6 +36,8 @@ MOVING = "test_moving["
 PROVEN_BY_EFFECT = ("test_session[", "test_session_that_ends[", "test_effect[", "test_effect_of_a_finger[", "test_web_effect", MOVING)
 # These are right when nothing happens, so a server that does nothing cannot be caught with them.
 LEAVES_ALONE = "[leaves alone: "
+# These are a keyboard themselves for a moment.
+TAKES_KEYBOARD = ("test_effect[type", "test_effect[performEditorAction")
 READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
 
 
@@ -97,6 +99,18 @@ def start(name, options, folder):
     raise SystemExit(f"{name} did not start:\n" + (folder / f"{name}.log").read_text())
 
 
+def on_keyboard(name, said):
+    """
+    What was seen of a command that takes the place of the keyboard. Appium's Shift and its text get to the app on two ways, in any order.
+    And now and then Android loses the keyboard in the switch, which EveryTest has to notice and Appium does not.
+    """
+    said = {key: {**state, "log": sorted(state["log"], key=lambda line: not line.startswith("key 59 "))} for key, state in said.items()}
+    if name == "Appium":
+        for time in {"first", "second"} & said.keys():
+            said[time]["keyboard"] = said[f"before the {time}"]["keyboard"]
+    return said
+
+
 def run(name, options, folder, tests, swallows=False):
     report, said = folder / "report.xml", folder / "said.jsonl"
     report.unlink(missing_ok=True)
@@ -129,7 +143,7 @@ def run(name, options, folder, tests, swallows=False):
             "ends": "passes" if failure is None else "fails",
             "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:900],
             "seconds": float(case.get("time")),
-            "said": answers.get(case.get("name"), {}),
+            "said": on_keyboard(name, answers.get(case.get("name"), {})) if case.get("name").startswith(TAKES_KEYBOARD) else answers.get(case.get("name"), {}),
         }
     return found
 

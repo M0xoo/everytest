@@ -23,9 +23,11 @@ use crate::{
 
 const APP: &[u8] = include_bytes!("../companion/companion.apk");
 const PACKAGE: &str = "org.everytest.companion";
-/// How often to look whether the usual keyboard is back.
-const COMES_BACK_IN: usize = 40;
 const COMES_WITHIN: Duration = Duration::from_secs(10);
+
+const KEYBOARD: &str = "org.everytest.companion/.Keyboard";
+const IS_SHOWN: &str = "dumpsys input_method | grep -q mInputShown=true";
+const GIVES_BACK_AT_MOST: usize = 4;
 
 /// What an app may be told that the key of the keyboard for it was pressed, by its number in Android's `EditorInfo`.
 const ACTIONS: &[&str] = &["unspecified", "none", "go", "search", "send", "next", "done", "previous"];
@@ -133,15 +135,14 @@ impl Session {
         Ok(())
     }
 
-    /// Asks the companion, which the system has just been told to start.
-    async fn ask_companion(&self, port: u16, message: Value) -> Result<(Companion, Value)> {
+    /// The companion, which the system has just been told to start.
+    async fn companion(&self, port: u16) -> Result<Companion> {
         let end = Instant::now() + COMES_WITHIN;
         loop {
             if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)).await {
                 let mut companion = Companion { lines: BufReader::new(stream) };
                 if companion.ask(json!({ "do": "greet" })).await.is_ok() {
-                    let answer = companion.ask(message).await?;
-                    return Ok((companion, answer));
+                    return Ok(companion);
                 }
             }
             if Instant::now() >= end {
@@ -156,31 +157,56 @@ impl Session {
         port.as_u64().and_then(|port| port.try_into().ok()).ok_or_else(|| Failure::unknown("the device gave no port"))
     }
 
+    async fn has_keyboard(&self) -> Result<bool> {
+        Ok(self.run(IS_SHOWN).await?.2 == 0)
+    }
+
+    /// Whether a keyboard comes up and stays: an app may still say that the one before it is hidden, and Android takes that for this one.
+    async fn keyboard_stays(&self) -> Result<bool> {
+        let stays =
+            format!("for turn in $(seq 20); do {IS_SHOWN} && sleep 0.3 && {IS_SHOWN} && exit 0; sleep 0.05; done; exit 1");
+        Ok(self.run(&stays).await?.2 == 0)
+    }
+
     /// Has the companion be the keyboard for one request, and answers whether there was a field for it.
-    async fn on_keyboard(&mut self, mut message: Value) -> Result<bool> {
+    async fn on_keyboard(&mut self, message: Value) -> Result<bool> {
         self.install_companion().await?;
-        let ours = format!("{PACKAGE}/.Keyboard");
-        let port = self.forward_companion().await?;
         let usual = self.shell("settings get secure default_input_method").await?;
-        let shown = self.run("dumpsys input_method | grep -q mInputShown=true").await?.2;
-        message["shown"] = json!(shown == 0);
-        let usual = Some(usual.trim()).filter(|usual| !matches!(*usual, "" | "null") && *usual != ours);
-        let taken = self.shell(&format!("ime enable {ours} && ime set {ours}")).await;
-        let did = match taken {
-            Ok(_) => self.ask_companion(port, message).await,
-            Err(failure) => Err(failure),
-        };
-        let back = usual.map(|usual| format!("ime set {}; ", quoted(usual))).unwrap_or_default();
-        // The usual one takes a moment to start, and until then an app has more room than it will have.
-        let shown = "dumpsys input_method | grep -q mInputShown=true";
-        let waiting = format!("for turn in $(seq {COMES_BACK_IN}); do {shown} && break; sleep 0.05; done");
-        let back = format!("{shown}; shown=$?; {back}ime disable {ours}; [ $shown = 0 ] && {waiting}; true");
-        let returned = self.shell(&back).await;
+        let usual = Some(usual.trim()).filter(|usual| !matches!(*usual, "" | "null") && *usual != KEYBOARD);
+        let usual = usual.map(|usual| format!("ime set {}", quoted(usual))).unwrap_or_default();
+        let port = self.forward_companion().await?;
+        let did = self.with_keyboard(port, &usual, message).await;
+        let returned = self.shell(&format!("{}; ime disable {KEYBOARD}", if usual.is_empty() { "true" } else { &usual })).await;
         self.act("endForward", port.into()).await?;
         self.did();
-        let (_companion, did) = did?;
+        let did = did?;
         returned?;
         Ok(did == true)
+    }
+
+    async fn with_keyboard(&self, port: u16, usual: &str, message: Value) -> Result<Value> {
+        let was_shown = self.has_keyboard().await?;
+        self.shell(&format!("ime enable {KEYBOARD} && ime set {KEYBOARD}")).await?;
+        let mut companion = self.companion(port).await?;
+        if was_shown && !self.keyboard_stays().await? {
+            companion.ask(json!({ "do": "show" })).await?;
+            self.keyboard_stays().await?;
+        }
+        let did = companion.ask(message).await?;
+        // What was done may well have hidden it.
+        if !was_shown || usual.is_empty() || !self.has_keyboard().await? {
+            return Ok(did);
+        }
+        for _ in 0..GIVES_BACK_AT_MOST {
+            self.shell(usual).await?;
+            if self.keyboard_stays().await? {
+                break;
+            }
+            self.shell(&format!("ime set {KEYBOARD}")).await?;
+            companion.ask(json!({ "do": "show" })).await?;
+            self.keyboard_stays().await?;
+        }
+        Ok(did)
     }
 
     /// Types like a keyboard on the screen does: the field gets the text, and the app no keys.
@@ -205,9 +231,12 @@ impl Session {
         self.install_companion().await?;
         self.shell(&format!("cmd notification allow_listener {PACKAGE}/{PACKAGE}.Notifications")).await?;
         let port = self.forward_companion().await?;
-        let told = self.ask_companion(port, json!({ "do": "notifications" })).await;
+        let told = match self.companion(port).await {
+            Ok(mut companion) => companion.ask(json!({ "do": "notifications" })).await,
+            Err(failure) => Err(failure),
+        };
         self.act("endForward", port.into()).await?;
-        Ok(told?.1)
+        told
     }
 
     /// Puts an image in front of the camera of an emulator.

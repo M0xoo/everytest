@@ -21,7 +21,7 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{ABOUT, About, Allow, Claim, Refusal, Repository, SIGN_IN, TOKENS, Token},
+    api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
 };
@@ -107,6 +107,10 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let ways = offered.join(", ");
     let way = match (with, offered.as_slice()) {
         (Some(with), ways) if ways.iter().any(|way| way == with) => with,
+        (_, []) => {
+            let link = "`everytest server link` there makes one, for `everytest login --link`";
+            return Err(Error::Setup(format!("{} has no way to sign in yet but a link for its owner: {link}", server.address)));
+        }
         (Some(with), _) => return Err(Error::Setup(format!("{} has no {with} to sign in with, only {ways}", server.address))),
         (None, [only]) => only,
         (None, _) => return Err(Error::Setup(format!("say how to sign in: --with and one of {ways}"))),
@@ -122,9 +126,23 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let late = |_| Error::Setup("nobody signed in within 10 minutes".into());
     let code = timeout(SIGNING_IN, wait(&listener)).await.map_err(late)??;
 
-    let claim = serde_json::to_vec(&Claim { code, secret }).map_err(|error| Error::Setup(error.to_string()))?;
-    let request = server.request(Method::POST, TOKENS).header("content-type", "application/json").body(claim);
+    sign_in(&server, TOKENS, &Claim { code, secret }).await
+}
+
+/// Signs in with the link that whoever runs the server got, and keeps the token for this user.
+pub async fn login_by_link(link: &str) -> Result<()> {
+    let wrong = || Error::Setup("this is not a link of `everytest server link`".into());
+    let (address, secret) = link.trim().split_once(OWNER).ok_or_else(wrong)?;
+    let secret = secret.strip_prefix('/').ok_or_else(wrong)?.to_owned();
+    sign_in(&Server::at(address)?, OWNER, &Linked { secret }).await
+}
+
+/// Gives the server what proves who somebody is, and keeps the token that it answers.
+async fn sign_in(server: &Server, path: &str, proof: &impl Serialize) -> Result<()> {
+    let proof = serde_json::to_vec(proof).map_err(|error| Error::Setup(error.to_string()))?;
+    let request = server.request(Method::POST, path).header("content-type", "application/json").body(proof);
     let Token { token, name } = server.ask(request).await?;
+    let file = file()?;
     let mut known = read(&file)?;
     known.0.insert(server.address.clone(), Entry { name: name.clone(), token });
     write(&file, &known)?;

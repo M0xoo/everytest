@@ -205,8 +205,9 @@ impl Host {
         }
         let events = setting(&mut connection, "notify-keyspace-events").await.unwrap_or_default();
         let count = setting(&mut connection, "databases").await.and_then(|count| count.parse().ok()).unwrap_or(USUALLY);
-        // Others that share the server most likely use the first one, so that is never taken there.
-        let free = if server.is_some() { (0..count).collect() } else { (1..count).rev().collect() };
+        // Never the first one: every connection begins there, and a test that ends closes those in its own. On a server that
+        // others share, the last ones are the least likely to be in use.
+        let free = if server.is_some() { (1..count).collect() } else { (1..count).rev().collect() };
         Ok(Self {
             server,
             address,

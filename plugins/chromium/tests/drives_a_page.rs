@@ -508,6 +508,18 @@ fn a_look_explains_why_nothing_matches() {
 }
 
 #[test]
+fn a_password_is_in_no_name() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<h1>Code <input type=password aria-label=Code value=secret></h1><h2>User <input aria-label=User value=ada></h2>";
+    plugin.call(session, "goto", page(html)).unwrap();
+
+    let seen = plugin.call(session, "look", json!({ "target": role("button", "Save") })).unwrap();
+    let outline = seen["outline"].to_string();
+    assert!(outline.contains("User ada") && !outline.contains("secret"), "{outline}");
+}
+
+#[test]
 fn a_shared_tab_forgets_what_was_held() {
     let page_with = |script: &str| page(&format!("<body style='height:200px'><p id=o></p><script>{script}</script>"));
     let mut plugin = Plugin::start();

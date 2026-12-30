@@ -48,8 +48,9 @@ and after the second time, and an EveryTest that says "done" and does nothing ha
 compared, only where it goes and whether it is held. Places may be two pixels apart, and a list that was flung three rows: with Appium
 alone the same gesture ended at row 4 in one run and at row 10 in another. What Appium itself does in several ways over several rounds is
 counted apart: a command whose effect differs runs three more times with each. It counts as Appium's own
-varying only if Appium did not do the same each time and EveryTest did, and that was one of the things Appium did. The keyboard of an earlier test does not count where neither
-tool changed it.
+varying only if Appium did not do the same each time and EveryTest did, and that was one of the things Appium did. The keyboard of an
+earlier test does not count where neither tool changed it. Each tool opens one session before the tests: the first one puts Appium's own
+app in front for a moment.
 
 `mobile: type` and `mobile: performEditorAction` take the place of the phone's keyboard for a moment, with both tools. Appium's Shift and
 its text get to the app on two ways, so their order is not compared. And now and then Android loses the usual keyboard in the switch:

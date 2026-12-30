@@ -483,13 +483,15 @@ def test_reads_about_the_device(driver, tell):
         # A phone changes these from one moment to the next.
         for name in ["linkDownBandwidthKbps", "linkUpstreamBandwidthKbps", "signalStrength"]:
             network["capabilities"][name] = type(network["capabilities"][name]).__name__
-    # Android gives every app that asks another one.
-    tell(**{**about, "androidId": len(about["androidId"])})
+    # Android gives every app that asks another one, and leaves out zeros at its beginning.
+    tell(**{**about, "androidId": bool(re.fullmatch("[0-9a-f]{8,16}", about["androidId"]))})
 
 
 def test_lists_the_apps(driver, tell):
     apps = driver.execute_script("mobile: listApps", {})
-    tell(count=len(apps), shop=apps[SHOP])
+    # Each tool has put its own on the phone.
+    others = [name for name in apps if not name.startswith(("io.appium.", "org.everytest.companion"))]
+    tell(others=sorted(others), shop=apps[SHOP])
 
 
 def test_reads_the_notifications(driver, tell):

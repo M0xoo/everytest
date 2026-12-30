@@ -144,6 +144,13 @@ def connect(**capabilities):
     return webdriver.Remote(os.environ["SERVER"], options=options)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def used_before():
+    """The first session puts Appium's own app in front for a moment, and a phone that has just started may start an app again."""
+    Outside(False).fresh()
+    connect(**{"appium:appPackage": SHOP, "appium:appActivity": ".Main"}).quit()
+
+
 @pytest.fixture(scope="session")
 def session():
     driver = connect(**{"appium:app": APP, "appium:newCommandTimeout": 300})

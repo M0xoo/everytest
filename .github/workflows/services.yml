@@ -15,6 +15,7 @@ on:
       - examples/mail/**
       - examples/mongodb/**
       - examples/mysql/**
+      - examples/order/**
       - examples/postgres/**
       - examples/rabbitmq/**
       - examples/redis/**
@@ -327,4 +328,6 @@ jobs:
           merge-multiple: true
       - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: for image in postgres:18 mysql:9 redis:8 mongo:8 rabbitmq:4 apache/kafka-native:4.4.0 versity/versitygw:v1.12.0; do docker pull -q "$image"; done
-      - run: node selftest/run.mjs site -- --grep "/(postgres|mysql|redis|mongodb|rabbitmq|kafka|mail|s3)\.md"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: examples/order
+      - run: node selftest/run.mjs site -- --grep "/(postgres|mysql|redis|mongodb|rabbitmq|kafka|mail|s3)\.md|the order of the front page"

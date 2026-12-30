@@ -29,6 +29,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
   `appium`. Commands and capabilities it does not know stop with their name. iPhones are not there yet.
+- `everytest server setup` writes `server.yml`, checks the computer, and gives its owner a link to sign in with. No other service is needed
+  to begin.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and

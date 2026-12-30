@@ -49,18 +49,18 @@ When a test asks for a button that is not there, it says what is:
 
 ## Install
 
-The first release is on its way. Once it is [there](https://github.com/M0xoo/everytest/releases), one line installs it on macOS or
-Linux, and updates it too:
+The first release is on its way. Until then, one line installs a [preview](https://github.com/M0xoo/everytest/releases/tag/preview)
+on macOS or Linux, and updates it too:
 
 ```sh
 curl -fsSL https://everytest.dev/install.sh | sh
 ```
 
-On Windows it will be `irm https://everytest.dev/install.ps1 | iex` in PowerShell, for desktop apps, Android apps and
+On Windows it is `irm https://everytest.dev/install.ps1 | iex` in PowerShell, for desktop apps, Android apps and
 databases: web pages and terminals cannot be tested there yet.
 
 In a project with a `package.json`, `npm i -D everytest` will add it, and `npx everytest check` will run it even without that.
-Until the release, nothing on npm with this name is ours. Build it with [Rust](https://rustup.rs):
+Until the release, nothing on npm with this name is ours. You can also build it with [Rust](https://rustup.rs):
 
 ```sh
 git clone https://github.com/M0xoo/everytest

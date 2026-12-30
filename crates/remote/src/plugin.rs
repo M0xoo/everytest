@@ -21,8 +21,8 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::{
     io::BufReader,
-    process::{Child, ChildStdout, Command},
-    sync::{mpsc, oneshot},
+    process::{ChildStdout, Command},
+    sync::{Notify, mpsc, oneshot},
     time::timeout,
 };
 
@@ -30,6 +30,8 @@ use crate::{hash, stream::apart};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
+/// How long it may take to end what it started, once nobody needs it any more.
+const FAREWELL: Duration = Duration::from_secs(10);
 
 type Answer = std::result::Result<Option<Json>, PluginError>;
 pub type Event = (String, Option<Json>);
@@ -46,8 +48,7 @@ pub struct Plugin {
     requests: mpsc::UnboundedSender<Request>,
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
-    /// Ends with this.
-    process: Mutex<Child>,
+    crash: Arc<Notify>,
 }
 
 /// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
@@ -136,18 +137,34 @@ impl Plugin {
         // Windows would not know what to do with a script.
         let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
         let mut command = if is_script { Command::new("node") } else { Command::new(program) };
-        command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped());
         apart(&mut command);
         let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
         let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
+        let crash = Arc::new(Notify::new());
+        let crashes = Arc::clone(&crash);
         tokio::spawn(async move {
-            while let Some(request) = outgoing.recv().await {
-                if write_frame(&mut input, &request).await.is_err() {
-                    break;
+            let serves = async move {
+                while let Some(request) = outgoing.recv().await {
+                    if write_frame(&mut input, &request).await.is_err() {
+                        break;
+                    }
                 }
+            };
+            // The end of its input tells it to clean up and end. Killed, it would leave what it started, such as a sandbox.
+            let ends = async {
+                serves.await;
+                timeout(FAREWELL, process.wait()).await.is_ok()
+            };
+            let has_ended = tokio::select! {
+                has_ended = ends => has_ended,
+                () = crashes.notified() => false,
+            };
+            if !has_ended {
+                let _ = process.start_kill();
             }
         });
         let waiting = Arc::new(Mutex::new(Waiting::default()));
@@ -163,7 +180,7 @@ impl Plugin {
             requests,
             waiting,
             next: AtomicU64::new(1),
-            process: Mutex::new(process),
+            crash,
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
@@ -217,7 +234,7 @@ impl Plugin {
 
     /// Kills it, as a crash would.
     pub fn kill(&self) {
-        let _ = self.process.lock().unwrap().start_kill();
+        self.crash.notify_one();
     }
 }
 

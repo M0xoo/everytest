@@ -576,10 +576,12 @@ impl Mouse {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
             self.send(LEFT_DRAGGED, *point, 1);
             if self.begins_to_hand_over() {
-                self.wait_for_drop();
+                // It may still wait for the pointer to move, and otherwise begins over there.
                 if point != to {
                     self.send(LEFT_DRAGGED, *to, 1);
-                    self.begins_to_hand_over();
+                }
+                self.wait_for_drop();
+                if self.begins_to_hand_over() {
                     self.wait_for_drop();
                 }
                 break;

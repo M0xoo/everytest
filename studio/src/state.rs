@@ -1,9 +1,10 @@
 //! What the window shows, and what the presses in it do.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
+    mem::swap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -19,6 +20,7 @@ use rune::{AppHandle, FileDialogOptions, Image, ImageCache, TextEdit, Tx};
 use crate::{
     code::{self, Line},
     model::{Look, Status, Step, Test, about, short},
+    past::{End, Folder, Past, Runs},
     runner::{self, News, Run},
     saves, words,
 };
@@ -38,6 +40,30 @@ pub enum Goal {
     All,
 }
 
+/// What is shown of a run; the rest of the window is the same whatever run that is.
+#[derive(Default)]
+struct Shows {
+    base: PathBuf,
+    tests: Vec<Test>,
+    sources: HashMap<PathBuf, Source>,
+    project: String,
+    selected: Option<String>,
+    took: Option<f64>,
+    problem: Option<String>,
+    last_error: String,
+    has_failed: bool,
+}
+
+/// An earlier run that is open.
+pub struct Opened {
+    pub past: Past,
+    pub is_loading: bool,
+    /// Whoever tells of it stops when this is gone.
+    number: Arc<usize>,
+    /// What is going on now, for as long as it is not shown.
+    now: Shows,
+}
+
 pub struct State {
     pub handle: Option<AppHandle<State>>,
     pub images: Option<ImageCache>,
@@ -54,10 +80,21 @@ pub struct State {
     pub project: String,
     pub selected: Option<String>,
 
+    /// The earlier runs of the project, once they are known.
+    pub runs: Option<Vec<Past>>,
+    pub lists_runs: bool,
+    pub opened: Option<Opened>,
+    openings: usize,
+    keeper: Option<Arc<dyn Runs>>,
+    /// What the last run in this window calls itself.
+    pub current: Option<String>,
+
     run: Option<Run>,
     /// Which run it is, to leave out what one that was stopped still says.
     number: usize,
     news: (Sender<Numbered>, Receiver<Numbered>),
+    /// What earlier runs tell, with the number they were opened as.
+    earlier: (Sender<Numbered>, Receiver<Numbered>),
     pub is_listing: bool,
     began: Instant,
     /// What all of the last run took.
@@ -101,9 +138,16 @@ impl Default for State {
             sources: HashMap::new(),
             project: String::new(),
             selected: None,
+            runs: None,
+            lists_runs: false,
+            opened: None,
+            openings: 0,
+            keeper: None,
+            current: None,
             run: None,
             number: 0,
             news: channel(),
+            earlier: channel(),
             is_listing: false,
             began: Instant::now(),
             took: None,
@@ -164,7 +208,10 @@ impl State {
     }
 
     pub fn open(&mut self, root: PathBuf) {
+        self.back_to_now();
         self.stop();
+        (self.runs, self.lists_runs, self.current) = (None, false, None);
+        self.keeper = Some(Arc::new(Folder::of(&root)));
         self.recent.retain(|folder| *folder != root);
         self.recent.insert(0, root.clone());
         self.recent.truncate(8);
@@ -205,7 +252,10 @@ impl State {
 
     /// Files changed, at these times, or are gone.
     fn saved(&mut self, files: &[(PathBuf, Option<SystemTime>)]) {
-        let is_test = |state: &State, file: &Path| state.tests.iter().any(|test| test.listed.file == file);
+        let is_test = |state: &State, file: &Path| {
+            let tests = state.opened.as_ref().map_or(&state.tests, |opened| &opened.now.tests);
+            tests.iter().any(|test| test.listed.file == file)
+        };
         let mine = self.wrote.clone();
         let files = files.iter().filter(|(file, at)| mine.as_ref().is_none_or(|(own, then)| own != file || Some(*then) != *at));
         // Tests write files too; those are no reason to run them again.
@@ -214,15 +264,17 @@ impl State {
         if files.is_empty() {
             return;
         }
-        for file in &files {
-            self.sources.remove(file);
-        }
-        self.load_source();
-        if self.run.is_some() {
-            self.is_stale = true;
-        } else {
-            self.catch_up();
-        }
+        self.in_the_present(|state| {
+            for file in &files {
+                state.sources.remove(file);
+            }
+            state.load_source();
+            if state.run.is_some() {
+                state.is_stale = true;
+            } else {
+                state.catch_up();
+            }
+        });
     }
 
     fn catch_up(&mut self) {
@@ -230,6 +282,116 @@ impl State {
         // The lines of the tests may be others now.
         self.list();
         self.then_runs = self.reruns;
+    }
+
+    // --- earlier runs ---
+
+    fn swap(&mut self, shows: &mut Shows) {
+        swap(&mut self.base, &mut shows.base);
+        swap(&mut self.tests, &mut shows.tests);
+        swap(&mut self.sources, &mut shows.sources);
+        swap(&mut self.project, &mut shows.project);
+        swap(&mut self.selected, &mut shows.selected);
+        swap(&mut self.took, &mut shows.took);
+        swap(&mut self.problem, &mut shows.problem);
+        swap(&mut self.last_error, &mut shows.last_error);
+        swap(&mut self.has_failed, &mut shows.has_failed);
+    }
+
+    /// Does something about what goes on now, whatever run is shown.
+    fn in_the_present(&mut self, act: impl FnOnce(&mut Self)) {
+        let Some(mut opened) = self.opened.take() else { return act(self) };
+        self.swap(&mut opened.now);
+        act(self);
+        self.swap(&mut opened.now);
+        self.opened = Some(opened);
+    }
+
+    pub fn toggle_runs(&mut self) {
+        self.lists_runs = !self.lists_runs;
+        if self.lists_runs {
+            self.find_runs();
+        }
+    }
+
+    /// Looks for earlier runs, which takes a moment when there are many.
+    fn find_runs(&mut self) {
+        let (Some(keeper), Some(root)) = (self.keeper.clone(), self.root.clone()) else { return };
+        let Some(handle) = self.handle.clone() else {
+            self.runs = Some(keeper.list());
+            return;
+        };
+        thread::spawn(move || {
+            let runs = keeper.list();
+            handle.update(move |state: &mut State, _| {
+                if state.root.as_ref() == Some(&root) {
+                    state.runs = Some(runs);
+                }
+            });
+        });
+    }
+
+    /// Shows an earlier run in place of what goes on now.
+    pub fn open_run(&mut self, past: Past) {
+        self.lists_runs = false;
+        let is_shown = self.opened.as_ref().is_some_and(|opened| opened.past.id == past.id);
+        let Some(keeper) = self.keeper.clone().filter(|_| !is_shown) else { return };
+        self.back_to_now();
+        if self.current.as_ref() == Some(&past.run) {
+            return;
+        }
+        self.forget_place();
+        let mut now = Shows::default();
+        self.swap(&mut now);
+        self.selected.clone_from(&now.selected);
+        self.project.clone_from(&now.project);
+        self.base = self.root.clone().unwrap_or_default();
+        let (id, goes_on) = (past.id.clone(), past.end == End::Running);
+        self.openings += 1;
+        let number = Arc::new(self.openings);
+        let is_wanted = Arc::downgrade(&number);
+        self.opened = Some(Opened { past, is_loading: true, number, now });
+        let (told, handle) = (self.earlier.0.clone(), self.handle.clone());
+        thread::spawn(move || {
+            let last = Cell::new(Instant::now());
+            keeper.tell(&id, &|news| {
+                let Some(number) = is_wanted.upgrade() else { return false };
+                // All of a long run comes at once, and is not to be drawn event by event.
+                let is_due = goes_on || matches!(news, News::Over { .. }) || last.get().elapsed() > Duration::from_millis(50);
+                let _ = told.send((*number, news));
+                if let Some(handle) = handle.as_ref().filter(|_| is_due) {
+                    last.set(Instant::now());
+                    handle.update(|state: &mut State, _| state.listen());
+                }
+                true
+            });
+        });
+    }
+
+    pub fn back_to_now(&mut self) {
+        if let Some(mut opened) = self.opened.take() {
+            self.swap(&mut opened.now);
+            self.forget_place();
+            self.load_source();
+        }
+    }
+
+    /// Takes in what an earlier run tells.
+    fn recall(&mut self, news: News) {
+        match news {
+            News::Happened(event) => match *event {
+                Event::Run(_) => {}
+                Event::Finished { duration, .. } => self.took = Some(duration),
+                event => self.happened(event),
+            },
+            News::Over { said, .. } => {
+                self.problem = Some(said.trim().to_owned()).filter(|said| !said.is_empty() && !self.has_failed);
+                self.settle_tests();
+                if let Some(opened) = &mut self.opened {
+                    opened.is_loading = false;
+                }
+            }
+        }
     }
 
     // --- running ---
@@ -273,6 +435,7 @@ impl State {
     }
 
     pub fn start(&mut self, goal: &Goal) {
+        self.back_to_now();
         let is_meant = |test: &Test| match goal {
             Goal::Test(id) => test.listed.id == *id,
             Goal::File(file) => test.listed.file == *file && test.listed.project == self.project,
@@ -304,7 +467,11 @@ impl State {
     }
 
     pub fn start_selected(&mut self) {
-        if let Some(test) = self.selected.clone() {
+        let Some(test) = self.selected.clone() else { return };
+        self.back_to_now();
+        // A test of an earlier run may be gone by now.
+        if self.tests.iter().any(|known| known.listed.id == test) {
+            self.select(&test);
             self.start(&Goal::Test(test));
         }
     }
@@ -313,7 +480,7 @@ impl State {
         self.run = None;
         self.number += 1;
         self.over = SystemTime::now();
-        self.settle();
+        self.in_the_present(Self::settle);
     }
 
     pub fn is_running(&self) -> bool {
@@ -322,6 +489,10 @@ impl State {
 
     fn settle(&mut self) {
         self.is_listing = false;
+        self.settle_tests();
+    }
+
+    fn settle_tests(&mut self) {
         for test in &mut self.tests {
             if matches!(test.status, Status::Waiting | Status::Running) {
                 test.status = Status::New;
@@ -341,7 +512,22 @@ impl State {
     pub fn listen(&mut self) {
         while let Ok((number, news)) = self.news.1.try_recv() {
             if number == self.number {
-                self.hear(news);
+                self.in_the_present(|state| state.hear(news));
+            }
+        }
+        while let Ok((number, news)) = self.earlier.1.try_recv() {
+            if self.opened.as_ref().is_some_and(|opened| *opened.number == number) {
+                self.recall(news);
+            }
+        }
+    }
+
+    /// Waits until the earlier run that is open is there.
+    pub fn wait_for_opened(&mut self) {
+        while self.opened.as_ref().is_some_and(|opened| opened.is_loading) {
+            let Ok((number, news)) = self.earlier.1.recv() else { return };
+            if self.opened.as_ref().is_some_and(|opened| *opened.number == number) {
+                self.recall(news);
             }
         }
     }
@@ -351,7 +537,7 @@ impl State {
         while self.run.is_some() {
             let Ok((number, news)) = self.news.1.recv() else { return };
             if number == self.number {
-                self.hear(news);
+                self.in_the_present(|state| state.hear(news));
             }
         }
     }
@@ -370,6 +556,9 @@ impl State {
                     self.took = Some(self.began.elapsed().as_secs_f64() * 1000.0);
                 }
                 self.settle();
+                if self.lists_runs {
+                    self.find_runs();
+                }
                 if self.is_stale {
                     self.catch_up();
                 } else if self.then_runs && is_ok {
@@ -382,7 +571,12 @@ impl State {
     fn happened(&mut self, mut event: Event) {
         place(&mut event, &self.base);
         match event {
-            Event::Run(run) => self.base = run.root,
+            Event::Run(run) => {
+                self.base = run.root;
+                if !self.is_listing {
+                    self.current = Some(run.id);
+                }
+            }
             Event::Found { tests } => {
                 if self.is_listing {
                     let mut known = std::mem::take(&mut self.tests);
@@ -410,7 +604,7 @@ impl State {
                 }
                 self.choose_something();
             }
-            Event::Printed { text, is_error } => {
+            Event::Printed { text, is_error, .. } => {
                 if is_error {
                     self.last_error += &text;
                 }
@@ -421,9 +615,17 @@ impl State {
                 if is_new && about(&event) == self.selected.as_deref() {
                     (self.pointed, self.picked, self.picks) = (None, None, false);
                 }
+                // One that someone else runs began before it was opened.
+                let since = match (&event, &self.opened) {
+                    (Event::Began { at, carries_on: false, .. }, Some(opened)) => opened.past.since(*at),
+                    _ => None,
+                };
                 let test = about(&event).and_then(|id| self.tests.iter_mut().find(|test| test.listed.id == id));
                 if let Some(test) = test {
                     test.hear(event);
+                    if since.is_some() {
+                        test.heard = since;
+                    }
                 }
             }
         }
@@ -455,6 +657,9 @@ impl State {
             self.forget_place();
         }
         self.selected = Some(id.to_owned());
+        if self.selected().is_some_and(|test| matches!(test.status, Status::Passed | Status::Failed)) {
+            self.problem = None;
+        }
         self.load_source();
     }
 
@@ -512,9 +717,14 @@ impl State {
 
     pub fn load_source(&mut self) {
         let Some(file) = self.selected().map(|test| test.listed.file.clone()) else { return };
-        if !self.sources.contains_key(&file)
-            && let Ok(text) = fs::read_to_string(&file)
-        {
+        if self.sources.contains_key(&file) {
+            return;
+        }
+        let text = match (&self.opened, &self.keeper, &self.root) {
+            (Some(opened), Some(keeper), Some(root)) => keeper.source(&opened.past.id, short(&file, root)),
+            _ => fs::read_to_string(&file).ok(),
+        };
+        if let Some(text) = text {
             let colours = code::colour(&text);
             self.sources.insert(file, Source { text, colours });
         }
@@ -543,6 +753,10 @@ impl State {
         let step = test.failed_step().filter(|_| test.status == Status::Failed)?;
         let (at, line) = self.suggested(test)?;
         let source = &self.sources.get(&test.listed.file)?.text;
+        // What is mended is the file as it is now.
+        if self.opened.is_some() && fs::read_to_string(&test.listed.file).ok().as_ref() != Some(source) {
+            return None;
+        }
         let new = words::locate(&line, at, test.seen.as_ref()?)?;
         let (role, name) = words::element(&line);
         let fix = words::fix(&step.title, source, step.line?, &new, &name.unwrap_or_else(|| role.to_owned()))?;
@@ -553,6 +767,10 @@ impl State {
         let Some((file, fix)) = self.selected().and_then(|test| Some((test.listed.file.clone(), self.fix(test)?))) else {
             return;
         };
+        if let Some(test) = self.selected.clone().filter(|_| self.opened.is_some()) {
+            self.back_to_now();
+            self.select(&test);
+        }
         let Ok(mut text) = fs::read_to_string(&file) else { return };
         if text.get(fix.at.clone()) != Some(&fix.old) {
             self.sources.remove(&file);

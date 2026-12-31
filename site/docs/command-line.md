@@ -27,17 +27,65 @@ everytest check --grep "places an order"
 | Option | What it does |
 |---|---|
 | `--workers <number>` | How many workers run at once, or a share such as `50%` |
+| `--fully-parallel` | Run the tests of one file [at once too](#run-tests-side-by-side) |
 | `--retries <number>` | How often to try a failed test again |
 | `--repeat-each <number>` | How often to run every test |
 | `--timeout <ms>` | How long a test may take |
 | `--headed` | Show the browser |
 | `--update-snapshots` | Write the snapshots that differ |
-| `--continue never` | Do not [keep a failed test](/docs/carry-on/) |
+| `--continue never` | Run from the start, and do not [keep a failed test](/docs/carry-on/) |
 | `--no-session` | Start from scratch and leave nothing running |
 | `-x` | Stop after the first failure |
+| `--record false` | Keep nothing of this run for [Studio](/docs/studio/) |
+| `--record pictures` | Keep a picture of the screen after every step too, which takes longer. Tests that run in Node have none |
 | `--isolate false` | Let tests [share a browser context](/docs/speed/) |
 
 `everytest check --help` lists all of them. `everytest test` is the same command.
+
+## Run tests side by side
+
+Without an option, test files run at once, with half as many workers as the computer has processors. The tests in one file run one after the other.
+
+```sh
+everytest check --workers 4
+everytest check --fully-parallel
+```
+
+`workers` and `fullyParallel` in the config do the same for every run. A file can also choose for itself:
+
+```ts tests/shell.spec.ts
+import { test, expect } from 'everytest';
+
+test.describe.configure({ mode: 'parallel' });
+
+test('counts lines', async ({ terminal }) => {
+  await terminal.run('seq 1 3 | wc -l');
+  await expect(terminal.getByText('3')).toBeVisible();
+});
+
+test('shows the end', async ({ terminal }) => {
+  await terminal.run('seq 1 3 | tail -n 1');
+  await expect(terminal.getByText('3')).toBeVisible();
+});
+```
+
+Tests that run at once cannot share variables, and `beforeAll` runs once in every worker that needs it. For tests that build on each other, use `mode: 'serial'`: they run in order in one worker, the rest is left out after a failure, and a retry starts again with the first.
+
+To spread a run over several machines, give each one its part:
+
+```sh
+everytest check --shard 1/3
+```
+
+Tests that run one after the other stay on the same machine, so with `--fully-parallel` the parts are closer in size.
+
+## See what took long
+
+`everytest profile` says what the time of the last run [went on](/docs/profile/).
+
+## See why a test fails, and prove its repair
+
+`everytest case` says all that is known about a failed test, and `everytest prove` whether its repair [still checks what it did before](/docs/prove/).
 
 ## Stop the background session
 

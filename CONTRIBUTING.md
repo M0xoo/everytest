@@ -48,13 +48,14 @@ Then run what can break from your change:
 | `crates/server` | The server that a team shares, and what the command says to it |
 | `crates/plugin-sdk` | Makes a plugin in Rust easy to write |
 | `crates/app-sdk` | Finding, touching and checking elements, for plugins that drive apps |
-| `plugins` | The browser, the terminal, Android, iOS, desktop apps and SQLite |
+| `crates/web` | What plugins that drive browsers have in common: the script in every page, keys, sockets |
+| `plugins` | The browser, the terminal, Android, iOS, desktop apps, databases, Redis, MongoDB, RabbitMQ, Kafka, e-mail and object storage |
 | `compat/playwright` | `@playwright/test` for the files that run in Node |
 | `compat/playwright/conformance` | The suites that compare EveryTest with Playwright |
 | `compat/maestro` | Flows that compare EveryTest with Maestro |
 | `selftest` | EveryTest, tested with EveryTest |
 | `examples` | A small project for each kind of test |
-| `bench` | The same suite timed under several runners |
+| `bench` | The comparisons with other tools, and the check that no change makes EveryTest slower |
 | `site` | The website and the docs |
 | `skills/everytest` | What a coding agent needs to know to use EveryTest |
 

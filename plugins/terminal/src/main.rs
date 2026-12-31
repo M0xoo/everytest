@@ -13,8 +13,8 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_plugin_sdk::{
-    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve,
-    to_json,
+    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json,
+    phases, serve, to_json,
 };
 use find::{Found, find};
 use keys::MouseEvent;
@@ -97,12 +97,23 @@ impl Plugin for Terminals {
         if action == VIEW {
             return to_json(&terminal.look());
         }
-        to_json(&answer(terminal, action, &usage).await?)
+        to_json(&phases::spend(whole(action), answer(terminal, action, &usage)).await?)
     }
 
     async fn close(&self, terminal: &Terminal) -> Result<()> {
         terminal.close().await;
         Ok(())
+    }
+}
+
+/// What the time of an action goes on if nothing more exact is known.
+fn whole(action: &str) -> &'static str {
+    match action {
+        "exec" => phases::HANDLE,
+        "run" => phases::START,
+        "type" | "submit" | "paste" | "press" | "click" | "hover" | "wheel" => phases::INPUT,
+        "screenshot" | FILM | END_FILM => phases::EVIDENCE,
+        _ => phases::ENGINE,
     }
 }
 

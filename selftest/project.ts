@@ -1,5 +1,6 @@
 // A project of its own for every test, in which the EveryTest under test runs.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -67,6 +68,14 @@ export class Project {
     return this.run([everytest, 'check', ...given]);
   }
 
+  /** As when somebody at this computer said yes to these programs of the project. */
+  agree(...programs: string[]) {
+    const checksums = programs.map((name) => createHash('sha256').update(readFileSync(this.at(name))).digest('hex'));
+    this.write({ 'settings/everytest/agreed.json': JSON.stringify({ checksums }) });
+    this.env.XDG_CONFIG_HOME = this.at('settings');
+    this.env.CI = null;
+  }
+
   stop() {
     return this.run([everytest, 'stop']);
   }
@@ -93,6 +102,8 @@ export function unzip(path: string, ...names: string[]) {
   return execFileSync(program, [option, path, ...names]).toString();
 }
 
+const given = new Set<number>();
+
 /**
  * A port that nothing listens on, and that no test beside this one gets. One from the system may go to a neighbour as well,
  * who then answers in the place of a server that is still starting. The system gives none below 32768.
@@ -101,6 +112,7 @@ export async function freePort(): Promise<number> {
   const first = 12_000 + (Number(process.env.TEST_PARALLEL_INDEX ?? 0) % 20) * 1000;
   while (true) {
     const port = first + Math.floor(Math.random() * 1000);
+    if (given.has(port)) continue;
     const server = createServer();
     const isFree = await new Promise<boolean>((resolve) => {
       server.once('error', () => resolve(false));
@@ -108,6 +120,7 @@ export async function freePort(): Promise<number> {
     });
     if (!isFree) continue;
     await new Promise((resolve) => server.close(resolve));
+    given.add(port);
     return port;
   }
 }

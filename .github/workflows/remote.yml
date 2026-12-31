@@ -7,12 +7,16 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: remote-${{ github.event.pull_request.number || github.run_id }}
+  group: remote-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 jobs:
   over-ssh:
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,11 +58,31 @@ jobs:
       - if: ${{ !cancelled() }}
         run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
       - if: ${{ !cancelled() }}
-        run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
+        run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box selftest/remote/shop examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
       - if: ${{ !cancelled() }}
         run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
         env:
           EVERYTEST_RUNTIME: native
+      # the same over a long way that loses packets, and with the cable out for 20 s in the middle of a run
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo modprobe sch_netem || { sudo apt-get update -q; sudo apt-get install -qy "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
+          selftest/remote/cable.sh stretch "$(awk '$1 == "Port" { print $2; exit }' "$RUNNER_TEMP/machine/ssh_config")"
+          time ssh box true
+          node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box 5 again
+          node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box selftest/remote/shop examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          (until pgrep -f 'check --on ssh://bo[x]' > /dev/null; do sleep 0.2; done; sleep 8; selftest/remote/cable.sh cut; sleep 20; selftest/remote/cable.sh mend) &
+          node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance | tee "$RUNNER_TEMP/said"
+          wait
+          grep -E 'connection lost [1-9]' "$RUNNER_TEMP/said"
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: '"$RUNNER_TEMP/runner/everytest" check --no-session --workers=1 connections.spec.ts'
+        working-directory: selftest/remote
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+          SELFTEST_SSH_CONFIG: ${{ runner.temp }}/machine/ssh_config
       - run: selftest/remote/machine.sh stop "$RUNNER_TEMP/machine"
         if: always()
   # from x86 to a machine with another processor, which gets the programs built for it
@@ -81,7 +105,7 @@ jobs:
           rustup target add aarch64-unknown-linux-gnu
       - run: cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
       - run: |
-          find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-aarch64 {} +
+          find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-arm64 {} +
           docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity
           docker exec far sh -c 'uname -m; apt-get update -q; apt-get install -qy git sqlite3 vim-tiny > /dev/null'
           docker create --name node --platform linux/arm64 node:24-slim
@@ -91,6 +115,8 @@ jobs:
           echo "far: { machines: { linux: far }, connection: { command: \"$way\" } }" > /tmp/machines.yml
           jq -n --arg way "$way" --arg sum "$(printf %s "$way" | sha256sum | cut -d' ' -f1)" '{ programs: { ($way): { sha256: $sum } } }' > /tmp/everytest.lock
       - run: node selftest/remote/compare.mjs "$PWD/target/x86_64-unknown-linux-gnu/release/everytest" far examples/terminal examples/database
+        env:
+          THERE: docker exec -i far sh -c
       # it has no browser, and says so
       - run: |
           cp -r examples/pages /tmp/pages

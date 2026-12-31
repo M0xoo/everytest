@@ -2,7 +2,7 @@
 
 ```sh
 cargo build --release
-node selftest/run.mjs              # all parts
+node selftest/run.mjs              # all parts but studio, which needs a Mac and its app, and services, which need servers and clients
 node selftest/run.mjs core         # one of them
 node selftest/run.mjs core -- -g mcp   # with options of `everytest check`
 ```
@@ -25,6 +25,8 @@ to. In every part:
 - `outputDir` is `.everytest/results`, which git ignores.
 - Ports are free ones, from `freePort()`. Other runs may be going on.
 - What this computer cannot do is skipped with `test.skip()` and a reason.
+- `install` tries a packed release, which [scripts/release](../scripts/release/README.md) makes. Without one it is skipped, or fails if you
+  name it: `run.mjs install`.
 
 [`project.ts`](project.ts) has a `project` fixture: a folder of its own for every test, with a cache of its own, so that sessions and
 `everytest stop` touch nobody else's.

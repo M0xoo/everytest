@@ -163,9 +163,31 @@ for (const [reporter, screen] of [
   });
 }
 
+for (const reporter of ['list', 'line', 'dot']) {
+  test(`--reporter=${reporter} says once why tests were skipped`, async ({ project }) => {
+    project.write({
+      'a.spec.ts': `import { test } from 'everytest';
+test.describe('elsewhere', () => {
+  test.skip(true, 'only on a Mac');
+  test('one', () => {});
+  test('two', () => {});
+});
+test('three', () => test.skip(true, 'only on a Mac'));
+test('four', () => test.fixme(true, 'waits for\\n  the server'));
+test('five', () => test.skip(false, 'does not hold'));
+test.skip('six', () => {});
+`,
+    });
+    const { stdout } = await project.check('-j1', `--reporter=${reporter}`);
+    expect(timeless(stdout)).toMatch(/\n\n  3 skipped: only on a Mac\n  1 skipped: waits for the server\n  1 skipped: no reason given\n\n  5 skipped, 1 passed \(<time>\)\n$/);
+  });
+}
+
 test('--reporter=null and --quiet print nothing of the tests', async ({ project }) => {
   project.write({ 'a.spec.ts': MIXED });
-  expect((await project.check('--reporter=null')).stdout).not.toContain('a.spec.ts');
+  const { stdout } = await project.check('--reporter=null');
+  expect(stdout).not.toContain('a.spec.ts');
+  expect(stdout).not.toContain('skipped');
   const quiet = await project.check('--quiet', '--retries=1');
   expect(quiet.said).not.toMatch(/^to std/m);
   expect(quiet.stdout).toContain('› passes');

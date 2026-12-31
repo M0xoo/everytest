@@ -283,6 +283,7 @@ def test_an_element_of_a_page_that_is_gone(driver, tell):
     row = driver.find_elements(AppiumBy.ID, f"{SHOP}:id/row")[0]
     field = by_id(driver, "item")
     by_id(driver, "next").click()
+    comes(driver, "title", "Page 1")
     for name, element in {"one of many": row, "alone": field}.items():
         with pytest.raises(WebDriverException) as raised:
             element.text

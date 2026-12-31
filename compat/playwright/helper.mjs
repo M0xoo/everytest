@@ -259,6 +259,16 @@ const operations = {
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
+  async form({ id, name }) {
+    const form = things.get(id);
+    if (!(form instanceof FormData)) return { refused: 'sending of something that lives in Node' };
+    if (name === 'form') {
+      const fields = new URLSearchParams([...form].map(([key, value]) => [key, String(value)]));
+      return { ok: pack({ type: 'application/x-www-form-urlencoded', body: Buffer.from(String(fields)) }) };
+    }
+    const encoded = new Response(form);
+    return { ok: pack({ type: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()) }) };
+  },
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   call({ id, name, args, is_new, awaited }) {
     const thing = things.get(id);

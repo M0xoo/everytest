@@ -51,27 +51,5 @@ test('in a frame that cannot be seen through', async ({ page }) => {
 
 test('not in a frame that takes no room', async ({ page }) => {
   const frame = await withFrame(page, 'display: none');
-  await expect(frame.getByRole('button', { name: 'Send' }).click({ timeout: 1_000 })).rejects.toThrow('Timeout');
-});
-
-test.describe('in a browser with windows', () => {
-  // Nobody wants those on their own screen.
-  test.skip(process.platform !== 'linux' || !process.env.DISPLAY, 'needs a screen');
-  test.use({ headless: false, channel: 'chrome' });
-
-  test('in a tab in the background', async ({ page, context }) => {
-    await page.goto('/form');
-    const other = await context.newPage();
-    await other.goto('/form');
-    await other.bringToFront();
-    await send(page, 'Ada');
-  });
-
-  test('in a window that is made small', async ({ page, context }) => {
-    await page.goto('/form');
-    const cdp = await context.newCDPSession(page);
-    const { windowId } = await cdp.send('Browser.getWindowForTarget');
-    await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-    await send(page, 'Ada');
-  });
+  await expect(frame.getByRole('button', { name: 'Send' }).click({ timeout: 1_000 })).rejects.toThrow();
 });

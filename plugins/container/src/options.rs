@@ -17,18 +17,22 @@ pub struct Options {
     pub from: Option<String>,
 }
 
-const NAMES: [&str; 7] = ["image", "processors", "memory", "processes", "minutes", "network", "from"];
-/// Limits of our own machine that Docker cannot hold everywhere.
-const NOT_HERE: [&str; 2] = ["disk", "may-leave"];
+/// All of them, for people.
+pub const ALL: [(&str, &str); 7] = [
+    ("image", "What the container is made of, like node:24. It needs sh, tar and gzip"),
+    ("processors", "How many, 2 if nobody says"),
+    ("memory", "In MB, 2048 if nobody says"),
+    ("processes", "How many programs and threads at once, 4096 if nobody says"),
+    ("minutes", "How long it may run, 60 if nobody says"),
+    ("network", "`on` or `off`"),
+    ("from", "The name of a container that was kept"),
+];
 
 impl Options {
     /// Refuses what it cannot hold: a limit that nobody holds is worse than none.
     pub fn read(options: &Map<String, Value>) -> Result<Self, String> {
-        if let Some(name) = options.keys().find(|name| NOT_HERE.contains(&name.as_str())) {
-            return Err(format!("a container cannot hold the limit `{name}`. The sandbox `vm` can"));
-        }
-        if let Some(name) = options.keys().find(|name| !NAMES.contains(&name.as_str())) {
-            return Err(format!("this sandbox has no option `{name}`; it has {}", NAMES.join(", ")));
+        if let Some(name) = options.keys().find(|name| ALL.iter().all(|(known, _)| known != name)) {
+            return Err(format!("this sandbox has no option `{name}`; it has {}", ALL.map(|(name, _)| name).join(", ")));
         }
         let number = |name: &str, least: u64, most: u64, usual: u64| match options.get(name) {
             None => Ok(usual),
@@ -101,7 +105,7 @@ mod tests {
         for (options, part) in [
             (json!({}), "needs an image"),
             (json!({ "image": "--privileged" }), "needs an image"),
-            (json!({ "image": "a", "disk": 500 }), "The sandbox `vm` can"),
+            (json!({ "image": "a", "disk": 500 }), "no option `disk`"),
             (json!({ "image": "a", "network": ["npmjs.org"] }), "or to some hosts"),
             (json!({ "image": "a", "network": "internet" }), "`on`"),
             (json!({ "image": "a", "memory": "2 GB" }), "not \"2 GB\""),

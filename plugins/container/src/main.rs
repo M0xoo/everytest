@@ -13,7 +13,7 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{Data, ENDED, Ended, KIND, SAID, SANDBOX, START, Said, Start, Target, WRITE},
     from_json,
     program::{emit, follow},
@@ -25,7 +25,7 @@ use tokio::{io::AsyncWriteExt, process::ChildStdin, sync::Mutex, task::JoinHandl
 
 use crate::{
     engine::Container,
-    options::{Options, is_name},
+    options::{ALL, Options, is_name},
 };
 
 /// Answers nothing if this computer can run a container, else fails with the reason.
@@ -71,6 +71,10 @@ impl Plugin for Containers {
 
     fn kinds(&self) -> Vec<String> {
         [KIND, SANDBOX].map(str::to_owned).to_vec()
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(ALL.map(|(name, description)| Setting { name: name.to_owned(), description: description.to_owned() }).to_vec())
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {

@@ -382,6 +382,7 @@ impl Desk {
             timeout: None,
             expected: if status == Status::Skipped { "skipped" } else { "passed" }.to_owned(),
             is_final: false,
+            tries_again: false,
             kept,
         }
     }

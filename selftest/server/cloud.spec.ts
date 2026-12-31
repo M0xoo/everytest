@@ -191,7 +191,8 @@ test('a run goes on when the server is started again', async ({ shape, cloud, sh
   expect(await theRun(rosa)).toMatchObject({ state: 'passed', tests: 1 });
 });
 
-test('a connection that breaks before the first word from there is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
+test('a connection that breaks before the first word from there is told of when it is back', async ({ shape, cloud, shop, person, request, terminal }) => {
+  test.skip(shape !== 'server', 'whoever is with the machine alone does not notice');
   const rosa = await enter(cloud, person, request, 'rosa');
   shop.write({ 'a.spec.ts': WAITS });
   writeFileSync(join(cloud.folder, 'mute'), '');

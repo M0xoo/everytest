@@ -32,11 +32,12 @@ jobs:
           grep -E '✓ .*Order.*click\(\) .*, the app did not answer in time' "$RUNNER_TEMP/said"
           test "$(grep -c 'did not answer in time' "$RUNNER_TEMP/said")" = 1
           trace=$(find "$RUNNER_TEMP/made" . -name trace.zip | head -1); echo "$trace"
-          unzip -p "$trace" | grep -a '"message":"the app did not answer in time"'
+          "$SYSTEMROOT/System32/tar.exe" -xOf "$(cygpath -w "$trace")" | grep -a '"message":"the app did not answer in time"'
       - name: All examples, with the app as it is
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           cp "$RUNNER_TEMP/Order.cs" examples/desktop/windows/Order.cs
           cd examples/desktop/windows && pwsh ./build.ps1
-          ../../../target/release/everytest.exe check --no-session order.spec.ts workbench.spec.ts notes.spec.ts
+          for round in 1 2 3 4; do ../../../target/release/everytest.exe check --no-session order.spec.ts workbench.spec.ts notes.spec.ts > said 2>&1 || bad=1; grep -E '^ +[✓✗].*(chooses from|has clicked)|[0-9]+ passed' said; done
+          test -z "${bad:-}"

@@ -1,7 +1,7 @@
 // Runs a small suite with every option of the command line: which tests run, how they end, what they see, and the exit code.
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, Project, test } from '../project';
+import { everytest, expect, Project, test } from '../project';
 import { run } from './playwright';
 
 /** What is run, one command after the other; the last one counts. */
@@ -47,7 +47,7 @@ const COMMANDS: (string | string[])[] = [
   '--forbid-only',
   '--quiet second',
   'first -g while --global-timeout=60000',
-  'first -g while --no-deps --global-timeout=500',
+  'first -g while --no-deps --global-timeout=1500',
   ['first', '--last-failed'],
   ['second', '--last-failed'],
   'other --last-failed',
@@ -61,6 +61,16 @@ const COMMANDS: (string | string[])[] = [
   '--test-list-invert=some.txt',
   '--test-list=some.txt --test-list-invert=other.txt',
   '--browser=chromium second',
+];
+
+/** What chooses tests by their titles. */
+const PATTERNS = [
+  '--grep=QUICK',
+  '--grep-invert=Quick second',
+  '--grep=/quick/',
+  '--grep-invert=/QUICK/ second',
+  '--grep=/QUICK/gi',
+  '--grep=quick/',
 ];
 
 /** What is run in a suite without projects, where every test writes down that it ran. */
@@ -131,6 +141,11 @@ for (const given of COMMANDS) {
 }
 
 for (const runtime of ['native', 'node']) {
+  for (const command of PATTERNS) {
+    test(`patterns, in ${runtime === 'node' ? 'Node' : 'Rust'}: everytest check ${command}`, async ({ project }) => {
+      expect(await outcome(project, [command], { EVERYTEST_RUNTIME: runtime })).toMatchSnapshot(file(command));
+    });
+  }
   for (const command of NAMED) {
     test(`names, in ${runtime === 'node' ? 'Node' : 'Rust'}: everytest check ${command}`, async ({ project }) => {
       rmSync(project.at('tests'), { recursive: true });
@@ -173,6 +188,36 @@ test('what decides whether the run is in color', async ({ project }) => {
     seen.push(`${JSON.stringify(kind)}: ${/\x1b\[\d+m/.test(stdout) ? 'in color' : 'plain'}`);
   }
   expect(`${seen.join('\n')}\n`).toMatchSnapshot(file('colors'));
+});
+
+test('--add-reporter comes on top of the reporters of the config', async ({ project }) => {
+  const files = { PLAYWRIGHT_JSON_OUTPUT_NAME: project.at('added.json'), PLAYWRIGHT_JUNIT_OUTPUT_NAME: project.at('added.xml') };
+  const { exitCode, stdout } = await run(project, ['second', '--add-reporter=json,junit'], files);
+  expect(exitCode).toBe(0);
+  expect(stdout).toContain('begins');
+  expect(JSON.parse(project.read('added.json')).stats.expected).toBe(7);
+  expect(project.read('added.xml')).toContain('<testsuites');
+});
+
+test('what there is not says what there is instead', async ({ project }) => {
+  test.skip(!!process.env.RECORD_WITH, 'Playwright has them');
+  for (const option of ['--ui', '--ui-host=localhost', '--ui-port=0', '--debug', '--run-agents=all', '--update-source-method=patch']) {
+    const { exitCode, stderr } = await run(project, [option], {});
+    expect(exitCode, option).toBe(1);
+    expect(stderr).toContain(`EveryTest does not have ${option.split('=')[0]}: `);
+  }
+});
+
+test('show-report finds the page of the last run, or of a folder', async ({ project }) => {
+  test.skip(!!process.env.RECORD_WITH, 'Playwright serves its page');
+  // a coding agent gets no browser
+  const show = (...given: string[]) => project.run([everytest, 'show-report', ...given], { CLAUDECODE: '1' });
+  expect(await show()).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('No report found at') });
+  await run(project, ['second', '--reporter=html'], { CLAUDECODE: '1' });
+  expect(await show()).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(join('playwright-report', 'index.html')) });
+  expect((await show('playwright-report')).exitCode).toBe(0);
+  expect((await show('elsewhere')).exitCode).toBe(1);
+  expect((await show('--port=9323')).stderr).toContain('no server is needed');
 });
 
 test('PWDEBUG does nothing, and the run says so', async ({ project }) => {

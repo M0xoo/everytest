@@ -18,8 +18,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use everytest_protocol::phase;
 use reporters::{Format, Screen};
-pub use reporters::{Reporters, places};
+pub use reporters::{Reporters, places, with_added};
 use serde::Serialize;
 use serde_json::Value;
 pub use told::{Chosen, Known, Told};
@@ -31,7 +32,10 @@ use crate::{
     output::{Console, Output},
     run::{Again, Busy, Late},
     runtime,
-    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
+    worker::{
+        Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestResult, Unloaded,
+        is_unanswered,
+    },
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -66,6 +70,8 @@ pub struct Report<'a> {
     pub workers: usize,
     /// The options of the command that a failure names.
     pub again: Again,
+    /// The config that was asked for.
+    pub config_file: Option<PathBuf>,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
     /// Another file for what failed, as Playwright writes it.
@@ -272,6 +278,7 @@ impl<'a> Report<'a> {
             done: 0,
             workers: 1,
             again: Again::default(),
+            config_file: None,
             stopped: None,
             last_run: None,
             longest: None,
@@ -568,7 +575,8 @@ impl<'a> Report<'a> {
                     Step { kept: true, .. } => "kept".to_owned(),
                     _ => milliseconds(step.duration),
                 };
-                let _ = writeln!(text, "      {}{mark} {} {time}", "  ".repeat(*depth), step.title);
+                let note = if is_unanswered(&step.phases) { format!(", {}", phase::UNANSWERED) } else { String::new() };
+                let _ = writeln!(text, "      {}{mark} {} {time}{note}", "  ".repeat(*depth), step.title);
             }
         }
         if !result.page_errors.is_empty() {
@@ -578,7 +586,7 @@ impl<'a> Report<'a> {
             }
         }
         if let Some(page) = &result.page {
-            text += &outline(page);
+            text += &outline(page, &self.config.root);
         }
         text.extend(result.views.iter().map(sight));
         let _ = write!(text, "\n    Run it again: {}", self.command(test));
@@ -666,6 +674,9 @@ impl<'a> Report<'a> {
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
+            /// Its config, from the folder that this is kept for.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            config: Option<&'a Path>,
             totals: &'a Totals,
             duration_ms: u128,
             workers: usize,
@@ -733,9 +744,9 @@ impl<'a> Report<'a> {
         let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
-        let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
-                .map_err(std::io::Error::other);
+        let config = self.config_file.as_deref().and_then(Path::file_name).map(Path::new);
+        let file = File { config, totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests };
+        let content = serde_json::to_vec(&file).map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))
@@ -817,7 +828,8 @@ pub fn live(result: &TestResult, root: &Path) -> String {
         }
     }
     if let Some(page) = &result.page {
-        let _ = writeln!(text, "\n    The page now: {} {:?}", page.url, page.title);
+        let shown = unloaded(page, root).unwrap_or_else(|| format!("{} {:?}", page.url, page.title));
+        let _ = writeln!(text, "\n    The page now: {shown}");
         for line in page.outline.iter().take(LIVE_LINES) {
             let _ = writeln!(text, "      {line}");
         }
@@ -839,10 +851,26 @@ fn sight(subject: &SubjectView) -> String {
     text
 }
 
+/// What did not load, why, and which step asked for it.
+fn unloaded(page: &PageView, root: &Path) -> Option<String> {
+    let Unloaded { url, error, step, location, .. } = page.unloaded.as_ref()?;
+    let mut text = format!("{url} did not load");
+    if let Some(error) = error {
+        let _ = write!(text, ": {error}");
+    }
+    if let Some(step) = step {
+        let _ = write!(text, "\n      {step} asked for it");
+    }
+    if let Some(Location { file, line, .. }) = location {
+        let _ = write!(text, ", at {}:{line}", file.strip_prefix(root).unwrap_or(file).display());
+    }
+    Some(text)
+}
+
 /// The part of the page around the line that matters most.
-fn outline(page: &PageView) -> String {
+fn outline(page: &PageView, root: &Path) -> String {
     let title = if page.title.is_empty() { String::new() } else { format!(" {:?}", page.title) };
-    let mut text = format!("\n    The page then: {}{title}\n", page.url);
+    let mut text = format!("\n    The page then: {}\n", unloaded(page, root).unwrap_or_else(|| page.url.clone() + &title));
     let total = page.outline.len();
     let start = page.focus.unwrap_or(0).saturating_sub(SHOWN_LINES / 2).min(total.saturating_sub(SHOWN_LINES));
     let end = (start + SHOWN_LINES).min(total);

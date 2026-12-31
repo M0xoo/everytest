@@ -56,8 +56,7 @@ on macOS or Linux, and updates it too:
 curl -fsSL https://everytest.dev/install.sh | sh
 ```
 
-On Windows it is `irm https://everytest.dev/install.ps1 | iex` in PowerShell, for desktop apps, Android apps and
-databases: web pages and terminals cannot be tested there yet.
+On Windows it is `irm https://everytest.dev/install.ps1 | iex` in PowerShell.
 
 In a project with a `package.json`, `npm i -D everytest` will add it, and `npx everytest check` will run it even without that.
 Until the release, nothing on npm with this name is ours. You can also build it with [Rust](https://rustup.rs):
@@ -119,6 +118,11 @@ This repository has a suite that [runs under both](compat/playwright/conformance
 ## Coming from Maestro
 
 `everytest check flow.yaml` runs a flow of Maestro. [More about Maestro flows](#maestro-flows)
+
+## Coming from Appium
+
+`everytest appium` answers Appium's clients in Appium's place, on Android. Tests in any language stay as they are.
+[`compat/appium`](compat/appium) compares both servers by what they do to the app.
 
 ## For coding agents
 

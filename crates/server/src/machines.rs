@@ -14,7 +14,7 @@ use std::{
 use everytest_engine::{Error, Result as Opening};
 use everytest_protocol::{
     ErrorCode, PluginError,
-    machines::{KIND, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
+    machines::{Find, KIND, LIST, List, OFFER, Offer, REACH, Reach, START, STOP, Start, Started, Stop, Stopped, Wants},
     storage::Change,
 };
 use futures_util::future::join_all;
@@ -37,7 +37,7 @@ use crate::{
 /// The group of the entries of the runs that wait.
 const WAITING: &str = "waiting";
 /// What the store has the name under that this server has where the machines are.
-const OWNER: &str = "owner";
+const OWNER: &str = "server/owner";
 /// How long after the last time a clock outside, which anybody can be, has it look for those machines again, in milliseconds.
 const LOOKS: u64 = 10_000;
 /// How often a server that is its own clock does the step.
@@ -86,6 +86,14 @@ impl Machines {
     async fn stop(&self, name: String) -> Result<Option<u64>, PluginError> {
         let Stopped { cost } = self.opened.ask(STOP, &Stop { owner: self.owner.clone(), name }).await?;
         Ok(cost.map(millionths))
+    }
+
+    /// How others get to a machine alone, if they can.
+    pub async fn reach(&self, name: String) -> Result<Option<Reach>, PluginError> {
+        match self.opened.ask(REACH, &Find { owner: self.owner.clone(), name }).await {
+            Err(error) if error.code == ErrorCode::Unsupported => Ok(None),
+            answer => answer.map(Some),
+        }
     }
 }
 
@@ -156,7 +164,7 @@ impl Accounts {
 
     /// What a clock outside does, however often it calls.
     pub async fn tick_from_outside(&self) -> Result<(), PluginError> {
-        let (key, now) = ("looked".to_owned(), clock());
+        let (key, now) = ("server/looked".to_owned(), clock());
         let looked = self.store.read::<u64>(key.clone()).await?;
         let is_due = looked.as_ref().is_none_or(|looked| looked.value + LOOKS <= now);
         let change = Change { version: looked.map(|looked| looked.version), ..new(key, &now, None) };
@@ -269,7 +277,10 @@ impl Accounts {
                     going.failed += 1;
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
-                        why = Some((format!("there is no such machine: {error}"), Some(0)));
+                        why = Some((
+                            format!("there is no such machine. The plugin {} says: {error}", machines.opened.title),
+                            Some(0),
+                        ));
                     } else if going.failed >= FAILS {
                         why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
                     }

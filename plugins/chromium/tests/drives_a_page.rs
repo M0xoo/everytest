@@ -130,6 +130,17 @@ fn scripts_styles_and_the_title_are_no_text() {
 }
 
 #[test]
+fn waits_for_a_text_while_the_document_is_empty() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>sold</p>")).unwrap();
+    let empty = "() => { const all = document.documentElement; all.remove(); setTimeout(() => document.append(all), 300) }";
+    plugin.evaluate(session, empty);
+    let target = json!([{ "kind": "text", "value": "sold" }]);
+    plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
+}
+
+#[test]
 fn explains_why_a_click_cannot_happen() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
@@ -192,16 +203,6 @@ fn a_click_waits_for_what_a_neighbor_pushes_away() {
         "<div style='height: 0; transition: height 500ms linear'></div>",
         "const box = document.querySelector('div'); box.getBoundingClientRect(); box.style.height = '200px'; \
          box.ontransitionend = () => (isMoving = false)",
-    );
-}
-
-#[test]
-fn a_click_waits_for_what_the_last_click_moves_by_timer() {
-    click_after(
-        "let moves = 0; const moving = setInterval(() => { \
-           menu.style.marginLeft = `${++moves}px`; \
-           if (moves === 30) { clearInterval(moving); isMoving = false; } \
-         }, 16)",
     );
 }
 

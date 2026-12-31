@@ -3,9 +3,10 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_web::socket;
+use everytest_web::socket::{self, Near};
 use reqwest::{Client, Method};
 use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::cdp::Cdp;
 
@@ -29,12 +30,25 @@ impl Remote {
     pub async fn connect(&self) -> Result<Arc<Cdp>> {
         let limit = Duration::from_millis(self.timeout);
         let joining = async {
+            if let Some((place, path)) = self.near() {
+                let opened = Near::open(place, path).await.map_err(|error| self.refused(&error))?;
+                return opened.map(speak).map_err(|answer| {
+                    PluginError::internal(format!("{} answered {answer} instead of opening a socket", self.address))
+                });
+            }
             let client = Client::builder().http1_only().no_proxy().build().map_err(|error| self.refused(&error))?;
             let socket = self.socket(&client).await?;
             self.open(&client, &socket).await
         };
         let late = |_| PluginError::timeout(format!("{} did not answer in {} ms", self.address, self.timeout));
         tokio::time::timeout(limit, joining).await.map_err(late)?
+    }
+
+    /// The place and the path of a socket on this computer that wants to hear nothing first.
+    fn near(&self) -> Option<(&str, &str)> {
+        let rest = self.address.strip_prefix("ws://").filter(|_| self.headers.is_empty())?;
+        let (place, path) = rest.split_at(rest.find('/')?);
+        place.starts_with("127.0.0.1:").then_some((place, path))
     }
 
     fn refused(&self, error: &(dyn std::error::Error + 'static)) -> PluginError {
@@ -81,12 +95,16 @@ impl Remote {
             let status = answer.status();
             PluginError::internal(format!("{} answered {status} instead of opening a socket", self.address))
         })?;
-        let (cdp, outgoing) = Cdp::new();
-        let hears = Arc::clone(&cdp);
-        socket::carry(socket, outgoing, move |message| match message {
-            Some(message) => hears.hear(message),
-            None => hears.end(),
-        });
-        Ok(cdp)
+        Ok(speak(socket))
     }
+}
+
+fn speak(socket: impl AsyncRead + AsyncWrite + Send + 'static) -> Arc<Cdp> {
+    let (cdp, outgoing) = Cdp::new();
+    let hears = Arc::clone(&cdp);
+    socket::carry(socket, outgoing, move |message| match message {
+        Some(message) => hears.hear(message),
+        None => hears.end(),
+    });
+    cdp
 }

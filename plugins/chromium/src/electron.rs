@@ -28,6 +28,15 @@ use crate::{
     tab::World,
 };
 
+/// When something happened, in milliseconds of the clock that the app also has.
+pub fn log(line: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
+    if let Ok(mut file) = fs::File::options().create(true).append(true).open("/tmp/startlog.txt") {
+        let _ = writeln!(file, "{now:.1} {line}");
+    }
+}
+
 const PRELUDE: &str = include_str!("electron.js");
 /// Node speaks to whoever connects, without sessions.
 pub const NODE: &str = "";
@@ -88,6 +97,7 @@ impl Electron {
         // Editors made with Electron leave this to the programs they start.
         command.env_remove("ELECTRON_RUN_AS_NODE");
         let failed = |error: io::Error| PluginError::internal(format!("{}: {error}", executable.display()));
+        log("spawn");
         let (process, errors) = process::spawn(&mut command).map_err(failed)?;
         let errors = errors.ok_or_else(|| PluginError::internal("the app has no stderr"))?;
         let node = Arc::default();
@@ -95,11 +105,17 @@ impl Electron {
         tokio::spawn(listen(errors, say, Arc::clone(&node)));
         let starting = async {
             let address = heard(&mut said, |said| said.node.as_ref()).await?;
+            log("node says its address");
             let main = Main(Remote::at(address, self.timeout).connect().await?);
+            log("connected to node");
             *node.lock().unwrap() = Some(Arc::clone(&main.0));
             main.prepare(!launch.headed).await?;
+            log("prepared");
             let address = heard(&mut said, |said| said.browser.as_ref()).await?;
-            Ok((Remote::at(address, self.timeout).connect().await?, main))
+            log("chromium says its address");
+            let browser = Remote::at(address, self.timeout).connect().await?;
+            log("connected to chromium");
+            Ok((browser, main))
         };
         let started = timeout(Duration::from_millis(self.timeout), starting).await;
         let (cdp, main) = started.map_err(|_| {
@@ -205,6 +221,7 @@ impl Main {
 
     /// Asks the app to end, and waits until no code of its own runs any more.
     pub async fn quit(&self) {
+        log("quit");
         // The answer never comes: Node takes the connection with it. It would come if nobody kept the promise.
         let quit = "(ours => ours.ending = new Promise(() => setImmediate(() => ours.electron.app.quit())))(globalThis[Symbol.for('everytest')])";
         let _ = self.0.send(Some(NODE), "Runtime.evaluate", json!({ "expression": quit, "awaitPromise": true })).await;

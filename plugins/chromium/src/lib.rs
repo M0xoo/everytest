@@ -652,9 +652,12 @@ impl Session {
             .as_ref()
             .and_then(|browser| Some((browser, browser.main.as_ref()?)))
             .ok_or_else(|| PluginError::invalid("only an app made with Electron has a main process"))?;
+        electron::log("begin_main");
         let page = main.page().await?;
+        electron::log("main page");
         let id = self.pages.lock().unwrap().add(page, &self.events);
         main.begin().await?;
+        electron::log("begun");
         Ok(json!({ "page": id, "pid": browser.number().await }))
     }
 

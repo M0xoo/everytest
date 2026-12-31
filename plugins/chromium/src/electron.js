@@ -2,6 +2,13 @@
   const { createRequire } = process.getBuiltinModule?.('module') ?? process.mainModule.require('module');
   const electron = createRequire(process.execPath)('electron');
   const { app } = electron;
+  const log = (line) =>
+    (process.getBuiltinModule?.('fs') ?? process.mainModule.require('fs')).appendFileSync('/tmp/startlog.txt', `${Date.now()}.0   app: ${line}\n`);
+  log('first line');
+  app.on('browser-window-created', () => log('window created'));
+  app.on('web-contents-created', (_, contents) => contents.on('did-finish-load', () => log('page loaded')));
+  process.on('exit', () => log('exit'));
+
   // The app must not see what we started it with.
   const ours = ['--inspect-brk=0', '--remote-debugging-port=0', '--no-sandbox'];
   while (ours.includes(process.argv[1])) process.argv.splice(1, 1);
@@ -15,11 +22,13 @@
   app.emit = function (event, ...given) {
     if (event !== 'ready' || isBegun) return emit.call(this, event, ...given);
     ready = given;
+    log('ready, held back');
     return true;
   };
   app.isReady = () => isBegun && isReady.call(app);
   app.whenReady = () => begun.then(() => whenReady.call(app));
   const start = () => {
+    log('may begin');
     isBegun = true;
     Object.assign(app, { emit, isReady, whenReady });
     if (ready) app.emit('ready', ...ready);

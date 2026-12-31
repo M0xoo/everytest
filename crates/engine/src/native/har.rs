@@ -213,7 +213,7 @@ impl Recorder {
                 tokio::task::spawn_local(async move {
                     let body = seen.request.answer().await;
                     if let Some(answer) = body {
-                        *seen.body.borrow_mut() = answer.body(&world).await.ok();
+                        *seen.body.borrow_mut() = answer.body_to_record(&world).await.ok();
                     }
                     recorder.reading.set(recorder.reading.get() - 1);
                     recorder.read.notify_waiters();

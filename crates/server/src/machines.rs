@@ -14,7 +14,7 @@ use std::{
 use everytest_engine::{Error, Result as Opening};
 use everytest_protocol::{
     ErrorCode, PluginError,
-    machines::{KIND, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
+    machines::{Find, KIND, LIST, List, OFFER, Offer, REACH, Reach, START, STOP, Start, Started, Stop, Stopped, Wants},
     storage::Change,
 };
 use futures_util::future::join_all;
@@ -86,6 +86,14 @@ impl Machines {
     async fn stop(&self, name: String) -> Result<Option<u64>, PluginError> {
         let Stopped { cost } = self.opened.ask(STOP, &Stop { owner: self.owner.clone(), name }).await?;
         Ok(cost.map(millionths))
+    }
+
+    /// How others get to a machine alone, if they can.
+    pub async fn reach(&self, name: String) -> Result<Option<Reach>, PluginError> {
+        match self.opened.ask(REACH, &Find { owner: self.owner.clone(), name }).await {
+            Err(error) if error.code == ErrorCode::Unsupported => Ok(None),
+            answer => answer.map(Some),
+        }
     }
 }
 

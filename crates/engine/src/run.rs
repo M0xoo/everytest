@@ -1267,7 +1267,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     if !is_retried {
                         schedule.abandon_dependents(assignment.group.project);
                     }
-                    schedule.finish(again);
+                    schedule.finish(assignment.group.project, again);
                 }
                 continue;
             }
@@ -1350,7 +1350,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     failures += broken - aside;
                     schedule.abandon_dependents(assignment.group.project);
                 }
-                schedule.finish(again);
+                schedule.finish(assignment.group.project, again);
                 if limit > 0 && failures >= limit {
                     schedule.abandon_all();
                 }
@@ -1372,7 +1372,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     &console,
                 );
                 for_node.insert(assignment.group.file.clone());
-                schedule.finish(Some(assignment.rest(&known)));
+                schedule.finish(assignment.group.project, Some(assignment.rest(&known)));
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_)

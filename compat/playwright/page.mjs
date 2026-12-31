@@ -9,6 +9,7 @@ import { Exposed, answer } from './exposed.mjs';
 import { isRead } from './journal.mjs';
 import { loaded } from './loader.mjs';
 import { Documents, Frame } from './frames.mjs';
+import { hold } from './handles.mjs';
 import { Finders, isCharacter, join, Locator } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
@@ -225,10 +226,15 @@ class Dialog {
 class FileChooser {
   #raw;
   #page;
-  constructor(page, raw) {
+  #element;
+  constructor(page, raw, element) {
     this.#page = page;
     this.#raw = raw;
+    this.#element = element;
     return strictApi(this, 'fileChooser');
+  }
+  element() {
+    return this.#element;
   }
   page() {
     return this.#page._api;
@@ -386,7 +392,10 @@ export class Page extends Emitter(Documents(Finders(Object))) {
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
-    if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
+    if (event === 'file_chooser') {
+      const tell = (kept) => this._tell('filechooser', new FileChooser(this, data, hold(this, kept)));
+      return this._ask('node_element', { node: data.backendNodeId, frame: data.frameId }).then(tell, () => {});
+    }
     if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
     if (event !== 'dialog') return;
     const dialog = new Dialog(this._api, data, (accept, text) => this._ask('answer_dialog', { accept, text }));

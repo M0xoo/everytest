@@ -867,7 +867,11 @@
   const turn = new MessageChannel();
   turn.port1.onmessage = () => (isAnswering = false);
   function answer({ type }) {
-    if (!isAnswering) turn.port2.postMessage(null);
+    if (!isAnswering) {
+      turn.port2.postMessage(null);
+      // A picture may come before the message. This is asked for before the page's own.
+      requestAnimationFrame(() => (isAnswering = false));
+    }
     isAnswering = true;
     if (type !== 'pointermove') change();
   }

@@ -193,41 +193,32 @@ fn a_click_waits_for_what_a_neighbor_pushes_away() {
 }
 
 #[test]
-fn a_click_waits_for_what_the_last_click_moves() {
-    let ways = [
-        (
-            "a timer",
-            "let moves = 0; const moving = setInterval(() => { \
-               menu.style.marginLeft = `${++moves}px`; \
-               if (moves === 60) { clearInterval(moving); isMoving = false; } \
-             }, 8)",
-        ),
-        (
-            "a script",
-            "let start; const step = (now) => { \
-               start ??= now; const part = Math.min((now - start) / 500, 1); \
-               menu.style.marginLeft = part * 300 + 'px'; \
-               if (part < 1) requestAnimationFrame(step); else isMoving = false; \
-             }; requestAnimationFrame(step)",
-        ),
-        (
-            "a style",
-            "menu.style.transition = 'margin-left 500ms linear'; menu.getBoundingClientRect(); menu.style.marginLeft = '300px'; \
-             menu.ontransitionend = () => (isMoving = false)",
-        ),
-    ];
-    let mut plugin = Plugin::start();
-    let session = plugin.open();
-    for (what, begin) in ways {
-        let html = format!(
-            "<button id=begin>Begin</button><div id=menu><button onclick=\"o.textContent=isMoving\">Pay</button></div><p id=o>-</p> \
-             <script>begin.onclick = () => {{ globalThis.isMoving = true; {begin}; }}</script>"
-        );
-        plugin.call(session, "goto", page(&html)).unwrap();
-        plugin.call(session, "click", json!({ "target": role("button", "Begin") })).unwrap();
-        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
-        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "{what} was still moving it");
-    }
+fn a_click_waits_for_what_the_last_click_moves_by_timer() {
+    click_after(
+        "let moves = 0; const moving = setInterval(() => { \
+           menu.style.marginLeft = `${++moves}px`; \
+           if (moves === 30) { clearInterval(moving); isMoving = false; } \
+         }, 16)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_the_last_click_moves_by_script() {
+    click_after(
+        "let start; const step = (now) => { \
+           start ??= now; const part = Math.min((now - start) / 500, 1); \
+           menu.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; requestAnimationFrame(step)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_the_last_click_moves_by_style() {
+    click_after(
+        "menu.style.transition = 'margin-left 500ms linear'; menu.getBoundingClientRect(); menu.style.marginLeft = '300px'; \
+         menu.ontransitionend = () => (isMoving = false)",
+    );
 }
 
 #[test]
@@ -321,6 +312,20 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
     plugin.call(session, "goto", json!({ "url": address })).unwrap();
     plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
     assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard", "the page did not listen yet");
+}
+
+/// Clicks a button in a menu that `begin` moves, right after the click that begins it.
+fn click_after(begin: &str) {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = format!(
+        "<button id=begin>Begin</button><div id=menu><button onclick=\"o.textContent=isMoving\">Pay</button></div><p id=o>-</p> \
+         <script>begin.onclick = () => {{ globalThis.isMoving = true; {begin}; }}</script>"
+    );
+    plugin.call(session, "goto", page(&html)).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Begin") })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the menu was still moving");
 }
 
 /// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.

@@ -8,7 +8,7 @@ repository=${1:?which repository on GitHub may update it, such as acme/tests}
 cd "$(dirname "$0")"
 umask 077
 work=$(mktemp -d)
-trap 'stty echo 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 stack() {
   name=everytest-$1
@@ -42,20 +42,8 @@ for copy in test live; do
     --parameter-overrides "Copy=$copy" "Builds=$builds" First=server/first.zip
   address=$(told "$copy" Address | sed 's,/$,,')
   echo "  address:  $address"
-  echo "  At GitHub it needs an OAuth app of its own, which comes back to $address/v1/signed-in/github"
-  printf '  Client ID (Enter keeps what is there): '
-  read -r id
-  [ -n "$id" ] || continue
-  printf '  Client secret (not shown): '
-  stty -echo; read -r secret; stty echo; echo
-  printf '  What its machines may cost in a month, in dollars: '
-  read -r budget
-  # shellcheck disable=SC2016 # it is JavaScript
-  ID=$id SECRET=$secret BUDGET=$budget node -e '
-    const { ID, SECRET, BUDGET } = process.env;
-    console.log(JSON.stringify([`ClientId=${ID}`, `ClientSecret=${SECRET}`, `Budget=${BUDGET}`]));' >"$work/given.json"
-  stack "$copy" --template-file copy.yml --capabilities CAPABILITY_IAM --parameter-overrides "file://$work/given.json"
-  rm "$work/given.json"
+  echo "  At GitHub it needs an OAuth app of its own, which comes back to $address/v1/signed-in/github. Then:"
+  echo "    AWS_REGION=$AWS_REGION cloud/sign-in.sh $copy <client id> <what its machines may cost in a month, in dollars>"
 done
 cat <<END
 

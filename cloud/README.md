@@ -11,7 +11,7 @@ runs on [one computer](../site/docs/server.md).
 | `copy.yml` | A copy of the cloud: the server as a Lambda function with an address, DynamoDB, S3, and a clock that calls it once a minute |
 | `server.yml`, `bootstrap` | What the server is told, and how Lambda starts it |
 | `picture/` | The disk of the machines that tests run on: Ubuntu, Node, Chromium, EveryTest, and the door that lets a connection in |
-| `setup.sh`, `remove.sh` | Make and remove all of it, by hand |
+| `setup.sh`, `sign-in.sh`, `remove.sh` | Make all of it, say who people sign in with, and remove it, by hand |
 | `pack.sh`, `deploy.sh`, `try/` | Used by [deploy.yml](../.github/workflows/deploy.yml) |
 
 There are two copies, `test` and `live`, with nothing in common but the picture of the machines.
@@ -20,7 +20,8 @@ There are two copies, `test` and `live`, with nothing in common but the picture 
 
 You need `aws`, signed in as somebody who may make roles, and `gh`, `node` and `zip`.
 
-1. `AWS_REGION=eu-north-1 cloud/setup.sh owner/repository`. It prints the address of each copy, and asks for an OAuth app of GitHub for each.
+1. `AWS_REGION=eu-north-1 cloud/setup.sh owner/repository`. It prints the address of each copy. Each needs an OAuth
+   app of GitHub, and `cloud/sign-in.sh` tells the copy about it. It asks for the secret without showing it.
 2. `gh secret set CLOUD_ACCOUNT` with the number of the account, and `gh variable set CLOUD_REGION --body eu-north-1`.
 3. Push a tag such as `cloud-v1`. The runs against the test copy fail this first time, as they have no project there.
 4. `everytest login --server <address of the test copy>`, make a team on its pages or with the API, then

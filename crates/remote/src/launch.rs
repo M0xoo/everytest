@@ -78,7 +78,7 @@ async fn attempt(
         Error::Setup(format!("{name} did not answer within {} s{said}", PATIENCE.as_secs()))
     };
     let told = Told::default();
-    let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE };
+    let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
     let started = patience.wait(way.start(script, told)).await;
     let mut stream = started.ok_or_else(|| silent(patience.told.text()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
@@ -136,6 +136,7 @@ struct Patience<'s> {
     say: &'s (dyn Fn(String) + Sync),
     told: Told,
     deadline: Instant,
+    has_said: bool,
 }
 
 impl Patience<'_> {
@@ -154,7 +155,11 @@ impl Patience<'_> {
                     // It may want something from the user, such as a visit to a page, or be busy with a download.
                     let news = self.told.news();
                     if !news.is_empty() {
-                        (self.say)(format!("Waiting for {}. Its connection says:\n    {news}", self.name));
+                        (self.say)(if std::mem::replace(&mut self.has_said, true) {
+                            format!("  {news}")
+                        } else {
+                            format!("Waiting for {}. Its connection says:\n    {news}", self.name)
+                        });
                         self.renew();
                     }
                 }
@@ -316,7 +321,8 @@ mod tests {
         let heard = std::sync::Mutex::new(Vec::new());
         let say = |text: String| heard.lock().unwrap().push(text);
         let told = Told::default();
-        let mut patience = Patience { name: "box", say: &say, told: told.clone(), deadline: Instant::now() + PATIENCE };
+        let mut patience =
+            Patience { name: "box", say: &say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
         let slow = async {
             for part in 1..=4 {
                 told.add(&format!("part {part}"));
@@ -324,7 +330,7 @@ mod tests {
             }
         };
         assert!(patience.wait(slow).await.is_some());
-        let parts: Vec<_> = (1..=4).map(|part| format!("Waiting for box. Its connection says:\n    part {part}")).collect();
+        let parts = ["Waiting for box. Its connection says:\n    part 1", "  part 2", "  part 3", "  part 4"];
         assert_eq!(*heard.lock().unwrap(), parts);
 
         patience.renew();

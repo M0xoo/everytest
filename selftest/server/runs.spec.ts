@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
+import { ask } from './aws';
 import { Follower } from './follow.mjs';
 import { type Server, type Somebody, bring, enter, expect, onDisk, serve, test as base } from './team';
 
@@ -307,15 +308,18 @@ test('what is left of a run whose removal broke off goes when the server starts 
   }
 });
 
-test('the file of the server gets smaller when runs are deleted', async ({ shape, person, request }) => {
+test('what the server keeps gets smaller when runs are deleted', async ({ shape, person, request }) => {
   const own = await serve(shape);
   try {
     const rosa = await enter(own, person, request, 'rosa');
     const key = await keyFor(rosa, 'rosa', 'shop');
     const run = await begin(own, key, 'a');
     for (const number of [1, 2, 3]) expect((await send(own, key, 'PUT', `/runs/${run}/pictures/${number}.png`, Buffer.concat([PNG, Buffer.alloc(3 << 20, 1)]))).status).toBe(200);
-    // With what is beside it.
-    const size = () => readdirSync(own.folder).filter(name => name.startsWith('everytest.db')).reduce((sum, name) => sum + (statSync(join(own.folder, name), { throwIfNoEntry: false })?.size ?? 0), 0);
+    // The file with what is beside it.
+    const inFile = () => readdirSync(own.folder).filter(name => name.startsWith('everytest.db')).reduce((sum, name) => sum + (statSync(join(own.folder, name), { throwIfNoEntry: false })?.size ?? 0), 0);
+    const [, bucket] = readFileSync(join(own.folder, 'server.yml'), 'utf8').match(/bucket: ([^,]+)/) ?? [];
+    const inBucket = async () => [...(await ask('s3', 'GET', `/${bucket}?list-type=2`)).matchAll(/<Size>(\d+)</g)].reduce((sum, [, size]) => sum + Number(size), 0);
+    const size = shape === 'aws' ? inBucket : inFile;
     await expect.poll(size).toBeGreaterThan(8 << 20);
     expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
     await expect.poll(size).toBeLessThan(1 << 20);
@@ -338,6 +342,7 @@ function disk(folder: string): () => void {
 }
 
 test('a disk that is almost full takes no new runs, and what is there can be deleted', async ({ shape, person, request }) => {
+  test.skip(shape === 'aws', 'a table and a bucket have no disk that gets full');
   test.skip(shape === 'calls' || process.platform === 'win32' || (process.platform === 'linux' && !process.env.CI), 'needs a disk of its own');
   const own = await serve(shape);
   await own.stop();

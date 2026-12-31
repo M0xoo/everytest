@@ -548,7 +548,8 @@ impl Modules {
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
-    /// the files they import, since a file must not run twice.
+    /// the files they import, since a file must not run twice. One that knows Playwright's types gets pages from tests,
+    /// which cannot be given to Node, so it only goes there if it cannot run here.
     fn leave_to_node(&self, read: &[(PathBuf, Arc<File>)]) {
         let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
             let mut reached = HashSet::from([start.to_owned()]);
@@ -569,7 +570,11 @@ impl Modules {
             }
             // Whatever imports it may as well be there, as long as that is no test.
             for (importer, _) in read {
-                let uses_playwright = |file: &File| file.imports.values().any(|found| matches!(found, Found::Playwright));
+                let uses_playwright = |file: &File| {
+                    file.imports.values().any(|found| matches!(found, Found::Playwright))
+                        || (file.obstacles.is_empty()
+                            && file.module.types.iter().any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from)))
+                };
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)
                 {

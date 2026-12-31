@@ -472,6 +472,8 @@ export interface RabbitMQ {
   delivered(queue: string): Messages;
   /** Where the virtual host is, for the app to connect to. */
   address(): Promise<string>;
+  /** Where the management plugin of the server is, with the user and the password. */
+  management(): Promise<string>;
 }
 
 export type RabbitMQOptions = {

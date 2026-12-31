@@ -46,3 +46,30 @@ test('texts and lists are searched from where the test says, in Rust as in Node'
   expect(Object.keys(node)).toHaveLength(10);
   expect(await answers('native')).toEqual(node);
 });
+
+const TAGGED = `import { test } from 'everytest';
+test.describe('a group @in', { tag: '@slow', annotation: { type: 'issue', description: 'of the group' } }, () => {
+  test('one @quick', { tag: ['@given', '@quick'], annotation: { type: 'note' } }, ({}, info) => {
+    console.log('= ' + JSON.stringify([info.title, info.tags, info.annotations.map(({ type }) => type)]));
+  });
+});
+test('two', { tag: '@given' }, () => {});
+test('three', () => {});`;
+
+type Suite = { suites?: Suite[]; specs?: { title: string; tags: string[] }[] };
+const specsOf = (suite: Suite): [string, string[]][] =>
+  [...(suite.specs ?? []).map(({ title, tags }): [string, string[]] => [title, tags]), ...(suite.suites ?? []).flatMap(specsOf)];
+
+for (const runtime of ['native', 'node']) {
+  test(`a tag given apart is found, and is not in the title: ${runtime}`, async ({ project }) => {
+    project.write({ 'a.spec.ts': TAGGED });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const found = async (...given: string[]) => specsOf(JSON.parse((await project.check('--reporter=json', ...given)).stdout));
+    const one = ['one @quick', ['in', 'slow', 'quick', 'given', 'quick']];
+    expect((await found()).sort()).toEqual([one, ['three', []], ['two', ['given']]]);
+    expect(await found('--grep=@slow')).toEqual([one]);
+    expect((await found('--grep-invert=@given')).map(([title]) => title)).toEqual(['three']);
+    const { said } = await project.check('--grep=@slow', '--reporter=line');
+    expect(said).toContain('= ["one @quick",["@in","@slow","@quick","@given","@quick"],["issue","note"]]');
+  });
+}

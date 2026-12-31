@@ -1,4 +1,4 @@
-name: End of a program trial
+name: Tests under load trial
 on:
   push:
     branches: [windows-terminals-trial]
@@ -8,7 +8,7 @@ concurrency:
   group: windows-terminals-trial
   cancel-in-progress: true
 jobs:
-  late:
+  tests:
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:
@@ -28,53 +28,33 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: cargo build --locked -p everytest-terminal
-      - run: cargo build --locked -p everytest -p everytest-terminal
-      - name: Under more and more load
+      - run: cargo build --locked -p everytest-terminal -p everytest-chromium
+      - run: cargo build --locked -p everytest -p everytest-chromium -p everytest-terminal
+      - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
+      - name: Both tests as they were and as they are, in turns
         run: |
-          mkdir late out
+          mkdir judge out; cp target/debug/everytest*.exe judge/; printf x >> judge/everytest.exe
           export PATH="$PATH:/c/Program Files/Git/usr/bin"
           here=$(cygpath -m "$PWD")
-          echo '{ "name": "late", "private": true }' > late/package.json
-          echo "export default { timeout: 120_000, workers: Number(process.env.ATONCE), fullyParallel: true, reporter: 'line' };" > late/everytest.config.ts
-          cat > late/a.spec.ts <<'T'
-          import { test, expect } from 'everytest';
-          const slow = async (what, since, terminal) => {
-            const time = Date.now() - since;
-            if (time > 1000) console.log(`SLOW ${what} ${time} ms`);
-          };
-          for (let i = 0; i < 400; i++) test(`none ${i}`, async ({ terminal }) => {
-            await terminal.run('no-such-program');
-            const since = Date.now();
-            expect(await terminal.waitForExit({ timeout: 60_000 })).toBe(1);
-            await slow('exit of cmd', since, terminal);
-          });
-          for (let i = 0; i < 150; i++) test(`shell ${i}`, async ({ terminal }) => {
-            await terminal.run('sh');
-            const since = Date.now();
-            await terminal.submit('echo $((40 + 2))');
-            await expect(terminal.getByText('42')).toBeVisible({ timeout: 60_000 });
-            await slow('answer of sh', since, terminal);
-            await terminal.submit('exit');
-            await terminal.waitForExit({ timeout: 60_000 });
-          });
-          T
+          export EVERYTEST_UNDER_TEST="$here/target/debug/everytest.exe" EVERYTEST_RUNNER="$here/judge/everytest.exe"
           cat > load.mjs <<'T'
-          // Starts programs and writes files all the time, as the self-tests do.
           import { spawnSync } from 'node:child_process';
           import { writeFileSync, rmSync } from 'node:fs';
           const file = `out/load-${process.pid}`;
           for (;;) { spawnSync('cmd', ['/d', '/c', 'ver']); writeFileSync(file, Buffer.alloc(20 << 20, Math.random() * 255)); for (let i = 0; i < 2e8; i++); rmSync(file, { force: true }); }
           T
-          for level in "4 0" "4 8" "8 16" "16 32"; do
-            set -- $level; loads=()
-            for ((n = 0; n < $2; n++)); do node load.mjs > /dev/null 2>&1 & loads+=($!); done
-            sleep 3
-            for kind in none shell; do
-              echo "== $1 at once, $2 loads, $kind"
-              (cd late && ATONCE=$1 ET_TIMES="$here/out/$kind-$2.txt" timeout 240 "$here/target/debug/everytest.exe" check --no-session -g "$kind" > "$here/out/said.txt" 2>&1 || true)
-              grep -aoE 'SLOW .*|[0-9]+ (passed|failed).*' out/said.txt | sort | uniq -c | sort -rn | head -12
-              node late.mjs "out/$kind-$2.txt" "$kind $2" | head -13
-            done
-            [ ${#loads[@]} = 0 ] || kill "${loads[@]}" || true
-          done
+          one() { # which, loads, number
+            cp "$1"/*.spec.ts selftest/core/
+            timeout 300 node selftest/run.mjs core -- kinds.spec mcp.spec -g "of a terminal fail|other windows and other" > "out/$1-$2-$3.log" 2>&1 || true
+            echo "RESULT $1 loads $2 round $3: $(grep -aoE '[0-9]+ (passed|failed)' "out/$1-$2-$3.log" | tr '\n' ' ') $(grep -aE '^  ✗' "out/$1-$2-$3.log" | sort -u | cut -c1-90 | tr '\n' ' ')"
+          }
+          one old 0 0; one new 0 0
+          loads=(); for ((n = 0; n < 16; n++)); do node load.mjs > /dev/null 2>&1 & loads+=($!); done
+          sleep 3
+          for round in 1 2 3 4 5 6 7 8; do one old 16 $round; one new 16 $round; done
+          kill "${loads[@]}" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.number }}
+          path: out/*.log

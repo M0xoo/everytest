@@ -96,10 +96,12 @@ async fn open(plugin: &Plugin, start: &Start) -> std::result::Result<SessionId, 
     opened.map(|(session, _)| session).map_err(|error| format!("`open` failed: {error}"))
 }
 
-async fn close(plugin: &Plugin, start: &Start, session: SessionId) -> Checked {
+/// Answers how long it took.
+async fn close(plugin: &Plugin, start: &Start, session: SessionId) -> std::result::Result<Duration, String> {
+    let began = Instant::now();
     let closed = timeout_at(start.end, plugin.ask(Method::Close, Some(session), None, &json!({}))).await;
     closed.map_err(|_| unanswered("close"))?.map_err(|error| format!("`close` failed: {error}"))?;
-    Ok(String::new())
+    Ok(began.elapsed())
 }
 
 fn unanswered(method: &str) -> String {
@@ -108,7 +110,13 @@ fn unanswered(method: &str) -> String {
 
 async fn whole(plugin: &Plugin, start: &Start) -> Checked {
     let session = open(plugin, start).await?;
-    close(plugin, start, session).await
+    close(plugin, start, session).await.map(closed_in)
+}
+
+/// A test ends only when its plugins are closed.
+fn closed_in(took: Duration) -> String {
+    let slow = if took > SOON { ", and every test waits for that" } else { "" };
+    format!("`close` took {:.1} s{slow}", took.as_secs_f64())
 }
 
 async fn two(plugin: &Plugin, start: &Start) -> Checked {
@@ -118,7 +126,7 @@ async fn two(plugin: &Plugin, start: &Start) -> Checked {
         // One that has a single device keeps the next test waiting for it, and gives it to that one even if nobody asks any more.
         let closed = close(plugin, start, first).await;
         let second = close(plugin, start, other.await?).await;
-        return closed.and(second).map(|_| "one after the other".into());
+        return Ok(format!("one after the other, {}", closed_in(closed?.max(second?))));
     };
     let second = second?;
     if first == second {
@@ -126,7 +134,8 @@ async fn two(plugin: &Plugin, start: &Start) -> Checked {
     }
     let closed = close(plugin, start, first).await;
     let second = close(plugin, start, second).await;
-    closed.and(second.map_err(|problem| format!("after the other one was closed, {problem}")))
+    let second = second.map_err(|problem| format!("after the other one was closed, {problem}"));
+    Ok(closed_in(closed?.max(second?)))
 }
 
 /// Asks for one action, and answers with nothing if there was no answer in time.
@@ -183,4 +192,15 @@ async fn view(plugin: &Plugin, start: &Start) -> Checked {
     let view: Option<View> =
         from_json(view.as_deref()).map_err(|error| format!("`view` has to answer a `title` and `lines`: {error}"))?;
     Ok(view.map(|view| view.title).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_a_slow_close() {
+        assert_eq!(closed_in(Duration::from_millis(240)), "`close` took 0.2 s");
+        assert_eq!(closed_in(Duration::from_secs(83)), "`close` took 83.0 s, and every test waits for that");
+    }
 }

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 
 const buffer = (name: string, text: string) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
@@ -41,4 +41,10 @@ test('reads numbers of any length from a buffer', () => {
 });
 test('counts the bits before the first one that is set', () => {
   expect([0, 1, 0x42, 0x80000000, 2 ** 32, -1, 3.9, NaN, '16'].map((number: any) => Math.clz32(number))).toEqual([32, 31, 25, 0, 32, 0, 30, 32, 27]);
+});
+
+test('a page can read a file whose path goes up', async ({ page }) => {
+  await page.goto('/files');
+  await page.locator('#one').setInputFiles('tests/../package.json');
+  expect(await page.locator('#one').evaluate((input: HTMLInputElement) => input.files![0].text())).toBe(readFileSync('package.json', 'utf8'));
 });

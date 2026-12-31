@@ -40,7 +40,7 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
-      - name: Test with a disk that gets full
+      - name: Test with a disk that gets full, and a network that changes
         run: |
           truncate -s 3G "$RUNNER_TEMP/small.img"
           mkfs.ext4 -q "$RUNNER_TEMP/small.img"
@@ -176,12 +176,48 @@ jobs:
             ${{ runner.temp }}/unopened-*
             ${{ runner.temp }}/differences.json
           retention-days: 5
+  # the build that judges the others in the self-tests
+  judge:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: known
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - if: steps.known.outputs.cache-hit != 'true'
+        run: node selftest/run.mjs --judge
+      # Only that of main is there for all, and at once, as a run of main may be stopped by the next.
+      - if: steps.known.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - run: tar -czf judge.tar.gz target/selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: judge
+          path: judge.tar.gz
+          retention-days: 1
   # EveryTest, tested with EveryTest: a build that is known to work judges this one
   selftest:
     if: ${{ !github.event.pull_request.draft }}
-    needs: build
+    needs: [build, judge]
+    name: selftest (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # two halves that take about as long, and a new part is in one of them
+        include:
+          - name: server, remote
+            parts: server remote
+          - name: all others
+            parts: --but server remote
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -193,18 +229,15 @@ jobs:
         working-directory: compat/playwright/conformance
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: site
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - run: node selftest/run.mjs
+          pattern: '{programs,judge}'
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf judge.tar.gz
+      - run: node selftest/run.mjs ${{ matrix.parts }}
       # how the pages of the server look, for people to see
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && matrix.name == 'all others'
         with:
           name: pictures of the pages
           path: selftest/pages/.everytest/pictures

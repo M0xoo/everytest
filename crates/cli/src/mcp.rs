@@ -233,6 +233,7 @@ struct ReadDocs {
     /// - ios
     /// - desktop
     /// - playwright
+    /// - cypress
     /// - maestro
     /// - appium
     /// - command-line

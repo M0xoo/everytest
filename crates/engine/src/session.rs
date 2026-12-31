@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     Engine, Error, Options, Output, Result, runtime,
     socket::{self, Listener},
+    trust::Question,
 };
 
 /// How long an unused session keeps its processes.
@@ -58,6 +59,8 @@ pub enum Reply {
     /// Where the run leaves files for whoever asked for it.
     Leaves(Vec<PathBuf>),
     Finished(std::result::Result<bool, String>),
+    /// It did not run, as the user has to agree to a program first.
+    Asks(Question),
     /// Another run is using this session.
     Busy {},
     /// The session is about to end. The next one can run it.
@@ -116,6 +119,7 @@ async fn ask(address: &Path, options: &Options, show: impl Fn(Output)) -> Answer
             Ok(Some(Reply::Started {})) => has_begun = true,
             Ok(Some(Reply::Output(output))) => show(output),
             Ok(Some(Reply::Finished(outcome))) => return Answer::Done(outcome.map_err(Error::Setup)),
+            Ok(Some(Reply::Asks(question))) => return Answer::Done(Err(Error::Asks(question))),
             Ok(Some(Reply::Busy {})) => return Answer::Busy,
             Ok(Some(Reply::Ending {})) => return Answer::Ending,
             Ok(Some(Reply::Leaves(_))) => {}
@@ -189,12 +193,12 @@ fn start(directory: &Path, is_afar: bool) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     command.arg("session").args(is_afar.then_some("--afar")).current_dir(directory);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    spawn(&mut command)
+    detached(&mut command)
 }
 
 /// Starts a process that stays alive when this terminal closes.
 #[cfg(unix)]
-fn spawn(command: &mut Command) -> io::Result<Child> {
+pub fn detached(command: &mut Command) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     // SAFETY: `setsid` is async-signal-safe.
     unsafe {
@@ -205,7 +209,7 @@ fn spawn(command: &mut Command) -> io::Result<Child> {
 
 /// Starts a process that stays alive when this console or this SSH connection closes.
 #[cfg(windows)]
-fn spawn(command: &mut Command) -> io::Result<Child> {
+pub fn detached(command: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x8;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
@@ -404,7 +408,10 @@ async fn answer(
     };
     let Ok(mut writer) = relay.await else { return false };
     drop(taken);
-    let finished = Reply::Finished(outcome.map_err(|error| error.to_string()));
+    let finished = match outcome {
+        Err(Error::Asks(question)) => Reply::Asks(question),
+        outcome => Reply::Finished(outcome.map_err(|error| error.to_string())),
+    };
     let _ = write_frame(&mut writer, &finished).await;
     engine.prepare_again().is_ok()
 }

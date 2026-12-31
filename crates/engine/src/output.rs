@@ -2,20 +2,26 @@
 
 use std::{
     collections::HashMap,
+    mem::take,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc::channel,
     },
     time::{Duration, Instant},
 };
 
-use everytest_protocol::{event::RUNS, mask::Mask};
+use everytest_protocol::{event::RUNS, mask::Mask, report::Closing};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, time::timeout};
 
-use crate::{Event, Options, Result, event, record::Record};
+use crate::{
+    Error, Event, Options, Result, event,
+    record::Record,
+    report::{Known, Told},
+    secrets::Secrets,
+};
 
 /// How long a run that is over waits until all of it is kept.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -61,6 +67,7 @@ pub struct Console {
 #[derive(Default)]
 struct Shared {
     reader: Mutex<Option<mpsc::UnboundedSender<Output>>>,
+    secrets: Mutex<Secrets>,
     /// Whether what tests print is left out.
     is_quiet: AtomicBool,
     /// Whether the reader wants events.
@@ -74,11 +81,15 @@ struct Shared {
     /// Where it does.
     folder: Mutex<Option<PathBuf>>,
     /// What there is to say about the run, once that is known.
-    known: Mutex<Arc<OnceLock<event::Run>>>,
+    known: Mutex<Known>,
+    /// The reports that plugins write.
+    reports: Mutex<Vec<Told>>,
     /// When the run began, and the root of its project.
     run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
+    /// The test that each worker has, or had last.
+    running: Mutex<HashMap<usize, String>>,
     /// Requests that may have something in them of which nobody knows yet whether it is a secret.
     held: Mutex<Vec<Event>>,
     mask: Mutex<Mask>,
@@ -87,6 +98,28 @@ struct Shared {
 impl Console {
     pub fn connect(&self, reader: Option<mpsc::UnboundedSender<Output>>) {
         *self.shared.reader.lock().unwrap() = reader;
+    }
+
+    /// From now on these are not printed.
+    pub fn keep(&self, secrets: Secrets) {
+        *self.shared.secrets.lock().unwrap() = secrets;
+    }
+
+    /// Hides the secrets in what a run left, and says where that did not work.
+    pub fn clean(&self, places: &[PathBuf]) {
+        let left = self.shared.secrets.lock().unwrap().hide_in(places);
+        for path in left {
+            self.error_line(format_args!("  ! {} may have a secret in it, and could not be cleaned", path.display()));
+        }
+    }
+
+    /// `error` without what nobody should read.
+    pub fn cleaned(&self, error: Error) -> Error {
+        let mut error = error.cleaned(&self.mask());
+        if let Error::Setup(said) | Error::Io { context: said, .. } = &mut error {
+            *said = self.shared.secrets.lock().unwrap().hide(said).into_owned();
+        }
+        error
     }
 
     /// What nobody should read. Everything that is written goes through it.
@@ -101,14 +134,27 @@ impl Console {
 
     /// The same for what is made of clean parts, and a program is to read.
     pub fn send_document(&self, output: Output) {
+        let output = {
+            let secrets = self.shared.secrets.lock().unwrap();
+            match output {
+                Output::Out(text) => Output::Out(secrets.hide(&text).into_owned()),
+                Output::Err(text) => Output::Err(secrets.hide(&text).into_owned()),
+                output => output,
+            }
+        };
         if self.is_followed()
             && let Output::Out(text) | Output::Err(text) = &output
         {
-            self.share(Event::Printed { text: text.clone(), is_error: matches!(output, Output::Err(_)) });
+            self.printed(text, matches!(output, Output::Err(_)));
         }
         if !self.is_watched() {
             self.tell(output);
         }
+    }
+
+    fn printed(&self, text: &str, is_error: bool) {
+        let test = self.worker.and_then(|worker| self.shared.running.lock().unwrap().get(&worker).cloned());
+        self.share(Event::Printed { text: text.to_owned(), is_error, test });
     }
 
     fn tell(&self, output: Output) {
@@ -181,11 +227,7 @@ impl Console {
             self.tell(Output::Event(Box::new(Event::Run(run))));
         } else {
             // Nobody waits for it, and asking git takes as long as a short test.
-            tokio::spawn(async move {
-                let run = run.await;
-                let _ = known.set(run.clone());
-                told.send(run)
-            });
+            tokio::spawn(async move { told.send(known.get_or_init(|| run).await.clone()) });
         }
     }
 
@@ -196,14 +238,50 @@ impl Console {
         }
     }
 
-    /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too.
-    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) {
+    /// Tells these reports everything from now on.
+    pub fn report_to(&self, reports: Vec<Told>) {
+        if !reports.is_empty() {
+            self.shared.is_followed.store(true, Ordering::Relaxed);
+        }
+        *self.shared.reports.lock().unwrap() = reports;
+    }
+
+    /// What there is to say about the run, for whoever needs it first.
+    pub fn known(&self) -> Known {
+        self.shared.known.lock().unwrap().clone()
+    }
+
+    /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too. Answers whether
+    /// all reports of plugins were written, and what these say.
+    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) -> (bool, Vec<Closing>) {
         let began = self.shared.run.lock().unwrap().as_ref().map(|(began, _)| *began);
-        self.happened(|| Event::Finished {
+        let mut finished = Event::Finished {
             passed: matches!(outcome, Ok(true)),
             duration: began.map_or(0.0, |began| (began.elapsed().as_secs_f64() * 1000.0).round()),
             problem: outcome.as_ref().err().map(ToString::to_string),
-        });
+        };
+        event::clean(&mut finished, &self.mask());
+        let (mut is_told, mut said) = (true, Vec::new());
+        let reports = take(&mut *self.shared.reports.lock().unwrap());
+        let last = Arc::new(finished.clone());
+        for report in &reports {
+            report.hear(&last);
+        }
+        for report in reports {
+            match report.finish().await {
+                // Our own output may be one for a program.
+                Ok(closing) => {
+                    closing.lines.iter().for_each(|line| self.error_line(format_args!("  {line}")));
+                    said.push(closing);
+                }
+                Err(problem) => {
+                    is_told = false;
+                    self.error_line(format_args!("  ✗ the report {problem}"));
+                }
+            }
+        }
+        // Nothing comes after it.
+        self.happened(|| finished);
         let settled = self.shared.record.lock().unwrap().as_ref().map(Record::settle);
         if let Some(settled) = settled
             && timeout(PATIENCE, settled).await.is_err()
@@ -213,11 +291,15 @@ impl Console {
         if !has_kept {
             *self.shared.record.lock().unwrap() = None;
         }
+        (is_told, said)
     }
 
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
         let at =
             self.shared.run.lock().unwrap().as_ref().map_or(0.0, |(began, _)| (began.elapsed().as_secs_f64() * 1000.0).round());
+        if let Some(own) = self.worker.filter(|_| self.is_followed()) {
+            self.shared.running.lock().unwrap().insert(own, test.to_owned());
+        }
         self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on, at, worker });
     }
 
@@ -250,6 +332,19 @@ impl Console {
     }
 
     fn share(&self, event: Event) {
+        let event = *self.shared.secrets.lock().unwrap().hide_event(Box::new(event));
+        let reports = self.shared.reports.lock().unwrap();
+        // Pictures are large, and nobody can blank what they show.
+        if !reports.is_empty() && !matches!(event, Event::Screen { .. }) {
+            let event = Arc::new(event.clone());
+            reports.iter().for_each(|report| report.hear(&event));
+        }
+        drop(reports);
+        // They would keep every file of every test.
+        let mut event = event;
+        if let Event::Ended { attachments, .. } = &mut event {
+            attachments.clear();
+        }
         if self.is_watched() {
             self.tell(Output::Event(Box::new(event.clone())));
         }
@@ -288,6 +383,12 @@ impl Console {
         }
         if !self.shared.is_quiet.load(Ordering::Relaxed) {
             self.send(output);
+        } else if self.is_followed() {
+            let mut output = output;
+            output.clean(&self.mask());
+            if let Output::Out(text) | Output::Err(text) = &output {
+                self.printed(text, matches!(output, Output::Err(_)));
+            }
         }
     }
 

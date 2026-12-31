@@ -1,10 +1,10 @@
 //! Signs people in with OAuth 2: GitHub, GitLab, Google, Microsoft, or a service that a company runs itself.
 
-use std::{env, time::Duration};
+use std::time::Duration;
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     from_json, serve,
     sign_in::{BEGIN, Begin, FINISH, Finish, KIND, Page, Person},
@@ -22,6 +22,19 @@ struct OAuth {
     http: reqwest::Client,
 }
 
+const OPTIONS: &[(&str, &str)] = &[
+    ("service", "github, gitlab, google or microsoft; without it, the addresses are needed"),
+    ("client-id", "What the service calls this server"),
+    ("client-secret", "The secret that the service gave out"),
+    ("authorize-url", "Where people agree"),
+    ("token-url", "Where a code is changed for a token"),
+    ("person-url", "What tells who has the token"),
+    ("scope", "What the service is asked for"),
+    ("id", "The field with what never changes about a person, `sub` if not given"),
+    ("name", "The field with their name, `name` if not given"),
+    ("since", "The field with the day on which they came to the service, if there is one"),
+];
+
 /// What `server.yml` says, on top of what is known about the `service`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -29,8 +42,7 @@ struct Service {
     #[serde(rename = "service")]
     _service: Option<String>,
     client_id: String,
-    /// The variable that has the secret, as the file is no place for it.
-    client_secret_env: String,
+    client_secret: String,
     authorize_url: Url,
     token_url: Url,
     /// Tells about the person who has the token.
@@ -41,6 +53,8 @@ struct Service {
     id: String,
     #[serde(default = "name")]
     name: String,
+    /// Which one has the day on which they came to the service, such as `2026-12-29T01:30:00Z`, if there is one.
+    since: Option<String>,
 }
 
 fn sub() -> String {
@@ -53,7 +67,6 @@ fn name() -> String {
 
 struct Way {
     service: Service,
-    secret: String,
 }
 
 fn known(service: &str) -> Option<Value> {
@@ -66,13 +79,17 @@ fn known(service: &str) -> Option<Value> {
             "scope": "",
             "id": "id",
             "name": "login",
+            "since": "created_at",
         }),
         "gitlab" => json!({
             "authorize-url": "https://gitlab.com/oauth/authorize",
             "token-url": "https://gitlab.com/oauth/token",
-            "person-url": "https://gitlab.com/oauth/userinfo",
-            "scope": "openid profile",
-            "name": "nickname",
+            // What `openid` tells has no day on which somebody came.
+            "person-url": "https://gitlab.com/api/v4/user",
+            "scope": "read_user",
+            "id": "id",
+            "name": "username",
+            "since": "created_at",
         }),
         "google" => json!({
             "authorize-url": "https://accounts.google.com/o/oauth2/v2/auth",
@@ -112,6 +129,19 @@ fn read(options: Map<String, Value>) -> Result<Service> {
     Ok(service)
 }
 
+/// When the day began that a time such as `2026-12-29T01:30:00Z` is on, in seconds since 1970.
+fn day(time: &str) -> Option<u64> {
+    let mut parts = time.get(..10)?.split('-').map(|part| part.parse::<u64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Counted from a 1 March, so that the day a leap year has more is the last one.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    Some((days - 719_468) * 24 * 60 * 60)
+}
+
 fn random() -> Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(PluginError::internal)?;
@@ -143,7 +173,7 @@ impl Way {
             .append_pair("code", code)
             .append_pair("redirect_uri", &finish.back)
             .append_pair("client_id", &self.service.client_id)
-            .append_pair("client_secret", &self.secret)
+            .append_pair("client_secret", &self.service.client_secret)
             .append_pair("code_verifier", &finish.kept)
             .finish();
         let asked =
@@ -162,7 +192,8 @@ impl Way {
         };
         let id = field(&self.service.id);
         let id = id.ok_or_else(|| PluginError::internal(format!("{} has no `{}`", self.service.person_url, self.service.id)))?;
-        Ok(Person { name: field(&self.service.name).unwrap_or_else(|| id.clone()), id })
+        let since = self.service.since.as_ref().and_then(|name| field(name)).and_then(|time| day(&time));
+        Ok(Person { name: field(&self.service.name).unwrap_or_else(|| id.clone()), id, since })
     }
 
     /// What the service says. An error never has what was sent, as that has secrets.
@@ -193,7 +224,15 @@ impl Plugin for OAuth {
     }
 
     fn actions(&self) -> Vec<Action> {
-        Vec::new()
+        let action =
+            |name: &str, description: &str| Action { name: name.into(), description: description.into(), kind: ActionKind::Read };
+        vec![action(BEGIN, "Where the browser has to go"), action(FINISH, "Who came back")]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        let settings =
+            OPTIONS.iter().map(|(name, description)| Setting { name: (*name).into(), description: (*description).into() });
+        Some(settings.collect())
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -202,9 +241,7 @@ impl Plugin for OAuth {
 
     async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Way> {
         let service = read(from_json::<Target>(config)?.options)?;
-        let secret = env::var(&service.client_secret_env).ok().filter(|secret| !secret.is_empty());
-        let missing = || PluginError::invalid(format!("oauth: the variable {} is not set", service.client_secret_env));
-        Ok(Way { secret: secret.ok_or_else(missing)?, service })
+        Ok(Way { service })
     }
 
     async fn call(&self, way: &Way, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -237,19 +274,27 @@ mod tests {
     #[test]
     fn knows_the_services_and_lets_the_file_change_them() {
         for name in ["github", "gitlab", "google", "microsoft"] {
-            read(options(json!({ "service": name, "client-id": "a", "client-secret-env": "B" }))).unwrap();
+            read(options(json!({ "service": name, "client-id": "a", "client-secret": "B" }))).unwrap();
         }
-        let own =
-            json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "https://git.acme.com/t" });
+        let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "https://git.acme.com/t" });
         assert_eq!(read(options(own)).unwrap().token_url.as_str(), "https://git.acme.com/t");
     }
 
     #[test]
+    fn knows_the_day_of_a_time() {
+        assert_eq!(day("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(day("2000-02-29T12:00:00.000Z"), Some(951_782_400));
+        assert_eq!(day("2027-01-01"), Some(1_798_761_600));
+        for odd in ["", "yesterday", "2026-13-01T00:00:00Z", "1969-12-31T00:00:00Z", "29/12/2026"] {
+            assert_eq!(day(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
     fn refuses_what_would_send_a_secret_in_the_open() {
-        let own =
-            json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "http://git.acme.com/t" });
+        let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "http://git.acme.com/t" });
         assert!(read(options(own)).err().unwrap().message.contains("https://"));
-        let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret-env": "B" })));
+        let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret": "B" })));
         assert!(odd.err().unwrap().message.contains("gitea"));
     }
 }

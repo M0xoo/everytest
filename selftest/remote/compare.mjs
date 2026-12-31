@@ -7,17 +7,38 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { filmed } from './film.mjs';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
 const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
+/** A suite takes about a minute. One that stands still says where, and does not use up the time of the whole job. */
+const LIMIT = 5 * 60_000;
+
 async function run(command, args, cwd, env = {}) {
   const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env } });
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', text => (said += text));
-  const code = await new Promise(done => child.on('close', done));
+  const over = new Promise(done => child.on('close', done));
+  const limit = setTimeout(() => {
+    const running = execFileSync('ps', ['-axww', '-o', 'pid,ppid,etime,command'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n');
+    // Not the many processes that a browser has.
+    const ours = running.filter(line => /everytest|worker\.mjs|ssh/.test(line) && !line.includes('--type=')).map(line => line.slice(0, 300));
+    // The tests that are missing in what it said are those that did not end.
+    console.log(`stands still after ${LIMIT / 1000} s: ${command} ${args.join(' ')}\nwhat runs:\n${ours.join('\n')}\nwhat it said:\n${said}`);
+    child.kill();
+    process.exit(1);
+  }, LIMIT);
+  const code = await over;
+  clearTimeout(limit);
   return { said, code };
+}
+
+/** Without what a call says once the test's time is up: it has a moment for that, and a busy machine may miss it. */
+function inTime(errors) {
+  const last = errors.findIndex(error => error.startsWith('Test timeout of '));
+  return last < 0 ? errors : errors.slice(0, last + 1);
 }
 
 /** What there is to compare of every run of every test, by its name. */
@@ -35,7 +56,7 @@ function outcomes(report, project) {
           });
           found.set(name, {
             status,
-            errors: errors.map(error => plain(error.message, project)),
+            errors: inTime(errors.map(error => plain(error.message, project))),
             files: files.sort(),
             stdout: plain(stdout.map(({ text }) => text).join(''), project),
             stderr: plain(stderr.map(({ text }) => text).join(''), project),
@@ -62,13 +83,6 @@ function shown(content) {
   delete head.timestamp;
   const of = kind => events.filter(event => event[1] === kind).map(event => event[2]);
   return [JSON.stringify(head), ...of('r'), ...of('o').join('').split('\n')].join('\n');
-}
-
-/** A video has a head and pictures. How many depends on how long things took. */
-function filmed(content) {
-  const pictures = content.indexOf(Buffer.from([0x1f, 0x43, 0xb6, 0x75]));
-  const isWhole = content.readUInt32BE(0) === 0x1a45dfa3 && pictures > 0 && content.includes(0xa3, pictures);
-  return isWhole ? 'a video' : `a broken video of ${content.length} bytes`;
 }
 
 /** What a trace tells: its steps, its requests and which files it has. Pictures of the moment and times are its own. */
@@ -113,7 +127,8 @@ function fetched(name, to) {
   const there = process.env.THERE?.split(' ') ?? ['ssh', machine.replace('ssh://', '')];
   const line = command => execFileSync(there[0], [...there.slice(1), `cd "$(ls -td ~/everytest/*/'${name}' | head -1)" && ${command}`], { maxBuffer: 1 << 30 });
   mkdirSync(to);
-  execFileSync('tar', ['-xf', '-', '-C', to], { input: line('tar -cf - --exclude=./node_modules .') });
+  // A Mac's tar leaves at the end of the archive, before it was given the padding that follows.
+  execFileSync('sh', ['-c', 'tar -xf - -C "$0" && cat > /dev/null', to], { input: line('tar -cf - --exclude=./node_modules .') });
   return line('pwd -P').toString().trim();
 }
 
@@ -149,7 +164,7 @@ async function checked(folder, all, side, on) {
   cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
   await run('git', ['init', '-q'], project);
   const began = performance.now();
-  const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
+  const { said, code } = await run(everytest, ['check', ...on, '--reporter=list,json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
   const seconds = ((performance.now() - began) / 1000).toFixed(1);
   const report = join(project, 'report.json');
   if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);

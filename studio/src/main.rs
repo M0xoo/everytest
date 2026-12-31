@@ -20,7 +20,7 @@ use std::{env, path::PathBuf, time::Duration};
 
 use rune::{App, AppSpec, ColorScheme, ImageCache, Key, KeyEvent, MenuItem, Titlebar, Tx};
 
-use state::{Goal, State};
+use state::{Goal, Panel, State};
 
 fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let is = |key: char| event.is_command(key);
@@ -33,8 +33,8 @@ fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus("find", false);
         }
         _ if is('e') => {
-            state.shows_code = !state.shows_code;
-            if state.shows_code {
+            state.panel = if state.panel == Panel::Code { Panel::Steps } else { Panel::Code };
+            if state.panel == Panel::Code {
                 tx.scroll_into_view("code-here");
             }
         }
@@ -64,7 +64,7 @@ fn ran(state: &mut State) {
     state.wait();
     state.start(&Goal::All);
     state.wait();
-    let failed = state.tests.iter().find(|test| test.status == model::Status::Failed).map(|test| test.listed.id.clone());
+    let failed = state.tests.iter().find(|test| test.status.is_bad()).map(|test| test.listed.id.clone());
     if let Some(failed) = failed {
         state.select(&failed);
     }
@@ -106,7 +106,7 @@ fn main() {
             ("earlier", opened),
             ("code", |state| {
                 ran(state);
-                state.shows_code = true;
+                state.panel = Panel::Code;
             }),
         ],
         ..AppSpec::new("EveryTest Studio", (1440.0, 900.0), State::default, view::view)

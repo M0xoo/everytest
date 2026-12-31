@@ -19,6 +19,18 @@ Codex:
 codex mcp add everytest -- /path/to/everytest/target/release/everytest mcp
 ```
 
+GitHub Copilot CLI:
+
+```sh
+copilot mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+```
+
+Gemini CLI:
+
+```sh
+gemini mcp add everytest /path/to/everytest/target/release/everytest mcp
+```
+
 Others take it in a file, such as `.cursor/mcp.json`:
 
 ```json
@@ -31,14 +43,20 @@ Others take it in a file, such as `.cursor/mcp.json`:
 
 It works in the folder it is started in. Every tool that runs something also takes a `directory`.
 
+> Codex gives a tool 60 seconds. Long runs and `prove` can need more: set `tool_timeout_sec = 600` under `[mcp_servers.everytest]` in `~/.codex/config.toml`.
+
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
+| `failure` | Says all that is [known about a failed test](/docs/prove/), and with `why` what broke it |
+| `prove` | Says whether a repaired test [still checks what it did before](/docs/prove/) |
 | `list_tests` | Lists tests with their files and lines |
 | `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
-| `read_docs` | Reads a page of these docs |
+| `list_plugins` | Lists the [plugins](/docs/write-a-plugin/) that are installed, and what each is for |
+| `profile_run` | Says what the time of the last run [went on](/docs/profile/) |
+| `read_docs` | Reads a page of these docs, or all that a plugin can do |
 
 ## Try steps before writing a test
 
@@ -56,4 +74,10 @@ The answer has what the code printed, what went wrong, and the page as text. The
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.
 - Variables do not last from one call to the next.
 
-What is open closes after ten minutes without a call, when `run_tests` runs in the same folder, or on `everytest stop`.
+## Plugins that others wrote
+
+A program called `everytest-notes` on your `PATH` is there for the agent like the plugins that come with EveryTest: `list_plugins`
+names it, `read_docs` with the page `notes` answers its actions with their descriptions, and `try_steps` with `["notes"]` uses it.
+So the descriptions in a plugin are all that an agent knows about it.
+
+What is open closes after ten minutes without a call, when `run_tests`, `prove` or `failure` with `why` runs in the same folder, or on `everytest stop`.

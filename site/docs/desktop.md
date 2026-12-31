@@ -21,6 +21,8 @@ test('writes a note', async ({ desktop }) => {
 
 EveryTest starts your app hidden, and uses it through what it tells assistive technology. On a Mac, a menu that a button opens is still on the screen for a moment.
 
+On a Mac and on Windows, several apps can be tested at once while you keep working: the mouse, the keyboard and the window in front stay yours.
+
 ## Menus and shortcuts
 
 ```ts
@@ -60,7 +62,7 @@ The apps run on a desktop of their own that nobody sees, so there is no `shown`,
 To build only what works on Windows so far:
 
 ```sh
-cargo build --release -p everytest -p everytest-desktop
+cargo build --release -p everytest -p everytest-chromium -p everytest-desktop
 ```
 
 It is tested on Windows Server 2025, with Windows Forms, WPF and Notepad. Other kinds of apps are not tested yet.

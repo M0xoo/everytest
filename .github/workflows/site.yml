@@ -10,11 +10,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: site-${{ github.event.pull_request.number }}
+  group: site-${{ github.event.pull_request.number }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && !github.event.release.prerelease }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

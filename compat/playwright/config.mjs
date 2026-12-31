@@ -10,6 +10,7 @@ export async function loadConfig(path, directory, overrides) {
   if (path && !existsSync(file)) throw new Error(`${file} does not exist`);
   let config = file ? (await import(pathToFileURL(file).href)).default : {};
   while (config?.default) config = config.default;
+  if (overrides.projects && config.projects) throw new Error('Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.');
   config = replaced(config, overrides);
   return Object.assign(settle(config, file ? dirname(file) : directory), { source: config });
 }

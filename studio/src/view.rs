@@ -8,7 +8,7 @@ use crate::{
     panel,
     past::{End, Past},
     stage,
-    state::{Goal, Opened, State},
+    state::{Goal, Opened, Panel, State},
     timeline,
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
     words,
@@ -237,16 +237,24 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
     let above = &test.listed.titles[..test.listed.titles.len().saturating_sub(1)];
     let title = if above.is_empty() { test.title().to_owned() } else { format!("{} › {}", above.join(" › "), test.title()) };
     let right = match test.status {
+        Status::New if state.opened.is_some() => label("did not run", SMALL, paint.faint),
         Status::New => el(),
         Status::Waiting => label("next", SMALL, paint.faint),
         Status::Running => label("running", SMALL, paint.soft),
+        Status::Passed if test.is_flaky() => label("flaky", SMALL, paint.ink),
         Status::Passed => label(words::time(test.duration), SMALL, paint.faint),
         Status::Failed => icon(Icon::Cross, paint.red),
+        Status::Aside => label("set aside", SMALL, paint.soft),
         Status::Skipped => label("skipped", SMALL, paint.faint),
+        Status::Stopped => label("stopped", SMALL, paint.soft),
     };
     let said = match test.status {
         Status::Failed => format!("{title}, failed"),
+        Status::Aside => format!("{title}, set aside"),
+        Status::Passed if test.is_flaky() => format!("{title}, flaky"),
         Status::Passed => format!("{title}, passed"),
+        Status::Stopped => format!("{title}, stopped"),
+        Status::New if state.opened.is_some() => format!("{title}, did not run"),
         _ => title.clone(),
     };
     let line = press(format!("test-{}", test.listed.id), said, move |state, _| state.select(&id))
@@ -258,8 +266,7 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
         .radius(6.0)
         .hover_fill(if is_chosen { paint.chosen } else { paint.up });
     let line = if is_chosen { line.fill(paint.chosen) } else { line };
-    let line = if above.is_empty() { line } else { line.help(title) };
-    line.child(
+    line.help(title).child(
         row()
             .h(27.0)
             .w_full()
@@ -274,31 +281,40 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
 }
 
 fn footer(state: &State, paint: Paint) -> El {
-    let count = |status| state.tests.iter().filter(|test| test.listed.project == state.project && test.status == status).count();
-    let (passed, failed) = (count(Status::Passed), count(Status::Failed));
-    let all = state.tests.iter().filter(|test| test.listed.project == state.project).count();
+    let mine = || state.tests.iter().filter(|test| test.listed.project == state.project);
+    let count = |status| mine().filter(|test| test.status == status).count();
+    let flaky = mine().filter(|test| test.is_flaky()).count();
+    let counts = [
+        (count(Status::Passed) - flaky, "passed", paint.soft),
+        (flaky, "flaky", paint.ink),
+        (count(Status::Failed), "failed", paint.red),
+        (count(Status::Aside), "set aside", paint.soft),
+    ];
+    let counts: Vec<_> = counts.into_iter().filter(|(count, ..)| *count > 0).collect();
+    let all = mine().count();
     let mut line = row().h(40.0).w_full().pl(8.0).gap(4.0).center_y().a11y_hidden();
-    let mut said = Vec::new();
-    said.extend((passed > 0).then(|| format!("{passed} passed")));
-    said.extend((failed > 0).then(|| format!("{failed} failed")));
-    let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
-    if passed + failed == 0 {
-        line = line.child(label(if all == 1 { "1 test".into() } else { format!("{all} tests") }, BODY, paint.faint));
-    } else {
-        if passed > 0 {
-            line = line.child(label(format!("{passed} passed{}", if failed > 0 { "," } else { "" }), BODY, paint.soft));
-        }
-        if failed > 0 {
-            line = line.child(label(format!("{failed} failed"), BODY, paint.red));
-        }
+    let said: Vec<_> = counts.iter().map(|(count, word, _)| format!("{count} {word}")).collect();
+    for (at, (said, (.., ink))) in said.iter().zip(&counts).enumerate() {
+        line = line.child(label(format!("{said}{}", if at + 1 < counts.len() { "," } else { "" }), BODY, *ink));
     }
+    if counts.is_empty() {
+        line = line.child(label(if all == 1 { "1 test".into() } else { format!("{all} tests") }, BODY, paint.faint));
+    }
+    let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
     line = line.child(el().grow(1.0));
-    if let Some(took) = state.took {
-        line = line.child(label(words::time(took), SMALL, paint.faint));
+    let took = state.took.map(words::time);
+    let mut help = "Earlier runs".to_owned();
+    if let Some(took) = took {
+        // Beside three words there is no room for it.
+        if counts.len() < 3 {
+            line = line.child(label(took, SMALL, paint.faint));
+        } else {
+            help = format!("{help}. This one took {took}");
+        }
     }
     let line = line.child(icon(if state.lists_runs { Icon::Down } else { Icon::Up }, paint.faint));
     let button = press("runs", format!("{said}. Earlier runs"), |state, _| state.toggle_runs())
-        .help("Earlier runs")
+        .help(help)
         .expanded(state.lists_runs)
         .h(40.0)
         .mx(8.0)
@@ -443,7 +459,11 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
                     .child(label("Back to now", BODY, paint.soft).a11y_hidden()),
             )
             .child(el().w(6.0).shrink())
-            .child(button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected()));
+            .child(if state.can_run_again() {
+                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+            } else {
+                label("Not in the project any more", BODY, paint.faint).shrink()
+            });
     }
     let many = state.tests.iter().any(|test| test.listed.project != state.project);
     if let Some(test) = test.filter(|_| many || !state.project.is_empty()) {
@@ -531,7 +551,7 @@ fn inside(state: &State, paint: Paint, wide: f32, high: f32, lights: f32) -> El 
     let times = ran.filter(|test| !test.steps.is_empty()).map(|test| timeline::view(state, paint, test, wide));
     let middle = below - times.as_ref().map_or(0.0, |(_, height)| *height);
     let widest = (wide - 280.0).max(280.0);
-    let panel_wide = state.widths[usize::from(state.shows_code)].clamp(280.0, widest);
+    let panel_wide = state.widths[usize::from(state.panel == Panel::Code)].clamp(280.0, widest);
     let mut middle_row = row().key("middle").size(wide, middle).shrink();
     middle_row = match test {
         Some(test) if state.problem.is_none() => middle_row
@@ -554,7 +574,9 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let is_past = state.opened.is_some();
     let is_gone = state.opened.as_ref().is_some_and(|opened| !matches!(opened.past.end, End::Problem(_) | End::Running));
     let title = match () {
-        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed)) => "The run failed",
+        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed | Status::Aside)) => {
+            "The run failed"
+        }
         () if is_gone => "This run cannot be opened",
         () => "The tests did not run",
     };

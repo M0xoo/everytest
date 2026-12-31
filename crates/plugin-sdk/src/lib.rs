@@ -17,8 +17,9 @@ use std::{
 };
 
 pub use everytest_protocol::{
-    Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
+    Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId,
+    Setting, Setup, Shot, Typed, Usage, VIEW, View, ci, connection, event, files, from_json, machines, report, sign_in, storage,
+    to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -26,6 +27,13 @@ use serde_json::value::RawValue;
 use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
 
 pub type Result<T> = std::result::Result<T, PluginError>;
+
+/// The list for [`Plugin::options`], from names and what each is.
+pub fn settings(list: &[(&str, &str)]) -> Option<Vec<Setting>> {
+    let setting =
+        |(name, description): &(&str, &str)| Setting { name: (*name).to_owned(), description: (*description).to_owned() };
+    Some(list.iter().map(setting).collect())
+}
 
 pub trait Plugin: Send + Sync + 'static {
     type Session: Send + Sync + 'static;
@@ -37,6 +45,11 @@ pub trait Plugin: Send + Sync + 'static {
     /// What it is besides something to test, such as [`connection::KIND`].
     fn kinds(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What can be set where it is named. EveryTest refuses everything else, unless this is `None`.
+    fn options(&self) -> Option<Vec<Setting>> {
+        None
     }
 
     /// Gets slow work for coming sessions out of the way. Each forecast replaces the one before.
@@ -90,6 +103,21 @@ struct Server<P: Plugin> {
 }
 
 /// Serves `plugin` over stdin and stdout until the engine disconnects or shuts it down.
+/// Answers a call that panicked, as whoever asked would wait for ever.
+struct Panic {
+    id: u64,
+    out: mpsc::UnboundedSender<Message>,
+}
+
+impl Drop for Panic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let error = Some(PluginError::internal("the plugin panicked"));
+            let _ = self.out.send(Message { id: Some(self.id), error, ..Message::default() });
+        }
+    }
+}
+
 pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     let writer = tokio::spawn(async move {
@@ -113,6 +141,7 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
         let server = Arc::clone(&server);
         calls.spawn(async move {
             let id = request.id;
+            let _guard = Panic { id, out: server.out.clone() };
             let (outcome, phases) = phases::of(request.method.phase(), server.handle(request)).await;
             let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),
@@ -138,6 +167,7 @@ impl<P: Plugin> Server<P> {
                 version: self.plugin.version().to_owned(),
                 protocol: PROTOCOL_VERSION,
                 kinds: self.plugin.kinds(),
+                options: self.plugin.options(),
                 actions: self.plugin.actions(),
             }),
             Method::Prepare => {

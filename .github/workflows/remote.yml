@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: remote-${{ github.event.pull_request.number || github.run_id }}
+  group: remote-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 jobs:
   over-ssh:

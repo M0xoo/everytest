@@ -29,6 +29,7 @@ Then run what can break from your change:
 | How tests run | `node compare.mjs <everytest>`, again with `EVERYTEST_RUNTIME=node` | `compat/playwright/conformance` |
 | A feature of Playwright | `node features.mjs <everytest>` | `compat/playwright/conformance` |
 | The command line, reports, carrying on or the MCP server | `node selftest/run.mjs core` | the root |
+| The pages of the server | `node selftest/run.mjs pages` | the root |
 | A plugin | `everytest check` | its folder in `examples` |
 | The site or its docs | `npm ci && npm run build` | `site` |
 | Links in Markdown | `node .github/check-links.mjs` | the root |
@@ -49,13 +50,13 @@ Then run what can break from your change:
 | `crates/plugin-sdk` | Makes a plugin in Rust easy to write |
 | `crates/app-sdk` | Finding, touching and checking elements, for plugins that drive apps |
 | `crates/web` | What plugins that drive browsers have in common: the script in every page, keys, sockets |
-| `plugins` | The browser, the terminal, Android, iOS, desktop apps and SQLite |
+| `plugins` | The browser, the terminal, Android, iOS, desktop apps, databases, Redis, MongoDB, RabbitMQ, Kafka, e-mail and object storage |
 | `compat/playwright` | `@playwright/test` for the files that run in Node |
 | `compat/playwright/conformance` | The suites that compare EveryTest with Playwright |
 | `compat/maestro` | Flows that compare EveryTest with Maestro |
 | `selftest` | EveryTest, tested with EveryTest |
 | `examples` | A small project for each kind of test |
-| `bench` | The same suite timed under several runners |
+| `bench` | The comparisons with other tools, and the check that no change makes EveryTest slower |
 | `site` | The website and the docs |
 | `skills/everytest` | What a coding agent needs to know to use EveryTest |
 

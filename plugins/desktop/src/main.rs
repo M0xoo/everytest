@@ -39,7 +39,11 @@ fn main() -> std::io::Result<()> {
     #[cfg(windows)]
     windows::get_ready()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    runtime.block_on(everytest_plugin_sdk::serve(session::Desktop))
+    let served = runtime.block_on(everytest_plugin_sdk::serve(session::Desktop));
+    #[cfg(windows)]
+    windows::leave(served);
+    #[cfg(not(windows))]
+    served
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

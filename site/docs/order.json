@@ -6,6 +6,14 @@
     "web",
     "api",
     "database",
+    "postgres",
+    "mysql",
+    "redis",
+    "mongodb",
+    "rabbitmq",
+    "kafka",
+    "mail",
+    "s3",
     "terminal",
     "android",
     "ios",
@@ -17,10 +25,13 @@
   { "title": "Run and fix", "pages": [
     "command-line",
     "failures",
+    "prove",
     "carry-on",
+    "everytest-yml",
     "studio",
     "reports",
     "speed",
+    "profile",
     "remote",
     "server",
     "teams"
@@ -30,8 +41,15 @@
     "mcp"
   ] },
   { "title": "Extend", "pages": [
+    "extend",
     "write-a-plugin",
     "write-a-connection",
+    "write-a-storage",
+    "write-a-sign-in",
+    "write-a-ci",
+    "write-a-report",
+    "secrets",
+    "write-a-format",
     "protocol"
   ] }
 ]

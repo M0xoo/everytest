@@ -5,7 +5,7 @@
 #
 # These variables change what it does:
 #
-#   EVERYTEST_VERSION         the version to install, such as 0.1.0; the newest if not set
+#   EVERYTEST_VERSION         what to install: a version such as 0.1.0, `latest`, or `preview`, which is what you get if not set
 #   EVERYTEST_INSTALL         where to: the programs go into its folder `bin`; ~/.everytest if not set
 #   EVERYTEST_NO_MODIFY_PATH  set to 1 to leave the files of your shell alone
 #   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own: an address, or a folder that begins with /
@@ -117,11 +117,14 @@ main() {
   bin=${EVERYTEST_INSTALL:-$HOME/.everytest}/bin
   case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
   name=everytest-$(system)
-  if [ -n "${EVERYTEST_VERSION:-}" ]; then
-    from=$downloads/download/v${EVERYTEST_VERSION#v}
-  else
-    from=$downloads/latest/download
-  fi
+  # Until the release there are only previews. Then this is `latest`.
+  wanted=${EVERYTEST_VERSION:-preview}
+  case $wanted in
+    preview) from=$downloads/download/preview ;;
+    latest) from=$downloads/latest/download ;;
+    *-preview.*) from=$downloads/download/preview ;;
+    *) from=$downloads/download/v${wanted#v} ;;
+  esac
 
   mkdir -p "$bin" || fail "cannot write to $bin"
   # Next to where it goes, so that every program is put in place in one step.
@@ -131,6 +134,10 @@ main() {
 
   say "Downloading $name$(size "$from/$name.tar.gz") from $from"
   download "$from/SHA256SUMS" "$draft/SHA256SUMS"
+  # Only the newest preview is kept.
+  case $wanted in
+    *-preview.*) grep -q "^# .* commit ${wanted##*.} " "$draft/SHA256SUMS" || fail "a newer preview took the place of $wanted; update EveryTest" ;;
+  esac
   download "$from/$name.tar.gz" "$draft/$name.tar.gz"
   expected=$(awk -v file="$name.tar.gz" '$2 == file { print $1 }' "$draft/SHA256SUMS")
   [ -n "$expected" ] || fail "$from/SHA256SUMS does not list $name.tar.gz"
@@ -147,10 +154,14 @@ main() {
     mv -f "$file" "$bin/"
   done
   say "Installed $version in $bin"
+  # A preview says there which commit it is.
+  sed -n 's/^# //p' "$draft/SHA256SUMS"
   [ -z "${EVERYTEST_SYSTEM:-}" ] || return 0
   put_on_path
   say
   say "Then, in your project: everytest check"
+  # Until the release the guide is only there.
+  say "How to begin: https://github.com/M0xoo/everytest/blob/main/site/docs/getting-started.md#write-a-first-test"
 }
 
 # On the last line, so that a download that stops half-way does nothing.

@@ -75,6 +75,8 @@ impl Copy {
             .arg("-C")
             .arg(top)
             .args(["archive", "--format=tar", commit])
+            // On Windows it would hang at its start with an input that we are reading ourselves, as over MCP.
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .map_err(failed)?;

@@ -1,0 +1,7 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- setAirplaneMode: enabled
+- toggleAirplaneMode
+- back
+- assertVisible: "General"

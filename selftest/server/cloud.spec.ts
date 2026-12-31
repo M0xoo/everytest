@@ -134,6 +134,16 @@ test('a secret of everytest.yml goes there, and is shown nowhere', async ({ clou
   expect(stdout + stderr + JSON.stringify(fixes.body)).not.toContain(shop.env.SHOP_WORD);
 });
 
+test('a sandbox that would need a machine inside of that machine is refused', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  shop.write({ 'everytest.yml': 'sandbox:\n  machine: vm\n', 'a.spec.ts': "import { test } from 'everytest';\ntest('runs', () => {});\n" });
+  const { exitCode, stdout, stderr } = await shop.check(await keyFor(rosa, 'shop'));
+  expect(stderr).toContain('which cannot start on everytest: each run has a machine of its own there');
+  expect(stdout).not.toContain('passed');
+  expect(exitCode).toBe(1);
+  expect(log(cloud)).toEqual([]);
+});
+
 test('without a machine nothing runs, and the reason is no failed test', async ({ cloud, shop, person, request }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
   shop.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });

@@ -28,6 +28,9 @@ pub const WRITE: &str = "write";
 pub const COPY: &str = "copy";
 /// Gets [`Restore`], answers `null`. Everything comes back or nothing does.
 pub const RESTORE: &str = "restore";
+/// Gets nothing, answers for how many more bytes there is room, or `null` if nobody has to care. Can be left out, which says the
+/// same. With little room the server takes no new runs, so that there is enough left to delete some.
+pub const ROOM: &str = "room";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Copy {

@@ -31,6 +31,8 @@ function user() {
   homes.push(path);
   const project = join(path, 'shop');
   mkdirSync(join(project, 'tests'), { recursive: true });
+  // Every user has it, and Chrome ends without it.
+  mkdirSync(join(path, 'AppData/Local'), { recursive: true });
   writeFileSync(join(project, 'package.json'), '{ "name": "shop", "private": true }\n');
   const hello = `import { test, expect } from 'everytest';\ntest('adds', () => { expect(1 + 1).toBe(2); });\n`;
   writeFileSync(join(project, 'tests/hello.spec.ts'), hello);

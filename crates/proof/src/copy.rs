@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, paths::canonical};
 
 /// What earlier runs left behind, which no copy needs.
 const LEFT_BEHIND: &[&str] = &[".everytest", "test-results", "playwright-report", "blob-report"];
@@ -42,7 +42,7 @@ impl Copy {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("everytest-proof-{}-{}", id(), COUNT.fetch_add(1, Ordering::Relaxed));
         let failed = |source| Error::Io { context: "cannot make a folder for a copy of the project".into(), source };
-        let copy = Self { root: std::env::temp_dir().canonicalize().map_err(failed)?.join(name) };
+        let copy = Self { root: canonical(&std::env::temp_dir()).map_err(failed)?.join(name) };
         fs::create_dir(&copy.root).map_err(failed)?;
         Ok(copy)
     }

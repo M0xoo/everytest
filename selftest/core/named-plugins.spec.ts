@@ -129,7 +129,7 @@ for (const [what, from, to, said] of [
   ['has no list of options', /options: \[.*\],/, '', 'says which options it has: `hello` has no `options`'],
   ['has an action without words', "'The text of a file'", "''", '`read` has no `description`'],
   ['is met whatever the test says', "throw failure('timeout'", "return failure('timeout'", '`toHaveFile` is met, and with `not` as well'],
-  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 2 s later'],
+  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 5 s later'],
   ['answers what it does not know', "throw failure('unsupported', `unsupported action ${action}`)", 'return 1', '"fly" was answered as if there were such an action'],
   ['stays when nobody needs it', 'answer(request);\n}', 'answer(request);\n}\nsetInterval(() => {}, 1000);', 'it still runs after 10 s'],
 ] as const) {
@@ -177,6 +177,25 @@ for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'm
     expect(checked.exitCode).toBe(1);
   });
 }
+
+test('plugin check waits for a plugin that has one device for all tests, and is slow to give it back', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    while (sessions.size) await sleep(10);');
+  // the first of the two sessions that are asked for at once
+  project.edit('tools/notes.mjs', 'close: ({ session }) =>', 'close: async ({ session }) => (session === 4 && await sleep(11_000),');
+  project.edit('tools/notes.mjs', 'void sessions.delete(session),', 'void sessions.delete(session)),');
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toContain('✓ keeps two tests apart (one after the other)');
+  expect(checked.exitCode).toBe(0);
+});
+
+test('plugin check waits for a plugin whose device takes long to start', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    if (id === 2) await sleep(11_000);');
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toContain('✓ opens and closes');
+  expect(checked.exitCode).toBe(0);
+});
 
 test('plugin check says which checks it could not see waiting', async ({ project }) => {
   await set(project);

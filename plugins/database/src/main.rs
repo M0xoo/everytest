@@ -16,8 +16,8 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, phases, serve,
-    to_json,
+    Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json,
+    phases, serve, settings, to_json,
 };
 use everytest_service_sdk::is_same;
 use serde::Deserialize;
@@ -88,6 +88,19 @@ impl Plugin for Databases {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("file", "The SQLite file it is in"),
+            ("url", "The address of the one database that all tests use"),
+            (
+                "server",
+                "The address of a server, an image to start one from, or `postgres`, `mysql` or `mariadb` for the one that is installed",
+            ),
+            ("setup", "Files with statements that run when the test begins"),
+            ("fresh", "Whether all that is in the file or at the url from before is deleted first"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

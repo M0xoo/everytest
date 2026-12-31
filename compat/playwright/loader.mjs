@@ -3,8 +3,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module';
-import { dirname, join, resolve as resolvePath } from 'node:path';
+import { createRequire, findPackageJSON, registerHooks, stripTypeScriptTypes } from 'node:module';
+import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const API = new URL('./index.mjs', import.meta.url).href;
@@ -169,20 +169,44 @@ function writeOut(path, source) {
   return readFileSync(file, 'utf8');
 }
 
-/** Removes types, keeping every line and column where it was. */
-function compile(source) {
+/** Removes types, keeping every line and column where it was if there is nothing but types. Node 26 cannot do more than that. */
+function compile(path, source) {
   try {
     return stripTypeScriptTypes(source);
   } catch (error) {
     if (error.code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') throw error;
-    return stripTypeScriptTypes(source, { mode: 'transform', sourceMap: true });
+    const { stdout, stderr, status } = spawnSync(EXECUTABLE, ['untyped', path], { input: source, encoding: 'utf8', maxBuffer: 1 << 28 });
+    if (status) throw new SyntaxError(stderr.trim());
+    return stdout;
   }
 }
 
 /** The code of a file without its types, whether or not every import is used. */
 export function toJavaScript(path, source) {
-  if (TYPESCRIPT.test(path)) return compile(writeOut(path, source));
+  if (TYPESCRIPT.test(path)) return compile(path, writeOut(path, source));
   return WITH_ELEMENTS.test(path) ? writeOut(path, source) : source;
+}
+
+const isCommonJs = (path) => path.endsWith('.cjs') || (path.endsWith('.js') && JSON.parse(readFileSync(findPackageJSON(pathToFileURL(path)), 'utf8')).type !== 'module');
+
+/** Playwright compiles tests to CommonJS, where a name that a package does not have, or that only running it shows, is no error. */
+function looseNames(code, path) {
+  const { resolve: find } = createRequire(path);
+  let count = 0;
+  return code.replace(/\bimport\s+(?:([\w$]+)\s*,\s*)?\{([^;'"]*)\}\s*from\s*\/\*names\*\/((["'])([^"']+)\4)/g, (written, whole, names, source, _, specifier) => {
+    try {
+      const found = find(specifier);
+      if (!found.includes(`${sep}node_modules${sep}`) || !isCommonJs(found)) return written;
+    } catch {
+      return written;
+    }
+    const all = `__names${count++}`;
+    const variables = names.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '').split(',').map((item) => item.trim()).filter(Boolean).map((item) => {
+      const [name, local = name] = item.split(/\s+as\s+/);
+      return `${local} = '${name}' in ${all} ? ${all}.${name} : (${all}['module.exports'] ?? ${all}.default)?.${name}`;
+    });
+    return `import ${whole ? `${whole}, ` : ''}* as ${all} from ${source}; var ${variables.join(', ')}${'\n'.repeat(written.split('\n').length - 1)}`;
+  });
 }
 
 /** Test files written for CommonJS expect these to exist. */
@@ -204,7 +228,7 @@ function load(url, context, next) {
   const source = readFileSync(path, 'utf8');
   loaded.set(path, source);
   if (TYPESCRIPT.test(path) || WITH_ELEMENTS.test(path)) {
-    const code = toJavaScript(path, source);
+    const code = looseNames(toJavaScript(path, source), path);
     if (path.endsWith('.cts') || !/^\s*(?:import|export)\b/m.test(source)) return { format: 'commonjs', source: code, shortCircuit: true };
     return { format: 'module', source: commonJsNames(code, url) + code, shortCircuit: true };
   }

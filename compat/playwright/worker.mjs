@@ -86,6 +86,13 @@ function selects({ file }, path) {
   }
 }
 
+const writes = [process.stdout, process.stderr].map((stream) => stream.write.bind(stream));
+
+/** What is printed reaches the engine another way than our messages. This says in it where the test `id` begins, or that one is over. */
+function mark(id = '') {
+  for (const write of writes) write(`\0${id}\0\n`);
+}
+
 const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
 
 /** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
@@ -107,6 +114,8 @@ async function collectAll({ projects, filters, ...given }) {
   const { config } = current;
   const grep = optionPattern('--grep', given.grep);
   const grepInvert = optionPattern('--grep-invert', given.grepInvert);
+  const { onlyListed, notListed } = given;
+  const isListed = (path) => !onlyListed || onlyListed.some(({ file }) => file === relative(config.testDir, path).replaceAll('\\', '/'));
   const tests = [];
   const errors = [];
   const declared = {};
@@ -115,13 +124,16 @@ async function collectAll({ projects, filters, ...given }) {
     // Those that Git ignores were not sent to where this runs.
     for (const path of given.keptBack) {
       const isWanted = wouldTake(project.testDir, project.respectGitIgnore, path) && matchesAny(project.testMatch, path)
-        && !matchesAny(project.testIgnore, path) && (!filters.length || filters.some((filter) => selects(filter, path)));
+        && !matchesAny(project.testIgnore, path) && (!filters.length || filters.some((filter) => selects(filter, path)))
+        && isListed(path);
       if (isWanted && !existsSync(path) && !errors.some((error) => error.file === path)) errors.push({ file: path, message: KEPT_BACK });
     }
     for (const path of [...walk(project.testDir, project.respectGitIgnore)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
       if (filters.length && !filters.some((filter) => selects(filter, path))) continue;
+      const fromTests = relative(config.testDir, path).replaceAll('\\', '/');
+      if (!isListed(path)) continue;
       let suite;
       try {
         suite = await loadFile(path);
@@ -140,6 +152,10 @@ async function collectAll({ projects, filters, ...given }) {
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
         if (grep && !grep.test(full)) continue;
         if (grepInvert?.test(full)) continue;
+        const isIn = (listed) =>
+          (listed.project ?? project.name) === project.name && listed.file === fromTests && listed.titles.every((title, at) => title === titles[at]);
+        if (onlyListed && !onlyListed.some(isIn)) continue;
+        if (notListed.some(isIn)) continue;
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
@@ -455,7 +471,7 @@ class TestRun {
   async carryOn(test, testChanged, saved) {
     const before = this.journal;
     const resume = before.resumeAt(testChanged);
-    if (!resume) return 'it uses more than one page';
+    if (!resume) return 'the test uses more than one page, and only one can be loaded again';
     const kept = before.entries.slice(0, resume.keep);
     if (kept.some((entry) => entry.end === undefined)) return 'a step it did not wait for is still running';
     // Going on for longer than it takes to get here again would be slower than starting over.
@@ -489,7 +505,7 @@ class TestRun {
     clearTimeout(timer);
     if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step failed when it was done again';
     return undefined;
   }
 
@@ -501,7 +517,7 @@ class TestRun {
 
   #describe(errors, status) {
     return {
-      status, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
+      status, expected: this.running.expected, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
       steps: this.running.steps, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
     };
   }
@@ -529,8 +545,7 @@ class TestRun {
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
       status = failed && !isOutOfTime(errors[0]) ? 'passed' : 'failed';
-      if (status === 'passed') errors.length = 0;
-      else if (!failed) errors.push(new Error('Expected to fail, but passed'));
+      if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
   }
@@ -543,6 +558,16 @@ class TestRun {
 
 // --- running a group ---
 
+/** Between tests nothing else would end the hook, or hear of what fails where nothing waits. */
+async function alone(work, title, limit) {
+  const failed = new Promise((_, reject) => (current.giveUpHook = reject));
+  try {
+    await within(limit, (time) => `"${title.replace(/ hook$/, '')}" hook timeout of ${time}ms exceeded`, () => Promise.race([work(), failed]));
+  } finally {
+    current.giveUpHook = null;
+  }
+}
+
 async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout: (time) => current.limit?.(time), annotations: [] };
@@ -553,7 +578,7 @@ async function runHook(hook, project, suites) {
   let errors;
   try {
     const work = () => record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
-    await (own ? work() : within(project.timeout, (time) => `"afterAll" hook timeout of ${time}ms exceeded`, work));
+    await (own ? work() : alone(work, hook.title, project.timeout));
   } finally {
     errors = await pool.tearDown();
     own?.tell();
@@ -582,6 +607,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
     const { path } = test.suite;
     for (const suite of path.slice(open.length)) open.push({ suite, entered: false, marks: [] });
 
+    mark(idOf(project, file, titlesOf(test), Math.floor(index / all.length)));
     current.connection.send({ begin: { index } });
     const run = new TestRun(test, file, project, attempt, Math.floor(index / all.length));
     await run.setUp(async () => {
@@ -600,6 +626,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
     await run.examine();
     if (run.isWorthKeeping) {
       stopped = { run, index, leave: () => leave(0) };
+      mark();
       current.connection.send({ end: { index, kept: true, ...run.result } });
       run.pause();
       return { remaining: [], failed: true, kept: true };
@@ -616,6 +643,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
       result.status = 'failed';
       result.errors.push(...errors.map((error) => describeError(trimStack(error), file)));
     }
+    mark();
     current.connection.send({ end: { index, ...result } });
     if (result.status === 'failed') {
       await workerPool.tearDown();
@@ -669,7 +697,7 @@ async function carryOn() {
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved, repeated };
+  return { result: { index, kept, ...result }, repeated };
 }
 
 // --- the engine's side ---
@@ -694,13 +722,16 @@ const HANDLERS = {
     try {
       outcome = await runGroup(group);
     } catch (error) {
+      mark();
       current.connection.send({ end: { index: group.tests[0].index, status: 'failed', duration: 0, errors: [describeError(error, group.file)], steps: [], page_errors: [] } });
       outcome = { remaining: group.tests.slice(1), failed: true };
     }
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, stuck: false, repeated: null, ...(await carryOn()) } });
+    const outcome = await carryOn();
+    mark();
+    current.connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...outcome } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {
@@ -732,6 +763,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),
@@ -743,6 +775,7 @@ const HANDLERS = {
 // Thrown where nothing waits for it, such as in a timer or a listener: the running test is to blame.
 process.on('uncaughtException', (error) => {
   if (current.test) return current.test.giveUp(error);
+  if (current.giveUpHook) return current.giveUpHook(error);
   console.error(error);
   process.exit(1);
 });

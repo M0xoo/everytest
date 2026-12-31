@@ -41,6 +41,7 @@ mod promises;
 mod proxies;
 mod request;
 mod run;
+pub use run::snippet;
 mod scripts;
 mod selector;
 mod settings;
@@ -56,12 +57,17 @@ mod windows;
 mod wires;
 mod workers;
 
+/// The config a run in `directory` uses, if it has one.
+pub fn config_file(asked: Option<&Path>, directory: &Path) -> Option<PathBuf> {
+    config::find(asked, directory).ok().flatten()
+}
+
 use std::{
     cell::{Cell, LazyCell, RefCell},
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -118,6 +124,8 @@ struct World {
     test: RefCell<Option<Rc<RunningTest>>>,
     /// What holds where the test's own limit does not.
     limit: RefCell<Option<Rc<Limit>>>,
+    /// What a hook has instead that runs when no test does.
+    hook: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
     table: RefCell<Option<Table>>,
     project: RefCell<Option<Rc<config::Project>>>,
@@ -171,6 +179,7 @@ impl World {
             declaring: RefCell::default(),
             test: RefCell::default(),
             limit: RefCell::default(),
+            hook: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
             project: RefCell::default(),
@@ -233,8 +242,8 @@ impl World {
 
     /// Something went wrong where nothing waits for it, such as in a timer.
     fn blame(&self, stop: Stop) {
-        if let Some(test) = self.test() {
-            test.give_up(stop);
+        if let Some(running) = self.test().or_else(|| self.hook.borrow().clone()) {
+            running.give_up(stop);
         }
     }
 

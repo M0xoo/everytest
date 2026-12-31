@@ -28,6 +28,13 @@ const send = (element, kind, type, init) => {
   return { event, isPrevented: !element.dispatchEvent(event) };
 };
 
+const sayMoved = (element, type, bubbling) => {
+  const view = element.ownerDocument.defaultView;
+  element.dispatchEvent(new FocusEvent(type, { view }));
+  element.dispatchEvent(new FocusEvent(bubbling, { view, bubbles: true }));
+};
+/** Cypress moves the focus to what is disabled too, if it has a tabindex. The browser does not, so nothing has it then. */
+const takesFocus = (element) => isFocusable(element) && !['body', 'html'].includes(nameOf(element)) && (!isDisabled(element) || element.matches('[tabindex], [contenteditable]'));
 /** A window that does not have the focus gets no events when it moves. Cypress sends them itself then, also when the page moves it. */
 const sayFocus = (win) => {
   const { document: doc } = win;
@@ -42,22 +49,24 @@ const sayFocus = (win) => {
     element.removeEventListener(type, hear, { capture: true });
     return isHeard;
   };
-  const say = (element, type, bubbling) => {
-    element.dispatchEvent(new FocusEvent(type, { view: win }));
-    element.dispatchEvent(new FocusEvent(bubbling, { view: win, bubbles: true }));
-  };
   const focused = () => (activeOf(doc) === doc.body ? null : activeOf(doc));
   for (const { prototype } of [win.HTMLElement, win.SVGElement]) {
     const { focus, blur } = prototype;
     prototype.blur = function () {
       const isIt = focused() === this;
-      if (!hears(this, 'blur', () => blur.call(this)) && isIt) say(this, 'blur', 'focusout');
+      if (isIt) leave(this);
+      if (!hears(this, 'blur', () => blur.call(this)) && isIt) sayMoved(this, 'blur', 'focusout');
     };
     prototype.focus = function (...options) {
       const before = focused();
-      if (hears(this, 'focus', () => focus.apply(this, options)) || before === this || focused() !== this) return;
-      if (before) say(before, 'blur', 'focusout');
-      say(this, 'focus', 'focusin');
+      if (before && before !== this && takesFocus(this) && isVisible(this)) leave(before);
+      if (hears(this, 'focus', () => focus.apply(this, options)) || before === this) return;
+      if (focused() !== this) {
+        if (!takesFocus(this) || !isVisible(this)) return;
+        if (before && focused() !== before) sayMoved(before, 'blur', 'focusout');
+        else before?.blur();
+      } else if (before) sayMoved(before, 'blur', 'focusout');
+      sayMoved(this, 'focus', 'focusin');
     };
   }
 };
@@ -125,19 +134,19 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
   }, timeout);
 };
 
-const hiddenBecause = (element) => {
+const hiddenBecause = (element, shown = describeElement(element)) => {
   if (isModern()) {
     const { display, visibility, opacity, contentVisibility } = styleOf(element);
-    return `This element \`${describeElement(element)}\` is not visible per \`Element.checkVisibility()\`. Computed: \`display: ${display}\`, \`visibility: ${visibility}\`, \`opacity: ${opacity}\`, \`content-visibility: ${contentVisibility}\`.`;
+    return `This element \`${shown}\` is not visible per \`Element.checkVisibility()\`. Computed: \`display: ${display}\`, \`visibility: ${visibility}\`, \`opacity: ${opacity}\`, \`content-visibility: ${contentVisibility}\`.`;
   }
   const { width, height } = element.getBoundingClientRect();
   for (let one = element; one; one = parentOf(one)) {
     const { display, visibility } = styleOf(one);
     const whose = one === element ? 'it has' : `its parent \`${describeElement(one)}\` has`;
-    if (display === 'none') return `This element \`${describeElement(element)}\` is not visible because ${whose} CSS property: \`display: none\``;
-    if (visibility === 'hidden' || visibility === 'collapse') return `This element \`${describeElement(element)}\` is not visible because ${whose} CSS property: \`visibility: ${visibility}\``;
+    if (display === 'none') return `This element \`${shown}\` is not visible because ${whose} CSS property: \`display: none\``;
+    if (visibility === 'hidden' || visibility === 'collapse') return `This element \`${shown}\` is not visible because ${whose} CSS property: \`visibility: ${visibility}\``;
   }
-  if (!width || !height) return `This element \`${describeElement(element)}\` is not visible because it has an effective width and height of: \`${Math.round(width)} x ${Math.round(height)}\` pixels.`;
+  if (!width || !height) return `This element \`${shown}\` is not visible because it has an effective width and height of: \`${Math.round(width)} x ${Math.round(height)}\` pixels.`;
   return 'Cypress could not determine why this element is not visible.';
 };
 
@@ -150,12 +159,16 @@ const uncovered = (command, element, place, options) => {
   for (let turn = 0; over && !isOwn(over) && options.scrollBehavior !== false && turn < 20; turn++) {
     const fixed = stickyAbove(over);
     if (!fixed) break;
-    // Past what stays where it is when the page moves.
+    // Past what stays where it is when the page, or a box in it, moves.
     const { height } = fixed.getBoundingClientRect();
-    const win = doc.defaultView;
-    const before = win.scrollY;
-    win.scrollBy({ top: -Math.max(height, 1), behavior: 'instant' });
-    if (win.scrollY === before) break;
+    const boxes = [doc.defaultView, ...above(parentOf(element)).filter((one) => one !== doc.scrollingElement && isScrollable(one))];
+    const hasMoved = boxes.some((box) => {
+      const topOf = () => box.scrollY ?? box.scrollTop;
+      const before = topOf();
+      box.scrollBy({ top: -Math.max(height, 1), behavior: 'instant' });
+      return topOf() !== before;
+    });
+    if (!hasMoved) break;
     over = look();
   }
   if (isOwn(over)) return over;
@@ -220,48 +233,81 @@ const moveTo = (element, point, more = {}) => {
   send(element, 'MouseEvent', 'mousemove', init);
 };
 
+/** Answers whether it got it. */
 const focusOn = (element) => {
   const doc = element.ownerDocument;
   const { activeElement } = doc;
-  if (activeElement === element) return;
+  if (activeElement === element) return true;
   leave(activeElement);
+  let isHeard = false;
+  const hear = () => {
+    isHeard = true;
+  };
+  element.addEventListener('focus', hear, { capture: true, once: true });
   element.focus({ preventScroll: true });
+  element.removeEventListener('focus', hear, { capture: true });
+  return isHeard;
+};
+/** What cannot have the focus, as something that is hidden by then, is told that it got it. */
+const focusOrSay = (element) => {
+  const { activeElement, body } = element.ownerDocument;
+  if (focusOn(element)) return;
+  if (activeElement !== body) activeElement?.blur();
+  sayMoved(element, 'focus', 'focusin');
 };
 const focusableFrom = (element) => {
-  for (let one = element; one; one = parentOf(one)) if (isFocusable(one) && !one.matches(':disabled')) return one;
+  for (let one = element; one; one = parentOf(one)) if (takesFocus(one)) return one;
   return element.ownerDocument.body;
 };
 
-/** One press and release. `button` 2 asks for the menu. */
-const press = (element, point, { button = 0, detail = 1, keys = {}, onFocus } = {}) => {
+/** One press and release. `button` 2 asks for the menu. What opens under the pointer meanwhile gets the rest, unless the press is forced. */
+const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = false, onFocus } = {}) => {
   const buttons = button === 2 ? 2 : 1;
   const init = mouseInit(point, { button, detail, ...keys });
-  const at = () => elementAt(element, point) ?? element;
+  const follow = () => {
+    const under = isForced && isAttached(element) ? element : (elementAt(element, point) ?? element);
+    if (under !== mouse.over) moveTo(under, point, keys);
+    return under;
+  };
   const disabled = isDisabled(element);
+  const { activeElement: had } = element.ownerDocument;
   const pointerDown = send(element, 'PointerEvent', 'pointerdown', { ...init, ...POINTER, buttons, pressure: 0.5, detail: 0 });
   let hasFocus = false;
-  if (!pointerDown.isPrevented && !disabled) {
-    const target = isAttached(element) ? element : at();
-    const { isPrevented } = send(target, 'MouseEvent', 'mousedown', { ...init, buttons });
-    if (!isPrevented) {
-      const focusable = focusableFrom(target);
+  if (!pointerDown.isPrevented) {
+    // What is disabled hears nothing of the mouse, but the focus still moves.
+    const isPrevented = !disabled && send(element, 'MouseEvent', 'mousedown', { ...init, buttons }).isPrevented;
+    if (!isPrevented && isAttached(element)) {
+      const focusable = focusableFrom(element);
       const { activeElement } = focusable.ownerDocument;
       if (['body', 'html'].includes(nameOf(focusable))) {
         leave(activeElement);
         activeElement?.blur?.();
-      } else focusOn(focusable);
+      } else {
+        // It is said again when the page gave it the focus for this press.
+        if (activeElement === focusable && had !== focusable) sayMoved(focusable, 'focus', 'focusin');
+        focusOrSay(focusable);
+      }
       hasFocus = true;
-      placeCaret(target, activeElement);
+      placeCaret(element, activeElement);
     }
   }
   onFocus?.(hasFocus);
-  if (button === 2) send(isAttached(element) ? element : at(), 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
   const still = button === 2 && !isVersion(16) ? buttons : 0;
-  const release = isAttached(element) ? element : at();
+  const release = follow();
+  if (button === 2) send(release, 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
   send(release, 'PointerEvent', 'pointerup', { ...init, ...POINTER, buttons: still, detail: 0 });
   if (!pointerDown.isPrevented && !isDisabled(release)) send(release, 'MouseEvent', 'mouseup', { ...init, buttons: still });
-  if (!isAttached(release) || button === 2) return;
-  send(release, 'PointerEvent', 'click', { ...init, buttons: 0 });
+  follow();
+  if (button === 2 || !isAttached(element) || !isAttached(release)) return;
+  // A click is for what holds both ends of the press.
+  let clicked = element;
+  while (clicked && !isInside(release, clicked)) clicked = parentOf(clicked);
+  // What its own press disabled hears no click.
+  if (!clicked || (!disabled && isDisabled(clicked))) return;
+  const click = eventOf(clicked.ownerDocument.defaultView, 'MouseEvent', 'click', { ...init, buttons: 0, detail: 0 });
+  // The browser does not see this, and sends the field of a label a click with 0.
+  Object.defineProperty(click, 'detail', { value: detail });
+  clicked.dispatchEvent(click);
 };
 /** A press puts the caret at the end, as nothing says between which letters it was. */
 const placeCaret = (element, before) => {
@@ -320,23 +366,25 @@ const clicking = (name, doIt) =>
     this.limit = Infinity;
     const { ask } = this;
     if (typeof place === 'string' && !(place in POSITIONS)) pointIn(page.document.body, place);
-    if (isJQuery(this.subject) && this.subject.is('option')) stop(`\`cy.${name}()\` cannot be called on an \`<option>\` element. Use \`cy.select()\` command instead to change the value.`);
+    const list = isJQuery(this.subject) && ['option', 'select'].find((one) => this.subject.is(one));
+    if (list) stop(`\`cy.${name}()\` cannot be called on ${list === 'option' ? 'an' : 'a'} \`<${list}>\` element. Use \`cy.select()\` command instead to change the value.`);
     await eachOf(this, options, async (one) => {
       this.ask = one;
       const { target, element, point } = await ready(this, options, place);
       moveTo(options.force ? element : target, point, KEYS_HELD(options));
-      doIt(options.force ? element : (elementAt(element, point) ?? target), point, KEYS_HELD(options));
+      doIt(options.force ? element : (elementAt(element, point) ?? target), point, { keys: KEYS_HELD(options), isForced: Boolean(options.force) });
       await settle();
     });
     this.ask = ask;
   }, { subject: 'element', checksLater: true });
-clicking('click', (element, point, keys) => press(element, point, { keys }));
-clicking('dblclick', (element, point, keys) => {
-  press(element, point, { keys, detail: 1 });
-  press(element, point, { keys, detail: 2 });
-  if (!isDisabled(element)) send(element, 'MouseEvent', 'dblclick', mouseInit(point, { detail: 2, button: 0, buttons: 0, ...keys }));
+clicking('click', press);
+clicking('dblclick', (element, point, how) => {
+  press(element, point, { ...how, detail: 1 });
+  const second = how.isForced ? element : (elementAt(element, point) ?? element);
+  press(second, point, { ...how, detail: 2 });
+  if (!isDisabled(second)) send(second, 'MouseEvent', 'dblclick', mouseInit(point, { detail: 2, button: 0, buttons: 0, ...how.keys }));
 });
-clicking('rightclick', (element, point, keys) => press(element, point, { keys, button: 2 }));
+clicking('rightclick', (element, point, how) => press(element, point, { ...how, button: 2 }));
 
 action('hover', async function (_, ...given) {
   if (!isVersion(16)) stop('`cy.hover()` is not currently supported.\n\nHowever there is usually a workaround.');
@@ -371,7 +419,7 @@ const ticking = (name, isTicked) =>
       const { element: now, point, target } = await ready(this, options, undefined);
       if (now.checked === isTicked) continue;
       moveTo(options.force ? now : target, point);
-      press(options.force ? now : target, point);
+      press(options.force ? now : target, point, { isForced: Boolean(options.force) });
       await settle();
     }
     this.ask = ask;
@@ -403,12 +451,12 @@ action('select', async function (subject, wanted, options = {}) {
     return { element: now, options: chosen, point: at };
   }, options.timeout ?? setting('defaultCommandTimeout'));
   moveTo(element, point);
-  press(element, point);
+  press(element, point, { isForced: true });
   const before = [...element.selectedOptions];
   if (element.multiple) for (const option of element.options) option.selected = found.includes(option);
   else {
     const [option] = found;
-    press(element, point);
+    press(element, point, { isForced: true });
     option.selected = true;
   }
   const isNew = before.length !== element.selectedOptions.length || before.some((option, index) => element.selectedOptions[index] !== option);
@@ -421,16 +469,20 @@ action('select', async function (subject, wanted, options = {}) {
 
 // --- focus, forms, scrolling and single events ---
 
-action('focus', async function (subject, options = {}) {
+action('focus', async function (subject) {
   this.limit = Infinity;
   if (subject.length > 1) stop(`\`cy.focus()\` can only be called on a single element. Your subject contained ${subject.length} elements.`);
-  if (!isFocusable(subject[0])) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(subject[0])}\``);
-  await retry(() => {
-    const [element] = this.ask();
-    if (isDisabled(element)) stop(failure(this, `this element is \`disabled\`:\n\n\`${shortHtml(element)}\``));
-    focusOn(element);
-    if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
-  }, options.timeout ?? setting('defaultCommandTimeout'));
+  const [element] = subject;
+  const isWhole = ['body', 'html'].includes(nameOf(element));
+  if (!isFocusable(element) || element.matches(':is(input, button, select, textarea)[disabled]:not([tabindex], [contenteditable])')) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(element)}\``);
+  const isThere = element.getRootNode().activeElement === element;
+  if (isWhole) focusOn(element);
+  else focusOrSay(element);
+  // It is said again of what has the focus already.
+  if (isThere) {
+    leave(element);
+    sayMoved(element, 'focus', 'focusin');
+  }
   await settle();
 }, { subject: ['element', 'window'] });
 
@@ -518,7 +570,7 @@ const scrollSlowly = (target, { left, top }, options) =>
   new Promise((resolve) => {
     const from = isWindow(target) ? { left: target.scrollX, top: target.scrollY } : { left: target.scrollLeft, top: target.scrollTop };
     const { duration = 0 } = options;
-    const go = (part) => target.scrollTo({ left: from.left + (left - from.left) * part, top: from.top + (top - from.top) * part, behavior: 'instant' });
+    const go = (part) => target.scrollTo({ left: Math.round(from.left + (left - from.left) * part), top: Math.round(from.top + (top - from.top) * part), behavior: 'instant' });
     if (!duration) {
       go(1);
       return resolve();
@@ -545,13 +597,26 @@ action('scrollTo', async function (subject, first, second, third) {
   const target = isWhole ? page.window : found;
   const box = isWhole ? page.document.scrollingElement : target;
   const sizes = () => ({ wide: box.scrollWidth, high: box.scrollHeight, across: isWhole ? page.window.innerWidth : box.clientWidth, down: isWhole ? page.window.innerHeight : box.clientHeight });
+  /** What it reckons the way with: before 16 a box counts without its padding, and as if its bars took no room. */
+  const reckoned = () => {
+    if (isWhole) {
+      const { documentElement: root, body } = page.document;
+      const most = (name) => Math.max(root[name], body?.[name] ?? 0);
+      const least = (name) => Math.min(root[name], body?.[name] ?? Infinity);
+      return { wide: most('scrollWidth'), high: most('scrollHeight'), across: least('clientWidth'), down: least('clientHeight') };
+    }
+    if (isVersion(16)) return sizes();
+    const style = styleOf(box);
+    const within = (whole, ...sides) => sides.reduce((rest, side) => rest - Number.parseFloat(style[`padding${side}`]) - Number.parseFloat(style[`border${side}Width`]), whole);
+    return { ...sizes(), across: within(box.offsetWidth, 'Left', 'Right'), down: within(box.offsetHeight, 'Top', 'Bottom') };
+  };
   if (options.ensureScrollable !== false && !options.force) {
     await retry(() => {
       const { wide, high, across: seenAcross, down: seenDown } = sizes();
       if (isWhole ? wide <= seenAcross && high <= seenDown : !isScrollable(target)) stop(failure(this, `this element is not scrollable:\n\n\`${isWhole ? '<window>' : shortHtml(target)}\`\n\nMake sure you're targeting the correct element or use \`{ensureScrollable: false}\` to disable the scrollable check.`).replace(/\n\nFix this problem.*$/, ''));
     }, options.timeout ?? setting('defaultCommandTimeout'));
   }
-  const now = sizes();
+  const now = reckoned();
   let left;
   let top;
   if (across in POSITIONS && typeof across === 'string') {

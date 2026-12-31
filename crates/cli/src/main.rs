@@ -4,17 +4,21 @@ mod mcp;
 use std::{
     collections::HashMap,
     env, fs,
+    hash::{BuildHasher, Hasher, RandomState},
     io::IsTerminal,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
-    Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
+    Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
     profile::{Profile, Run, compare, trace},
     session,
 };
+use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -39,7 +43,7 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 26 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 32 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
@@ -63,6 +67,9 @@ enum Command {
         /// How to sign in, if the server has several ways, such as `github`
         #[arg(long, value_name = "WAY")]
         with: Option<String>,
+        /// The link that `everytest server link` made, for whoever runs the server
+        #[arg(long, value_name = "LINK", conflicts_with = "with")]
+        link: Option<String>,
     },
     /// Sign out of a server
     Logout {
@@ -73,7 +80,10 @@ enum Command {
     #[command(subcommand)]
     Cloud(CloudCommand),
     /// Run a server for a team
+    #[command(args_conflicts_with_subcommands = true)]
     Server {
+        #[command(subcommand)]
+        act: Option<ServerCommand>,
         /// What it uses and where it listens
         #[arg(default_value = "server.yml")]
         config: PathBuf,
@@ -83,6 +93,10 @@ enum Command {
     Plugin(PluginCommand),
     /// Say what the time of the last run went on, without running anything again
     Profile(ProfileArgs),
+    /// Say all that is known about a failed test, for whoever repairs it
+    Case(CaseArgs),
+    /// Say whether repaired tests still prove what they did before; exits with 1 if not, and with 3 if a person has to decide
+    Prove(ProveArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -101,6 +115,9 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: TypeScript from stdin as JavaScript
+    #[command(hide = true)]
+    Untyped { file: PathBuf },
     /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
     #[command(hide = true)]
     ForCypress { output: PathBuf, files: Vec<PathBuf> },
@@ -124,23 +141,94 @@ enum CloudCommand {
 }
 
 #[derive(Subcommand)]
+enum ServerCommand {
+    /// Write server.yml, see whether this computer is ready for a server, and get a link to sign in with
+    Setup {
+        /// The file to write
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// Have it start with this computer, on Linux with systemd; its file is then in `/var/lib/everytest`
+        #[arg(long, conflicts_with = "config")]
+        service: bool,
+        /// How others reach the server, such as `https://tests.acme.com`; asked for if it is missing
+        #[arg(long, value_name = "URL")]
+        address: Option<String>,
+        /// The address and port on this computer; `127.0.0.1:4300` behind a proxy if nothing is said
+        #[arg(long, value_name = "IP:PORT")]
+        listen: Option<SocketAddr>,
+        /// Your name, as others will read it
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// See whether everything a server needs works: its address, certificate, storage, sign-in and machines
+    Check {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
+    /// Copy everything that the server keeps to a new folder; the server can go on meanwhile
+    Backup {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// The folder to make; named after the day if nothing is said
+        #[arg(long, value_name = "FOLDER")]
+        to: Option<PathBuf>,
+    },
+    /// Bring a backup back, also on another computer; the server has to be stopped
+    Restore {
+        /// The file of the server; that of the backup if it is not there
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// The folder of the backup
+        #[arg(long, value_name = "FOLDER")]
+        from: PathBuf,
+        /// Remove what the server keeps now
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Make a new link for whoever runs the server to sign in with; it ends the one before
+    Link {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// Your name, if you sign in for the first time
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be, such as `connection`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci`
         kind: String,
-        /// Where to put it, such as `tools/our-tunnel.mjs`
+        /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
     },
     /// Run what the plugins of EveryTest itself have to pass
     Check {
         /// Its name, or where its file is
         plugin: String,
-        /// Its options, as they would be in `machines.yml`, such as `host=build-box`
+        /// Its options, as they would be in the file that names it, such as `host=build-box`
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
+        /// What to try it with: files for a `format`, names of secrets that it knows for `secrets`
+        #[arg(last = true)]
+        files: Vec<PathBuf>,
     },
 }
+
+const TRACES: [&str; 7] = [
+    "on",
+    "off",
+    "on-first-retry",
+    "on-all-retries",
+    "retain-on-failure",
+    "retain-on-first-failure",
+    "retain-on-failure-and-retries",
+];
 
 #[derive(Args)]
 struct ProfileArgs {
@@ -155,6 +243,37 @@ struct ProfileArgs {
     /// Write the run as a trace that Perfetto and Chrome open
     #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
     trace: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CaseArgs {
+    /// Its place or a part of its title, such as `login.spec.ts:12`; the first that failed in the last run if nothing is said
+    test: Option<String>,
+    /// Run it again, also as it was before, to find the change that broke it
+    #[arg(long)]
+    why: bool,
+    /// For programs
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct ProveArgs {
+    /// The commit before the repair; where this branch left the main one if nothing is said
+    #[arg(long, value_name = "REF")]
+    since: Option<String>,
+    /// Config file; `everytest.config.*` or `playwright.config.*` by default
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+    /// How often the tests have to pass; more for one that failed at random
+    #[arg(long, default_value_t = TIMES, value_parser = clap::value_parser!(u32).range(1..))]
+    times: u32,
+    /// Only compare the code of the tests, without running them
+    #[arg(long)]
+    only_code: bool,
+    /// The answer and its reasons, for programs and agents
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -174,6 +293,15 @@ struct CheckArgs {
     /// Leave out tests whose title matches this regular expression
     #[arg(short = 'G', long)]
     grep_invert: Option<String>,
+    /// Only run the tests that a file names, one on each line, such as `[chromium] › login.spec.ts › signs in`
+    #[arg(long, value_name = "FILE")]
+    test_list: Option<PathBuf>,
+    /// Leave out the tests that a file names
+    #[arg(long, value_name = "FILE")]
+    test_list_invert: Option<PathBuf>,
+    /// Run in this browser, if the config has no projects
+    #[arg(long, value_parser = ["all", "chromium", "firefox", "webkit"], ignore_case = true)]
+    browser: Option<String>,
     /// Only run these projects and what they depend on; `*` stands for anything
     #[arg(long, num_args = 1..)]
     project: Vec<String>,
@@ -183,6 +311,15 @@ struct CheckArgs {
     /// Only run what failed last time
     #[arg(long, visible_alias = "lf")]
     last_failed: bool,
+    /// Where the last failures are kept, as Playwright writes them; also PLAYWRIGHT_LAST_RUN_OUTPUT_FILE
+    #[arg(long, value_name = "FILE")]
+    last_failed_file: Option<PathBuf>,
+    /// Run in a random order; the same one again with its seed
+    #[arg(long, value_name = "SEED", num_args = 0..=1, default_missing_value = "")]
+    shuffle: Option<String>,
+    /// When to keep a trace, whatever the config says
+    #[arg(long, value_name = "WHEN", value_parser = TRACES)]
+    trace: Option<String>,
     /// Only run test files that changed, or import something that did, since a commit; since the last one if nothing is said
     #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD")]
     only_changed: Option<String>,
@@ -254,7 +391,8 @@ struct CheckArgs {
     /// Start everything from scratch and leave nothing running; the default when `CI` is set
     #[arg(long)]
     no_session: bool,
-    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
+    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`, or the
+    /// name of a plugin
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
@@ -286,29 +424,63 @@ impl CarryOn {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("  Error: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(act());
+    // On Windows a process that was left behind can keep what is read from it open forever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    code
+}
+
+async fn act() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
-    let passed = match Cli::parse().command {
-        Command::Check(args) => check(*args).await,
+    let given = Cli::command().get_matches();
+    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
+        Command::Check(args) => check(*args, again(&given)).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
+        Command::Case(args) => case(&args).map(|()| true),
+        Command::Prove(args) => match prove(args) {
+            Ok(code) => return ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory),
-        Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
+        Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),
+        Command::Login { server, with, .. } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
         }
-        Command::Server { config } => server::serve(&config).await.map(|()| true),
+        Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
+        Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
+            server::setup(&config, server::Answers { address, listen, name, service }).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Check { config }), .. } => server::check_up(&config).await,
+        Command::Server { act: Some(ServerCommand::Backup { config, to }), .. } => {
+            server::backup(&config, to).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Restore { config, from, replace }), .. } => {
+            server::restore(&config, &from, replace).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Link { config, name }), .. } => {
+            server::link(&config, name).await.map(|()| true)
+        }
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
-        Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
+        Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::Untyped { file } => untyped(&file).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
             everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
@@ -330,6 +502,14 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
         remote::Ending::Stopped => std::process::exit(130),
         ending => Ok(ending == remote::Ending::Passed),
     }
+}
+
+fn untyped(file: &Path) -> Result<()> {
+    let source = std::io::read_to_string(std::io::stdin())
+        .map_err(|source| Error::Io { context: "cannot read the source".into(), source })?;
+    let code = everytest_cypress::untyped(&source, file).map_err(|error| Error::Setup(format!("{}: {error}", file.display())))?;
+    print!("{code}");
+    Ok(())
 }
 
 /// Whether a run has all that `everytest.yml` asks for.
@@ -390,14 +570,41 @@ fn profile(args: &ProfileArgs) -> Result<()> {
     Ok(())
 }
 
-async fn check(args: CheckArgs) -> Result<bool> {
+fn case(args: &CaseArgs) -> Result<()> {
+    let case = everytest_proof::case::case(&env::current_dir().unwrap_or_default(), args.test.as_deref(), args.why)?;
+    print!("{}", if args.json { json!(case).to_string() + "\n" } else { case.text() });
+    Ok(())
+}
+
+/// Answers 0 if it is proven, 1 if it is refused and 3 if a person has to decide.
+fn prove(args: ProveArgs) -> Result<u8> {
+    let directory = env::current_dir().unwrap_or_default();
+    let asked = Asked { directory, config: args.config, since: args.since, times: args.times, only_code: args.only_code };
+    let proof = everytest_proof::prove::prove(&asked)?;
+    print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
+    Ok(match proof.answer {
+        Answer::Proven | Answer::Nothing => 0,
+        Answer::Refused => 1,
+        Answer::NeedsPerson => 3,
+    })
+}
+
+async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
-    let mut options = options(args, &directory);
+    let mut options = options(args, again, &directory)?;
     let given = prepare(&directory, &mut options)?;
+    if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
+        eprintln!(
+            "PWDEBUG does nothing here, as there is no inspector. --headed shows the browser, and at a terminal a failed test stays open to carry on."
+        );
+    }
     if let Some(on) = on {
+        if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
+            return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
+        }
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
         // A group of that name in `machines.yml` means what it says there.
@@ -409,16 +616,23 @@ async fn check(args: CheckArgs) -> Result<bool> {
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(
-            remote::check(&on, &on, &directory, options, given.unwrap_or_default(), None, &|output| output.print()).await,
-        );
+        let given = given.unwrap_or_default();
+        let run = || async {
+            let show = |output: Output| output.print();
+            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await)
+        };
+        return until_agreed(run).await;
     }
     if let Some(given) = given {
         if proof.is_some() {
             eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
         }
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
+        let run = || async {
+            let show = |output: Output| output.print();
+            shown_afar(remote::check_here(&directory, options.clone(), given.clone(), &show).await)
+        };
+        return until_agreed(run).await;
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
@@ -427,11 +641,21 @@ async fn check(args: CheckArgs) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = check_here(directory, options, use_session, show).await;
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
     passed
+}
+
+/// Runs, and does it again after somebody agreed to a plugin.
+async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
+    loop {
+        match run().await {
+            Err(Error::Asks(question)) => question.ask()?,
+            outcome => return outcome,
+        }
+    }
 }
 
 async fn check_here(
@@ -463,6 +687,12 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
     });
     let outcome = engine.run(options, sender).await;
     let _ = printer.await;
+    // Windows cannot stop reading what they print, so the end of this process waits for them.
+    if cfg!(windows) {
+        for plugin in engine.end().await {
+            eprintln!("  ! the {plugin} plugin did not end after the run, so it was stopped");
+        }
+    }
     outcome
 }
 
@@ -499,13 +729,89 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
     let mut options = Map::new();
     options.extend(args.isolate.map(|isolate| ("isolate".to_owned(), isolate.into())));
     options.extend(args.headed.then(|| ("headless".to_owned(), false.into())));
+    options.extend(args.trace.as_deref().map(|when| ("trace".to_owned(), when.into())));
     if !options.is_empty() {
         all.insert("use".to_owned(), options.into());
+    }
+    if let Some(browser) = &args.browser {
+        let name = browser.to_lowercase();
+        let names = if name == "all" { vec!["chromium", "firefox", "webkit"] } else { vec![name.as_str()] };
+        let projects = names.iter().map(|name| json!({ "name": name, "use": { "browserName": name } }));
+        all.insert("projects".to_owned(), projects.collect());
     }
     all.into()
 }
 
-fn options(args: CheckArgs, directory: &Path) -> Options {
+fn listed(file: &Path, directory: &Path) -> Result<Vec<Listed>> {
+    let failed = |source| Error::Io { context: format!("cannot read the list of tests {}", file.display()), source };
+    Listed::read(&std::fs::read_to_string(directory.join(file)).map_err(failed)?)
+}
+
+/// The seed that was given, or any.
+fn seed(given: String) -> String {
+    if given.is_empty() { (RandomState::new().build_hasher().finish() % 1_000_000_000).to_string() } else { given }
+}
+
+/// Whether to write in color, as Playwright decides it.
+fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
+    let is_no = |name| ["0", "false"].contains(&variable(name).as_str());
+    let is_set = |name| !variable(name).is_empty();
+    if is_set("NO_COLOR") || is_no("FORCE_COLOR") || is_no("DEBUG_COLORS") {
+        return false;
+    }
+    let is_terminal = if is_set("PLAYWRIGHT_FORCE_TTY") { !is_no("PLAYWRIGHT_FORCE_TTY") } else { is_terminal };
+    is_terminal || is_set("FORCE_COLOR") || is_set("DEBUG_COLORS")
+}
+
+/// The options that were given, for a command with the place of a test.
+fn again(given: &ArgMatches) -> Again {
+    let command = Cli::command();
+    let (Some(command), Some(given)) = (command.find_subcommand("check"), given.subcommand_matches("check")) else {
+        return Again::default();
+    };
+    let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
+    for option in command.get_arguments().filter(|option| is_given(option, given)) {
+        match option.get_id().as_str() {
+            // The place says which test, and the report which machine. One test has no order.
+            "filters" | "grep" | "grep_invert" | "test_list" | "test_list_invert" | "last_failed" | "only_changed" | "on"
+            | "shuffle" => {}
+            "config" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
+            // One test is in another part than it was among all, and a variable may be a secret.
+            "shard" | "env" => again.others = None,
+            _ => {
+                again.others = again.others.zip(typed(option, given)).map(|(mut others, words)| {
+                    others.extend(words);
+                    others
+                });
+            }
+        }
+    }
+    again
+}
+
+fn is_given(option: &Arg, given: &ArgMatches) -> bool {
+    given.value_source(option.get_id().as_str()) == Some(ValueSource::CommandLine)
+}
+
+/// An option in words, if all of them are valid text.
+fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
+    let name = option.get_long().map(|long| format!("--{long}")).or_else(|| Some(format!("-{}", option.get_short()?)))?;
+    if !option.get_action().takes_values() {
+        return Some(vec![name]);
+    }
+    let mut words = Vec::new();
+    for values in given.get_raw_occurrences(option.get_id().as_str())? {
+        words.push(name.clone());
+        let values: Option<Vec<_>> = values.map(|value| value.to_str().map(ToOwned::to_owned)).collect();
+        match option.get_value_delimiter() {
+            Some(delimiter) => words.push(values?.join(&delimiter.to_string())),
+            None => words.extend(values?),
+        }
+    }
+    Some(words)
+}
+
+fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
         stage_timeout: args.stage_timeout,
@@ -513,9 +819,13 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,
         grep_invert: args.grep_invert,
+        only_listed: args.test_list.map(|file| listed(&file, directory)).transpose()?,
+        not_listed: args.test_list_invert.map(|file| listed(&file, directory)).transpose()?.unwrap_or_default(),
         projects: args.project,
         no_deps: args.no_deps,
         last_failed: args.last_failed,
+        last_run: args.last_failed_file.map(|file| directory.join(file)),
+        shuffle: args.shuffle.map(seed),
         only_changed: args.only_changed,
         changed: None,
         kept_back: Vec::new(),
@@ -525,7 +835,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         live: None,
         env: text_environment(),
         ground: Default::default(),
-        color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
         record: args
@@ -534,9 +844,10 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
             .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
+        again,
     };
     args.flows.apply(&mut options, directory);
-    options
+    Ok(options)
 }
 
 /// Variables that are not valid text cannot be sent to a worker, and Node could not show them either.

@@ -1,0 +1,112 @@
+// Whoever runs a server can put a program of their own in the place of ours, and is told what is wrong with it.
+import { createHmac } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { freePort } from '../project';
+import { ended, expect, started, test as base } from './team';
+
+const everytest = process.env.EVERYTEST_UNDER_TEST!;
+const KEY = 'the-key-of-the-page';
+const PAGE = ['page=https://acme.com/sign-in', `key=${KEY}`];
+
+/** Runs everytest in a folder of this test. */
+const test = base.extend<{ run: (...given: string[]) => Promise<{ said: string; exitCode: number }>; folder: string }>({
+  folder: async ({}, use, info) => {
+    mkdirSync(info.outputPath(), { recursive: true });
+    await use(info.outputPath());
+  },
+  run: async ({ terminal, folder }, use) => {
+    await use(async (...given) => {
+      const { stdout, stderr, exitCode } = await terminal.exec([everytest, ...given], { cwd: folder, env: { SIGN_IN_KEY: KEY } });
+      return { said: stdout + stderr, exitCode };
+    });
+  },
+});
+
+test('new plugins pass their checks', async ({ run }) => {
+  for (const [kind, ...options] of [['storage', 'file=check.json'], ['files', 'folder=check'], ['sign-in', ...PAGE], ['ci', `key=${KEY}`]]) {
+    expect((await run('plugin', 'new', kind, `${kind}.mjs`)).exitCode).toBe(0);
+    const { said, exitCode } = await run('plugin', 'check', `./${kind}.mjs`, ...options);
+    expect(said).toContain('✓ says which options it has');
+    expect(said).not.toContain('✗');
+    expect(exitCode).toBe(0);
+  }
+});
+
+test('ours pass the same checks', async ({ run }) => {
+  const github = ['service=github', 'client-id=everytest', 'client-secret=anything'];
+  for (const [name, ...options] of [['storage', 'file=check.db'], ['oauth', ...github], ['oidc', 'service=github']]) {
+    const { said, exitCode } = await run('plugin', 'check', name, ...options);
+    expect(said).not.toContain('✗');
+    expect(exitCode).toBe(0);
+  }
+});
+
+const FAULTS: [kind: string, what: string, from: string, to: string, says: string][] = [
+  ['ci', 'believes what nobody signed', 'given.length !== expected.length || !timingSafeEqual(given, expected)', 'false', '✗ refuses a token that nobody signed'],
+  ['storage', 'does a part of the changes', 'some(({ key, version }) => versionOf(key) !== (version ?? null))) return false;', 'every(() => false)) return false;', '✗ does all changes or none'],
+  ['storage', 'uses a version again', '++all.last', '(versionOf(key) ?? 0) + 1', '✗ never gives a key a version it had before'],
+  ['storage', 'sorts by UTF-16', '.sort(byBytes)', '.sort()', '✗ lists a group in the order of the bytes'],
+  ['storage', 'keeps what expired', '!(entry.expires <= Date.now() / 1000)', 'true', '✗ forgets what expired'],
+  ['storage', 'forgets it all when it ends', "resolve(directory, options.file ?? 'everytest.json')", "resolve(directory, `${process.pid}.json`)", '✗ still knows it after it was started again'],
+  ['files', 'drops nothing', 'name.startsWith(prefix)', 'false', '✗ keeps files'],
+  ['files', 'forgets them when it ends', "options.folder ?? 'files'", 'String(process.pid)', '✗ still knows it'],
+  ['sign-in', 'believes whoever comes back', "if (!id || !name || !proof) throw failure('invalid', 'the page did not say who you are');", "if (!proof) return { id: '7', name: 'ada' };", 'it signed in "ada", with no proof of who that is'],
+  ['sign-in', 'has no page', 'url: url.href', "url: ''", '✗ says where the browser has to go'],
+];
+
+for (const [kind, what, from, to, says] of FAULTS) {
+  test(`plugin check finds a ${kind} that ${what}`, async ({ run, folder }) => {
+    await run('plugin', 'new', kind, 'ours.mjs');
+    const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');
+    expect(code).toContain(from);
+    writeFileSync(join(folder, 'ours.mjs'), code.replace(from, () => to));
+    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ storage: ['file=check.json'], files: ['folder=check'], 'sign-in': PAGE, ci: [`key=${KEY}`] }[kind]!);
+    expect(said).toContain(says);
+    expect(exitCode).toBe(1);
+  });
+}
+
+test('a server works the same with both in the place of ours', async ({ run, folder, person, request }) => {
+  await run('plugin', 'new', 'storage', 'storage.mjs');
+  await run('plugin', 'new', 'sign-in', 'sign-in.mjs');
+  // The page of the company, which knows who sits at the browser.
+  const page = createServer((asked, response) => {
+    const given = new URL(asked.url!, 'http://localhost').searchParams;
+    const [state, name] = [given.get('state')!, asked.headers['x-person'] as string];
+    const back = new URL(given.get('back')!);
+    const proof = createHmac('sha256', KEY).update([state, `id-${name}`, name].join('\n')).digest('hex');
+    for (const [key, value] of Object.entries({ state, id: `id-${name}`, name, proof })) back.searchParams.set(key, value);
+    response.writeHead(302, { location: back.href }).end();
+  });
+  await new Promise<void>(resolve => page.listen(0, '127.0.0.1', resolve));
+  const address = `http://127.0.0.1:${(page.address() as AddressInfo).port}/`;
+  const config = (more = '') => `listen: 127.0.0.1:${port}
+storage: { plugin: ./storage.mjs, file: everytest.json${more} }
+sign-in:
+  acme: { plugin: ./sign-in.mjs, title: Acme, page: "${address}", key: { secret: SIGN_IN_KEY } }
+`;
+  const port = await freePort();
+  writeFileSync(join(folder, 'server.yml'), config());
+  const start = () => started([everytest, 'server'], folder, { SIGN_IN_KEY: KEY });
+  let server = await start();
+  try {
+    const ada = person('ada');
+    const signedIn = await ada.run(['login'], { EVERYTEST_SERVER: server.address });
+    expect(signedIn.stdout, signedIn.stderr).toContain(`signed in to ${server.address} as ada`);
+    await ended(server.process);
+    server = await start();
+    const { token } = JSON.parse(readFileSync(join(ada.home, '.config/everytest/servers.json'), 'utf8'))[server.address];
+    const me = await request.get(`${server.address}/v1/me`, { headers: { authorization: `Bearer ${token}` } });
+    expect(await me.json()).toMatchObject({ name: 'ada' });
+  } finally {
+    await ended(server.process);
+    page.close();
+  }
+  writeFileSync(join(folder, 'server.yml'), config(', fil: x'));
+  const refused = await run('server');
+  expect(refused.said).toContain('there is no option "fil". Did you mean "file"?');
+  expect(refused.exitCode).not.toBe(0);
+});

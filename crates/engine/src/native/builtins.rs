@@ -893,6 +893,15 @@ impl Host for Collection {
 pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) -> Flow<Value> {
     let first = argument(&arguments, 0);
     Ok(match class {
+        "AggregateError" => {
+            let message = argument(&arguments, 1);
+            let error = error(class, &if message.is_nothing() { String::new() } else { message.to_text().to_string() });
+            let Value::List(errors) = first else { return Err(Stop::gap("an AggregateError of something that is no list")) };
+            if let Value::Error(error) = &error {
+                error.members.borrow_mut().insert("errors".into(), Value::list(errors.borrow().iter().cloned()));
+            }
+            error
+        }
         name if ERRORS.contains(&name) => {
             let message = if first.is_nothing() { String::new() } else { first.to_text() };
             let error = error(class, &message);
@@ -1376,6 +1385,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         error("ReferenceError"),
         error("SyntaxError"),
         error("URIError"),
+        error("AggregateError"),
         ("Buffer", namespace("Buffer", None, super::web::buffer())),
         empty("URL"),
         empty("URLSearchParams"),

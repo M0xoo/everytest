@@ -10,6 +10,7 @@ use std::{
     io::{self, Read},
     os::fd::AsRawFd,
     path::{Path, PathBuf},
+    pin::pin,
     process::Stdio,
     sync::{
         Arc,
@@ -45,6 +46,7 @@ pub type Say<'s> = &'s (dyn Fn(String) + Sync);
 /// How long a machine may take to answer first, and to copy its system to the disk.
 const STARTS: Duration = Duration::from_secs(60);
 const COPIES: Duration = Duration::from_secs(300);
+const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 /// The program in the machine that is started first.
 const FIRST: &str = "everytest-vm";
 /// In MB, for the disk that all share. It takes only as much as is written.
@@ -154,7 +156,7 @@ impl Machine {
     pub async fn open(options: Options, on_limit: OnLimit, say: Say<'_>) -> Result<Self> {
         check()?;
         let machines = cache().ok_or("there is no home directory to keep machines in")?;
-        let base = base(&machines, say).await?;
+        let base = with_signs_of_life(base(&machines, say), say).await?;
         let size =
             Size { processors: options.processors, memory: options.memory, disk: options.disk, processes: options.processes };
         let network = Arc::new(Network::new(options.network, options.may_leave * 1024 * 1024, on_limit));
@@ -443,6 +445,18 @@ fn copy_disk(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Says now and then that `what` goes on, as whoever waits gives up on a sandbox that is silent.
+async fn with_signs_of_life<T>(what: impl Future<Output = T>, say: Say<'_>) -> T {
+    let since = Instant::now();
+    let mut what = pin!(what);
+    loop {
+        tokio::select! {
+            result = &mut what => return result,
+            () = sleep(SIGN_OF_LIFE) => say(format!("Still at it, after {} s", since.elapsed().as_secs())),
+        }
+    }
 }
 
 /// The folder with the kernel, Firecracker and the disk that all machines share, made if this version has none yet.

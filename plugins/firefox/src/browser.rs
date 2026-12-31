@@ -52,6 +52,8 @@ const PREFERENCES: &[(&str, &str)] = &[
     // A tap would wait for a second one, which makes the page larger.
     ("apz.allow_double_tap_zooming", "false"),
     ("remote.events.async.wheel.enabled", "true"),
+    // A frame out of sight would be drawn once a second, and a click there wait for it.
+    ("layout.throttled_frame_rate", "60"),
     ("toolkit.telemetry.reportingpolicy.firstRun", "false"),
     ("ui.prefersReducedMotion", "0"),
     ("ui.systemUsesDarkTheme", "0"),

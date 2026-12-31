@@ -43,7 +43,7 @@ export default defineConfig({
 });
 ```
 
-This runs every test in both. EveryTest drives the Firefox you have installed, not a changed one as Playwright does. `EVERYTEST_FIREFOX=/path` names another one. Each test gets a profile that is thrown away, never your own.
+This runs every test in both. EveryTest drives the Firefox you have installed, not a changed one as Playwright does. `EVERYTEST_FIREFOX=/path` names another one. On Windows projects for Firefox are left out for now, and the run says so. Each test gets a profile that is thrown away, never your own.
 
 What does not work in Firefox yet fails with a message that names it:
 

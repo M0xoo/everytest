@@ -396,7 +396,7 @@ fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
                 if has_failed { paint.red } else { paint.faint },
             )));
         if has_failed {
-            shown = shown.fill(paint.red_back).child(el().size(2.0, 22.0).absolute(0.0, 0.0).fill(paint.red));
+            shown = shown.fill(paint.red_back);
         } else if here == Some(number) {
             shown = shown.fill(paint.up);
         }

@@ -1913,6 +1913,14 @@
         return { value: [true, element.type === 'password'] };
       }, timeout, true),
 
+    /** Whether that field is for a password; `null` if there is no field yet. */
+    hides_text: (target) => {
+      const found = query(target);
+      const element = found.length === 1 ? controlOf(found[0]) : null;
+      const isField = element?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element?.nodeName);
+      return { ok: isField ? element.type === 'password' : null };
+    },
+
     /** Whether typing goes where a password goes; `null` if that is up to a frame. */
     types_secret: () => {
       let element = document.activeElement;

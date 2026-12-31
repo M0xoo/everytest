@@ -14,7 +14,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, Event, PICTURES, RUNS, Run, SOURCE, SOURCES, Shown, VERSION};
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
-use crate::{model::Status, runner::News};
+use crate::{model::Status, runner::News, words};
 
 /// A place that keeps runs.
 pub trait Runs: Send + Sync {
@@ -115,13 +115,7 @@ impl Past {
 
     /// The day it was, seen from `today`.
     pub fn day(&self, today: Date) -> String {
-        let day = self.at.date();
-        match () {
-            () if day == today => "Today".into(),
-            () if today.yesterday().is_ok_and(|yesterday| day == yesterday) => "Yesterday".into(),
-            () if day.year() == today.year() => self.at.strftime("%A, %-d %B").to_string(),
-            () => self.at.strftime("%-d %B %Y").to_string(),
-        }
+        words::day(&self.at, today)
     }
 }
 
@@ -232,7 +226,8 @@ impl Folder {
     }
 }
 
-fn time(started: u64) -> ZonedDateTime {
+/// `started` is in milliseconds since 1970.
+pub fn time(started: u64) -> ZonedDateTime {
     let started = i64::try_from(started).ok().and_then(|started| Timestamp::from_millisecond(started).ok());
     started.unwrap_or_default().to_zoned_datetime(TimeZone::system())
 }

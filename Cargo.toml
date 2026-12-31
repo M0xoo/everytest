@@ -10,6 +10,7 @@ repository = "https://github.com/M0xoo/everytest"
 
 [workspace.dependencies]
 everytest-app-sdk = { path = "crates/app-sdk" }
+everytest-chromium = { path = "plugins/chromium" }
 everytest-cypress = { path = "crates/cypress" }
 everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }
@@ -80,6 +81,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",

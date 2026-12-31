@@ -60,6 +60,9 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
 - `cy.focus` waits for nothing. A field, a list or a button that is `disabled` itself and has no `tabindex` fails at once. All else that can
   be focused hears `focus` and `focusin` right away, also if it cannot have the focus, as it is hidden or in a disabled `fieldset`.
+  Cypress is slow to get there, though: once something it waited for holds, the next command mostly comes 40 ms later or more before 16,
+  and 20 to 30 ms later in 16. EveryTest gives the page 40 and 25 ms after `cy.wait('@alias')`, and before `cy.focus` fails on what is
+  `disabled`.
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
 - `{enter}` presses a button that has the focus before `keyup`, a space after it, each once. This click does not bubble and cannot be
   prevented: a listener on the document hears it only when it captures. Enter makes no click on a link, a checkbox or a radio.

@@ -66,6 +66,7 @@ struct Try {
     errors: Vec<Problem>,
     has_ended: bool,
     is_failure: bool,
+    is_skipped: bool,
 }
 
 impl Try {
@@ -185,6 +186,7 @@ impl Story {
             Event::Ended { test, status, is_failure, errors, .. } => {
                 let now = self.tries.entry(test).or_default();
                 (now.has_ended, now.is_failure) = (true, has_failed(&status, is_failure));
+                now.is_skipped = status == "skipped";
                 now.errors = errors;
             }
             _ => {}
@@ -201,6 +203,10 @@ impl Story {
 
     pub fn failed(&self) -> usize {
         self.tries.values().filter(|now| now.is_failure).count()
+    }
+
+    pub fn skipped(&self) -> usize {
+        self.tries.values().filter(|now| now.is_skipped).count()
     }
 
     /// Why tests failed, in the order of the tests.

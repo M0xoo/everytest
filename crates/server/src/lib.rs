@@ -2,6 +2,8 @@
 
 mod accounts;
 mod api;
+mod backup;
+mod checkup;
 mod client;
 mod cloud;
 mod config;
@@ -22,7 +24,10 @@ mod store;
 mod story;
 mod teams;
 mod versions;
+mod web;
 
+pub use backup::{backup, restore};
+pub use checkup::check as check_up;
 pub use client::{allow, login, login_by_link, logout, show};
 pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;

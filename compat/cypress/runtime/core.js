@@ -332,8 +332,10 @@ const runAction = async (command, list, at) => {
   let inner = [];
   try {
     const given = [definition.subject !== false && !definition.retries ? [subject] : [], args].flat(1);
-    let result = definition.run.apply(definition.isOwn ? command : state.context, given);
+    const start = () => definition.run.apply(definition.isOwn ? command : state.context, given);
+    let result = name === 'then' || name === 'spread' ? journal.runAgain(start) : start();
     const isAsync = isPromise(result);
+    if (isAsync && (name === 'then' || name === 'spread')) journal.cannotRepeat = true;
     if (isAsync) result = await limited(result, command);
     const hasCommands = command.nested.length > 0;
     if (!definition.isOwn && isAsync && hasCommands) {
@@ -359,12 +361,14 @@ const runAction = async (command, list, at) => {
       state.subjects.set(command.chain, [definition.isBareToAssertions && assertionsBehind(list, at).length ? given : handedOn(given)]);
     }
   }
+  journal.acted(command);
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);
 };
 
 /** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a callback or a command of the project. */
 const runAssertions = async (command, assertions) => {
+  await journal.goLive();
   const chain = chainOf(command.chain);
   const { looksOnce } = command.definition;
   let base;
@@ -451,11 +455,13 @@ const runList = async (list, outer) => {
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
       tell('command:start', command);
-      if (isAssertion(command)) {
-        if (command.isFirst) childAlone(command);
-        await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
-      } else if (command.definition.isQuery) await runQuery(command, list, at);
-      else await runAction(command, list, at);
+      await journal.step(command, list, at, async () => {
+        if (isAssertion(command)) {
+          if (command.isFirst) childAlone(command);
+          await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
+        } else if (command.definition.isQuery) await runQuery(command, list, at);
+        else await runAction(command, list, at);
+      });
       command.isDone = true;
       tell('command:end', command);
       const late = command.nested;

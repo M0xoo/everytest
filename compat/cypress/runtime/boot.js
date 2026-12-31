@@ -22,7 +22,7 @@ for (const [key, session] of given.resumed?.sessions ?? []) sessions.set(key, se
 const told = (error) => ({ name: error.name, message: String(error.message), stack: String(error.stack ?? ''), place: error.place ?? null });
 const report = {
   begin: (test) => say('begin', { index: test.index }),
-  end: (test, errors, attempts, steps) => say('end', { index: test.index, errors: errors.map(told), attempts, steps }),
+  end: (test, errors, attempts, steps) => say('end', { index: test.index, errors: errors.map(told), attempts, steps, outcome: journal.outcome(errors) }),
   skip: (test) => say('skip', { index: test.index }),
   leave: (test) => say('leave', { index: test.index }),
   again: (test, errors, steps) => say('again', { index: test.index, errors: errors.map(told), steps }),
@@ -46,8 +46,31 @@ window.__everytest_forget = (spec) => {
   hasOnly = false;
   listeners.file.clear();
 };
+const ownCommands = new Map(commands);
+/** Reads the tests of the file anew, for one of them to be carried on. Answers its code of before and of now. */
+window.__everytest_read_again = async (index, scripts) => {
+  const before = numbered()[index].body;
+  window.__everytest_forget(Cypress.spec);
+  commands.clear();
+  for (const [name, definition] of ownCommands) commands.set(name, definition);
+  chance.rewind();
+  chance.depth = 1;
+  for (const src of scripts) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next })));
+  chance.depth = 0;
+  return JSON.stringify({ before, now: numbered()[index]?.body ?? null, error: loadErrors.splice(0)[0]?.message ?? null });
+};
+window.__everytest_carry_on = (index, hasTestChanged) => {
+  const problem = journal.carryOn(hasTestChanged);
+  if (problem) return problem;
+  listeners.test.clear();
+  new Run(new Set([index]), report).all().then(() => say('over'), (error) => say('broken', { errors: [told(toError(error))] }));
+  return null;
+};
+window.__everytest_let_go = () => journal.letGo();
 window.__everytest_run = async (chosen) => {
   const all = numbered();
+  chance.depth = 0;
+  journal.startedAt = pristine.now();
   if (loadErrors.length) {
     if (setting('screenshotOnRunFailure') !== false) await call('failed', { titles: ['An uncaught error was detected outside of a test'], attempt: 0, hasPicture: true }).catch(() => {});
     return say('broken', { errors: loadErrors.map((error) => told(fromTest(error, false))) });

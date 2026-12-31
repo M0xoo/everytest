@@ -1,0 +1,30 @@
+name: Sandbox trial
+on:
+  push:
+    branches: [sandbox-trial]
+permissions:
+  contents: read
+concurrency:
+  group: sandbox-trial
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: sudo chmod 666 /dev/kvm
+      - run: git checkout -q 935d7db5 -- crates plugins Cargo.lock && cargo build --release --locked && mkdir /tmp/before && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/before/ \;
+      - run: git checkout -q HEAD -- crates plugins Cargo.lock && git diff --stat HEAD && cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
+        id: built
+      - run: bash trial/slow.sh
+      - run: node selftest/run.mjs sandbox machine
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: cargo clippy --all-targets --locked -p everytest-remote -p everytest-vm -- -D warnings && cargo test --locked -p everytest-remote -p everytest-vm
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

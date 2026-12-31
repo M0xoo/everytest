@@ -36,7 +36,9 @@ pub(super) struct Part {
     lines: Vec<Line>,
     sent: usize,
     pub is_given_up: bool,
-    /// The hashes of the files here, by what all machines changed. Who has it brings files home.
+    /// What other machines had changed here when this one began to bring its files.
+    pub changed: HashMap<String, String>,
+    /// The hashes of the files that machines changed here. Who has it brings files home.
     pub home: Arc<tokio::sync::Mutex<HashMap<String, String>>>,
 }
 
@@ -132,14 +134,14 @@ pub async fn check_several(
             lines: Vec::new(),
             sent: 0,
             is_given_up: false,
+            changed: HashMap::new(),
             home: Arc::clone(&home),
         });
         let sender = sender.clone();
         parts.push(async move {
             let ending = run.finish().await;
             let news = match &ending {
-                Ok(Ending::Passed) => News::Over(Ok(true)),
-                Ok(Ending::Failed) => News::Over(Ok(false)),
+                Ok(Ending::Passed | Ending::Failed) => News::Over(Ok(())),
                 Ok(Ending::Stopped) => News::Stopped,
                 Ok(Ending::Lost) => News::Over(Err("the connection is lost for good".to_owned())),
                 Err(error) => News::Over(Err(error.to_string())),

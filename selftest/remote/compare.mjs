@@ -7,7 +7,7 @@
 // compared, as no machine has everything.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { filmed } from './film.mjs';
 
@@ -185,11 +185,11 @@ for (const folder of folders) {
   const here = await checked(folder, all, 'here', ['--no-session']);
   const there = await checked(folder, all, 'there', ['--on', machine, ...several]);
   const copy = join(all, 'machine');
-  const place = MACHINES ? there.project : fetched(basename(folder), copy);
+  const places = MACHINES ? globSync(join(dirname(MACHINES), '*/everytest/*', basename(folder))) : [fetched(basename(folder), copy)];
   const mine = files(here.project, here.project);
   // Traces keep the paths of the machine.
-  const back = files(there.project, there.project, place);
-  const left = MACHINES ? new Map(mine) : files(copy, place);
+  const back = files(there.project, there.project, ...places);
+  const left = MACHINES ? new Map(mine) : files(copy, ...places);
   // Only what was there before the run: what tests write has to be there too.
   const wasThere = name => existsSync(join(repository, folder, name));
   for (const name of [...mine.keys()].filter(name => !left.has(name) && wasThere(name))) {
@@ -203,6 +203,15 @@ for (const folder of folders) {
     if ((await run('git', ['check-ignore', '-q', name], there.project)).code) continue;
     console.log(`stays on the machine, as Git ignores it: ${name}`);
     back.set(name, left.get(name));
+  }
+  if (MACHINES) {
+    // Every machine has an app of its own, which writes down its part.
+    const each = places.map(place => files(place, ...places));
+    const lines = content => content.split('\n').filter(Boolean).sort().join('\n');
+    for (const name of mine.keys()) {
+      const parts = each.flatMap(files => files.get(name) ?? []);
+      if (parts.length > 1 && mine.get(name) !== back.get(name) && lines(parts.join('\n')) === lines(mine.get(name))) back.set(name, mine.get(name));
+    }
   }
   const late = new Set();
   for (const [name, { late: folders }] of [...here.found, ...there.found]) {
@@ -224,11 +233,17 @@ for (const folder of folders) {
     ...differing(here.found, again.found, results).keys(),
     ...(isAny ? differing(mine, files(again.project, again.project), contents).keys() : []),
   ]);
+  if (MACHINES && kinds.run.size) {
+    // What a test says may depend on those before it in its worker, of which other machines run some.
+    const titles = [...kinds.run.keys()].map(name => name.split(' › ').at(-2).replace(/[^\w ]/g, '.'));
+    const alone = await checked(folder, all, 'alone', ['--no-session', '--grep', titles.join('|')]);
+    for (const name of kinds.run.keys()) if (JSON.stringify(alone.found.get(name)) === JSON.stringify(there.found.get(name))) shaky.add(name);
+  }
   let different = 0;
   for (const [kind, found] of Object.entries(kinds)) {
     for (const [name, how] of found) {
       if (!shaky.has(name)) different++;
-      console.log(`${shaky.has(name) ? 'differs in two runs here as well, ' : ''}${kind}: ${name}\n${how}`);
+      console.log(`${shaky.has(name) ? 'differs here as well, ' : ''}${kind}: ${name}\n${how}`);
     }
   }
   if (!here.found.size || (here.code !== there.code && here.code === again.code)) different++;

@@ -138,11 +138,31 @@ test('another machine runs what a lost one had', async ({ office }) => {
 test('a machine that does not answer is replaced by the next one', async ({ office }) => {
   shop(office);
   writeFileSync(join(office.folder, 'two.gone'), '');
-  const { stderr } = await office.run([...SEVERAL, 'sums'], { CI: '1' });
+  const { stderr, exitCode } = await office.run([...SEVERAL, 'sums'], { CI: '1' });
   expect(stderr).toContain('two does not answer');
   expect(stderr).toContain('Running on one, three, four\n');
+  expect(exitCode, stderr).toBe(0);
   const more = await office.run(['check', '--on', 'office', '--machines', '5'], { CI: '1' });
   expect(more.stderr).toContain('"office" names 4 machines, and not 5');
+});
+
+test('a file that every machine writes comes from one of them, and the run says so', async ({ office }) => {
+  office.write({
+    'tests/sums.spec.ts': `import { appendFileSync, writeFileSync } from 'node:fs';
+import { test } from 'everytest';
+test.describe.configure({ mode: 'parallel' });
+for (let index = 0; index < 9; index++) test('writes ' + index, async () => {
+  appendFileSync('all.txt', index + '\\n');
+  writeFileSync('own-' + index + '.txt', 'x');
+  await new Promise(done => setTimeout(done, 300));
+});
+`,
+    'everytest.config.ts': `import { defineConfig } from 'everytest';\nexport default defineConfig({ testDir: 'tests', workers: 1 });\n`,
+  });
+  const { stderr, exitCode } = await office.run(SEVERAL, { CI: '1' });
+  expect(exitCode, stderr).toBe(0);
+  for (let index = 0; index < 9; index++) expect(office.has(`own-${index}.txt`)).toBe(true);
+  expect(stderr.match(/! Not brought back from \w+, as another machine changed them differently: all\.txt\n/g)).toHaveLength(2);
 });
 
 test('no more tests begin after as many failures as are allowed', async ({ office }) => {

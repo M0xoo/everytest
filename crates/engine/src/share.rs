@@ -45,7 +45,7 @@ pub enum News {
     /// Somebody ended the run.
     Stopped,
     /// Its part is over, and what that left is here; or why there is none.
-    Over(std::result::Result<bool, String>),
+    Over(std::result::Result<(), String>),
 }
 
 /// A machine during the run.
@@ -75,8 +75,6 @@ struct State {
     is_over: bool,
     is_left_out: bool,
     has_failed: bool,
-    /// Whether its results name files that are still on the machine.
-    has_files: bool,
 }
 
 /// `None` for a try that did not happen.
@@ -109,8 +107,6 @@ struct Round<'r> {
     /// Whether every machine knows that nothing more comes.
     is_closed: bool,
     has_deadline: bool,
-    /// The machines that say their part failed.
-    failed_there: Vec<String>,
     /// What went wrong that no test says.
     problems: Vec<String>,
 }
@@ -172,7 +168,6 @@ pub async fn run(
         is_full: false,
         is_closed: false,
         has_deadline: config.global_timeout > 0,
-        failed_there: Vec::new(),
         problems: Vec::new(),
     };
     while round.hands.iter().any(|hand| !hand.is_gone) {
@@ -235,11 +230,9 @@ impl Round<'_> {
                 self.problems.push(format!("{}: {why}", self.hands[machine].name));
             }
             News::Over(Err(why)) => self.give_up(machine, &why),
-            News::Over(Ok(passed)) => {
-                self.states.iter_mut().filter(|state| state.machine == Some(machine)).for_each(|state| state.has_files = false);
+            News::Over(Ok(())) => {
                 if self.is_closed || self.is_full {
                     self.hands[machine].is_gone = true;
-                    self.failed_there.extend((!passed).then(|| self.hands[machine].name.clone()));
                 } else if self.has_deadline {
                     self.hands[machine].is_gone = true;
                     self.is_full = true;
@@ -315,7 +308,6 @@ impl Round<'_> {
         state.is_left_out = false;
         state.is_over |= is_over;
         state.has_failed = is_over && has_failed;
-        state.has_files |= run.result.attachments.iter().any(|attachment| attachment["path"].is_string());
         self.report.record(test.project, &test.file, run, is_over);
         if !has_failed && test.serial.is_some() {
             // Those after it have their next try now.
@@ -384,14 +376,15 @@ impl Round<'_> {
         }
     }
 
-    /// Goes on without a machine: the others run what it had. A result does not count without the files it names.
+    /// Goes on without a machine: the others run what it had. All of it, as nobody knows what files its
+    /// tests left there.
     fn give_up(&mut self, machine: usize, why: &str) {
         self.hands[machine].is_gone = true;
         self.hands[machine].list = None;
         let name = self.hands[machine].name.clone();
         let has_others = self.hands.iter().any(|hand| !hand.is_gone);
         if self.is_closed {
-            let has_files = self.states.iter().any(|state| state.machine == Some(machine) && state.has_files);
+            let has_files = self.states.iter().any(|state| state.machine == Some(machine));
             let left = if has_files { ". What its tests left stays there" } else { "" };
             self.console.error_line(format_args!("  ! {name} is gone: {why}{left}"));
             return;
@@ -402,7 +395,7 @@ impl Round<'_> {
         }
         for test in 0..self.tests.len() {
             self.tries.remove(&(machine, test));
-            if self.states[test].machine == Some(machine) && self.states[test].has_files {
+            if self.states[test].machine == Some(machine) {
                 self.report.forget(&self.tests[test]);
                 self.states[test] = State::default();
                 let is_over = |machine: &usize| self.tries.get(&(*machine, test)).is_some_and(|tries| tries.iter().any(|t| t.1));
@@ -453,12 +446,7 @@ impl Round<'_> {
         for problem in &self.problems {
             self.console.error_line(format_args!("  ! {problem}"));
         }
-        if passed && self.problems.is_empty() {
-            for name in &self.failed_there {
-                self.console.error_line(format_args!("  ! {name} says that its part failed, though no test did"));
-            }
-        }
-        Ok(passed && is_whole && self.problems.is_empty() && self.failed_there.is_empty())
+        Ok(passed && is_whole && self.problems.is_empty())
     }
 }
 
@@ -524,7 +512,7 @@ mod tests {
                 while let Some(more) = lines.recv().await {
                     for line in more {
                         count += 1;
-                        let Some(names) = line else { return say(News::Over(Ok(true))) };
+                        let Some(names) = line else { return say(News::Over(Ok(()))) };
                         for name in names {
                             if !works(&name) {
                                 return say(News::Over(Err("it burned down".to_owned())));
@@ -577,7 +565,7 @@ mod tests {
         let (passed, said, did) = shared(tests, 0, does).await;
         assert!(passed && said.contains("23 passed"), "{said}");
         assert!(said.contains("! m0 is gone: it burned down. The "), "{said}");
-        assert!((0..22).all(|index| did.contains(&(1, format!("t{index}"))) || did.contains(&(0, "t0".to_owned()))));
+        assert!((0..22).all(|index| did.contains(&(1, format!("t{index}")))));
     }
 
     #[tokio::test]

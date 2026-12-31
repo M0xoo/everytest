@@ -1446,7 +1446,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             console.error_line(format_args!("  ! {complaint}"));
         }
     }
-    Ok((report.finish(started.elapsed(), config.fail_on_flaky_tests)?, kept))
+    let passed = report.finish(started.elapsed(), config.fail_on_flaky_tests)?;
+    // One of several machines knows nothing of the tests that others run, and says how each of its own went.
+    Ok((passed || options.part.is_some(), kept))
 }
 
 /// The tests by where they are.

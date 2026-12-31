@@ -516,8 +516,14 @@ impl<'s> Run<'s> {
         if let Some(home) = home {
             let mut changed = home.lock().await;
             self.sent.extend(changed.clone());
+            let before = self.sent.clone();
+            if let Some(part) = &mut self.part {
+                part.changed.clone_from(&changed);
+            }
             self.bring_home().await?;
-            changed.clone_from(&self.sent);
+            changed.extend(
+                self.sent.iter().filter(|(path, hash)| before.get(*path) != Some(*hash)).map(|(p, h)| (p.clone(), h.clone())),
+            );
         } else {
             self.bring_home().await?;
         }
@@ -835,10 +841,30 @@ impl<'s> Run<'s> {
             );
         }
         let mut wanted = HashMap::new();
+        let mut twice = Vec::new();
         for (result, left) in others.into_iter().chain(changed.into_iter().map(|result| (result, Left::Changed))) {
-            if self.here(&result.path).as_ref() != Some(&result.hash) && self.is_free(&result.path, left) {
+            if self.here(&result.path).as_ref() == Some(&result.hash) {
+                continue;
+            }
+            match &self.part {
+                // The report is made here.
+                Some(_) if left == Left::Report => continue,
+                Some(part) if part.changed.contains_key(&result.path) => {
+                    twice.push(result.path.clone());
+                    continue;
+                }
+                _ => {}
+            }
+            if self.is_free(&result.path, left) {
                 wanted.insert(result.path.clone(), left);
             }
+        }
+        if !twice.is_empty() {
+            let name = self.machine_name();
+            tell(
+                show,
+                format!("  ! Not brought back from {name}, as another machine changed them differently: {}", some(&twice)),
+            );
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
         self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;

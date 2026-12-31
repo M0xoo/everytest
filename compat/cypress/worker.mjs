@@ -96,6 +96,19 @@ const openTab = async (heard) => {
   if (filesOf(project)) await tab.serve(filesOf(project));
 };
 
+// --- secrets ---
+
+const hidden = new Set();
+const hide = (values) => {
+  const more = values.filter((value) => !hidden.has(value));
+  for (const value of more) hidden.add(value);
+  if (more.length) connection.send({ secrets: more });
+};
+/** Every text and number in a value, with its name. */
+const textsIn = (value, name = '') =>
+  value && typeof value === 'object' ? Object.entries(value).flatMap(([key, one]) => textsIn(one, Array.isArray(value) ? name : key)) : ['string', 'number'].includes(typeof value) ? [[name, String(value)]] : [];
+const isSecret = (name) => /(password|passwd|passphrase|secret|token|(api|access|private)[_-]?key)$/i.test(name);
+
 // --- errors ---
 
 const describeError = ({ name, message, stack, place }, file) => {
@@ -231,6 +244,7 @@ const runFile = async ({ file, tests }) => {
     begin: ({ index }) => begin(index),
     end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
     again,
+    secrets: ({ values }) => hide(values),
     skip: ({ index }) => end(index, 'skipped', [], 'pending'),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {
@@ -268,7 +282,12 @@ const runFile = async ({ file, tests }) => {
     writeFile: (given) => writeForTest(project, given),
     fixture: (given) => readFixture(project, given),
     request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major, files: filesOf(project) }),
-    env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
+    env: ({ names }) => {
+      const values = Object.fromEntries(names.map((name) => [name, config.env[name]]));
+      // They are meant to stay private, but an address alone tells a reader where the test was.
+      hide(textsIn(values).map(([, text]) => text).filter((text) => !/^https?:\/\/[^@?]*$/.test(text)));
+      return values;
+    },
     screenshot: picture,
     failed: async ({ titles, attempt, view, hasPicture }) => {
       if (view) shown = await tab.view(view.missing);
@@ -340,6 +359,7 @@ const HANDLERS = {
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
     project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
     project.headed = use?.headless === false;
+    hide(textsIn(project.config.env).filter(([name]) => isSecret(name)).map(([, text]) => text));
     connection.send({
       ready: {
         root: project.root, workers: String(workers), forbid_only: forbidOnly, max_failures: maxFailures, shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet, test_root: project.root, reporter, described: {},

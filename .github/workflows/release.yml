@@ -224,7 +224,7 @@ jobs:
       - if: runner.os != 'Windows'
         run: '"$RUNNER_TEMP/everytest-$SYSTEM/everytest" check'
         working-directory: selftest/install
-      # There is no plugin for terminals on Windows yet, which the others are tried with.
+      # The others are tried in shells that Windows does not have.
       - if: runner.os == 'Windows'
         run: node --test selftest/install/windows.mjs
       - name: On Alpine, with musl and without curl

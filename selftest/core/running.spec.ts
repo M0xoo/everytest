@@ -100,6 +100,17 @@ test.describe('two tests that wait for each other', () => {
       expect((await project.check(...given)).stdout).toContain('1 failed, 1 passed');
     });
   }
+
+  for (const runtime of ['native', 'node']) {
+    test(`run one after the other in a project with one worker, in ${runtime}`, async ({ project }) => {
+      project.env.EVERYTEST_RUNTIME = runtime;
+      project.env.PATIENCE = '300';
+      project.write({ 'everytest.config.ts': "export default { workers: 2, fullyParallel: true, projects: [{ name: 'few', workers: 1 }, { name: 'many' }] };" });
+      expect((await project.check('--project=few')).stdout).toContain('1 failed, 1 passed');
+      project.env.PATIENCE = '20000';
+      expect((await project.check('--project=many')).stdout).toContain('2 passed');
+    });
+  }
 });
 
 test('a session runs what changed, and stays until it is stopped', async ({ project }) => {
@@ -361,6 +372,18 @@ test('many files are read ahead by several workers, and each stays itself', asyn
   expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
 });
 
+test('a session has a console, so that Windows makes none for each program it starts', async ({ project }) => {
+  test.skip(process.platform !== 'win32', 'only Windows makes consoles');
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('one', () => { console.log(`session ${process.pid}.`); });\n" });
+  const [, session] = /session (\d+)\./.exec((await project.checkAgain()).stdout)!;
+  // Only who has a console can share it.
+  const share = `$kernel = Add-Type -PassThru -Name Kernel -MemberDefinition '
+    [DllImport("kernel32")] public static extern bool FreeConsole();
+    [DllImport("kernel32")] public static extern bool AttachConsole(uint id);'
+    $kernel::FreeConsole() | Out-Null; $shared = $kernel::AttachConsole(${session}); [Console]::Out.Write("shared: $shared")`;
+  expect(execFileSync('powershell', ['-NoProfile', '-Command', share], { encoding: 'utf8' })).toBe('shared: True');
+});
+
 test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
   const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
   project.write({
@@ -398,5 +421,39 @@ test('says', async ({ request${runtime ? '' : ', terminal'} }) => {
       const terminal = runtime ? '' : `terminal ${name}; `;
       expect(said).toContain(`test ${name}; setup ${name}; ${terminal}server ${name}, config ${name}, yes\n`);
     }
+  });
+}
+
+for (const runtime of ['native', 'node']) {
+  test(`a worker fixture that cannot end fails the run: ${runtime}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    for (const [end, message] of [[`throw new Error('mine')`, 'mine'], ['await new Promise(() => {})', 'Fixture "it" timeout of 500ms exceeded during teardown.'], ['', '']]) {
+      project.write({
+        'everytest.config.ts': 'export default { timeout: 500 };',
+        'a.spec.ts': `import { test } from '@playwright/test';
+          const own = test.extend({ it: [async ({}, use) => { await use(1); ${end} }, { scope: 'worker' }] });
+          own('a', ({ it }) => {});`,
+      });
+      const { said, exitCode } = await project.check();
+      expect(said).toContain('1 passed');
+      if (message) expect(said).toContain(`! ${message}`);
+      expect(exitCode).toBe(message ? 1 : 0);
+    }
+  });
+
+  test(`a forced click waits for a menu that is not in its place yet: ${runtime}`, async ({ project }) => {
+    project.write({
+      'a.spec.ts': `import { expect, test } from 'everytest';
+test('opens', async ({ page }) => {
+  await page.setContent('<div id="menu" style="position: fixed; top: 0; transform: translate(0, -200%)" onclick="this.dataset.pressed = 1">Hide</div>');
+  await page.evaluate(() => { setTimeout(() => { document.querySelector<HTMLElement>('#menu')!.style.transform = ''; }, 300); });
+  await page.locator('#menu').click({ force: true });
+  await expect(page.locator('#menu')).toHaveAttribute('data-pressed', '1');
+});
+`,
+    });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { said, exitCode } = await project.check();
+    expect(exitCode, said).toBe(0);
   });
 }

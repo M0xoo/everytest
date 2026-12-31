@@ -95,7 +95,7 @@ pub async fn work(
         }
     }
     for stop in worker.pool.tear_down(&worker.world).await {
-        worker.world.console.error_line(format_args!("  ! {}", stop.message()));
+        send(FromWorker::NotCleanedUp { why: stop.message() });
     }
 }
 
@@ -536,6 +536,14 @@ impl Worker {
                 result.errors.extend(errors.iter().map(failure));
             }
             let reasons = value::missed();
+            let is_told = result.errors.iter().any(|error| reasons.iter().any(|reason| error.message.contains(reason)));
+            if let [reason, ..] = &reasons[..]
+                && !is_told
+            {
+                // It went on with something else than JavaScript has there.
+                result.status = Status::Failed;
+                result.errors.insert(0, failure(&Stop::error(reason)));
+            }
             if !reasons.is_empty() && !self.world.modules.is_ours(file) {
                 // Whatever came of it says nothing about the test.
                 self.leave(&mut open, 0, &project).await;
@@ -1033,6 +1041,9 @@ impl Attempt<'_> {
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
         if let Some(page) = &mut self.page {
+            if let Some(unloaded) = &mut page.unloaded {
+                unloaded.asked = self.running.started.elapsed().as_secs_f64() * 1000.0 - unloaded.asked;
+            }
             let view = event::of_page(page);
             console.happened(|| Event::Seen { test: self.running.id.clone(), view });
         }

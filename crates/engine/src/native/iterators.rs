@@ -15,7 +15,7 @@ use everytest_language::{Name, SYMBOL};
 use super::{
     World,
     bridge::Remote,
-    builtins,
+    builtins::{self, Items},
     interpret::{call_member, member, wait},
     value::{Fields, Flow, Host, Local, Stop, Value},
     windows::ReadStream,
@@ -30,31 +30,36 @@ const WELL_KNOWN: [&str; 6] = ["asyncDispose", "asyncIterator", "dispose", "hasI
 pub struct Symbol {
     /// The name of members it stands for, which nothing else can have.
     key: Name,
-    description: String,
+    description: Option<String>,
 }
 
 impl Symbol {
-    fn value(key: String, description: &str) -> Value {
-        Value::Host(Rc::new(Self { key: key.into(), description: description.to_owned() }))
+    fn value(key: String, description: Option<String>) -> Value {
+        Value::Host(Rc::new(Self { key: key.into(), description }))
     }
 
     pub fn key(&self) -> &Name {
         &self.key
     }
 
+    /// Whether anybody can get it by its name.
+    pub fn is_shared(&self) -> bool {
+        self.key.strip_prefix(SYMBOL).is_some_and(|name| name.starts_with("for:"))
+    }
+
     /// `Symbol(description)`
     fn create(arguments: &[Value]) -> Flow<Value> {
         thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
-        let description = arguments.first().map(Value::to_text).unwrap_or_default();
+        let description = arguments.first().filter(|given| !matches!(given, Value::Undefined)).map(Value::to_text);
         let number = NEXT.replace(NEXT.get() + 1);
-        Ok(Self::value(format!("{SYMBOL}{number}:{description}"), &description))
+        Ok(Self::value(format!("{SYMBOL}{number}:{}", description.as_deref().unwrap_or_default()), description))
     }
 
     /// `Symbol.for(name)`: the same one for the same name.
     fn shared(arguments: &[Value]) -> Flow<Value> {
         thread_local!(static SHARED: RefCell<HashMap<String, Value>> = RefCell::default());
         let name = arguments.first().map(Value::to_text).unwrap_or_default();
-        let make = || Self::value(format!("{SYMBOL}for:{name}"), &name);
+        let make = || Self::value(format!("{SYMBOL}for:{name}"), Some(name.clone()));
         Ok(SHARED.with_borrow_mut(|shared| shared.entry(name.clone()).or_insert_with(make).clone()))
     }
 
@@ -62,7 +67,7 @@ impl Symbol {
     pub fn global() -> (Value, Vec<(&'static str, Value)>) {
         let known = WELL_KNOWN.map(|name| {
             let description = format!("Symbol.{name}");
-            (name, Self::value(format!("{SYMBOL}{description}"), &description))
+            (name, Self::value(format!("{SYMBOL}{description}"), Some(description)))
         });
         let shared = ("for", Value::pure("for", Self::shared));
         (Value::pure("Symbol", Self::create), known.into_iter().chain([shared]).collect())
@@ -79,7 +84,7 @@ impl Host for Symbol {
     }
 
     fn get(&self, name: &str) -> Option<Value> {
-        (name == "description").then(|| self.description.as_str().into())
+        (name == "description").then(|| self.description.as_deref().map_or(Value::Undefined, Value::from))
     }
 
     fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
@@ -88,7 +93,7 @@ impl Host for Symbol {
     }
 
     fn describe(&self) -> String {
-        format!("Symbol({})", self.description)
+        format!("Symbol({})", self.description.as_deref().unwrap_or_default())
     }
 
     fn takes_time(&self, _: &str) -> bool {
@@ -243,7 +248,7 @@ impl Host for Generator {
 
 /// What a loop goes through, one by one.
 pub enum Steps {
-    Known(std::vec::IntoIter<Value>),
+    Known(Items),
     /// Says what is next when it is asked, and may never end.
     Asked(Value),
 }
@@ -255,13 +260,13 @@ impl Steps {
             if items.as_host::<Remote>().is_some() {
                 return Ok(Self::Asked(items));
             }
-            return Ok(Self::Known(builtins::iterate(&items)?.into_iter()));
+            return Ok(Self::Known(Box::new(builtins::iterate(&items)?.into_iter())));
         }
         if value.as_host::<Generator>().is_some() {
             return Ok(Self::Asked(value));
         }
         if let Some(stream) = value.as_host::<ReadStream>() {
-            return Ok(Self::Known(stream.pieces().collect::<Vec<_>>().into_iter()));
+            return Ok(Self::Known(Box::new(stream.pieces().collect::<Vec<_>>().into_iter())));
         }
         if let Value::Object(_) = value {
             for name in [ASYNC_ITERATOR, ITERATOR] {
@@ -270,12 +275,15 @@ impl Steps {
                     return Ok(match &steps {
                         Value::Object(_) => Self::Asked(steps),
                         steps if steps.as_host::<Generator>().is_some() => Self::Asked(steps.clone()),
-                        steps => Self::Known(builtins::iterate(steps)?.into_iter()),
+                        steps => Self::Known(Box::new(builtins::iterate(steps)?.into_iter())),
                     });
                 }
             }
         }
-        Ok(Self::Known(builtins::iterate(&value)?.into_iter()))
+        Ok(Self::Known(match builtins::live(&value) {
+            Some(items) => items,
+            None => Box::new(builtins::iterate(&value)?.into_iter()),
+        }))
     }
 
     pub async fn next(&mut self, world: &Rc<World>) -> Flow<Option<Value>> {

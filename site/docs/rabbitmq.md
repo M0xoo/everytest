@@ -42,7 +42,7 @@ Every test gets a virtual host of its own, which is deleted after it. Queues and
 
 A server that EveryTest started is kept for the next run. It ends with `everytest stop`, or with the run if that has `--no-session`. For a server that ran already, `management` is the address of its management plugin if that is not at port 15672. There, EveryTest deletes only the virtual hosts it made.
 
-`await rabbitmq.address()` is the address of the test's virtual host, for your app. The password in it shows as `***` in steps, errors and traces.
+`await rabbitmq.address()` is the address of the test's virtual host, for your app, and `await rabbitmq.management()` that of the server's management plugin. The password in them shows as `***` in steps, errors and traces.
 
 ## Send and see
 

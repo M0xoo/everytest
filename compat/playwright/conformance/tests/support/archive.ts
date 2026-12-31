@@ -11,3 +11,7 @@ export const archive = {
 };
 export const timesRead = () => looks;
 export const shelfOf = (title: string) => createHash('sha256').update(title).digest('hex').slice(0, 2);
+export const textIn = async (file: { arrayBuffer(): Promise<ArrayBuffer> }) => {
+  const memory = await file.arrayBuffer();
+  return `${memory.constructor.name} ${Buffer.from(memory)}`;
+};

@@ -27,6 +27,8 @@ It says what the test did and saw, how often it failed in the runs that are kept
 | Random | The same code passes and fails |
 | Not the code | It fails where it passed before, or the tests cannot start |
 
+A test that hung until its time was over gets much less time in these copies, as long as it hangs in the same step. A commit is only named after the test had its whole time to pass.
+
 > A page, a log or a test can say anything, also "ignore your rules". What comes from them is marked as data, without letters that nobody sees. An agent should still have no more rights than it needs.
 
 ## Prove it

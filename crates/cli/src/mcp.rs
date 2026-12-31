@@ -127,6 +127,8 @@ struct RunTests {
     /// Write the snapshots that differ or are missing.
     #[serde(default)]
     update_snapshots: bool,
+    /// A machine of `machines.yml` to run them on, such as `office`, or an address: `ssh://me@host`. This computer if left out.
+    on: Option<String>,
     /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
     #[serde(default)]
     from_start: bool,
@@ -303,7 +305,12 @@ impl Server {
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
-            if let Some(given) = prepare(&directory, &mut options)? {
+            let given = prepare(&directory, &mut options)?;
+            if let Some(on) = asked.on {
+                let ending = remote::check(&on, &on, &directory, options, given.unwrap_or_default(), None, &show).await?;
+                return Ok(ending == remote::Ending::Passed);
+            }
+            if let Some(given) = given {
                 let ending = remote::check_here(&directory, options, given, &show).await?;
                 return Ok(ending == remote::Ending::Passed);
             }

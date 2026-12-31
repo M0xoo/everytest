@@ -218,6 +218,8 @@ For a service of your own that speaks OpenID Connect, leave `service` out and gi
 
 A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
 
+With less than 320 MB free on its disk, the server takes no new runs and says why. Those that go on do so until 64 MB are left. Signing in and deleting still work then, and deleting runs makes room again.
+
 ## Machines and limits
 
 The server can give a run a machine, take it back afterwards, and count the minutes. There is no plugin for a real cloud yet.

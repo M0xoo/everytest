@@ -29,6 +29,8 @@ use crate::{
 
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
+/// What stays free on the disk, in bytes: deleting takes room too, before it gives some back.
+const SPARE: u64 = 64 << 20;
 /// How long nothing may be heard of a run that goes on, in milliseconds.
 pub const SILENCE: u64 = 60_000;
 /// How long it is not written down again that a waiting run was heard of, in milliseconds. Each time holds up who gives out machines.
@@ -316,6 +318,13 @@ impl Accounts {
         Ok(known)
     }
 
+    async fn has_room(&self, needed: u64) -> Result<(), Refused> {
+        if self.store.room().await?.is_none_or(|room| room >= needed) {
+            return Ok(());
+        }
+        Err(Refused::conflict("the disk of this server is almost full. Delete runs, or tell whoever runs it to make room"))
+    }
+
     /// Begins a run, or says how far it is.
     pub async fn begin_run(&self, key: &KeyFor, run: NewRun) -> Result<Begun, Refused> {
         let NewRun { id, branch, commit, message, person, agent, ci, machines, wants } = run;
@@ -342,6 +351,7 @@ impl Accounts {
             if self.store.read::<Leaving>(leaving_key(&id)).await?.is_some() {
                 self.clear(&id).await?;
             }
+            self.has_room(MOST + SPARE).await?;
             // Writing it too, a run cannot begin in a project that is deleted at the same moment.
             let project = touched_project(&self.store, &key.account, &key.project).await?;
             let project = project.ok_or_else(|| no_project(&key.account, &key.project))?;
@@ -407,6 +417,9 @@ impl Accounts {
         };
         if let Some(at) = text.lines().position(|line| !is_event(line)) {
             return Err(Refused::invalid(format!("line {} is no event", from + at)));
+        }
+        if !text.is_empty() {
+            self.has_room(SPARE).await?;
         }
         // Put away once, however often it is tried.
         let mut kept = None;
@@ -575,6 +588,7 @@ impl Accounts {
         if !is_picture(name) || !(bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xff\xd8")) {
             return Err(Refused::invalid("a picture is a PNG or a JPEG, and called by its number"));
         }
+        self.has_room(SPARE).await?;
         loop {
             let Known { key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
             run.bytes += bytes.len() as u64;

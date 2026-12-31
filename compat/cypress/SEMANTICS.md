@@ -124,8 +124,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   compare `top` or `window.parent` with their own, or read its `location`.
 - Without a `baseUrl` an address with no host is a file of the project (`files/`), from `fileServerFolder` and never from the page
   before. A folder is its `index.html`, at an address that ends with `/`. A file that is missing or is no page is named as the test
-  named it. `cy.request` finds files only once a page is open. With the option `qs` Cypress asks for an address that does not exist;
-  EveryTest opens the file.
+  named it. `cy.request` finds files only once a page is open, and before 16 it gets Cypress's own page instead. With the option
+  `qs` Cypress asks for an address that does not exist. EveryTest finds the file in both cases.
 - When the server sends the first visit of a test to another origin, the tests go on at that one, without `cy.origin`. The test begins
   again there, and so do the `before` hooks around it.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".

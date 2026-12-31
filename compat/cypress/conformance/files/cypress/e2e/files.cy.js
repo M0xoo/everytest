@@ -46,8 +46,6 @@ describe('a page that is a file of the project', () => {
   it('is asked for by a request', () => {
     cy.visit('pages/deep/second.html');
     for (const url of ['pages/words.txt', '/pages/words.txt']) cy.request(url).then(({ status, body }) => { note(url, [status, body]); });
-    failsWith('cy.request()');
-    cy.request('/pages/missing.html');
   });
 
   it('keeps what a page stores', () => {

@@ -80,14 +80,19 @@ export async function ended(child: ChildProcess) {
   await exit;
 }
 
+/** Machines like those of AWS Lambda, in a folder. */
+export const lambda = (folder: string) =>
+  started(['node', join(__dirname, 'lambda.mjs'), folder, new URL(process.env.SELFTEST_DYNAMODB!).origin], folder, {});
+
 /** A server with a folder and a service of its own. `more` is what its server.yml has besides. */
-export async function serve(shape: Shape, more = ''): Promise<Server & { end(): Promise<void> }> {
+export async function serve(shape: Shape, more: string | ((folder: string, table?: string) => string | Promise<string>) = ''): Promise<Server & { end(): Promise<void> }> {
   const results = join(__dirname, '.everytest/servers');
   mkdirSync(results, { recursive: true });
   const folder = mkdtempSync(join(results, 'server-'));
   const kept = shape === 'aws' ? await place() : undefined;
   const env = { STAND_IN_SECRET: SECRET, ...kept?.env };
   const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
+  const rest = typeof more === 'string' ? more : await more(folder, kept?.name);
   writeFileSync(
     join(folder, 'server.yml'),
     `listen: 127.0.0.1:${await freePort()}
@@ -107,7 +112,7 @@ sign-in:
     since: created_at
 ci:
   stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
-${kept && !more.includes('files:') ? `${kept.files}\n` : ''}${more}`,
+${kept && !rest.includes('files:') ? `${kept.files}\n` : ''}${rest}`,
   );
   const command = shape === 'calls' ? ['node', join(__dirname, 'calls.mjs'), everytest] : [everytest, 'server'];
   const start = () => started(command, folder, env);

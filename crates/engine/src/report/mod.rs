@@ -17,8 +17,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub use reporters::Reporters;
 use reporters::{Format, Screen};
+pub use reporters::{Reporters, places};
 use serde::Serialize;
 use serde_json::Value;
 pub use told::{Chosen, Known, Told};

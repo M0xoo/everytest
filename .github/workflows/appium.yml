@@ -1,9 +1,8 @@
 name: Appium
 # The same tests against Appium's server and against ours
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: [crates/webdriver/**, crates/cli/src/appium.rs, plugins/android/**, compat/appium/**, .github/workflows/appium.yml]
+  push:
+    branches: [appium-trial]
   workflow_dispatch:
     inputs:
       rounds:
@@ -19,18 +18,15 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
-          - name: commands
-            tests: test_sessions.py test_effects.py test_android.py test_web.py
-          - name: moving screens
-            tests: test_moving.py
-          # The phone keeps a PIN.
-          - name: fingers
-            tests: test_fingers.py
-    name: Android, ${{ matrix.name }}
+          - name: nothing
+          - name: Appium
+          - name: EveryTest
+    name: Leftover keyboard, with ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       IMAGE: system-images;android-34;default;x86_64
       ANDROID_AVD_HOME: /home/runner/.android/avd
@@ -45,7 +41,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build what runs on the device
         run: plugins/android/device/build.sh && crates/webdriver/companion/build.sh && compat/appium/app/build.sh
-      - run: cargo test --locked -p everytest-webdriver
       - run: cargo build --release --locked -p everytest -p everytest-android -p everytest-chromium
       - name: Install Appium and its client
         run: |
@@ -67,25 +62,15 @@ jobs:
           printf '%s\n' 'poster wall' 'size 2 2' 'position -0.807 0.320 5.316' 'rotation 0 -150 0' 'default poster.png' '' 'poster table' 'size 1 1' 'position 0 0 -1.5' 'rotation 0 0 0' > "$ANDROID_HOME/emulator/resources/Toren1BD.posters"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -camera-back virtualscene -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done; am wait-for-broadcast-idle'
-      - name: Teach the phone a finger
-        if: matrix.name == 'fingers'
-        run: |
-          DEVICE=emulator-5554 "$RUNNER_TEMP/python/bin/python" compat/appium/test_fingers.py
-      - name: Compare
+      - name: Probe
         run: >
-          "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --device emulator-5554 --rounds "$ROUNDS" --tests $TESTS
+          "$RUNNER_TEMP/python/bin/python" -u compat/appium/probe_keyboard.py --with "${{ matrix.name }}" --minutes 25 --out "$RUNNER_TEMP/left"
           --everytest "$GITHUB_WORKSPACE/target/release/everytest"
-          --appium "$RUNNER_TEMP/appium/node_modules/.bin/appium" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
+          --appium "$RUNNER_TEMP/appium/node_modules/.bin/appium"
         env:
-          ROUNDS: ${{ inputs.rounds || '1' }}
-          TESTS: ${{ matrix.tests }}
           APPIUM_HOME: ${{ runner.temp }}/appium
-      # The helper is kept in the repository, and only built where there is an SDK.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && matrix.name == 'commands'
+        if: always()
         with:
-          name: device.dex
-          path: |
-            plugins/android/device/device.dex
-            crates/webdriver/companion/companion.apk
+          name: left-${{ matrix.name }}
+          path: ${{ runner.temp }}/left

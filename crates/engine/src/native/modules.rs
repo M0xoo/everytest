@@ -174,16 +174,19 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The path of a file, whether it is a script, and the tsconfig for all files.
+type Reading = (PathBuf, bool, Option<PathBuf>);
+
 /// The files of a run, translated once for all its workers.
 #[derive(Default)]
 pub struct Translated {
-    files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+    files: Mutex<HashMap<Reading, Arc<File>>>,
     /// Those that were just read because a worker is about to ask for them.
     ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
 }
 
 impl Translated {
-    fn read_ahead(&self, paths: &[&PathBuf], threads: usize) {
+    fn read_ahead(&self, paths: &[&PathBuf], threads: usize, tsconfig: &Option<PathBuf>) {
         /// Fewer are read sooner than a thread starts.
         const EACH: usize = 16;
         let threads = threads.min(paths.len() / EACH);
@@ -192,7 +195,7 @@ impl Translated {
         }
         let next = AtomicUsize::new(0);
         let work = || {
-            let aliases = Aliases::default();
+            let aliases = Aliases::with(tsconfig.clone());
             while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if let Ok(file) = self.read(path, false, &aliases) {
                     self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
@@ -218,7 +221,7 @@ impl Translated {
             return Ok(file);
         }
         let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
-        let key = (path.to_owned(), is_script);
+        let key = (path.to_owned(), is_script, aliases.only());
         let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
         // A test may have written it anew.
         // What a plugin makes of it can change without it.
@@ -444,7 +447,12 @@ impl Modules {
     /// Reads the files that will be asked for next, on this many threads. What is wrong with one is told when it is asked for.
     pub fn read_ahead(&self, paths: &[PathBuf], threads: usize) {
         let unread: Vec<_> = paths.iter().filter(|path| !self.files.borrow().contains_key(*path)).collect();
-        self.translated.read_ahead(&unread, threads);
+        self.translated.read_ahead(&unread, threads, &self.aliases.only());
+    }
+
+    /// Takes names from this tsconfig, in all files that are read from now on.
+    pub fn use_tsconfig(&self, file: PathBuf) {
+        self.aliases.set_only(file);
     }
 
     /// From now on files are read when they are asked for.
@@ -526,7 +534,8 @@ impl Modules {
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
-    /// the files they import, since a file must not run twice.
+    /// the files they import, since a file must not run twice. One that knows Playwright's types gets pages from tests,
+    /// which cannot be given to Node, so it only goes there if it cannot run here.
     fn leave_to_node(&self, read: &[(PathBuf, Arc<File>)]) {
         let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
             let mut reached = HashSet::from([start.to_owned()]);
@@ -547,7 +556,11 @@ impl Modules {
             }
             // Whatever imports it may as well be there, as long as that is no test.
             for (importer, _) in read {
-                let uses_playwright = |file: &File| file.imports.values().any(|found| matches!(found, Found::Playwright));
+                let uses_playwright = |file: &File| {
+                    file.imports.values().any(|found| matches!(found, Found::Playwright))
+                        || (file.obstacles.is_empty()
+                            && file.module.types.iter().any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from)))
+                };
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)
                 {

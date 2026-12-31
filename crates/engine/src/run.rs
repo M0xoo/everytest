@@ -538,6 +538,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             );
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             report.again.clone_from(&options.again);
+            report.config_file.clone_from(&options.config);
             report.longest = crew.longest;
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test, 0, true));
@@ -1132,6 +1133,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
     report.again.clone_from(&options.again);
+    report.config_file.clone_from(&options.config);
     report.longest = crew.longest;
     report.last_run = options.last_run(&crew.launcher.directory);
     let mut schedule = match &options.shuffle {
@@ -1263,7 +1265,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     if !is_retried {
                         schedule.abandon_dependents(assignment.group.project);
                     }
-                    schedule.finish(again);
+                    schedule.finish(assignment.group.project, again);
                 }
                 continue;
             }
@@ -1301,15 +1303,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 let attempt = assignment.attempt(result.index);
                 if goes_on {
                     assignment.failed = None;
+                }
+                if goes_on || result.tries_again {
                     *assignment.tries.entry(result.index).or_default() += 1;
                 }
-                if result.status == Status::Failed && !result.is_final {
+                if result.status == Status::Failed && !result.is_final && !result.tries_again {
                     assignment.failed = Some(Turn { index: result.index, attempt });
                 }
                 let allowed = known
                     .get(&(assignment.group.project, assignment.group.file.as_path(), result.index))
                     .map_or(0, |test| test.retries);
-                let is_over = assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
+                let is_over = !result.tries_again && assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
                 if goes_on && is_over && result.status == Status::Failed {
                     assignment.broken += 1;
                     assignment.aside += usize::from(assignment.test(result.index, &known).is_some_and(Test::is_aside));
@@ -1344,7 +1348,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     failures += broken - aside;
                     schedule.abandon_dependents(assignment.group.project);
                 }
-                schedule.finish(again);
+                schedule.finish(assignment.group.project, again);
                 if limit > 0 && failures >= limit {
                     schedule.abandon_all();
                 }
@@ -1366,7 +1370,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     &console,
                 );
                 for_node.insert(assignment.group.file.clone());
-                schedule.finish(Some(assignment.rest(&known)));
+                schedule.finish(assignment.group.project, Some(assignment.rest(&known)));
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_)
@@ -1509,6 +1513,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         timeout: None,
         expected: "passed".to_owned(),
         is_final: false,
+        tries_again: false,
         kept: false,
     }
 }

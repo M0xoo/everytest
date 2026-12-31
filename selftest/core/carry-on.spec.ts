@@ -347,6 +347,16 @@ for (const runtime of ['', 'node']) {
       expect(second.exitCode).toBe(1);
     });
 
+    test('it carries on with a trace, too', async ({ shop }) => {
+      await shop.run('--trace=on');
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run('--trace=on');
+      expect(second.said).toContain('Carried on from where the test stopped:\n');
+      expect(second.carriedOn).toEqual([]);
+      expect(second.afterwards).toEqual(WHOLE_RUN);
+      expect(second.exitCode).toBe(0);
+    });
+
     test('responses it waited for are remembered', async ({ shop }) => {
       const click = "await page.getByRole('link').click();";
       const waits = `const waiting = page.waitForResponse('/second');\n  ${click}\n  expect(await (await waiting).text()).toContain('Second');`;
@@ -510,16 +520,17 @@ test('the command of the report has the browser, and leaves out what chose the t
   expect((await project.checkAgain('a.spec.ts:2', ...options.split(' '))).stdout).toContain('Carried on');
 });
 
-test('the command for any failure has the config and the project', async ({ project }) => {
+test('the command for any failure has the config, the tsconfig and the project', async ({ project }) => {
   project.write({
     'own/a.spec.ts': STOPS,
     'own.config.ts': `import { defineConfig } from '@playwright/test';
       export default defineConfig({ testDir: 'own', projects: [{ name: 'small phone' }, { name: 'desk' }] });`,
+    'own.json': '{}',
     'playwright.config.ts': "export default { testDir: 'others' };",
   });
-  const { stdout } = await project.check('-c', 'own.config.ts', '--project=small phone', '--timeout=20000');
+  const { stdout } = await project.check('-c', 'own.config.ts', '--tsconfig=own.json', '--project=small phone', '--timeout=20000');
   const [, command] = stdout.match(/Run it again: everytest (.+)/)!;
-  expect(command).toBe(`check ${join('own', 'a.spec.ts')}:2 --config own.config.ts --project ${quoted('small phone')}`);
+  expect(command).toBe(`check ${join('own', 'a.spec.ts')}:2 --config own.config.ts --project ${quoted('small phone')} --tsconfig own.json`);
   const second = await project.run(`"${everytest}" ${command} --no-session`);
   expect(second.stdout).toMatch(/\[small phone\][^]*1 failed/);
 });

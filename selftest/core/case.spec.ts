@@ -80,6 +80,14 @@ test('the command to run it again is that of the run', async ({ work, project })
   expect(said).toContain(`Run it again: ${again}\n`);
 });
 
+test('looks for the cause with the config of the run', async ({ work, project }) => {
+  await work.commit('config', { 'own.config.ts': `export default { projects: [{ name: 'small phone' }] };\n` });
+  await project.check('--config', 'own.config.ts');
+  await work.commit('dearer', { 'price.ts': 'export const price = () => 6;\n' });
+  await project.check('--config', 'own.config.ts');
+  expect((await work.case('--why')).cause).toMatchObject({ is: 'commit', subject: 'dearer', files: ['price.ts'] });
+});
+
 test('tells what fails at random from what always fails', async ({ work, project }) => {
   const state = JSON.stringify(project.at('state'));
   await work.commit('random', {

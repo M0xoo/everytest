@@ -65,7 +65,9 @@ fn own_rule(selector: &Value) -> Result<Option<impl Fn(&Element) -> bool>> {
     if let Some(unknown) = traits.iter().find(|name| !["text", "square", "long-text"].contains(&&***name)) {
         return Err(PluginError::invalid(format!("unknown trait \"{unknown}\"; there is text, square and long-text")));
     }
+    let css = field(selector, "css").map(text);
     let is_any = said.is_some()
+        || css.is_some()
         || id.is_some()
         || [enabled, selected, checked, focused].iter().any(Option::is_some)
         || width.or(height).is_some()
@@ -77,6 +79,7 @@ fn own_rule(selector: &Value) -> Result<Option<impl Fn(&Element) -> bool>> {
         let name = element.id.rsplit_once('/').map_or(&*element.id, |(_, name)| name);
         said.as_ref().is_none_or(|said| said.is_said_by(element))
             && id.as_ref().is_none_or(|id| !element.id.is_empty() && (id.is(&element.id) || id.is(name)))
+            && css.as_ref().is_none_or(|css| element.css.contains(css))
             && is_like(enabled, element.is_enabled)
             && is_like(selected, element.is_selected)
             && is_like(checked, element.is_checked == Some(true))
@@ -154,6 +157,7 @@ fn among(screen: &Screen, selector: &Value, there: &[usize]) -> Result<Vec<usize
             let at = if index < 0.0 { index + count as f64 } else { index };
             found = if at < 0.0 { Vec::new() } else { found.get(at as usize).copied().into_iter().collect() };
         }
+        None if screen.in_order => {}
         // Something to press comes before a text that says the same.
         None => found.sort_by_key(|element| matches!(&*screen.elements[*element].role, "" | "text" | "heading" | "img")),
     }

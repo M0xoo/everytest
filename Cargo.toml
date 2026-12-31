@@ -10,6 +10,7 @@ repository = "https://github.com/M0xoo/everytest"
 
 [workspace.dependencies]
 everytest-app-sdk = { path = "crates/app-sdk" }
+everytest-chromium = { path = "plugins/chromium" }
 everytest-cypress = { path = "crates/cypress" }
 everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }

@@ -156,8 +156,21 @@ impl Page {
 
     /// Has the browser send pictures of the page to `film`.
     pub async fn film(&self, film: &Arc<Film>) -> Result<()> {
-        *self.tab.film.lock().unwrap() = Some(Arc::clone(film));
+        let is_sending = self.tab.film.lock().unwrap().replace(Arc::clone(film)).is_some() || self.tab.is_pictured();
+        if is_sending {
+            self.send("Page.stopScreencast", json!({})).await?;
+        }
         let asked = json!({ "format": "jpeg", "quality": 90, "maxWidth": film.width, "maxHeight": film.height });
         self.send("Page.startScreencast", asked).await.map(drop)
+    }
+
+    /// Has the browser send no more pictures than a trace wants.
+    pub async fn end_film(&self) -> Result<()> {
+        *self.tab.film.lock().unwrap() = None;
+        self.send("Page.stopScreencast", json!({})).await?;
+        if self.tab.is_pictured() {
+            self.send_pictures().await?;
+        }
+        Ok(())
     }
 }

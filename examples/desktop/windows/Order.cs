@@ -1,13 +1,17 @@
 // An app made with WPF, which draws all of its controls itself.
 using System;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 
 static class Program {
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr first, IntPtr second);
+
     [STAThread]
-    static void Main() {
+    static void Main(string[] options) {
         var status = new TextBlock { Text = "Nothing ordered" };
         AutomationProperties.SetAutomationId(status, "status");
         var customer = new TextBox();
@@ -39,6 +43,11 @@ static class Program {
         parts.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate(object sender, ScrollChangedEventArgs e) {
             if (e.VerticalChange != 0) Effects.Tell("place of parts=" + e.VerticalOffset);
         }));
+        if (Array.IndexOf(options, "--restless") >= 0) {
+            // Messages come all the time, as from a mouse that never rests. WPF lets clicks from outside wait for them.
+            var own = GetCurrentThreadId();
+            new Thread(() => { while (true) { PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero); Thread.SpinWait(8000); } }) { IsBackground = true }.Start();
+        }
         new Application().Run(new Window { Title = "Order", Width = 360, Height = 410, Content = all });
     }
 }

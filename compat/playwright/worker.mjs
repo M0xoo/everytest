@@ -777,7 +777,8 @@ const HANDLERS = {
       await stopped.run.finish();
       await stopped.leave();
     }
-    for (const { message } of await workerPool.tearDown()) console.error(`  ! ${message}`);
+    for (const { message } of await workerPool.tearDown()) current.connection.send({ not_cleaned_up: { why: message } });
+    await current.connection.end();
     process.exit(0);
   },
   async start({ config: path, overrides, keep_after, env, worker_index, parallel_index }) {

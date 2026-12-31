@@ -277,6 +277,7 @@ machines:
 | | |
 |---|---|
 | `image` | The MicroVM image that machines start from |
+| `image-version` | Which version of it, such as `"2.0"`; the newest that works if you leave it out |
 | `processor`, `memory` | What the image was made for: `arm64` or `x64`, and how many GB. A run that wants something else is told that there is none |
 | `start`, `minute` | What a start and a minute cost at most, in dollars, for the `budget`. AWS lets a machine use up to four times its size, and bills that |
 | `table` | A [DynamoDB table](#dynamodb-and-s3), which can be the one of the storage |
@@ -325,6 +326,14 @@ You make both yourself, and nobody else needs to reach them:
 - The table has the partition key `group` and the sort key `name`, both of them strings. Turn on its time to live for `expires`.
 - The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing.
 - The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
+
+## Versions
+
+Your tests run with the EveryTest that starts them, also on a machine of the server. So a new version of the server changes nothing about them.
+
+A command says which version it is, and a server takes those of at least two releases before its own. One that is older is refused before a machine starts, and says how to update. If the server has something newer, the command says so and goes on. A command that is newer than the server works too; what the server does not know yet, it says.
+
+`GET /v1` answers the `version` of the server and the `oldest` command that it takes.
 
 ## Plugins of your own
 

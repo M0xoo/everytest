@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 3e24ecee5db47c852612a424146047c8f6e0348b }
+          - { name: ours, commit: 15810df77c05a5564e6dc61f2508eced322ef1fc }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,17 +40,12 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: waku, node: 26.15.1, shard: '3/4', rounds: 1 }
-          - { project: waku, node: 26.15.1, shard: '4/4', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
-          - { project: survey-library, node: 22, shard: '', rounds: 5, only: 'survey/autoAdvanceEnter survey/questionsIsAnswered survey/titleActions' }
-          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 3 }
           - { project: documenso-ui, node: 24, shard: '2/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '4/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '5/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '6/6', rounds: 1 }
-          - { project: documenso-api, node: 24, shard: '', rounds: 3 }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

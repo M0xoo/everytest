@@ -87,9 +87,10 @@ pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
 /// What there is to say about a run of the project in `root` before it starts.
 pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
     let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let (place, branch, remote) = tokio::join!(
+    let (place, branch, message, remote) = tokio::join!(
         git(&root, &["rev-parse", "--show-prefix", "HEAD"]),
         git(&root, &["symbolic-ref", "--short", "HEAD"]),
+        git(&root, &["log", "-1", "--format=%s"]),
         git(&root, &["config", "--get", "remote.origin.url"]),
     );
     let known = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
@@ -110,12 +111,24 @@ pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
         root,
         project,
         branch: branch.or_else(checked_out),
+        message: message.filter(|message| !message.is_empty()),
         commit: commit.map(ToOwned::to_owned),
+        pull: pull(known),
         machine: machine(),
         person: known("GITHUB_ACTOR").or_else(|| known("USER")).or_else(|| known("USERNAME")),
         agent: first(&agents),
         ci: first(&services),
     }
+}
+
+/// The address of the pull request that a service tests.
+fn pull(known: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if let (Some(project), Some(number)) = (known("CI_MERGE_REQUEST_PROJECT_URL"), known("CI_MERGE_REQUEST_IID")) {
+        return Some(format!("{project}/-/merge_requests/{number}"));
+    }
+    let reference = known("GITHUB_REF")?;
+    let number = reference.strip_prefix("refs/pull/")?.split('/').next()?;
+    Some(format!("{}/{}/pull/{number}", known("GITHUB_SERVER_URL")?, known("GITHUB_REPOSITORY")?))
 }
 
 async fn git(root: &Path, arguments: &[&str]) -> Option<String> {
@@ -209,6 +222,20 @@ fn local(file: &Path, root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_pull_request_of_a_service() {
+        let of = |given: &[(&str, &str)]| {
+            pull(|name| given.iter().find(|(known, _)| *known == name).map(|(_, value)| (*value).into()))
+        };
+        let github = [("GITHUB_SERVER_URL", "https://github.com"), ("GITHUB_REPOSITORY", "owner/name")];
+        let [server, repository] = github;
+        let address = Some("https://github.com/owner/name/pull/12".into());
+        assert_eq!(of(&[server, repository, ("GITHUB_REF", "refs/pull/12/merge")]), address);
+        assert_eq!(of(&[server, repository, ("GITHUB_REF", "refs/heads/main")]), None);
+        let gitlab = [("CI_MERGE_REQUEST_PROJECT_URL", "https://gitlab.com/owner/name"), ("CI_MERGE_REQUEST_IID", "7")];
+        assert_eq!(of(&gitlab).as_deref(), Some("https://gitlab.com/owner/name/-/merge_requests/7"));
+    }
 
     #[test]
     fn a_repository_is_called_the_same_however_it_was_cloned() {

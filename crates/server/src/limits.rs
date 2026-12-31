@@ -57,6 +57,12 @@ pub fn is_old(since: u64, now: u64) -> bool {
     since.saturating_add(OLD) <= now
 }
 
+/// The day that has this second since 1970, such as `2026-12-30`.
+pub fn day(seconds: u64) -> String {
+    let month = Month::at(seconds);
+    format!("{}-{:02}", month.key(), (seconds - month.begins()) / DAY + 1)
+}
+
 /// A calendar month, by the clock of UTC.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Month {
@@ -334,5 +340,12 @@ mod tests {
         assert_eq!(news(9_000_000, 80, false), None);
         assert_eq!(news(9_000_000, 80, true), Some(100));
         assert_eq!(news(10_000_000, 100, true), None);
+    }
+
+    #[test]
+    fn names_a_day() {
+        assert_eq!(day(0), "1970-01-01");
+        assert_eq!(day(1_709_164_800), "2024-02-29");
+        assert_eq!(day(1_798_674_000), "2026-12-30");
     }
 }

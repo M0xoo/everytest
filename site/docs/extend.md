@@ -18,6 +18,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | Where a server keeps pictures | `files: { plugin: ./tools/our-files.mjs }` in `server.yml` | [Only the files](/docs/write-a-storage/#only-the-files) |
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
 | Which CI jobs a server knows without a key | `ci: { acme: { plugin: ./tools/our-ci.mjs } }` in `server.yml` | [Write a way in for CI](/docs/write-a-ci/) |
+| An agent that repairs tests | `everytest fix --agent ./tools/our-agent.mjs` | [Write an agent](/docs/write-an-agent/) |
 | Machines a server starts for runs | `machines` in `server.yml` | [Its messages](/docs/server/) can still change, so there is no example yet |
 
 Each one has an example to start from, and checks that tell you what is missing:

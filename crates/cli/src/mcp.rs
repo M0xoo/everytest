@@ -83,6 +83,7 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "prove",
+    "fix",
     "carry-on",
     "everytest-yml",
     "studio",
@@ -102,6 +103,7 @@ const PAGES: &[(&str, &str)] = pages![
     "write-a-storage",
     "write-a-sign-in",
     "write-a-ci",
+    "write-an-agent",
     "protocol",
 ];
 
@@ -232,6 +234,7 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - prove
+    /// - fix
     /// - carry-on
     /// - everytest-yml
     /// - studio
@@ -251,6 +254,7 @@ struct ReadDocs {
     /// - write-a-storage
     /// - write-a-sign-in
     /// - write-a-ci
+    /// - write-an-agent
     /// - protocol
     ///
     /// Or the name of an installed plugin: what it can do. `list_plugins` has them all.

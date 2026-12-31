@@ -21,7 +21,10 @@ use everytest_engine::{
     profile::{Profile, Run, compare, trace},
     session,
 };
-use everytest_proof::prove::{Answer, Asked, TIMES};
+use everytest_proof::{
+    fix::Repairer,
+    prove::{Answer, Asked, TIMES},
+};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -100,6 +103,8 @@ enum Command {
     Case(CaseArgs),
     /// Say whether repaired tests still prove what they did before; exits with 1 if not, and with 3 if a person has to decide
     Prove(ProveArgs),
+    /// Have an agent repair a failed test in a copy of the project, and prove the repair; exits as `prove` does
+    Fix(FixArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -205,7 +210,7 @@ enum ServerCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci` or `agent`
         kind: String,
         /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
@@ -258,6 +263,32 @@ struct CaseArgs {
     /// For programs
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+struct FixArgs {
+    /// Its place or a part of its title, such as `login.spec.ts:12`; the first that failed in the last run if nothing is said
+    test: Option<String>,
+    /// The agent: a plugin, by its name or where its file is. `command` runs any command
+    #[arg(long, value_name = "NAME")]
+    agent: String,
+    /// What the agent needs, such as `run=...` for `command`; can be there more than once
+    #[arg(long = "option", value_name = "NAME=VALUE", value_parser = flows::variable)]
+    options: Vec<(String, String)>,
+    /// How long the agent may work, all tries together
+    #[arg(long, default_value = "20", value_parser = minutes)]
+    minutes: Duration,
+    /// How often it may try, as it hears why a repair is refused
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+    tries: u32,
+    /// The answer and its reasons, for programs
+    #[arg(long)]
+    json: bool,
+}
+
+fn minutes(given: &str) -> std::result::Result<Duration, String> {
+    let minutes = given.parse::<f64>().ok().filter(|minutes| *minutes > 0.0);
+    minutes.and_then(|minutes| Duration::try_from_secs_f64(minutes * 60.0).ok()).ok_or_else(|| "a number of minutes".to_owned())
 }
 
 #[derive(Args)]
@@ -457,6 +488,10 @@ async fn act() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Case(args) => case(&args).map(|()| true),
+        Command::Fix(args) => match fix(args).await {
+            Ok(code) => return ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         Command::Prove(args) => match prove(args) {
             Ok(code) => return ExitCode::from(code),
             Err(error) => Err(error),
@@ -629,11 +664,25 @@ fn prove(args: ProveArgs) -> Result<u8> {
     let asked = Asked { directory, config: args.config, since: args.since, times: args.times, only_code: args.only_code };
     let proof = everytest_proof::prove::prove(&asked)?;
     print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
-    Ok(match proof.answer {
+    Ok(code_of(proof.answer))
+}
+
+fn code_of(answer: Answer) -> u8 {
+    match answer {
         Answer::Proven | Answer::Nothing => 0,
         Answer::Refused => 1,
         Answer::NeedsPerson => 3,
-    })
+    }
+}
+
+async fn fix(args: FixArgs) -> Result<u8> {
+    let directory = env::current_dir().unwrap_or_default();
+    let options = args.options.iter().map(|(name, value)| (name.clone(), remote::read_option(value))).collect();
+    let by = Repairer { agent: args.agent, options, limit: args.minutes, tries: args.tries };
+    let show = |line: &str| eprintln!("  {line}");
+    let fix = everytest_proof::fix::fix(&directory, args.test.as_deref(), &by, &show).await?;
+    print!("{}", if args.json { json!(fix).to_string() + "\n" } else { fix.to_string() });
+    Ok(code_of(fix.answer))
 }
 
 async fn check(args: CheckArgs, again: Again) -> Result<bool> {

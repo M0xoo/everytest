@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use everytest_protocol::machines::Wants;
 use serde::{Deserialize, Serialize};
 
-use crate::story::Reason;
+use crate::{jobs::Running, story::Reason};
 
 /// How much one request can have, in bytes. Many a place that runs functions takes no more.
 pub const LARGEST: usize = 4 << 20;
@@ -18,6 +18,8 @@ pub const SIGN_IN: &str = "/v1/sign-in/";
 pub const SIGNED_IN: &str = "/v1/signed-in/";
 /// `POST` gets [`Claim`] and answers [`Token`]; `DELETE` ends the token that it is asked with.
 pub const TOKENS: &str = "/v1/tokens";
+/// `POST` gets [`Linked`] and answers [`Token`]. Followed by the secret of a link, it is the page that signs a browser in.
+pub const OWNER: &str = "/v1/owner";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
 /// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
@@ -65,6 +67,12 @@ pub struct Claim {
     /// What the browser brought to the command.
     pub code: String,
     /// What [`Leaving::challenge`] was made of.
+    pub secret: String,
+}
+
+/// What the link for the owner ends with.
+#[derive(Serialize, Deserialize)]
+pub struct Linked {
     pub secret: String,
 }
 
@@ -202,6 +210,9 @@ pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
     pub id: Option<String>,
+    /// The job that it is of.
+    #[serde(skip)]
+    pub job: Option<Running>,
     pub name: String,
     pub account: String,
     pub project: String,
@@ -263,6 +274,9 @@ pub struct Repository {
     pub way: String,
     pub by: String,
     pub since: u64,
+    /// When it is not allowed any more unless a job of it comes before, as long as none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 /// A CI job that says where it belongs.
@@ -289,6 +303,8 @@ pub struct NewRun {
     pub id: String,
     pub branch: Option<String>,
     pub commit: Option<String>,
+    /// The first line of what the commit says.
+    pub message: Option<String>,
     pub person: Option<String>,
     pub agent: Option<String>,
     pub ci: Option<String>,
@@ -359,14 +375,19 @@ pub struct Run {
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The first line of what the commit says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub by: By,
     pub started: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     pub state: State,
     pub tests: usize,
+    /// Also those that failed or were skipped.
     pub done: usize,
     pub failed: usize,
+    pub skipped: usize,
     /// What it waits for, or why it was stopped or did not begin, for people to read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,

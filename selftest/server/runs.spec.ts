@@ -1,4 +1,5 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
@@ -6,8 +7,8 @@ import { Follower } from './follow.mjs';
 import { type Server, type Somebody, bring, enter, expect, onDisk, serve, test as base } from './team';
 
 const TYPED = 'marked horse 4711';
-/** What such a picture begins with. */
-const PNG = Buffer.from('89504e47', 'hex');
+/** What such pictures begin with. */
+const [PNG, JPEG] = ['89504e470d0a1a0a', 'ffd8ffe0'].map(bytes => Buffer.from(bytes, 'hex'));
 
 const test = base.extend<{ project: Project }>({
   project: async ({ terminal }, use) => {
@@ -23,7 +24,7 @@ const test = base.extend<{ project: Project }>({
 const SHOP = `import { test } from 'everytest';
 test('opens', async ({ page }) => { await page.setContent('<h1>Shop</h1>'); });
 for (const name of ['pays', 'pays again']) test(name, async ({ page }) => {
-  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Pay now</button>');
+  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Place your order</button>');
   await page.getByLabel('Password').fill(process.env.TYPED!);
   await page.evaluate(typed => { document.title = typed; }, process.env.TYPED!);
   await page.getByRole('button', { name: 'Place order' }).click({ timeout: 300 });
@@ -113,7 +114,7 @@ test('a run with a key is on the server as it is on disk, without passwords and 
   expect(fixes.fixes).toHaveLength(1);
   expect(fixes.fixes[0]).toMatchObject({ project: 'shop', run: id, titles: ['pays'], file: 'shop.spec.ts', line: 3, step: expect.any(Number), tests: 2, since: run.started });
   expect(fixes.fixes[0].title).toContain('Place order');
-  expect(fixes.fixes[0].similar[0]).toContain('Pay now');
+  expect(fixes.fixes[0].similar[0]).toContain('Place your order');
   expect(pictures).toContain(fixes.fixes[0].picture);
 });
 
@@ -184,7 +185,7 @@ test('lines are taken once and in order, and only from a key of that project', a
   expect((await send(server, key, 'POST', '/runs', JSON.stringify({ id: 'a1' }))).body).toMatchObject({ id: run, lines: 2 });
 
   for (const text of ['no event\n', '{"a":1}\n', JSON.stringify(ended('a'))]) expect((await send(server, key, 'POST', `${events}2`, text)).status).toBe(400);
-  for (const [name, bytes] of [['1.png', Buffer.from('<script>')], ['1.html', PNG], ['..%2F1.png', PNG]] as const) {
+  for (const [name, bytes] of [['1.png', Buffer.from('<script>')], ['1.html', PNG], ['..%2F1.png', PNG], ['1.jpg', PNG], ['1.png', JPEG], ['1.png', PNG.subarray(0, 4)]] as const) {
     expect((await send(server, key, 'PUT', `/runs/${run}/pictures/${name}`, bytes)).status, name).toBe(400);
   }
   expect((await send(server, other, 'POST', `${events}2`, lines(ended('a')))).status).toBe(404);
@@ -208,6 +209,21 @@ test('whoever follows a run gets its events as they come', async ({ server, pers
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a'), ended('a')), ended: false });
   await send(server, key, 'POST', `/runs/${run}/events?from=3`, lines(finished(true)));
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a'), ended('a'), finished(true)), ended: true });
+});
+
+test('a test that is set aside, or fails as it says it should, is nothing to fix', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-aside');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1');
+  const told = (test: string, more: object) => [began(test), { ...ended(test, 'no'), is_failure: false, ...more }];
+  const story = [found('aside', 'meant', 'broken'), ...told('aside', { is_aside: true }), ...told('meant', {}), ...told('broken', { is_failure: true })];
+  const add = (from: number, ...events: object[]) => send(server, key, 'POST', `/runs/${run}/events?from=${from}`, lines(...events));
+  expect((await add(0, ...story)).status).toBe(200);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ done: 3, failed: 1 });
+  expect((await add(story.length, finished(false))).status).toBe(200);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ done: 3, failed: 1 });
+  const { fixes } = (await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body;
+  expect(fixes.map((fix: any) => fix.titles)).toEqual([['broken']]);
 });
 
 test('what is to fix comes from the newest run of a branch', async ({ server, person, request }) => {
@@ -240,6 +256,19 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
 });
 
+test('a run has what its commit says, and how many tests were skipped', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-says');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1', { commit: 'a41c9e2', message: 'Say what the button does' });
+  const about = async () => (await rosa.ask('GET', `/runs/${run}`)).body;
+  const skipped = { ...ended('b'), status: 'skipped' };
+  await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a', 'b'), began('a'), ended('a', 'broken'), began('b'), skipped));
+  const said = { message: 'Say what the button does', tests: 2, done: 2, failed: 1, skipped: 1 };
+  expect(await about()).toMatchObject({ ...said, state: 'running' });
+  await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
+  expect(await about()).toMatchObject({ ...said, state: 'failed' });
+});
+
 test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-large');
   const key = await keyFor(rosa, 'rosa-large', 'shop');
@@ -253,6 +282,28 @@ test('events and failures that are too large for an entry are there as they came
   expect(body.fixes.map((fix: { error: string }) => fix.error).sort()).toEqual(Object.values(errors).sort());
   expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
   expect(onDisk(server)).not.toContain('large-mark');
+});
+
+test('what is left of a run whose removal broke off goes when the server starts again', async ({ shape, person, request }) => {
+  const own = await serve(shape);
+  try {
+    const rosa = await enter(own, person, request, 'rosa');
+    const key = await keyFor(rosa, 'rosa', 'shop');
+    const run = await ran(own, key, 'broken-off', { pays: 'broken-off-mark' });
+    const change = (sql: string) =>
+      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec('PRAGMA busy_timeout = 5000; ' + process.argv[2])", join(own.folder, 'everytest.db'), sql]);
+    // It ends as if the server did, after the run itself and before its events.
+    change("CREATE TRIGGER broken BEFORE DELETE ON entries WHEN old.key LIKE 'events/%' BEGIN SELECT RAISE(ABORT, 'broken off'); END");
+    expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(500);
+    await own.stop();
+    change('DROP TRIGGER broken');
+    expect(onDisk(own)).toContain('broken-off-mark');
+    await own.start();
+    if (shape === 'calls') await request.post(`${own.address}/v1/clock`);
+    await expect.poll(() => onDisk(own)).not.toContain('broken-off-mark');
+  } finally {
+    await own.end();
+  }
 });
 
 test('the largest part that is taken is there as it came', async ({ server, person, request }) => {
@@ -378,4 +429,75 @@ test('what is removed is gone, and nothing with the same name gets it back', asy
   expect((await rosa.ask('GET', '/accounts/leavers/runs')).body.runs).toEqual([]);
   const again = await ran(server, await keyFor(rosa, 'leavers', 'shop'), 'new', { a: undefined });
   expect((await rosa.ask('GET', `/runs/${again}`)).body.number).toBe(1);
+});
+
+test('nothing is added to a run that somebody stopped, nor with what came from a key that was withdrawn', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-over');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'o1');
+  const [events, picture] = [`/runs/${run}/events?from=`, `/runs/${run}/pictures/1.png`];
+  const teller = (await send(server, key, 'POST', `/runs/${run}/token`)).body.key;
+  expect((await send(server, teller, 'POST', `${events}0`, lines(found('a'), began('a')))).status).toBe(200);
+  expect((await send(server, teller, 'PUT', picture, PNG)).status).toBe(200);
+  expect((await rosa.ask('POST', `/runs/${run}/stop`)).status).toBe(200);
+  for (const secret of [key, teller]) {
+    expect((await send(server, secret, 'POST', `${events}2`, lines(ended('a'), finished(true)))).status).toBe(409);
+    expect((await send(server, secret, 'PUT', picture, PNG)).status).toBe(409);
+  }
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ state: 'stopped', done: 0 });
+
+  const second = await begin(server, key, 'o2');
+  const its = (await send(server, key, 'POST', `/runs/${second}/token`)).body.key;
+  const { body: keys } = await rosa.ask('GET', `/accounts/${rosa.account}/keys`);
+  expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/keys/${keys[0].id}`)).status).toBe(200);
+  expect((await send(server, its, 'POST', `/runs/${second}/events?from=0`, lines(found('a')))).status).toBe(401);
+  expect((await send(server, its, 'PUT', `/runs/${second}/pictures/1.png`, PNG)).status).toBe(401);
+});
+
+test('what is to fix has no name that leads elsewhere, and none without an end', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-names');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'n1');
+  const long = 'x'.repeat(100_000);
+  const tests = ['a', 'b'].map(id => ({ id, project: '', file: `${long}.spec.ts`, line: 1, titles: [id, ...Array.from({ length: 10 }, () => long)], plugins: [] }));
+  const shows = (test: string, file: string) => ({ event: 'screen', test, at: 0, shows: { file } });
+  const story = [{ event: 'found', tests }, began('a'), shows('a', '../../accounts/acme/keys'), ended('a', 'one'), began('b'), shows('b', '2.png'), ended('b', 'two')];
+  expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(...story, finished(false)))).toMatchObject({ status: 200 });
+  const { fixes } = (await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body;
+  expect(fixes.map((fix: any) => [fix.titles[0], fix.picture])).toEqual([['a', undefined], ['b', '2.png']]);
+  expect(JSON.stringify(fixes).length).toBeLessThan(100_000);
+});
+
+test('a run that ends again and again takes what it is allowed to, and not more', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-rounds');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const stored = async () => (await rosa.ask('GET', `/accounts/${rosa.account}/usage`)).body.stored;
+  // So many reasons that they are kept in a file of their own.
+  const tests = Object.fromEntries(Array.from({ length: 40 }, (_, at) => [`t${at}`, `${'x'.repeat(5000)} ${at}`]));
+  const run = await ran(server, key, 'g1', tests);
+  const [before, end] = [await stored(), lines(finished(false))];
+  let from = 1 + 40 * 2 + 1;
+  const again = () => send(server, key, 'POST', `/runs/${run}/events?from=${from++}`, end);
+  expect((await again()).status).toBe(200);
+  expect((await stored()) - before).toBeGreaterThan(200_000);
+  for (let times = 2; times < 100; times++) expect((await again()).status, `${times}`).toBe(200);
+  expect(await again()).toMatchObject({ status: 400, body: { error: 'a run can end or begin again 100 times, not more often' } });
+});
+
+test('a test of many steps does not keep the server busy', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-many');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'm1');
+  const add = (from: number, ...events: object[]) => send(server, key, 'POST', `/runs/${run}/events?from=${from}`, lines(...events));
+  expect((await add(0, found('a'), began('a'))).status).toBe(200);
+  // All of them are parts of the first one.
+  for (let part = 0; part < 6; part++) {
+    const steps = Array.from({ length: 30_000 }, (_, at) => part * 30_000 + at + 1);
+    const events = steps.map(step => ({ event: 'step_began', test: 'a', step, parent: step === 1 ? 0 : 1, title: 's', kind: '', start: 0 }));
+    expect((await add(2 + part * 30_000, ...events)).status).toBe(200);
+  }
+  const since = Date.now();
+  expect((await add(180_002, ended('a', 'no'), finished(false))).status).toBe(200);
+  expect(Date.now() - since).toBeLessThan(5000);
+  expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ tests: 1, failed: 1 });
 });

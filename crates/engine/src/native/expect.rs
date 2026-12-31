@@ -3,12 +3,12 @@
 use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use everytest_language::Name;
-use everytest_protocol::phase;
+use everytest_protocol::{mask::HIDDEN, phase};
 use tokio::time::{Instant, sleep};
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, wait},
@@ -291,6 +291,9 @@ pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
         (Value::Native(maker), Value::List(_)) => matches!(maker.name, "Array" | "Object"),
         (Value::Native(maker), Value::Regex(_)) => matches!(maker.name, "RegExp" | "Object"),
         (Value::Native(maker), Value::Promise(_)) => matches!(maker.name, "Promise" | "Object"),
+        (Value::Native(maker), Value::Host(_)) if let Some(remote) = value.as_host::<Remote>() => {
+            remote.kind == maker.name || maker.name == "Object" || remote.is_error && maker.name == "Error"
+        }
         (Value::Native(maker), Value::Host(host)) => host.kind() == maker.name || maker.name == "Object",
         (Value::Native(maker), value) if value.is_function() => matches!(maker.name, "Function" | "Object"),
         (Value::Native(maker), Value::Object(_)) => maker.name == "Object",
@@ -629,10 +632,14 @@ impl Expectation {
             let work = async {
                 let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
                 let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
+                let show = |value: &Value| {
+                    let is_hidden = mismatch.is_secret && value.as_text().is_none_or(|text| !text.is_empty());
+                    if is_hidden { Value::from(HIDDEN).show() } else { value.show() }
+                };
                 if let Some(expected) = &mismatch.expected {
-                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, expected.show()));
+                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, show(expected)));
                 }
-                lines.push(format!("Received: {}", mismatch.received.show()));
+                lines.push(format!("Received: {}", show(&mismatch.received)));
                 let limit = timeout.unwrap_or(0.0);
                 #[expect(clippy::cast_precision_loss, reason = "milliseconds of a test")]
                 let is_cut = (world.time_left(Some(limit)) as f64) < limit;

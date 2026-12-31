@@ -24,6 +24,9 @@ test('takes functions, methods and expressions', async ({ page }) => {
   expect(await page.evaluate(function (n) { return n * 2; }, 4)).toBe(8);
   expect(await page.evaluate('1 + 1')).toBe(2);
   expect(await page.evaluate('() => document.title')).toBeUndefined();
+  expect(await page.evaluate(';(() => { document.title = "Scripted"; })();')).toBeUndefined();
+  expect(await page.evaluate('const half = 4; half * 2')).toBe(8);
+  await expect(page).toHaveTitle('Scripted');
   await expect(page.evaluate(() => { throw new TypeError('no such luck'); })).rejects.toThrow(/no such luck/);
 });
 test('evaluates on elements', async ({ page }) => {

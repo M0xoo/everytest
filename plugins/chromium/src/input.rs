@@ -37,12 +37,14 @@ pub struct Held {
 }
 
 /// How long a page may take to draw before keys go on without it.
-const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
+const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long it may also take to load the fonts of what it shows.
-const FONTS_TIMEOUT: Duration = Duration::from_millis(600);
+const FONTS_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
+/// How long frames have to say whether a password is typed there.
+const FRAMES_ANSWER: Duration = Duration::from_millis(500);
 
 impl Page {
     // --- mouse ---
@@ -304,10 +306,20 @@ impl Page {
         Ok(Typed { is_secret })
     }
 
-    /// Whether typing goes where a password goes, or into a frame, which may have such a place.
+    /// Whether typing goes where a password goes, or into a frame that has the focus in such a place or does not say.
     pub async fn types_secret(&self, deadline: Instant) -> Result<Typed> {
-        let is_secret: Option<bool> = self.inject("types_secret", &(), deadline).await?;
-        Ok(Typed { is_secret: is_secret.unwrap_or(true) })
+        if let Some(is_secret) = self.inject("types_secret", &(), deadline).await? {
+            return Ok(Typed { is_secret });
+        }
+        let frames: Vec<String> = self.tab.state.borrow().frames.keys().cloned().collect();
+        let (nothing, deadline) = (to_json(&())?, deadline.min(Instant::now() + FRAMES_ANSWER));
+        for frame in frames {
+            let answer = self.inject_in::<Option<bool>>(&frame, "types_secret", &nothing, deadline).await;
+            if !matches!(answer, Ok(Some(None | Some(false)))) {
+                return Ok(Typed { is_secret: true });
+            }
+        }
+        Ok(Typed { is_secret: false })
     }
 
     /// A page hears that its caret moved when it draws next, which no person could type ahead of.

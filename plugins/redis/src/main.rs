@@ -5,7 +5,8 @@ mod server;
 use std::time::Duration;
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve, settings,
+    to_json,
 };
 use everytest_service_sdk::{ANSWERS_WITHIN, Changes, is_same};
 use redis::{Cmd, Value as Answer, aio::MultiplexedConnection, cmd, pipe};
@@ -63,6 +64,17 @@ impl Plugin for Redis {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            (
+                "server",
+                "The address of a server, an image to start one from, or `redis` or `valkey` for the one that is installed",
+            ),
+            ("url", "The address of the one database that all tests use"),
+            ("fresh", "Whether all that is at the url from before is deleted first"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

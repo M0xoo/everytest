@@ -14,7 +14,7 @@ jobs:
   ios:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -24,6 +24,9 @@ jobs:
         working-directory: examples/ios
       # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
       - run: ../../target/release/everytest check --timeout 120000
+        working-directory: examples/ios
+      - if: ${{ !cancelled() }}
+        run: ../../target/release/everytest plugin check ios app=app/build/Shopping.app
         working-directory: examples/ios
       - if: ${{ !cancelled() }}
         run: ../../../../target/release/everytest check busy.spec.ts

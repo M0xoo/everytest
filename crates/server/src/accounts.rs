@@ -134,10 +134,15 @@ impl Accounts {
         format!("{}{SIGNED_IN}{way}", self.address.as_str().trim_end_matches('/'))
     }
 
+    /// What a cookie is called here. With `__Host-` browsers take it from this server only, and not from another one of its domain.
+    pub fn cookie_name(&self, name: &str) -> String {
+        if self.address.scheme() == "https" { format!("__Host-{name}") } else { name.to_owned() }
+    }
+
     /// A cookie that only this server gets, and no script in a page.
-    pub fn cookie(&self, name: &str, value: &str, path: &str, seconds: u64) -> String {
+    pub fn cookie(&self, name: &str, value: &str, seconds: u64) -> String {
         let secure = if self.address.scheme() == "https" { "; Secure" } else { "" };
-        format!("{name}={value}; Path={path}; Max-Age={seconds}; HttpOnly; SameSite=Lax{secure}")
+        format!("{}={value}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Lax{secure}", self.cookie_name(name))
     }
 
     /// Where the browser goes to sign in for the command.
@@ -150,7 +155,7 @@ impl Accounts {
         let left = random()?;
         let then = Then::Page { url: self.page(page).into(), left: hash(&left) };
         let url = self.leave(way, then).await?;
-        Ok(Going { url, cookie: Some(self.cookie(LEFT, &left, SIGNED_IN, SIGNING_IN)) })
+        Ok(Going { url, cookie: Some(self.cookie(LEFT, &left, SIGNING_IN)) })
     }
 
     /// The page at a path of this server. Whatever would leave it becomes the first page.
@@ -204,11 +209,7 @@ impl Accounts {
                 }
                 Ok(Going { url: command.into(), cookie: None })
             }
-            (Then::Page { url, .. }, Ok(person)) => {
-                let token = format!("{SESSION_TOKEN}{}", random()?);
-                self.store.write(vec![signed_in(&token, person)]).await?;
-                Ok(Going { url, cookie: Some(self.cookie(SESSION, &token, "/", SIGNED_IN_FOR)) })
-            }
+            (Then::Page { url, .. }, Ok(person)) => Ok(Going { url, cookie: Some(self.session(person).await?) }),
             (Then::Page { .. }, Err(reason)) => {
                 let mut page = self.page("/sign-in");
                 page.query_pairs_mut().append_pair("error", &reason);
@@ -217,8 +218,22 @@ impl Accounts {
         }
     }
 
+    /// Signs in a browser, and answers its cookie.
+    pub async fn session(&self, person: String) -> Result<String, Refused> {
+        let token = format!("{SESSION_TOKEN}{}", random()?);
+        self.store.write(vec![signed_in(&token, person)]).await?;
+        Ok(self.cookie(SESSION, &token, SIGNED_IN_FOR))
+    }
+
+    /// Signs in the command, and answers its token.
+    pub async fn command_token(&self, person: String) -> Result<String, Refused> {
+        let token = format!("{TOKEN}{}", random()?);
+        self.store.write(vec![signed_in(&token, person)]).await?;
+        Ok(token)
+    }
+
     /// The account of somebody whom the service knows, made when they come for the first time.
-    async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
+    pub async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
         let key = format!("login/{way}/{}", person.id);
         loop {
             let connected = Connected { way: way.to_owned(), name: person.name.clone(), since: person.since };

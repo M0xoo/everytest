@@ -93,7 +93,7 @@ impl Desk {
                 ToWorker::Run { file, tests, limits, keep, .. } => {
                     self.run(&mut running, &mut mail, &file, &tests, &limits, keep).await
                 }
-                ToWorker::CarryOn {} => self.carry_on(&mut running, &mut mail).await,
+                ToWorker::CarryOn { .. } => self.carry_on(&mut running, &mut mail).await,
                 ToWorker::Stop {} => break,
                 _ => Ok(()),
             };
@@ -383,6 +383,7 @@ impl Desk {
             expected: if status == Status::Skipped { "skipped" } else { "passed" }.to_owned(),
             is_final: false,
             tries_again: false,
+            is_told: false,
             kept,
         }
     }

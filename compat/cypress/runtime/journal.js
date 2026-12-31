@@ -79,6 +79,7 @@ const journal = {
     }
     if (!entry) await this.goLive();
     const isKept = Boolean(entry);
+    command.isRemembered = isKept;
     entry ??= { key, isRead: isRead(command), isWhole: !CALLS_BACK.has(command.name) && !isAssertion(command), start: this.now(), size: 0 };
     const index = this.entries.push(entry) - 1;
     command.entry = entry;
@@ -262,6 +263,7 @@ const journal = {
 
 /** Has a command answer as it did. */
 const recall = async (command, entry, list, at) => {
+  command.step.kept = entry.isDone;
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   const looksAgain = ({ args: [look] }) => {
     if (typeof look !== 'function') return;
@@ -282,7 +284,7 @@ const recall = async (command, entry, list, at) => {
     try {
       await runAction(command, list, at);
     } catch (error) {
-      if (journal.hasDiverged || command.nested.length) throw error;
+      if (journal.hasDiverged || entry.size) throw error;
     }
   } else {
     journal.entries.push(...journal.kept.slice(journal.entries.length, journal.entries.length + entry.size));

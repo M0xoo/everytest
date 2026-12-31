@@ -461,6 +461,11 @@ export class Tab {
     return view?.url === 'about:blank' ? null : view;
   }
 
+  /** What the page looks like now, for those who watch. */
+  glance() {
+    return this.#call('glance', { timeout: 1000 });
+  }
+
   async picture(clip) {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { ...clip, scale: 1 } });
     return Buffer.from(data, 'base64');

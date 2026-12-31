@@ -79,14 +79,14 @@ const specOf = (file) => {
   const name = basename(file);
   return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
 };
-const givenFor = (file, resumed = null, keepAfter = null) => {
+const givenFor = (file, resumed = null, { keepAfter = null, follows = false } = {}) => {
   const { config, major, version } = project;
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
   if (major < 16) values.env = config.env;
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
   const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
-  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter };
+  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows };
 };
 
 const openTab = async (heard) => {
@@ -198,7 +198,7 @@ const sinceBegin = (steps, began) =>
   }));
 
 /** Answers which tests still have to run, in a page of their own. */
-const runFile = async ({ file, tests, keep: mayKeep }) => {
+const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
   const { support, config } = project;
   const spec = specOf(file);
   const chosen = tests.map(({ index }) => index);
@@ -214,11 +214,29 @@ const runFile = async ({ file, tests, keep: mayKeep }) => {
   const begin = (index) => {
     if (begun.has(index)) return;
     begun.set(index, performance.now());
+    running = index;
     connection.send({ begin: { index } });
   };
+  /** The test that runs now, for those who watch. */
+  let running = null;
+  const sinceItBegan = (time) => Math.max(0, time - performance.timeOrigin - begun.get(running));
+  let lastPicture = null;
+  let isDrawing = false;
+  const glance = async () => {
+    if (running === null || isDrawing) return;
+    isDrawing = true;
+    const index = running;
+    const at = performance.now() - begun.get(index);
+    const picture = await tab?.glance().catch(() => null);
+    isDrawing = false;
+    if (!picture || picture === lastPicture || running !== index) return;
+    lastPicture = picture;
+    connection.send({ screen: { index, at, picture } });
+  };
   const resultOf = (index, status, errors, steps, more) => {
-    const result = { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null, ...more };
+    const result = { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null, is_told: follow.steps, ...more };
     shown = null;
+    running = null;
     return result;
   };
   const tell = (index, status, errors, steps, more) => {
@@ -245,7 +263,7 @@ const runFile = async ({ file, tests, keep: mayKeep }) => {
     begin(index);
   };
   const load = async (origin, resumed) => {
-    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed, mayKeep ? project.keepAfter : null));
+    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed, { keepAfter: mayKeep ? project.keepAfter : null, follows: follow.steps }));
     await tab.send('Runtime.evaluate', { expression: `__everytest_run(${JSON.stringify(chosen)})` });
   };
   const says = {
@@ -263,6 +281,14 @@ const runFile = async ({ file, tests, keep: mayKeep }) => {
     },
     again,
     secrets: ({ values }) => hide(values),
+    stepBegan: ({ start, ...step }) => {
+      if (running !== null) connection.send({ step_began: { index: running, start: sinceItBegan(start), ...step } });
+    },
+    stepEnded: (step) => {
+      if (running === null) return;
+      connection.send({ step_ended: { index: running, ...step } });
+      if (follow.pictures) glance();
+    },
     skip: ({ index }) => (carried ? answer(index, 'skipped', [], [], { problem: null, stuck: false, repeated: null }, false) : end(index, 'skipped', [], 'pending')),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {
@@ -340,13 +366,17 @@ const runFile = async ({ file, tests, keep: mayKeep }) => {
   }
   tab.lost = (why) => says.broken({ errors: [{ message: `EveryTest lost the page that runs the tests: ${why}.` }] });
   const held = Promise.withResolvers();
-  const goOn = (hasTestChanged) =>
+  const goOn = (hasTestChanged, wanted) =>
     new Promise((resolve, reject) => {
+      follow = wanted;
       carried = resolve;
       begun.set(chosen[0], performance.now());
-      tab.evaluate(`__everytest_carry_on(${chosen[0]}, ${hasTestChanged})`).then((problem) => problem && resolve({ problem }), reject);
+      running = chosen[0];
+      tab.evaluate(`__everytest_carry_on(${chosen[0]}, ${hasTestChanged}, ${wanted.steps})`).then((problem) => problem && resolve({ problem }), reject);
     });
+  const watching = follow.pictures ? setInterval(glance, 250) : null;
   const close = async () => {
+    clearInterval(watching);
     await tab.close();
     tab = null;
   };
@@ -394,7 +424,7 @@ const settings = new Map();
 const contentOf = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
 const withoutMap = (text) => text.replace(/^\/\/# sourceMappingURL=.*$/gm, '');
 
-const carryOn = async () => {
+const carryOn = async (follow) => {
   const { file, index } = stopped;
   const { support } = project;
   const other = [...settings].find(([path, text]) => contentOf(path) !== text);
@@ -416,7 +446,7 @@ const carryOn = async () => {
   const hasTestChanged = old.at(-1) !== text.at(-1);
   // Hooks and helpers have already run as they were.
   if (read.now === null || old.at(-1).replace(read.before, '') !== text.at(-1).replace(read.now, '')) return { problem: `${relative(project.root, file)}, or a file it imports, changed outside of this test` };
-  return stopped.goOn(hasTestChanged);
+  return stopped.goOn(hasTestChanged, follow);
 };
 
 /** The folder that all test files are in, as pictures are kept below it. */
@@ -461,8 +491,8 @@ const HANDLERS = {
     }
     connection.send({ done: { remaining, failed: remaining.length > 0, kept: stopped !== null } });
   },
-  async carry_on() {
-    const outcome = await carryOn().catch((error) => ({ problem: error.message }));
+  async carry_on({ follow }) {
+    const outcome = await carryOn(follow).catch((error) => ({ problem: error.message }));
     connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...outcome } });
   },
   async global({ stage }) {

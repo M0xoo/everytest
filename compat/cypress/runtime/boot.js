@@ -59,7 +59,8 @@ window.__everytest_read_again = async (index, scripts) => {
   chance.depth = 0;
   return JSON.stringify({ before, now: numbered()[index]?.body ?? null, error: loadErrors.splice(0)[0]?.message ?? null });
 };
-window.__everytest_carry_on = (index, hasTestChanged) => {
+window.__everytest_carry_on = (index, hasTestChanged, isFollowed) => {
+  follows = isFollowed;
   const problem = journal.carryOn(hasTestChanged);
   if (problem) return problem;
   listeners.test.clear();

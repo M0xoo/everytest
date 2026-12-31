@@ -31,6 +31,8 @@ const state = {
 const commands = new Map();
 const cy = {};
 let chains = 0;
+/** Whether somebody watches the test while it runs. */
+let follows = Boolean(window === window.top && window.__everytest_given.follows);
 
 class Command {
   constructor(name, args, chain, isFirst) {
@@ -313,7 +315,8 @@ const runAction = async (command, list, at) => {
       return $(given);
     };
     subject = definition.retries ? undefined : now();
-    if (!definition.retries) {
+    // One that is only remembered had it then, and the page has moved on.
+    if (!definition.retries && !command.isRemembered) {
       checkSubject(command, subject);
       if (![definition.subject].flat().includes('optional') || isElements(subject)) if (definition.subject !== true || !definition.isOwn) checkAttached(command, subject);
     }
@@ -418,11 +421,20 @@ const titleOf = ({ name, args, isFirst, definition }) => {
   return `${isFirst ? 'cy' : ''}.${name}(${text.length > 100 ? `${text.slice(0, 100)}…` : text})`;
 };
 
+let stepsTold = 0;
+/** By the list of what a step holds: the number of the step, for those who follow the test. */
+const numbers = new WeakMap();
+
 /** Notes what `work` does and how long it takes, below what `into` holds. */
 const noted = async (into, title, kind, work) => {
   const began = pristine.now();
   const step = { title, kind, start: performance.timeOrigin + began, duration: 0, error: null, unfinished: true, steps: [] };
   into.push(step);
+  const number = follows ? ++stepsTold : 0;
+  if (follows) {
+    numbers.set(step.steps, number);
+    say('stepBegan', { step: number, parent: numbers.get(into) ?? 0, title, kind, start: step.start });
+  }
   try {
     return await work(step);
   } catch (error) {
@@ -431,6 +443,7 @@ const noted = async (into, title, kind, work) => {
   } finally {
     step.duration = Math.round((pristine.now() - began) * 10) / 10;
     step.unfinished = false;
+    if (follows) say('stepEnded', { step: number, duration: step.duration, error: step.error, kept: Boolean(step.kept) });
   }
 };
 

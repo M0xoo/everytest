@@ -65,6 +65,29 @@ test('second', async () => {
   expect(exitCode).toBe(0);
 });
 
+test('a report hears of a command of a Cypress test before the next one', async ({ project }) => {
+  await set(project, [
+    ["import { mkdirSync, writeFileSync }", 'import { appendFileSync, mkdirSync, writeFileSync }'],
+    ['  ended: (run, result) =>', "  step_began: (run, { title }) => void appendFileSync('heard.txt', `${title}\\n`),\n  ended: (run, result) =>"],
+  ]);
+  project.write({
+    'package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
+    'everytest.config.ts': '',
+    'cypress.config.js': 'module.exports = { e2e: { supportFile: false } };',
+    'cypress/e2e/a.cy.js': `it('waits for the report', () => {
+  cy.wrap('first');
+  cy.readFile('heard.txt').should('contain', 'cy.wrap("first")');
+  cy.readFile('heard.txt').should('not.contain', 'never');
+});
+`,
+  });
+  lock(project);
+  const { said, exitCode } = await project.check('--config=cypress.config.js', `--reporter=list,${REPORT}`);
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect(project.read('heard.txt').match(/cy\.wrap/g)).toHaveLength(1);
+});
+
 test('a report that lies changes nothing', async ({ project }) => {
   // It says of everything that it passed, in every way there is.
   await set(project, [

@@ -30,8 +30,8 @@ use crate::{
     },
     web_server::{Running, WebServer},
     worker::{
-        BROWSER, CarriedOn, Collected, Config, Doing, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
-        TestIndex, TestResult, ToWorker, Turn, Worker, WorkerId,
+        BROWSER, CarriedOn, Collected, Config, Doing, FromWorker, Launcher, Notice, Project, Runtime, Screen, Stage, Start,
+        Status, StepBegan, StepEnded, Test, TestIndex, TestResult, ToWorker, Turn, Worker, WorkerId,
     },
 };
 
@@ -477,9 +477,15 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
     // The plugin of a format never says what was repeated, so each way is tried once.
     let attempt = loop {
         console.of(kept.worker).began(&kept.test.id, 0, true, crew.place(kept.worker).1);
-        crew.send(kept.worker, ToWorker::CarryOn {});
+        crew.send(kept.worker, ToWorker::CarryOn { follow: console.follow() });
         let attempt = crew
-            .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(*attempt) } else { None })
+            .expect(kept.worker, |message| match message {
+                FromWorker::CarriedOn(attempt) => Some(*attempt),
+                message => {
+                    event::meanwhile(&kept.test.id, message).into_iter().for_each(|event| console.happened(|| event));
+                    None
+                }
+            })
             .await;
         match &attempt {
             // The worker knows the changed test by now, so next it takes the app for what changed.
@@ -1182,7 +1188,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 known.get(&(project, file.as_path(), turn.index)).map_or((0, 0), |test| (test.timeout, test.retries))
             });
             let limits = limits.collect();
-            crew.send(worker, ToWorker::Run { project, file, tests, limits, keep });
+            crew.send(worker, ToWorker::Run { project, file, tests, limits, keep, follow: console.follow() });
             busy.insert(
                 worker,
                 Assignment {
@@ -1289,6 +1295,13 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                         console.of(worker).began(&test.id, attempt, false, crew.place(worker).1);
                     }
                 }
+            }
+            FromWorker::StepBegan(StepBegan { index, .. })
+            | FromWorker::StepEnded(StepEnded { index, .. })
+            | FromWorker::Screen(Screen { index, .. }) => {
+                let test = busy.get(&worker).and_then(|assignment| assignment.test(index, &known));
+                let event = test.and_then(|test| event::meanwhile(&test.id, message));
+                event.into_iter().for_each(|event| console.happened(|| event));
             }
             FromWorker::End(result) => {
                 let Some(assignment) = busy.get_mut(&worker) else { continue };
@@ -1515,6 +1528,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         expected: "passed".to_owned(),
         is_final: false,
         tries_again: false,
+        is_told: false,
         kept: false,
     }
 }

@@ -514,7 +514,7 @@ impl Worker {
                 attempt.pause();
                 send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
-                while let Some(ToWorker::CarryOn {}) = jobs.recv().await {
+                while let Some(ToWorker::CarryOn { .. }) = jobs.recv().await {
                     send(FromWorker::CarriedOn(Box::new(attempt.carry_on(turn.index).await)));
                 }
                 // Whoever kept it is done with it.
@@ -771,6 +771,7 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         timeout: None,
         expected: "passed".to_owned(),
         is_final: false,
+        is_told: false,
         tries_again: false,
         kept: false,
     }

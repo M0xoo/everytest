@@ -13,9 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: all, id: 81d948d5f3ddb82d8805cce1ce4b683c3d4209db }
-          - { name: without-scripts, id: 282ef4a04a58b00a196d25f2aecb2412086287b3 }
-          - { name: without-look, id: 74a813d00363fb4940dc160fbcbfbb2707403a9f }
+          - { name: new-1, id: a099b1ce9db9d3622b0bba7d2e4021389c45632b }
+          - { name: new-2, id: a099b1ce9db9d3622b0bba7d2e4021389c45632b }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60

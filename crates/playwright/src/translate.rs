@@ -426,9 +426,7 @@ impl Translator<'_> {
             ast::Statement::LabeledStatement(labeled) => {
                 let mut body = self.body(&labeled.body);
                 // Going on with the next turn of a loop is leaving this one.
-                if let Some(StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. }) =
-                    body.last_mut().map(|statement| &mut statement.kind)
-                {
+                if let Some(body) = turn_of(&mut body) {
                     let label = next_turn(&labeled.label.name);
                     *body = vec![Stmt { at, kind: StmtKind::Labeled { label, body: std::mem::take(body) } }];
                 }
@@ -1366,6 +1364,15 @@ impl Translator<'_> {
 
 /// What texts cannot hold here.
 const HALF: &str = "a text with half of a character";
+
+/// What each turn of the loop does that `block` ends with. What a loop declares, and its other labels, are around it.
+fn turn_of(block: &mut Block) -> Option<&mut Block> {
+    match &mut block.last_mut()?.kind {
+        StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. } => Some(body),
+        StmtKind::Block(inner) | StmtKind::Labeled { body: inner, .. } => turn_of(inner),
+        _ => None,
+    }
+}
 
 /// The label of a single turn of a loop that has a label.
 fn next_turn(label: &str) -> Name {

@@ -118,10 +118,13 @@ impl Plugin for Ios {
 
     fn options(&self) -> Option<Vec<Setting>> {
         settings(&[
-            ("udid", "A simulator of yours. Without it, tests have simulators of their own"),
+            (
+                "udid",
+                "A simulator of yours, or a real iPhone or iPad by its name or identifier. Without it, tests have simulators of their own",
+            ),
             ("device", "Like `iPhone 18 Pro`"),
             ("devices", "How many simulators may run, for as many tests at once"),
-            ("app", "An app built for the simulator, a folder that ends in `.app`"),
+            ("app", "An app built for the simulator, or signed for a real device: a folder that ends in `.app`"),
             ("bundleId", "An app that is there already"),
             ("keepData", "Whether the app keeps what it stored in the test before"),
             ("askPermissions", "Whether the app is asked for its permissions instead of having them"),

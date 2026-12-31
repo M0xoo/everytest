@@ -55,8 +55,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest.aside.json` sets a flaky test aside, with a reason and an end date: it still runs and is reported, but does not fail the
   run.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
-- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
-  and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.
+- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field
+  or expects there, what an address says after names such as `?token=`, and environment variables with names such as
+  `SHOP_PASSWORD` or `API_TOKEN`.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. Reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.

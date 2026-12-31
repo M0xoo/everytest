@@ -101,7 +101,7 @@ for (const runtime of ['native', 'node']) {
     office.write({
       '.gitignore': 'made/\n',
       'everytest.config.ts': `import { defineConfig } from 'everytest';
-export default defineConfig({ testDir: 'tests', outputDir: 'made/results', reporter: [['json', { outputFile: 'made/all.json' }]] });
+export default defineConfig({ testDir: 'tests', outputDir: 'made/results', reporter: [['json', { outputFile: 'made/all.json' }], ['html', { outputFolder: 'made/page', open: 'never' }]] });
 `,
       'tests/sums.spec.ts': `import { writeFileSync } from 'node:fs';
 import { test } from 'everytest';
@@ -115,6 +115,7 @@ test('writes', async ({}, info) => {
     expect(exitCode, stderr).toBe(0);
     expect(await office.here('cat made/results/*/seen.txt')).toBe('seen');
     expect(office.read('made/all.json')).toContain('"writes"');
+    expect(office.read('made/page/index.html')).toContain('writes');
 
     // To look at it again takes nothing back that was changed since.
     office.write({ 'count.txt': '2' });

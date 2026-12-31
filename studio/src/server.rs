@@ -24,11 +24,10 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// How often in a row a run cannot be read before that is said.
 const MOST_FAILURES: usize = 5;
 
-/// A server, and who is signed in there.
+/// A server where somebody is signed in.
 #[derive(Clone)]
 pub struct Server {
-    pub address: String,
-    pub name: String,
+    address: String,
     token: String,
     agent: Agent,
 }
@@ -159,7 +158,6 @@ pub struct Only {
 pub fn signed_in(file: &Path) -> Vec<Server> {
     #[derive(Deserialize)]
     struct Entry {
-        name: String,
         token: String,
     }
     let known = fs::read(file).ok().and_then(|text| serde_json::from_slice::<BTreeMap<String, Entry>>(&text).ok());
@@ -172,11 +170,15 @@ pub fn signed_in(file: &Path) -> Vec<Server> {
         .http_status_as_error(false)
         .build();
     let agent = Agent::new_with_config(config);
-    let server = |(address, Entry { name, token })| Server { address, name, token, agent: agent.clone() };
+    let server = |(address, Entry { token })| Server { address, token, agent: agent.clone() };
     known.unwrap_or_default().into_iter().map(server).collect()
 }
 
 impl Server {
+    pub fn host(&self) -> &str {
+        self.address.split_once("://").map_or(&self.address, |(_, host)| host)
+    }
+
     pub fn accounts(&self) -> Result<Vec<Account>, Problem> {
         #[derive(Deserialize)]
         struct Me {

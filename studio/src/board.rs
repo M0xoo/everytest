@@ -135,7 +135,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
     if let Some(place) = team.here() {
         foot = foot
             .child(label(&*place.account.name, BODY, paint.soft).grow(1.0).min_w(0.0))
-            .child(label(&*place.server.name, SMALL, paint.faint).shrink().max_w(110.0));
+            .child(label(place.server.host(), SMALL, paint.faint).shrink().max_w(110.0));
     }
     col()
         .key("team-side")

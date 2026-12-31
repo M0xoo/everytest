@@ -1,8 +1,9 @@
 // What a server keeps outlives its computer, an update and a mistake.
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { enter, ended, everytest, expect, SECRET, serve, started, test as base, type Server } from './team';
+import { dynamo } from './aws';
+import { enter, ended, everytest, expect, onlyWithFile, SECRET, serve, started, test as base, type Server } from './team';
 
 const test = base.extend<{ own: Server; act: (...given: string[]) => Promise<{ stdout: string; stderr: string; exitCode: number }> }>({
   own: async ({ shape }, use) => {
@@ -11,7 +12,7 @@ const test = base.extend<{ own: Server; act: (...given: string[]) => Promise<{ s
     await server.end();
   },
   act: async ({ own, terminal }, use) => {
-    await use((...given) => terminal.exec([everytest, 'server', ...given], { cwd: own.folder, env: { STAND_IN_SECRET: SECRET } }));
+    await use((...given) => terminal.exec([everytest, 'server', ...given], { cwd: own.folder, env: own.env }));
   },
 });
 
@@ -19,10 +20,11 @@ test.skip(({ shape }) => shape === 'calls', 'the storage is the same');
 
 /** Changes what the file has, past the server. */
 function change(file: string, sql: string) {
-  execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec(process.argv[2])", file, sql]);
+  execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1], { timeout: 5000 }).exec(process.argv[2])", file, sql]);
 }
 
 test('a backup from a server that goes on brings everything back', async ({ own, act, person, request }) => {
+  onlyWithFile(own.folder);
   const rosa = await enter(own, person, request, 'rosa');
   expect((await rosa.ask('POST', '/accounts', { id: 'acme' })).status).toBe(200);
   const copied = await act('backup', '--to', 'copy');
@@ -42,6 +44,7 @@ test('a backup from a server that goes on brings everything back', async ({ own,
 });
 
 test('a backup is all that another computer needs', async ({ own, act, person, request, terminal }, info) => {
+  onlyWithFile(own.folder);
   const rosa = await enter(own, person, request, 'rosa');
   expect((await act('backup', '--to', 'copy')).exitCode).toBe(0);
   await own.stop();
@@ -56,6 +59,7 @@ test('a backup is all that another computer needs', async ({ own, act, person, r
 });
 
 test('refuses half a backup, and leaves what is there', async ({ own, act, person, request }) => {
+  onlyWithFile(own.folder);
   const rosa = await enter(own, person, request, 'rosa');
   expect((await act('backup', '--to', 'copy')).exitCode).toBe(0);
   await own.stop();
@@ -71,6 +75,7 @@ test('refuses half a backup, and leaves what is there', async ({ own, act, perso
 });
 
 test('an update keeps a copy of what was there, and an older version refuses what is newer', async ({ own, act, person, request }) => {
+  onlyWithFile(own.folder);
   const rosa = await enter(own, person, request, 'rosa');
   await own.stop();
   const file = join(own.folder, 'everytest.db');
@@ -89,6 +94,36 @@ test('an update keeps a copy of what was there, and an older version refuses wha
   expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
 });
 
+test('an update needs no folder where the storage makes no backups', async ({ shape, own, act, person, request }) => {
+  test.skip(shape !== 'aws', 'the storage makes backups');
+  const rosa = await enter(own, person, request, 'rosa');
+  const refused = await act('backup', '--to', 'copy');
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain('the plugin aws makes no backups. Its own service has to');
+  expect(existsSync(join(own.folder, 'copy'))).toBe(false);
+
+  await own.stop();
+  const [, table] = readFileSync(join(own.folder, 'server.yml'), 'utf8').match(/table: ([^,]+)/)!;
+  const Key = { group: { S: 'server' }, name: { S: 'version' } };
+  const written = async () => JSON.parse((await dynamo('GetItem', { TableName: table, Key, ConsistentRead: true })).Item.value.S).by;
+  const now = await written();
+  await dynamo('UpdateItem', {
+    TableName: table,
+    Key,
+    UpdateExpression: 'SET #value = :value',
+    ExpressionAttributeNames: { '#value': 'value' },
+    ExpressionAttributeValues: { ':value': { S: '{"format":1,"by":"0.0.0"}' } },
+  });
+  chmodSync(own.folder, 0o555);
+  try {
+    await own.start();
+  } finally {
+    chmodSync(own.folder, 0o755);
+  }
+  expect(await written()).toBe(now);
+  expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
+});
+
 test('check says what works, and what does not', async ({ own, act }) => {
   const well = await act('check');
   expect(well.exitCode, well.stdout).toBe(0);
@@ -104,7 +139,7 @@ test('check says what works, and what does not', async ({ own, act }) => {
 });
 
 test('check notices a client secret that the service refuses', async ({ own, terminal }) => {
-  const { stdout, exitCode } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: { STAND_IN_SECRET: 'another' } });
+  const { stdout, exitCode } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: { ...own.env, STAND_IN_SECRET: 'another' } });
   expect(exitCode).toBe(1);
   expect(stdout).toContain('✗ sign-in with stand-in');
   expect(stdout).not.toContain('another');

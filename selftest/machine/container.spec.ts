@@ -62,9 +62,11 @@ const test = base.extend<{ nothingStays: void; check: (...given: string[]) => Pr
 function without(project: Project, ...programs: string[]) {
   const folder = project.at('programs');
   mkdirSync(folder);
+  const known = new Set(programs);
   for (const from of ['/bin', '/usr/bin', '/usr/sbin'].filter(existsSync)) {
     for (const name of readdirSync(from)) {
-      if (!programs.includes(name) && !existsSync(join(folder, name))) symlinkSync(join(from, name), join(folder, name));
+      if (!known.has(name)) symlinkSync(join(from, name), join(folder, name));
+      known.add(name);
     }
   }
   return folder;

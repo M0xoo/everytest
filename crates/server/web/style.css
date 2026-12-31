@@ -167,6 +167,8 @@ a.run:hover { background: var(--stage); }
 
 /* a run */
 .back { display: flex; gap: 8px; align-items: center; padding: 4px 8px 4px 0; font-weight: 600; }
+.lost { padding: 0 8px; color: var(--red); }
+.lost:empty { display: none; }
 .sum { padding: 0 8px; }
 .sum p > * + * { margin-left: 8px; }
 .message { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

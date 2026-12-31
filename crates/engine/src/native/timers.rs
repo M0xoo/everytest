@@ -59,9 +59,12 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
         let began = Instant::now();
         super::steps::spawn(async move {
             loop {
-                tokio::select! {
-                    () = sleep(delay) => {}
-                    () = running.ended.notified() => {}
+                // Without a delay it is next, also before a timer whose time was up meanwhile.
+                if has_delay {
+                    tokio::select! {
+                        () = sleep(delay) => {}
+                        () = running.ended.notified() => {}
+                    }
                 }
                 if running.is_over.get() {
                     return;

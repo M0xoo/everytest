@@ -957,6 +957,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             if let (Binary::In, Some(proxy)) = (operator, b.as_host::<Proxy>()) {
                 return proxy.has(world, &a).await.map(Into::into);
             }
+            if let (Binary::InstanceOf, Some(remote)) = (operator, a.as_host::<Remote>())
+                && let Some(answer) = remote.is_made_by(world, &b).await?
+            {
+                return Ok(answer);
+            }
             binary(*operator, &a, &b)?
         }
         ExprKind::Logical(operator, a, b) => {

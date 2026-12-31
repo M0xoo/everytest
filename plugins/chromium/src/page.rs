@@ -202,6 +202,20 @@ impl Page {
         self.tab.state.borrow().main().url.clone()
     }
 
+    /// Whether it stands for a service worker.
+    pub fn is_service(&self) -> bool {
+        self.tab.state.borrow().is_service
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tab.state.borrow().closed
+    }
+
+    /// The frames in it right now with those they are in, the main one without any.
+    pub fn frames(&self) -> Vec<(String, Option<String>)> {
+        self.tab.state.borrow().frames.iter().map(|(id, frame)| (id.clone(), frame.parent.clone())).collect()
+    }
+
     pub async fn close(&self) -> Result<()> {
         self.tab.state.send_modify(|state| state.closed = true);
         self.tab.cdp.unsubscribe(&self.tab.session);
@@ -389,7 +403,7 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));

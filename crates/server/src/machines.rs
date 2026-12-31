@@ -37,7 +37,7 @@ use crate::{
 /// The group of the entries of the runs that wait.
 const WAITING: &str = "waiting";
 /// What the store has the name under that this server has where the machines are.
-const OWNER: &str = "owner";
+const OWNER: &str = "server/owner";
 /// How long after the last time a clock outside, which anybody can be, has it look for those machines again, in milliseconds.
 const LOOKS: u64 = 10_000;
 /// How often a server that is its own clock does the step.
@@ -156,7 +156,7 @@ impl Accounts {
 
     /// What a clock outside does, however often it calls.
     pub async fn tick_from_outside(&self) -> Result<(), PluginError> {
-        let (key, now) = ("looked".to_owned(), clock());
+        let (key, now) = ("server/looked".to_owned(), clock());
         let looked = self.store.read::<u64>(key.clone()).await?;
         let is_due = looked.as_ref().is_none_or(|looked| looked.value + LOOKS <= now);
         let change = Change { version: looked.map(|looked| looked.version), ..new(key, &now, None) };

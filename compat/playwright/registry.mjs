@@ -7,6 +7,7 @@ export class Suite {
   hooks = { beforeAll: [], beforeEach: [], afterEach: [], afterAll: [] };
   uses = [];
   annotations = [];
+  tags = [];
   conditions = [];
   mode = undefined;
   timeout = undefined;
@@ -59,17 +60,18 @@ function createTest(layers) {
   const declare = (modifier) => (...args) => {
     const { title, details, body } = parseArgs(args);
     const suite = suiteBeingDeclared('test()');
-    const tags = [details.tag ?? []].flat();
     suite.children.push({
-      kind: 'test', title: [title, ...tags.filter((tag) => !title.includes(tag))].join(' '), body, suite, layers, ...callerLine(),
+      kind: 'test', title, tags: [details.tag ?? []].flat(), body, suite, layers, ...callerLine(),
       only: modifier === 'only', annotations: [...(modifier && modifier !== 'only' ? [{ type: modifier }] : []), ...[details.annotation ?? []].flat()],
     });
   };
 
   const describe = (settings = {}) => (...args) => {
-    const { title, body } = parseArgs(typeof args[0] === 'function' ? ['', ...args] : args);
+    const { title, details, body } = parseArgs(typeof args[0] === 'function' ? ['', ...args] : args);
     const parent = suiteBeingDeclared('test.describe()');
-    const suite = Object.assign(new Suite(title, parent), callerLine(), settings);
+    const suite = Object.assign(new Suite(title, parent), callerLine(), settings, {
+      tags: [details.tag ?? []].flat(), annotations: [...(settings.annotations ?? []), ...[details.annotation ?? []].flat()],
+    });
     parent.children.push(suite);
     declaring.suite = suite;
     try {
@@ -126,7 +128,8 @@ function createTest(layers) {
       skip: async () => {},
     }),
     setTimeout: (timeout) => {
-      if (current.test) current.test.setTimeout(timeout);
+      if (current.limit) current.limit(timeout);
+      else if (current.test) current.test.setTimeout(timeout);
       else suiteBeingDeclared('test.setTimeout()').timeout = timeout;
     },
     info: () => {

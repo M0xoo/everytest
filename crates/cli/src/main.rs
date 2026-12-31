@@ -4,10 +4,12 @@ mod mcp;
 use std::{
     collections::HashMap,
     env, fs,
+    future::pending,
     hash::{BuildHasher, Hasher, RandomState},
     io::IsTerminal,
     net::SocketAddr,
     path::{Path, PathBuf},
+    pin::pin,
     process::ExitCode,
     time::Duration,
 };
@@ -44,7 +46,7 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 32 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 33 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
@@ -321,6 +323,9 @@ struct CheckArgs {
     /// When to keep a trace, whatever the config says
     #[arg(long, value_name = "WHEN", value_parser = TRACES)]
     trace: Option<String>,
+    /// The tsconfig for all files, instead of the nearest one of each
+    #[arg(long, value_name = "FILE")]
+    tsconfig: Option<PathBuf>,
     /// Only run test files that changed, or import something that did, since a commit; since the last one if nothing is said
     #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD")]
     only_changed: Option<String>,
@@ -354,6 +359,10 @@ struct CheckArgs {
     /// Milliseconds the whole run may take
     #[arg(long, value_name = "MS")]
     global_timeout: Option<u32>,
+    /// Milliseconds that loading a file, the global setup, the global teardown and a report of Playwright may take each,
+    /// instead of 30 minutes; 0 for as long as they want
+    #[arg(long, value_name = "MS")]
+    stage_timeout: Option<u32>,
     /// Stop after this many failures
     #[arg(long)]
     max_failures: Option<usize>,
@@ -422,6 +431,7 @@ impl CarryOn {
 }
 
 fn main() -> ExitCode {
+    let (command, again) = asked();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -430,7 +440,7 @@ fn main() -> ExitCode {
         }
     };
     let code = runtime.block_on(async {
-        let code = act().await;
+        let code = act(command, again).await;
         farewell().await;
         code
     });
@@ -439,11 +449,18 @@ fn main() -> ExitCode {
     code
 }
 
-async fn act() -> ExitCode {
-    let directory = env::current_dir().unwrap_or_default();
+/// Reads the command line. That takes more than half of the 1 MB of stack that Windows gives the first thread, as long as nothing is
+/// optimized, so it is over before anything else begins.
+fn asked() -> (Command, Again) {
     let given = Cli::command().get_matches();
-    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
-        Command::Check(args) => check(*args, again(&given)).await,
+    let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
+    (command, again(&given))
+}
+
+async fn act(command: Command, again: Again) -> ExitCode {
+    let directory = env::current_dir().unwrap_or_default();
+    let passed = match command {
+        Command::Check(args) => check(*args, again).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
@@ -536,6 +553,8 @@ async fn show_sandbox(directory: &Path) -> Result<bool> {
 /// Why a run is on its own, and may find the ports of its servers taken.
 const BUSY: &str =
     "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
+
+const STOPPED: &str = "somebody stopped this run on its page";
 
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
@@ -630,6 +649,9 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
+    if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
+        return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
+    }
     let mut options = options(args, again, &directory)?;
     let sandbox = prepare(&directory, &mut options)?;
     if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
@@ -669,7 +691,8 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
-            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await).await;
+            let show = |output: Output| output.print();
+            return shown_afar(Box::pin(server::check(proof, &directory, options, given, &show)).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
@@ -695,7 +718,11 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
+    let stopped = || {
+        let stopped = sender.as_ref().map(server::Sender::stopped);
+        async { if let Some(stopped) = stopped { stopped.await } else { pending().await } }
+    };
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone(), stopped())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
@@ -705,7 +732,8 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
 /// Runs, and does it again after somebody agreed to a plugin.
 async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
     loop {
-        match run().await {
+        // On the heap, as everything that waits for it would hold all of it too, and the stack is small on Windows.
+        match Box::pin(run()).await {
             Err(Error::Asks(question)) => question.ask()?,
             outcome => return outcome,
         }
@@ -717,10 +745,17 @@ async fn check_here(
     mut options: Options,
     use_session: bool,
     show: impl Fn(Output) + Send + 'static,
+    stopped: impl Future<Output = ()>,
 ) -> Result<bool> {
+    let mut stopped = pin!(stopped);
     if use_session {
+        // The session ends a run when nobody waits for it any more.
+        let outcome = tokio::select! {
+            outcome = session::run(&directory, &options, &show) => outcome,
+            () = &mut stopped => return Err(Error::Setup(STOPPED.into())),
+        };
         // A run there can also leave a failed test there to carry on with.
-        match session::run(&directory, &options, &show).await {
+        match outcome {
             Ok(Some(outcome)) => return outcome,
             Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
@@ -728,10 +763,19 @@ async fn check_here(
         }
     }
     options.keep_after = None;
-    run_here(directory, options, show).await
+    run_until(directory, options, show, stopped).await
 }
 
 async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
+    run_until(directory, options, show, pending()).await
+}
+
+async fn run_until(
+    directory: PathBuf,
+    options: Options,
+    show: impl Fn(Output) + Send + 'static,
+    stopped: impl Future<Output = ()>,
+) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let printer = tokio::spawn(async move {
@@ -739,7 +783,15 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
             show(output);
         }
     });
-    let outcome = engine.run(options, sender).await;
+    let outcome = tokio::select! {
+        outcome = Box::pin(engine.run(options, sender)) => outcome,
+        () = stopped => {
+            engine.abandon().await;
+            // What is left of the run may still hold the other end.
+            printer.abort();
+            Err(Error::Setup(STOPPED.into()))
+        }
+    };
     let _ = printer.await;
     // Windows cannot stop reading what they print, so the end of this process waits for them.
     if cfg!(windows) {
@@ -793,6 +845,7 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
         let projects = names.iter().map(|name| json!({ "name": name, "use": { "browserName": name } }));
         all.insert("projects".to_owned(), projects.collect());
     }
+    all.extend(args.tsconfig.as_deref().map(|file| ("tsconfig".to_owned(), file.to_string_lossy().into())));
     all.into()
 }
 
@@ -819,17 +872,16 @@ fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
 
 /// The options that were given, for a command with the place of a test.
 fn again(given: &ArgMatches) -> Again {
+    let Some(given) = given.subcommand_matches("check") else { return Again::default() };
     let command = Cli::command();
-    let (Some(command), Some(given)) = (command.find_subcommand("check"), given.subcommand_matches("check")) else {
-        return Again::default();
-    };
+    let Some(command) = command.find_subcommand("check") else { return Again::default() };
     let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
     for option in command.get_arguments().filter(|option| is_given(option, given)) {
         match option.get_id().as_str() {
             // The place says which test, and the report which machine. One test has no order.
             "filters" | "grep" | "grep_invert" | "test_list" | "test_list_invert" | "last_failed" | "only_changed" | "on"
             | "shuffle" => {}
-            "config" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
+            "config" | "tsconfig" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
             // One test is in another part than it was among all, and a variable may be a secret.
             "shard" | "env" => again.others = None,
             _ => {
@@ -868,6 +920,7 @@ fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
 fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
+        stage_timeout: args.stage_timeout,
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,

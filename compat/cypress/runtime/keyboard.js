@@ -349,8 +349,8 @@ const typed = async (command, subject, text, options) => {
     let isTold = false;
     press(options.force ? element : target, point, { isForced: Boolean(options.force), onFocus: (hasFocus) => { isTold = hasFocus; } });
     if (options.force && !isTold && !isDisabled(element)) focusOrSay(element);
-    // The keys go to what has the focus now, whatever that is.
-    if (!options.force && [null, doc.body].includes(activeOf(doc))) {
+    // The keys go to what has the focus now, whatever that is. By force they go to the element, so that has to take them.
+    if (options.force ? !element.matches(TYPEABLE.join(', ')) && !element.isContentEditable : [null, doc.body].includes(activeOf(doc))) {
       if (isTextField(first) || first.isContentEditable) stop(`\`cy.type()\` failed because it targeted a disabled element.\n\nThe element typed into was:\n\n  > ${shortHtml(first)}\n\nEnsure the element does not have an attribute named \`disabled\` before typing into it.`);
       stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${shortHtml(first)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
     }

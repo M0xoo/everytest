@@ -209,6 +209,9 @@ impl Worker {
         self.keep_after = start.keep_after.map(f64::from);
         self.live = start.live;
         let file = config::find(start.config.as_deref(), &self.directory)?;
+        let tsconfig = start.overrides["tsconfig"].as_str().map(|named| self.directory.join(named));
+        let is_named = tsconfig.is_some();
+        tsconfig.into_iter().for_each(|tsconfig| self.world.modules.use_tsconfig(tsconfig));
         let value = match &file {
             _ if start.settled.is_some() => unpack(start.settled.as_ref()),
             Some(file) => {
@@ -220,6 +223,9 @@ impl Worker {
             None => Value::object(Fields::default()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
+        if let Some(tsconfig) = config::tsconfig(&value, root)?.filter(|_| !is_named) {
+            self.world.modules.use_tsconfig(tsconfig);
+        }
         let config = config::settle(&config::replaced(&value, &start.overrides)?, root, &self.world.environment)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));

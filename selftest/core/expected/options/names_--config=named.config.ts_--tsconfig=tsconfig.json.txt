@@ -1,0 +1,3 @@
+exit code 0
+ › a.spec.ts › takes a name: passed, 1 tries
+takes: far

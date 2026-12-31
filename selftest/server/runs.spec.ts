@@ -317,7 +317,7 @@ function disk(folder: string): () => void {
     execFileSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', folder, image]);
     return () => void execFileSync('hdiutil', ['detach', '-quiet', '-force', folder]);
   }
-  execFileSync('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', `size=400m,uid=${process.getuid!()}`, 'tmpfs', folder]);
+  execFileSync('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', 'size=400m,mode=777', 'tmpfs', folder]);
   return () => void execFileSync('sudo', ['-n', 'umount', '-l', folder]);
 }
 

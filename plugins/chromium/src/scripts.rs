@@ -401,6 +401,17 @@ impl Page {
         self.ticking(parent, self.tab.send_to(parent, "Runtime.callFunctionOn", call)).await
     }
 
+    /// What `function` answers for the element of `parent` that shows `frame`.
+    pub async fn ask_owner<T: DeserializeOwned>(&self, parent: &str, frame: &str, function: &str) -> Result<T> {
+        #[derive(Deserialize)]
+        struct Returned {
+            result: Remote,
+        }
+        let world = self.context(parent, World::Injected).ok_or_else(navigated_away)?;
+        let Returned { result } = from_json(Some(&*self.tell_owner(parent, world, frame, function, json!([])).await?))?;
+        from_json(result.value.as_deref())
+    }
+
     /// Where `target` leads right now, if anywhere: a frame, and what is left of the target there.
     pub async fn locate_now(&self, target: &RawValue) -> Option<(String, Box<RawValue>)> {
         match self.locate(target).await {

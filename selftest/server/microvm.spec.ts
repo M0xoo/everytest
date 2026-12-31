@@ -69,6 +69,14 @@ test('what AWS does not start leaves nothing', async ({ at }) => {
   expect(await plugin.call('list', { owner: 'me' })).toEqual([]);
 });
 
+test('a machine starts from the version of the image that it is told', async ({ at }) => {
+  const plugin = await at.open({ 'image-version': '2.0' });
+  await plugin.call('start', start);
+  const other = await at.open({ 'image-version': '3.0' });
+  await expect(other.call('start', { ...start, name: 'two' })).rejects.toThrow('there is no version 3.0');
+  await plugin.call('stop', one);
+});
+
 test('says which wish it cannot meet', async ({ at }) => {
   const plugin = await at.open();
   for (const [wants, why] of [

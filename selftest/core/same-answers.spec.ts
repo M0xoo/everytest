@@ -109,6 +109,121 @@ test('answers', () => {
   for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
 });`;
 
+const NAMED = `import { test } from '@playwright/test';
+const visit = (left: number): unknown => 'outside ' + left;
+const shops = () => {
+  class Shop {
+    static open = 9;
+    static hours = [this.open, this.name];
+    static made = () => this === Shop;
+  }
+  class Late extends Shop {
+    static closes = this.open + 11;
+    static itself = [this === Late, this.name];
+  }
+  return [...Shop.hours, Shop.made(), Late.closes, ...Late.itself];
+};
+class Town {
+  open = 'the town';
+  static open = 'all towns';
+  build() {
+    class Stall {
+      static open = 'the stall';
+      static seen = this.open;
+      static look = () => this.open;
+      static others = [1, 2].map((one) => one + this.open);
+    }
+    return [this.open, Stall.seen, Stall.look(), Stall.others];
+  }
+}
+const answers: Record<string, () => unknown> = {
+  'continue from a loop': () => {
+    const turns: string[] = [];
+    outer: for (let row = 0; row < 3; row++) {
+      for (const column of [0, 1, 2]) {
+        if (column === row) continue outer;
+        turns.push(row + ' ' + column);
+      }
+    }
+    return turns;
+  },
+  'continue and break from try': () => {
+    const turns: string[] = [];
+    outer: for (let row = 0; row < 4; row++) {
+      try {
+        for (const column of [0, 1, 2]) {
+          if (row === 3) break outer;
+          if (column === row) continue outer;
+          turns.push(row + ' ' + column);
+        }
+      } finally {
+        turns.push('after ' + row);
+      }
+    }
+    return turns;
+  },
+  'continue from catch and finally': () => {
+    const turns: string[] = [];
+    outer: for (let row = 0; row < 2; row++) {
+      try { throw new Error('caught'); } catch (error) { turns.push(error.message + row); continue outer; } finally { turns.push('after ' + row); }
+    }
+    outer: for (let row = 0; row < 2; row++) {
+      try { throw new Error('dropped'); } finally { turns.push('finally ' + row); continue outer; }
+    }
+    return turns;
+  },
+  'continue and break from switch': () => {
+    const turns: string[] = [];
+    outer: for (let row = 0; row < 9; row++) {
+      switch (row) {
+        case 1: continue outer;
+        case 2: break;
+        case 4: break outer;
+        default: turns.push('case ' + row);
+      }
+      turns.push('after ' + row);
+    }
+    return turns;
+  },
+  'continue of do, while and two labels': () => {
+    let turns = 0, last = 0;
+    first: do { turns++; while (true) { if (turns < 4) continue first; break first; } } while (turns < 9);
+    second: while (last < 5) { for (;;) { last++; continue second; } }
+    const seen: number[] = [];
+    one: two: for (let row = 0; row < 4; row++) { for (;;) { if (row % 2) continue one; seen.push(row); continue two; } }
+    return [turns, last, seen];
+  },
+  'closures of a loop with a label': () => {
+    const made: (() => number)[] = [];
+    outer: for (let row = 0; row < 3; row++) { for (;;) { made.push(() => row); continue outer; } }
+    return made.map((one) => one());
+  },
+  'its own name': () => {
+    const count = function down(from: number): number[] { return from ? [from, ...down(from - 1)] : []; };
+    return count(3);
+  },
+  'its own name before one outside': () => {
+    const walk = function visit(left: number): unknown { return left ? visit(left - 1) : 'inside'; };
+    return [walk(2), visit(2)];
+  },
+  'its own name in a closure': () => {
+    const walk = function visit(left: number): unknown { return [left].map((one) => (one ? visit(one - 1) : 'inside'))[0]; };
+    return [walk(2)];
+  },
+  'its own name after a parameter and a variable': () => {
+    const given = function visit(visit: unknown) { return visit; };
+    const made = function visit() { const visit = 'a variable'; return visit; };
+    return [given('a parameter'), made()];
+  },
+  'the name of a generator': () => {
+    const count = function* down(from: number): Generator<number> { if (from) { yield from; yield* down(from - 1); } };
+    return [...count(3)];
+  },
+  'this of a class, and of one that extends it': shops,
+  'this of a class in a method': () => new Town().build(),
+};
+for (const [name, answer] of Object.entries(answers)) test(name, () => console.log('= ' + name + ' ' + JSON.stringify(answer())));`;
+
 const answers = async (project: Project, runtime: string) => {
   project.env.EVERYTEST_RUNTIME = runtime;
   const { said, exitCode } = await project.check();
@@ -122,6 +237,7 @@ for (const [title, spec, count] of [
   ['texts and lists are searched from where the test says', SPEC, 10],
   ['numbers, texts and patterns give the same answers', MORE, 10],
   ['a var is there in the whole function, and a method belongs to no object', WHOLE, 7],
+  ['labels, names of functions and this of classes', NAMED, 13],
 ] as const) {
   test(`${title}, in Rust as in Node`, async ({ project }) => {
     project.write({ 'a.spec.ts': spec });

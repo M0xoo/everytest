@@ -117,7 +117,12 @@ impl Plugin for Cloud {
         if pass.run.is_empty() || !pass.run.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')) {
             return Err(PluginError::invalid("`run` has to be the id of a run, such as r_…"));
         }
-        let http = Client::builder().connect_timeout(PATIENCE).redirect(Policy::none()).build().map_err(PluginError::internal)?;
+        let http = Client::builder()
+            .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(PATIENCE)
+            .redirect(Policy::none())
+            .build()
+            .map_err(PluginError::internal)?;
         let machine = Machine { http, pass, events, input: Mutex::default(), running: Held::default() };
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;

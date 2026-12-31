@@ -277,7 +277,10 @@ impl Accounts {
                     going.failed += 1;
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
-                        why = Some((format!("there is no such machine: {error}"), Some(0)));
+                        why = Some((
+                            format!("there is no such machine. The plugin {} says: {error}", machines.opened.title),
+                            Some(0),
+                        ));
                     } else if going.failed >= FAILS {
                         why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
                     }

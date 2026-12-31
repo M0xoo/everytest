@@ -341,6 +341,8 @@ const typed = async (command, subject, text, options) => {
   }
   const isWhole = ['body', 'html'].includes(nameOf(first));
   const { document: doc } = page;
+  const hideIn = (field) => field?.type === 'password' && say('secrets', { values: [String(text), String(text).replace(/\{.*?\}/g, '')] });
+  hideIn(first);
   const isFocused = (element) => activeOf(doc) === element || Boolean(editableHost(element)?.contains(activeOf(doc)));
   // A page may give it the focus while it is waited for.
   const { element, target, point } = isWhole ? {} : await ready(command, options, undefined, { mayBeReadonly: false });
@@ -359,6 +361,7 @@ const typed = async (command, subject, text, options) => {
     await page.nextFrame();
     await breathe();
   }
+  hideIn(activeOf(doc));
   const now = isWhole ? null : command.ask()[0];
   if (now) rememberField(isTextField(now) ? now : activeOf(doc));
   if (pattern) {

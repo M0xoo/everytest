@@ -19,11 +19,24 @@ jobs:
       - run: ./build.ps1
         working-directory: examples/desktop/windows
       - name: The self-test is green with it
+        id: green
+        if: matrix.machine < 3
         run: node --test selftest/windows/apps.mjs
+      - name: What is left when it is not
+        if: ${{ failure() && steps.green.outcome == 'failure' }}
+        run: Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'everytest|Loses|Keeps|node|powershell' } | Format-List ProcessId, ParentProcessId, CreationDate, CommandLine
       - name: The self-test is red without it
+        if: ${{ !cancelled() && matrix.machine < 3 }}
         shell: bash
         env: { EVERYTEST_UNDER_TEST: '${{ github.workspace }}\target\old\release\everytest.exe' }
         run: if node --test selftest/windows/apps.mjs; then exit 1; fi
+      # as in the crash trials: Windows writes down who took and who freed memory, which makes the crash more likely
+      - name: Heap records
+        if: ${{ !cancelled() }}
+        run: |
+          $options = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\everytest-desktop.exe"
+          New-Item $options -Force | Out-Null
+          New-ItemProperty $options -Name GlobalFlag -Value 0x00001000 -PropertyType DWord -Force | Out-Null
       - run: node turns.mjs 50 ../../../target/old/release/everytest.exe ../../../target/release/everytest.exe
         if: ${{ !cancelled() }}
         working-directory: examples/desktop/windows

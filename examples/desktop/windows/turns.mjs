@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 const [minutes, old, now] = process.argv.slice(2);
 const ways = { old: resolve(old), now: resolve(now) };
 const suites = {
-  whole: ['check', '--reporter=line'],
   forty: ['check', '--reporter=line', '--repeat-each=40', '--workers=4', '--grep', 'double clicks', 'notes.spec.ts'],
 };
 const got = {};

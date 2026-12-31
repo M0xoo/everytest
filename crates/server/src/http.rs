@@ -27,6 +27,7 @@ use crate::{
         self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
         SIGNED_IN, TOKENS, Way,
     },
+    backup,
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
@@ -96,14 +97,15 @@ impl From<Error> for Refused {
 
 pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
-/// Runs the server that the file `config` describes, until it is interrupted.
-pub async fn serve(config: &Path) -> Result<()> {
-    let config = config::read(config)?;
+/// Runs the server that `file` describes, until it is interrupted.
+pub async fn serve(file: &Path) -> Result<()> {
+    let config = config::read(file)?;
     let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
     let here = listener.local_addr().map_err(listening)?;
     let address = config.reached_at(here)?;
     let store = Store::open(config.storage, config.files, &config.directory).await?;
+    backup::ready(&store, &config.directory, file).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };

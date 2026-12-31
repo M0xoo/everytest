@@ -162,6 +162,33 @@ enum ServerCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// See whether everything a server needs works: its address, certificate, storage, sign-in and machines
+    Check {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
+    /// Copy everything that the server keeps to a new folder; the server can go on meanwhile
+    Backup {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// The folder to make; named after the day if nothing is said
+        #[arg(long, value_name = "FOLDER")]
+        to: Option<PathBuf>,
+    },
+    /// Bring a backup back, also on another computer; the server has to be stopped
+    Restore {
+        /// The file of the server; that of the backup if it is not there
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// The folder of the backup
+        #[arg(long, value_name = "FOLDER")]
+        from: PathBuf,
+        /// Remove what the server keeps now
+        #[arg(long)]
+        replace: bool,
+    },
     /// Make a new link for whoever runs the server to sign in with; it ends the one before
     Link {
         /// The file of the server
@@ -434,6 +461,13 @@ async fn act() -> ExitCode {
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
         Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
             server::setup(&config, server::Answers { address, listen, name, service }).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Check { config }), .. } => server::check_up(&config).await,
+        Command::Server { act: Some(ServerCommand::Backup { config, to }), .. } => {
+            server::backup(&config, to).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Restore { config, from, replace }), .. } => {
+            server::restore(&config, &from, replace).await.map(|()| true)
         }
         Command::Server { act: Some(ServerCommand::Link { config, name }), .. } => {
             server::link(&config, name).await.map(|()| true)

@@ -305,6 +305,9 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
     }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
+        if key.reads && method != Method::GET {
+            return Err(Refused::forbidden("this key can only read"));
+        }
         return match (method.as_str(), parts.as_slice()) {
             ("GET", ["key"]) => Ok(ok(&key)),
             ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),

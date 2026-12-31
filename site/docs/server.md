@@ -154,6 +154,16 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 
 A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
+For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
+
+```sh
+curl https://tests.acme.com/v1/accounts/acme/keys \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{ "name": "board", "project": "shop", "reads": true }'
+```
+
+`TOKEN` is your own sign-in.
+
 ## Runs
 
 With a key, `everytest check` runs your tests where it is, and sends the run to the server while it goes on:

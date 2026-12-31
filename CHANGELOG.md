@@ -47,6 +47,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `everytest server setup --service`.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server.
+- A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.

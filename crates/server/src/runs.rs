@@ -565,7 +565,7 @@ impl Accounts {
         if !is_good {
             return Err(refused());
         }
-        Ok((KeyFor { id: key, job, name: String::new(), account, project, ends: 0 }, run))
+        Ok((KeyFor { id: key, job, name: String::new(), account, project, reads: false, ends: 0 }, run))
     }
 
     /// How many bytes the runs of an account take.

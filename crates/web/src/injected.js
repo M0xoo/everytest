@@ -6,6 +6,32 @@
   const normalize = (text) => (text ?? '').replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
   class Invalid extends Error {}
 
+  // --- the clock ---
+
+  /** What is to run later. In a page without scripts no timer runs and no event arrives: the browser plugin calls `tick` there. */
+  const alarms = new Set();
+  let isTicked = false;
+
+  const alarm = (start) => (run, delay = 0, ...given) => {
+    const set = { at: performance.now() + delay, ring: () => alarms.delete(set) && run(...given) };
+    alarms.add(set);
+    set.id = start(set.ring, delay);
+    return set;
+  };
+  const setTimeout = alarm((ring, delay) => globalThis.setTimeout(ring, delay));
+  const requestAnimationFrame = alarm((ring) => globalThis.requestAnimationFrame(ring));
+  const requestIdleCallback = alarm((ring) => globalThis.requestIdleCallback(ring));
+  const clearTimeout = (set) => {
+    alarms.delete(set);
+    globalThis.clearTimeout(set.id);
+  };
+
+  function tick() {
+    isTicked = true;
+    for (const set of [...alarms]) if (set.at <= performance.now()) set.ring();
+    for (const wake of waiting) wake();
+  }
+
   // --- text patterns: a string, or { regex, flags } ---
 
   const toRegex = (pattern) => new RegExp(pattern.regex, pattern.flags.replace(/[gy]/g, ''));
@@ -694,7 +720,7 @@
         if (queued) return;
         queued = true;
         woken = performance.now();
-        queueMicrotask(check);
+        Promise.resolve().then(check); // unlike `queueMicrotask`, also in a page without scripts
       };
       const observer = new MutationObserver(wake);
       // Covers what no event announces: property changes, layout, and shadow roots.
@@ -1792,7 +1818,7 @@
     // A new document has no press to report on: the click landed and navigated.
     landed: ({ inFrame }) => {
       // A press that never arrived went to what is around the frame.
-      const landed = press ? press.landed ?? !inFrame : true;
+      const landed = press ? press.landed ?? (!inFrame || isTicked) : true;
       press = null;
       return { ok: landed };
     },
@@ -1954,6 +1980,7 @@
   }
 
   globalThis.__everytest = {
+    tick,
     introduce,
     outwards,
     query: (target) => (target ? query(target) : []),

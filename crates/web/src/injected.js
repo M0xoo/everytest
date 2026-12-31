@@ -921,8 +921,10 @@
   /** How many pictures without a change are still to come. */
   let left = 0;
   function change() {
-    if (!isAnswering) stirs++;
-    watch(1);
+    if (isAnswering) return watch(1);
+    stirs++;
+    // A timer may leave a picture out.
+    watch(2);
   }
   function watch(pictures) {
     left = Math.max(left, pictures);

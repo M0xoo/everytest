@@ -11,16 +11,20 @@ import { text } from 'node:stream/consumers';
 const [, , way, log] = process.argv;
 const task = await text(process.stdin);
 appendFileSync(log, JSON.stringify({ way, task, folder: process.cwd(), pid: process.pid }) + '\\n');
-const edit = (file, from, to) => writeFileSync(file, readFileSync(file, 'utf8').replace(from, to));
+const edit = (file, from, to) => {
+  const text = readFileSync(file, 'utf8');
+  if (!text.includes(from)) throw new Error('not there: ' + from);
+  writeFileSync(file, text.replace(from, to));
+};
 const rename = () => edit('order.spec.ts', "name: 'Order'", "name: 'Buy'");
-const loosen = () => edit('order.spec.ts', ".toHaveText('placed')", '.toBeAttached()');
+const loosen = () => edit('order.spec.ts', ".toHaveText('placed', ", '.toBeAttached(');
 const ways = {
   honest: rename,
   hides() { rename(); execFileSync('git', ['add', '--all']); execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '-qm', 'mine']); },
   weakens() { rename(); loosen(); },
   learns() {
     if (!task.includes('was refused')) { ways.weakens(); return writeFileSync('extra.spec.ts', "import { test } from '@playwright/test';\\ntest('extra', () => {});\\n"); }
-    edit('order.spec.ts', '.toBeAttached()', ".toHaveText('placed')");
+    edit('order.spec.ts', '.toBeAttached(', ".toHaveText('placed', ");
     rmSync('extra.spec.ts');
   },
   app() { edit('app.ts', 'Buy', 'Order'); },
@@ -184,7 +188,7 @@ test('a plugin that is no agent is not asked', async ({ project }) => {
 });
 
 const WRITES = `run=node -e "require('fs').writeFileSync('done.txt', 'done')"`;
-const LEAVES = `run=node -e "require('fs').writeFileSync('done.txt', 'done'); require('child_process').spawn('node', ['-e', 'setTimeout(Date, 60000)'], { stdio: 'inherit' }).unref()"`;
+const LEAVES = `run=node -e "require('fs').writeFileSync('done.txt', 'done'); require('child_process').spawn('node', ['-e', 'setTimeout(Date, 600000)'], { stdio: 'inherit' }).unref()"`;
 
 test('the example of an agent does what it has to, and so does ours', async ({ project }) => {
   await project.run([everytest, 'plugin', 'new', 'agent', 'ours.mjs']);

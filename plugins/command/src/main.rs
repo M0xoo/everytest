@@ -1,6 +1,6 @@
 //! An agent that is any command: it gets the task on its stdin, works in the folder, and its last lines are what it says.
 
-use std::{collections::VecDeque, env, fs, path::PathBuf, process::Stdio};
+use std::{collections::VecDeque, env, fs, path::PathBuf, pin::pin, process::Stdio, time::Duration};
 
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
@@ -13,10 +13,13 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::Command,
     sync::Notify,
+    time::timeout,
 };
 
 /// What it says is the end of what it printed.
 const LAST_LINES: usize = 40;
+/// How long its last lines may take to arrive. What it left running has the same output, and may never end.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 struct AnyCommand;
 
@@ -87,14 +90,27 @@ impl Agent {
         command.current_dir(&work.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut process = command.spawn().map_err(failed)?;
         let (input, output, errors) = (process.stdin.take(), process.stdout.take(), process.stderr.take());
-        let tell = async {
-            if let Some(mut input) = input {
-                // One that does not read its task goes on without it.
-                let _ = input.write_all(work.task.as_bytes()).await;
-            }
+        let (mut said, mut complained) = (VecDeque::new(), VecDeque::new());
+        let status = {
+            let mut talk = pin!(async {
+                let tell = async {
+                    if let Some(mut input) = input {
+                        // One that does not read its task goes on without it.
+                        let _ = input.write_all(work.task.as_bytes()).await;
+                    }
+                };
+                tokio::join!(tell, self.follow(output, &mut said), self.follow(errors, &mut complained))
+            });
+            let mut ended = pin!(process.wait());
+            let status = tokio::select! {
+                status = &mut ended => {
+                    let _ = timeout(LAST_WORDS, talk).await;
+                    status
+                }
+                _ = &mut talk => ended.await,
+            };
+            status.map_err(failed)?
         };
-        let ((), said, complained) = tokio::join!(tell, self.follow(output), self.follow(errors));
-        let status = process.wait().await.map_err(failed)?;
         if !status.success() {
             let last = if complained.is_empty() { &said } else { &complained };
             let last = last.back().map(|line| format!(": {line}")).unwrap_or_default();
@@ -103,10 +119,9 @@ impl Agent {
         Ok(Worked { said: said.into_iter().collect::<Vec<_>>().join("\n"), ..Worked::default() })
     }
 
-    /// Tells every line, and answers the last ones.
-    async fn follow(&self, output: Option<impl AsyncRead + Unpin>) -> VecDeque<String> {
-        let mut last = VecDeque::new();
-        let Some(output) = output else { return last };
+    /// Tells every line, and keeps the last ones.
+    async fn follow(&self, output: Option<impl AsyncRead + Unpin>, last: &mut VecDeque<String>) {
+        let Some(output) = output else { return };
         let (mut reader, mut line) = (BufReader::new(output), Vec::new());
         while matches!(reader.read_until(b'\n', &mut line).await, Ok(1..)) {
             let text = String::from_utf8_lossy(&line).trim_end().to_owned();
@@ -119,7 +134,6 @@ impl Agent {
             }
             last.push_back(text);
         }
-        last
     }
 }
 

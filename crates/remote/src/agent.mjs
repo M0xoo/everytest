@@ -9,9 +9,12 @@ async function work({ run }, { folder, task, tools }, { step, signal }) {
   const agent = spawn(run, { cwd: folder, shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
   signal.addEventListener('abort', () => agent.kill());
   agent.stdin.on('error', () => {}).end(task);
-  const ended = new Promise((resolve, reject) => agent.on('error', reject).on('close', resolve));
+  const ended = new Promise((resolve, reject) => agent.on('error', reject).on('exit', resolve));
+  const output = createInterface({ input: agent.stdout });
+  // What the agent left running has the same output, and may never end.
+  agent.on('exit', () => setTimeout(() => output.close(), 1000));
   const lines = [];
-  for await (const line of createInterface({ input: agent.stdout })) {
+  for await (const line of output) {
     step(line);
     lines.push(line);
   }

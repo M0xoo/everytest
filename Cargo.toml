@@ -71,7 +71,7 @@ url = "2"
 wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media",
@@ -95,8 +95,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-x11rb = { version = "0.13", features = ["xtest"] }
-x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+x11rb = { version = "0.14", features = ["xtest"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

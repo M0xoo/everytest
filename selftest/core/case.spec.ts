@@ -71,6 +71,15 @@ test('knows a test that is set aside, after those that fail the run', async ({ w
   expect(await work.case()).toMatchObject({ file: 'b.spec.ts', line: 2, others: ['a.spec.ts:3 › costs five'] });
 });
 
+test('the command to run it again is that of the run', async ({ work, project }) => {
+  const config = `export default { projects: [{ name: 'big' }, { name: 'small phone' }] };\n`;
+  await work.commit('dearer', { 'price.ts': 'export const price = () => 6;\n', 'own.config.ts': config });
+  const { said } = await project.check('--config', 'own.config.ts', '--project', 'small phone');
+  const { again } = await work.case();
+  expect(again).toBe("everytest check a.spec.ts:3 --config own.config.ts --project 'small phone'");
+  expect(said).toContain(`Run it again: ${again}\n`);
+});
+
 test('tells what fails at random from what always fails', async ({ work, project }) => {
   const state = JSON.stringify(project.at('state'));
   await work.commit('random', {

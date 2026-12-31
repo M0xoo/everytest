@@ -155,8 +155,13 @@ fn merged(below: &Value, above: &Value) -> Fields {
 }
 
 /// The config with what the command line replaces in it, for every project.
-pub fn replaced(config: &Value, overrides: &Json) -> Value {
+pub fn replaced(config: &Value, overrides: &Json) -> Flow<Value> {
     let overrides = Value::from_json(overrides);
+    if let (Value::List(_), Value::List(_)) = (overrides.field("projects"), config.field("projects")) {
+        return Err(Stop::error(
+            "Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.",
+        ));
+    }
     let replace = |below: &Value| {
         let mut fields = merged(below, &overrides);
         fields.insert("use".into(), Value::object(merged(&below.field("use"), &overrides.field("use"))));
@@ -167,7 +172,7 @@ pub fn replaced(config: &Value, overrides: &Json) -> Value {
         let projects: Vec<_> = projects.borrow().iter().map(|project| Value::object(replace(project))).collect();
         fields.insert("projects".into(), Value::list(projects));
     }
-    Value::object(fields)
+    Ok(Value::object(fields))
 }
 
 /// The address tests start from when the config names none: the one server that is known by its port. The server and the
@@ -362,7 +367,7 @@ pub fn devices() -> Value {
 }
 
 impl Config {
-    fn test_root(&self) -> PathBuf {
+    pub fn test_root(&self) -> PathBuf {
         let folder = self.value.field("testDir");
         super::snapshots::normal(&folder.as_text().map_or_else(|| self.root.clone(), |folder| self.root.join(&**folder)))
     }

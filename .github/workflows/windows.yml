@@ -36,6 +36,29 @@ jobs:
           "$everytest" check holds.spec.ts
           code=0; "$everytest" check fails.spec.ts || code=$?
           test "$code" = 1
+      - name: The commit that broke a test is found, and its repair proven
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          # in CI no runs are kept, and so nobody knows when it passed
+          unset CI
+          mkdir "$RUNNER_TEMP/repair" && cd "$RUNNER_TEMP/repair"
+          everytest="$GITHUB_WORKSPACE/target/release/everytest.exe"
+          git init -q -b main . && git config user.name a && git config user.email a@example.com
+          echo .everytest > .gitignore
+          echo "export const shop = { said: '', order() { this.said = 'placed'; } };" > shop.ts
+          echo "import { test, expect } from 'everytest'; import { shop } from './shop';" > a.spec.ts
+          echo "test('orders', () => { shop.order(); expect(shop.said).toBe('placed'); });" >> a.spec.ts
+          git add -A && git commit -qm begin
+          "$everytest" check --no-session
+          sed -i 's/order()/buy()/' shop.ts && git commit -qam 'another name'
+          code=0; "$everytest" check --no-session || code=$?
+          test "$code" = 1
+          "$everytest" case --why | tee "$RUNNER_TEMP/said"
+          grep 'It fails every time since .* "another name", which changed shop.ts' "$RUNNER_TEMP/said"
+          sed -i 's/shop.order()/shop.buy()/' a.spec.ts
+          "$everytest" prove --since HEAD | tee "$RUNNER_TEMP/said"
+          grep Proven "$RUNNER_TEMP/said"
       - run: node --test selftest/windows/command.mjs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       - run: ./build.ps1

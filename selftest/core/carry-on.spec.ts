@@ -498,6 +498,17 @@ test('the command of the report has the other options of the run, as a shell nee
   expect(second.exitCode).toBe(0);
 });
 
+test('the command of the report has the browser, and leaves out what chose the tests and their order', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS, 'chosen.txt': 'a.spec.ts › names it' });
+  const { stdout } = await project.checkAgain(
+    '--test-list=chosen.txt', '--shuffle=7', '--browser=chromium', '--trace=off', '--last-failed-file=last.json', '--continue=always',
+  );
+  const [, options] = stdout.match(/Run it again: everytest check a\.spec\.ts:2 (.+)\n +It waits where it stopped, for ten minutes: this command/)!;
+  expect(options).toBe('--browser chromium --last-failed-file last.json --trace off --continue always');
+  project.edit('a.spec.ts', "'Three'", "'Two'");
+  expect((await project.checkAgain('a.spec.ts:2', ...options.split(' '))).stdout).toContain('Carried on');
+});
+
 test('the command for any failure has the config and the project', async ({ project }) => {
   project.write({
     'own/a.spec.ts': STOPS,

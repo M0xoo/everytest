@@ -7,7 +7,7 @@ use everytest_web::{
 };
 use serde_json::{Value, json};
 
-use crate::{cdp::ContextId, page::Page};
+use crate::{cdp::ContextId, page::Page, tab::NO_SCRIPTS};
 
 impl Page {
     pub async fn apply(&self, settings: &Settings, context: &ContextId) -> Result<()> {
@@ -52,7 +52,7 @@ impl Page {
             sent.push(self.tab.send_to_all("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
         }
         if settings.java_script_disabled {
-            sent.push(self.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+            sent.push(self.tab.send_to_all(NO_SCRIPTS, json!({ "value": true })));
         }
         if settings.follows_requests {
             self.tab.follow_requests().await?;

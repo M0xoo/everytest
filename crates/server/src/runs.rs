@@ -533,7 +533,8 @@ impl Accounts {
         let is_good = match (&key, &job) {
             (Some(id), _) => self.is_key(&account, id).await?,
             (None, Some(job)) => self.is_allowed(job).await?,
-            (None, None) => false,
+            // A server before this one did not write down what it came from.
+            (None, None) => true,
         };
         if !is_good {
             return Err(refused());

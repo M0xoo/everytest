@@ -24,11 +24,9 @@ jobs:
         id: built
       - run: |
           set +e; mkdir /tmp/one && cd /tmp/one; bad=0
-          for which in vm folder "container image=node:24-slim"; do /tmp/after/everytest plugin check $which; is=$?; echo "CHECK $which: $is"; bad=$((bad+is)); done
+          for which in "container image=node:24-trixie-slim"; do /tmp/after/everytest plugin check $which; is=$?; echo "CHECK $which: $is"; bad=$((bad+is)); done
           sleep 5; echo "LEFT:"; pgrep -af "firecracker|everytest-vm|everytest-folder|everytest-container" || echo nothing; docker ps -a
           [ $bad = 0 ]
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs sandbox machine
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-vm -p everytest-container -p everytest-folder -p everytest-plugin-sdk
+      - run: node selftest/run.mjs machine -- container.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

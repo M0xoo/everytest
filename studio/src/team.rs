@@ -11,12 +11,11 @@ use std::{
 };
 
 use everytest_protocol::event::{Event, Shown};
-use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use rune::{TextEdit, Tx};
 
 use crate::{
     model::Look,
-    past::{End, Past},
+    past::{self, End, Past},
     runner::News,
     server::{self, Account, Fix, Fixes, Kind, Only, Problem, Run, Server},
     state::State,
@@ -101,12 +100,6 @@ struct Answer {
     told: Result<(server::Runs, Option<Fixes>), Problem>,
 }
 
-/// `at` is in milliseconds since 1970.
-pub fn local(at: u64) -> ZonedDateTime {
-    let at = i64::try_from(at).ok().and_then(|at| Timestamp::from_millisecond(at).ok()).unwrap_or_default();
-    at.to_zoned(TimeZone::system())
-}
-
 /// Where `everytest login` notes who is signed in.
 fn notes() -> Option<PathBuf> {
     let folder = env::var_os("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty()).map(PathBuf::from);
@@ -170,7 +163,7 @@ impl Run {
         Past {
             id: self.id.clone(),
             run: self.id.clone(),
-            at: local(self.started),
+            at: past::time(self.started),
             from: self.by.name.clone(),
             branch: self.branch.clone(),
             end,
@@ -485,7 +478,7 @@ impl State {
 
     /// Tells what went wrong in a run, in the test called `title` if it is given.
     pub fn choose_run(&mut self, id: &str, title: Option<String>) {
-        if let Some(story) = self.team.story.as_mut().filter(|story| story.run == id) {
+        if self.team.story.as_ref().is_some_and(|story| story.run == id) {
             if title.is_some() {
                 self.tell_failure(title);
             }

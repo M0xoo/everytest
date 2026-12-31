@@ -5,9 +5,10 @@ use rune::{El, ScrollSpec, Span, SurfaceFit, TextStyle, col, el, rich, row, text
 
 use crate::{
     model::Look,
+    past,
     server::{Fix, Kind, Only, Problem, Run, State as Was},
     state::State,
-    team::{Failure, Menu, Page, Story, local},
+    team::{Failure, Menu, Page, Story},
     ui::{BODY, Icon, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
     view::{EDGE, SIDE, TOP, switch},
     words,
@@ -420,7 +421,7 @@ fn result_of(run: &Run, paint: Paint) -> (Icon, String, rune::Color) {
 }
 
 fn clock(at: u64) -> String {
-    local(at).strftime("%H:%M").to_string()
+    past::time(at).strftime("%H:%M").to_string()
 }
 
 /// How long it has been going on, in minutes and seconds.
@@ -511,7 +512,7 @@ fn fix_row(state: &State, paint: Paint, fix: &Fix, wide: f32) -> El {
         place = place.child(label(&**branch, SMALL, paint.soft).shrink().max_w(wide * 0.3));
     }
     place = place.child(label(&*tests, SMALL, paint.faint).min_w(0.0));
-    let since = local(fix.since);
+    let since = past::time(fix.since);
     let day = words::day(&since, ZonedDateTime::now().date());
     let since = if day == "Today" { clock(fix.since) } else { day };
     let inside = row()

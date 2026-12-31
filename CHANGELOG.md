@@ -70,7 +70,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   report a bug instead.
 - An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
-  what happens in a run.
+  what happens in a run. After `everytest login` it shows the runs of a team too, and what went wrong in them.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
   use, the error says by which run.
 - An installer for macOS, Linux and Windows, and a package for npm with types for editors.

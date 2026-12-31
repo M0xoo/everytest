@@ -226,7 +226,8 @@ impl Folder {
     }
 }
 
-fn time(started: u64) -> ZonedDateTime {
+/// `started` is in milliseconds since 1970.
+pub fn time(started: u64) -> ZonedDateTime {
     let started = i64::try_from(started).ok().and_then(|started| Timestamp::from_millisecond(started).ok());
     started.unwrap_or_default().to_zoned_datetime(TimeZone::system())
 }

@@ -394,7 +394,7 @@ mod tests {
         // The second line breaks off, and comes again.
         let broken = format!("{began}{}", &screen[..20]);
         let (server, heard) = answering_each(vec![ok(broken), ok(running.into()), ok(screen + &finished), ok("picture".into())]);
-        let told = std::cell::RefCell::default();
+        let told = std::cell::RefCell::new(Vec::new());
         server.tell("r_1", &|news| {
             told.borrow_mut().push(match news {
                 News::Happened(event) => match *event {

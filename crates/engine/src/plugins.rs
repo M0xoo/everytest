@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fs,
+    env, fs, mem,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex, RwLock},
@@ -16,9 +16,10 @@ use everytest_protocol::{
 use serde::Deserialize;
 use tokio::{
     io::{BufReader, BufWriter},
-    process::{Child, ChildStdin, ChildStdout},
+    process::{Child, ChildStdin, ChildStdout, Command},
     runtime::Handle,
-    sync::mpsc,
+    sync::{Notify, mpsc},
+    task::JoinSet,
     time::timeout,
 };
 
@@ -29,6 +30,9 @@ use crate::{
     trust::{self, Named},
     worker::{Call, Outbox, ToWorker, WorkerId},
 };
+
+/// How long a plugin may take to end what it has started. A browser may need 12 seconds.
+const ENDS_WITHIN: Duration = Duration::from_secs(15);
 
 /// Who gets the answer to a request.
 enum Caller {
@@ -52,7 +56,7 @@ struct Typing {
 
 impl Typing {
     fn of(call: &Call, console: &Console) -> Option<Self> {
-        const TYPING: [&str; 4] = ["fill", "key_up", "press", "types_secret"];
+        const TYPING: [&str; 5] = ["expect", "fill", "key_up", "press", "types_secret"];
         #[derive(Deserialize)]
         struct Params {
             typing: Option<Typing>,
@@ -62,6 +66,10 @@ impl Typing {
         }
         let Params { typing } = from_json(call.params.as_deref()).ok()?;
         let typing = Self { console: console.clone(), ..typing? };
+        if call.action.as_deref() == Some("expect") {
+            // Its title does not say what is expected.
+            return Some(typing);
+        }
         console.mask().hide(&typing.title, &typing.hidden);
         if call.action.as_deref() == Some("key_up") {
             // Nobody is going to say where that was typed.
@@ -104,6 +112,10 @@ struct Plugin {
     built: Option<SystemTime>,
     requests: mpsc::UnboundedSender<Request>,
     routes: Mutex<Routes>,
+    /// Told once nothing more comes from it.
+    gone: Notify,
+    /// Told when nobody waits for it any more.
+    given_up: Notify,
     console: Console,
 }
 
@@ -227,10 +239,17 @@ impl Plugins {
         self.running.lock().unwrap().retain(|name, plugin| {
             let current = is_wanted(name, plugin);
             if !current {
-                plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
+                plugin.shut_down();
             }
             current
         });
+    }
+
+    /// Has all plugins end, and answers the names of those that had to be stopped as they did not.
+    pub async fn end(&self) -> Vec<String> {
+        let running = mem::take(&mut *self.running.lock().unwrap());
+        let ending: JoinSet<_> = running.into_values().map(|plugin| plugin.end(ENDS_WITHIN)).collect();
+        ending.join_all().await.into_iter().flatten().collect()
     }
 
     fn get(&self, name: &str) -> Result<Arc<Plugin>, PluginError> {
@@ -252,8 +271,12 @@ impl Plugin {
         if stand_in(name).is_some_and(|stand_in| stand_in.checksum().as_ref() != Some(&stand_in.checksum)) {
             return Err(PluginError::internal(format!("{} has changed since this run began", executable.display())));
         }
+        Self::run(name, command(&executable), executable, console)
+    }
+
+    fn run(name: &str, mut command: Command, executable: PathBuf, console: Console) -> Result<Arc<Self>, PluginError> {
         let built = modified(&executable);
-        let mut process = command(&executable).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| {
+        let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| {
             match not_here_yet(name).filter(|_| !executable.is_file()) {
                 Some(why) => PluginError::invalid(why),
                 None => PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())),
@@ -263,12 +286,36 @@ impl Plugin {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };
         let (requests, outgoing) = mpsc::unbounded_channel();
-        let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default(), console });
+        let plugin = Arc::new(Self {
+            name: name.to_owned(),
+            executable,
+            built,
+            requests,
+            routes: Mutex::default(),
+            gone: Notify::new(),
+            given_up: Notify::new(),
+            console,
+        });
         tokio::spawn(write(input, outgoing));
         tokio::spawn(Arc::clone(&plugin).read(output, process));
         let hello = to_json(&Hello { protocol: PROTOCOL_VERSION })?;
         plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Hello, None, None, Some(hello));
         Ok(plugin)
+    }
+
+    fn shut_down(&self) {
+        self.request(&mut self.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
+    }
+
+    /// Answers its name if it did not end by itself.
+    async fn end(self: Arc<Self>, limit: Duration) -> Option<String> {
+        self.shut_down();
+        if timeout(limit, self.gone.notified()).await.is_ok() {
+            return None;
+        }
+        self.given_up.notify_one();
+        self.gone.notified().await;
+        Some(self.name.clone())
     }
 
     fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: Option<&Console>) {
@@ -306,13 +353,21 @@ impl Plugin {
         let mut reader = BufReader::with_capacity(64 * 1024, output);
         let mut buffer = String::new();
         let reason = loop {
-            match read_frame::<Message, _>(&mut reader, &mut buffer).await {
+            let message = tokio::select! {
+                message = read_frame::<Message, _>(&mut reader, &mut buffer) => message,
+                () = self.given_up.notified() => {
+                    let _ = process.start_kill();
+                    break "it did not end".to_owned();
+                }
+            };
+            match message {
                 Ok(Some(message)) => self.route(message),
                 Ok(None) => break ending(&mut process).await,
                 Err(error) => break format!("it sent something unreadable: {error}"),
             }
         };
         self.fail(PluginError::closed(format!("the {} plugin failed: {reason}", self.name)));
+        self.gone.notify_one();
     }
 
     fn fail(&self, error: PluginError) {
@@ -335,8 +390,16 @@ impl Plugin {
             match routes.callers.remove(&id) {
                 Some(Caller::Worker { worker, outbox, id, method, typing }) => {
                     // The test may print it as soon as it has the answer.
-                    if let (Some(typing), Ok(answer)) = (&typing, &outcome) {
-                        typing.went(answer.as_deref());
+                    match (&typing, &outcome) {
+                        (Some(typing), Ok(answer)) => typing.went(answer.as_deref()),
+                        // What did not hold says so in its message.
+                        (Some(typing), Err(error)) => {
+                            let said = serde_json::from_str(&error.message).ok();
+                            if let Some(Typed { is_secret: true }) = said {
+                                typing.console.mask().add(&typing.text);
+                            }
+                        }
+                        _ => {}
                     }
                     if method == Method::Open
                         && let Ok(session) = &outcome
@@ -441,4 +504,24 @@ pub fn exists(name: &str) -> bool {
 
 fn modified(file: &Path) -> Option<SystemTime> {
     fs::metadata(file).ok()?.modified().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs what neither listens nor ends.
+    fn stuck() -> Arc<Plugin> {
+        let (program, args) =
+            if cfg!(windows) { ("powershell", vec!["-NoProfile", "-Command", "Start-Sleep 60"]) } else { ("sleep", vec!["60"]) };
+        let mut command = Command::new(program);
+        command.args(args);
+        Plugin::run("stuck", command, program.into(), Console::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_plugin_that_does_not_end_is_stopped_and_named() {
+        let end = stuck().end(Duration::from_millis(100));
+        assert_eq!(timeout(Duration::from_secs(20), end).await, Ok(Some("stuck".to_owned())));
+    }
 }

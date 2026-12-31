@@ -830,7 +830,8 @@
   let isCalm = true;
   let stirs = 0;
   function change() {
-    if (!isAnswering) stirs++;
+    if (isAnswering) return;
+    stirs++;
     if (!isCalm) return;
     isCalm = false;
     const look = (before) =>
@@ -846,10 +847,9 @@
   let isAnswering = false;
   const turn = new MessageChannel();
   turn.port1.onmessage = () => (isAnswering = false);
-  function answer({ type }) {
+  function answer() {
     if (!isAnswering) turn.port2.postMessage(null);
     isAnswering = true;
-    if (type !== 'pointermove') change();
   }
   const INPUT_EVENTS = ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'change', 'focusin', 'focusout'];
   for (const name of INPUT_EVENTS) addEventListener(name, answer, true);

@@ -366,15 +366,16 @@ mod tests {
             adb.shell(&crate::settings::place(latitude, longitude)).await.unwrap();
             assert!(is_at(place).await, "not at {place}");
         }
-        let set =
-            ["gps", "network"].map(|name| format!("cmd location providers set-test-provider-location {name} --location 1,1"));
-        for set in &set {
-            assert_eq!(adb.run(set).await.unwrap().code, 0);
+        // Setting a place says that it worked, also where nobody may do it any more.
+        let is_ours =
+            async |name: &str| adb.shell("dumpsys location").await.unwrap().contains(&format!("{name} provider [mock]"));
+        for name in ["gps", "network"] {
+            assert!(is_ours(name).await, "{name} does not say that it is a test's");
         }
         own.restore().await;
         device.restore().await;
-        for set in &set {
-            assert_ne!(adb.run(set).await.unwrap().code, 0, "the place of a test is still there");
+        for name in ["gps", "network"] {
+            assert!(!is_ours(name).await, "{name} still has the place of a test");
         }
         pool.stop().await;
     }

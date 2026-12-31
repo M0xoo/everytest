@@ -1,6 +1,12 @@
 //! What an app tells about its elements through UI Automation, and what those can do by themselves.
 
-use std::sync::LazyLock;
+use std::{
+    sync::{
+        LazyLock,
+        mpsc::{Sender, channel},
+    },
+    time::Duration,
+};
 
 use everytest_app_sdk::Area;
 use everytest_plugin_sdk::{PluginError, Result};
@@ -12,13 +18,15 @@ use windows::{
         },
         UI::Accessibility::*,
     },
-    core::{BSTR, Interface},
+    core::{BSTR, Interface, Ref, implement},
 };
 
 use super::window::{Window, area_of};
 
 /// More of a text than this is not read.
 const LONGEST_TEXT: i32 = 100_000;
+/// How long an app may take to begin with a click.
+const BEGINS_WITHIN: Duration = Duration::from_secs(2);
 
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_AriaRolePropertyId,
@@ -123,6 +131,18 @@ macro_rules! element {
     };
 }
 
+/// Tells when an app begins with what a click does.
+#[implement(IUIAutomationEventHandler)]
+struct Begins(Sender<()>);
+
+impl IUIAutomationEventHandler_Impl for Begins_Impl {
+    fn HandleAutomationEvent(&self, _: Ref<IUIAutomationElement>, _: UIA_EVENT_ID) -> windows::core::Result<()> {
+        // It may come after nobody waits any more.
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
 impl Node {
     /// A window with all that is in it.
     pub fn of(window: Window) -> Result<Option<Self>> {
@@ -195,7 +215,29 @@ impl Node {
     }
 
     pub fn invoke(&self) -> bool {
-        self.pattern(UIA_InvokePatternId).is_some_and(|this: IUIAutomationInvokePattern| element!(this.Invoke()).is_ok())
+        self.pattern(UIA_InvokePatternId).is_some_and(|this: IUIAutomationInvokePattern| {
+            // WPF only puts the click in a queue, where all messages to its windows overtake it.
+            let is_queued = element!(self.0.CurrentFrameworkId()).is_ok_and(|framework| framework == "WPF");
+            if is_queued { self.begins(|| element!(this.Invoke()).is_ok()) } else { element!(this.Invoke()).is_ok() }
+        })
+    }
+
+    /// Clicks, and waits until the app says that it begins with it.
+    fn begins(&self, click: impl FnOnce() -> bool) -> bool {
+        let Ok(Automation { client, .. }) = automation() else { return false };
+        let (begins, has_begun) = channel();
+        let begins: IUIAutomationEventHandler = Begins(begins).into();
+        let (event, nothing) = (UIA_Invoke_InvokedEventId, None::<&IUIAutomationCacheRequest>);
+        let is_heard = element!(client.AddAutomationEventHandler(event, &self.0, TreeScope_Element, nothing, &begins)).is_ok();
+        let is_done = click();
+        if is_heard {
+            if is_done {
+                let _ = has_begun.recv_timeout(BEGINS_WITHIN);
+            }
+            // The element may be gone by now.
+            let _ = element!(client.RemoveAutomationEventHandler(event, &self.0, &begins));
+        }
+        is_done
     }
 
     pub fn toggle(&self) -> bool {

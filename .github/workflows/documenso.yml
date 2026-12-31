@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
-          for one in before:11865e21a7e7d6fb720db243d53fee9ba196c09c after:580a44b7ab1d9efc16dae0f9b1bdc30fc7f3fc35; do
+          for one in before:1447509368e7766ea0374e8ecaab87bb76cd1d9a after:a75fb24a26f2578ebb907a92cc79541d5f8068d6; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked -p everytest -p everytest-chromium
             mkdir -p "built/${one%%:*}"
@@ -30,7 +30,42 @@ jobs:
           name: built
           path: built.tar
           retention-days: 3
-  waku:
+  specs:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: compat/playwright/conformance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - run: tar -xf built.tar
+        working-directory: .
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+      - name: The new specs with the build before, which must fail
+        run: |
+          mkdir ../timed && printf "import { test } from '@playwright/test';\ntest('t', () => { console.time('a'); console.timeEnd('a'); });\n" > ../timed/a.spec.ts
+          ln -s ../conformance/node_modules ../timed/node_modules
+          for spec in node-forms node-helpers; do
+            if ../../../built/before/everytest check $spec --no-session; then echo "$spec passes without its change"; exit 1; fi
+          done
+          (cd ../timed && ../../../built/before/everytest check --no-session 2>&1) | tee said.txt; grep -q "Node goes on" said.txt
+      - name: And with the build after, in Rust, in Node and in Playwright
+        run: |
+          ../../../built/after/everytest check node-forms node-helpers --no-session
+          EVERYTEST_RUNTIME=node ../../../built/after/everytest check node-forms node-helpers --no-session
+          npx playwright test node-forms node-helpers --reporter=line
+          (cd ../timed && ../../../built/after/everytest check --no-session 2>&1) | tee said.txt; if grep -q "Node goes on" said.txt; then exit 1; fi
+      - run: node compare.mjs "$GITHUB_WORKSPACE/built/after/everytest"
+  documenso:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 175

@@ -1086,6 +1086,7 @@ dependencies = [
  "core-foundation",
  "everytest-app-sdk",
  "everytest-plugin-sdk",
+ "everytest-protocol",
  "libc",
  "png",
  "serde",

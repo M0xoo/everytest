@@ -52,8 +52,16 @@ pub struct Filter {
 impl Filter {
     /// Whether it is about this file. It is a part of its path, or a regular expression for one.
     pub fn matches(&self, path: &str) -> bool {
-        path.contains(&self.file) || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
+        in_either_spelling(path, |path| {
+            path.contains(&self.file)
+                || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
+        })
     }
+}
+
+/// Whether a path is meant. Windows knows two ways to write one.
+pub fn in_either_spelling(path: &str, means: impl Fn(&str) -> bool) -> bool {
+    means(path) || cfg!(windows) && means(&path.replace('\\', "/"))
 }
 
 impl From<&str> for Filter {
@@ -717,7 +725,9 @@ fn empty(folder: &Path, config: &Config, directory: &Path, console: &Console) ->
         found => found.map_err(failed())?.file_type(),
     };
     if !kind.is_dir() {
-        return fs::remove_file(folder).map_err(failed());
+        // Windows deletes a link to a folder as it does a folder.
+        let gone = fs::remove_file(folder).or_else(|error| fs::remove_dir(folder).map_err(|_| error));
+        return gone.map_err(failed());
     }
     let folder = fs::canonicalize(folder).map_err(failed())?;
     let test_folders = config.described["projects"].as_array().into_iter().flatten();
@@ -1796,6 +1806,15 @@ mod tests {
     fn reads_filters() {
         assert_eq!(Filter::from("tests/a.spec.ts:12"), Filter { file: "tests/a.spec.ts".into(), line: Some(12) });
         assert_eq!(Filter::from("login"), Filter { file: "login".into(), line: None });
+    }
+
+    #[test]
+    fn finds_files_by_a_part_of_their_path() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        for part in ["tests/a.spec.ts", "shop/tests", "A\\.spec"] {
+            assert!(Filter::from(part).matches(&file.to_string_lossy()), "{part}");
+        }
+        assert!(!Filter::from("tests/b.spec.ts").matches(&file.to_string_lossy()));
     }
 
     #[test]

@@ -1747,11 +1747,11 @@ fn check_for_json(value: &Value, inside: &mut Vec<*const ()>) -> Flow<()> {
     }
     inside.push(at);
     match value {
-        Value::List(list) => list.borrow().iter().try_for_each(|item| check_for_json(item, inside))?,
-        Value::Object(object) if object.has_accessors() => return Err(Stop::gap("the JSON of an object with accessors")),
         Value::List(list) if list.members.borrow().contains_key("toJSON") => {
             return Err(Stop::gap("the JSON of a list with toJSON()"));
         }
+        Value::List(list) => list.borrow().iter().try_for_each(|item| check_for_json(item, inside))?,
+        Value::Object(object) if object.has_accessors() => return Err(Stop::gap("the JSON of an object with accessors")),
         Value::Object(object) if object.has("toJSON") => return Err(Stop::gap("the JSON of an object with toJSON()")),
         Value::Object(object) => object.shown().iter().try_for_each(|(_, field)| check_for_json(field, inside))?,
         _ => {}

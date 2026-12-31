@@ -119,6 +119,12 @@ const THOUSAND = { fixes: { tests: 1000, failing: 1000, fixes: Array.from({ leng
 
 const press = (name: string | RegExp) => (page: Page) => page.getByRole('button', { name }).first().click();
 
+/** What is shown only once, right after it is made. */
+async function made(page: Page, name: string) {
+  await page.locator('.fill').getByRole('button', { name }).click();
+  await expect(page.locator('.made')).toBeVisible();
+}
+
 /** Every page and its states: where it is, what the server says there, and what has to be done to see it. */
 const PAGES: Record<string, { path: string; says?: Record<string, unknown>; does?: (page: Page) => Promise<unknown> }> = {
   'sign in': { path: '/sign-in' },
@@ -138,10 +144,12 @@ const PAGES: Record<string, { path: string; says?: Record<string, unknown>; does
   'keys, 1000': { path: '/acme/keys', says: THOUSAND },
   'keys, as a viewer': { path: '/look/keys' },
   'keys, the question before one ends': { path: '/acme/keys', does: press(/^Withdraw/) },
+  'keys, one just made': { path: '/acme/keys', does: async page => { await page.getByLabel('New key').fill('CI'); await made(page, 'Make the key'); } },
   'people': { path: '/acme/people' },
   'people, one': { path: '/acme/people', says: NOTHING },
   'people, 1000': { path: '/acme/people', says: THOUSAND },
   'people, the question before one goes': { path: '/acme/people', does: press(/^Remove/) },
+  'people, a link just made': { path: '/acme/people', does: async page => { await page.getByLabel('Who').fill('somebody'); await made(page, 'Make the link'); } },
   'an invitation': { path: '/join/other/secret' },
   'an invitation that is over': { path: '/join/other/secret', says: { invitation: undefined } },
   'an invitation to a team one is in': { path: '/join/acme/secret' },
@@ -171,6 +179,7 @@ export async function open(page: Page, name: string) {
     if (!pathname.startsWith('/v1')) return route.fulfill({ body: readFileSync(join(WEB, 'page.html')), contentType: 'text/html' });
     if (pathname in answers) return json(answers[pathname]);
     const [, kind, id, part, what] = /^\/v1\/(\w+)\/([^/]+)(?:\/(\w+))?(?:\/([^/]+))?/.exec(pathname) ?? [];
+    if (route.request().method() === 'POST') return json({ name: WORDS.long.slice(0, 60), key: WORDS.word, who: WORDS.long.slice(0, 200), link: `${HOST}/join/acme/${WORDS.word}` });
     if (kind === 'accounts') return json(answers[part]);
     if (kind === 'invitations') return json(answers.invitation);
     const recording = RECORDINGS[id];

@@ -64,6 +64,16 @@ struct Document {
     #[serde(default)]
     url_fragment: String,
     security_origin: String,
+    /// The browser shows an error instead of this.
+    unreachable_url: Option<String>,
+}
+
+/// What a tab or a frame is about to show instead of its document.
+#[derive(Debug)]
+struct Heading {
+    loader: String,
+    since: Instant,
+    error: Option<String>,
 }
 
 /// One document's place in the tab.
@@ -83,6 +93,9 @@ pub struct Frame {
     idle: bool,
     traffic: Traffic,
     pub navigating: bool,
+    heading: Option<Heading>,
+    /// The address that did not load, if the browser shows an error instead.
+    unloaded: Option<String>,
 }
 
 /// What a document has asked the network for.
@@ -152,6 +165,13 @@ impl Frame {
         self.name = document.name;
         self.url = document.url + &document.url_fragment;
         self.navigating = false;
+        self.unloaded = document.unreachable_url;
+    }
+
+    /// The address that did not load, why, and how many milliseconds ago it was asked for.
+    pub fn unloaded(&self) -> Option<Value> {
+        let (url, heading) = (self.unloaded.as_ref()?, self.heading.as_ref()?);
+        Some(json!({ "url": url, "error": heading.error, "asked": heading.since.elapsed().as_secs_f64() * 1000.0 }))
     }
 
     pub fn waits_for_scripts(&self) -> bool {
@@ -779,6 +799,7 @@ impl Tab {
         #[serde(rename_all = "camelCase")]
         struct Ended {
             request_id: String,
+            error_text: Option<String>,
         }
         #[derive(Deserialize)]
         struct ContextCreated {
@@ -949,6 +970,13 @@ impl Tab {
                     }
                     "Page.frameStartedNavigating" => {
                         frame.navigating = !matches!(details.navigation_type.as_str(), "sameDocument" | "historySameDocument");
+                        if frame.navigating {
+                            frame.heading = Some(Heading { loader: details.loader_id, since: Instant::now(), error: None });
+                            if !is_followed {
+                                // Otherwise nobody would say why it did not load.
+                                drop(self.cdp.send(Some(&event.session), "Network.enable", json!({})));
+                            }
+                        }
                     }
                     "Page.frameStoppedLoading" => frame.navigating = false,
                     _ => match details.name.as_str() {
@@ -992,7 +1020,11 @@ impl Tab {
                 return None;
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
-                let Ended { request_id } = event.parse().ok()?;
+                let Ended { request_id, error_text } = event.parse().ok()?;
+                let mut headings = state.frames.values_mut().filter_map(|frame| frame.heading.as_mut());
+                if let Some(heading) = headings.find(|heading| error_text.is_some() && heading.loader == request_id) {
+                    heading.error.clone_from(&error_text);
+                }
                 let is_last = |frame: &mut Frame| frame.traffic.end(&request_id);
                 state.frames.values_mut().any(is_last).then_some(())?;
             }

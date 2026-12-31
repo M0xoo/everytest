@@ -1,46 +1,42 @@
 name: WPF click mend trial
-on: { push: { branches: [wpf-click-mend-trial] } }
-permissions: { contents: read }
-concurrency: { group: wpf-click-mend-trial, cancel-in-progress: true }
+on:
+  push:
+    branches: [wpf-click-mend-trial]
+permissions:
+  contents: read
 jobs:
-  turns:
+  note:
     runs-on: windows-2025
-    timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { kind: [restless, quiet] } }
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false, fetch-depth: 0 }
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build main and the mend
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: The app is busy for 6 s after the key End
         shell: bash
         run: |
-          out="$PWD/examples/desktop/windows/out"; mkdir -p "$out/main" "$out/mend"
-          cargo build --release --locked -p everytest -p everytest-desktop
-          cp target/release/everytest*.exe "$out/mend/"
-          git checkout -q "$(git merge-base HEAD origin/main)" -- plugins Cargo.toml Cargo.lock
-          cargo build --release --locked -p everytest -p everytest-desktop
-          cp target/release/everytest*.exe "$out/main/"
-          git checkout -q HEAD -- .
-          ! cmp -s "$out/main/everytest-desktop.exe" "$out/mend/everytest-desktop.exe"
+          grep -q 'ElapsedMilliseconds < 1000' examples/desktop/windows/Order.cs
+          cp examples/desktop/windows/Order.cs "$RUNNER_TEMP/Order.cs"
+          sed -i 's/ElapsedMilliseconds < 1000/ElapsedMilliseconds < 6000/' examples/desktop/windows/Order.cs
       - run: ./build.ps1
         working-directory: examples/desktop/windows
-      - name: The examples with the mend
-        if: ${{ !cancelled() && matrix.kind == 'quiet' }}
-        run: out/mend/everytest.exe check --no-session order.spec.ts workbench.spec.ts notes.spec.ts
+      - name: The click says that nobody answered
+        shell: bash
         working-directory: examples/desktop/windows
-      - name: The examples with main, but for the new test
-        if: ${{ !cancelled() && matrix.kind == 'quiet' }}
-        run: out/main/everytest.exe check --no-session --grep-invert 'has clicked before it types' order.spec.ts workbench.spec.ts notes.spec.ts
-        working-directory: examples/desktop/windows
-      - name: The new test is red without it
-        if: ${{ !cancelled() && matrix.kind == 'quiet' }}
+        run: |
+          code=0; ../../../target/release/everytest.exe check --no-session --output "$RUNNER_TEMP/made" unanswered.spec.ts > "$RUNNER_TEMP/said" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/said"
+          test $code = 1
+          grep -E '✓ .*Order.*click\(\) .*, the app did not answer in time' "$RUNNER_TEMP/said"
+          test "$(grep -c 'did not answer in time' "$RUNNER_TEMP/said")" = 1
+          trace=$(find "$RUNNER_TEMP/made" . -name trace.zip | head -1); echo "$trace"
+          unzip -p "$trace" | grep -a '"message":"the app did not answer in time"'
+      - name: All examples, with the app as it is
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
-          for round in 1 2 3 4 5; do
-            if out/main/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts; then exit 1; fi
-            out/mend/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts
-          done
-        working-directory: examples/desktop/windows
-      - run: node turns.mjs ${{ matrix.kind }} ${{ matrix.kind == 'quiet' && 2 || 5 }} main mend
-        if: ${{ !cancelled() }}
-        working-directory: examples/desktop/windows
+          cp "$RUNNER_TEMP/Order.cs" examples/desktop/windows/Order.cs
+          cd examples/desktop/windows && pwsh ./build.ps1
+          ../../../target/release/everytest.exe check --no-session order.spec.ts workbench.spec.ts notes.spec.ts

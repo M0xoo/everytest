@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 39a65a0ca56d5ec11992781d21c96f27b8c6a266 }
+          - { name: ours, commit: 5ea33aa4eeefc541c39a31377955d8f0b26b1654 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,12 +40,7 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '2/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '4/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '5/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '6/6', rounds: 1 }
+          - { project: documenso-ui, node: 24, shard: '', rounds: 3, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow documents/find-documents features/include-document-certificate' }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

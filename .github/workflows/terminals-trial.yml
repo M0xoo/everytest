@@ -1,22 +1,16 @@
-name: Kept session trial
+name: Session console trial
 on:
   push:
     branches: [windows-terminals-trial]
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: windows-terminals-trial
   cancel-in-progress: true
 jobs:
-  measure:
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [why]
-    name: ${{ matrix.suite }}
+  console:
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -24,16 +18,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: programs
-          path: target/release
-          run-id: 52968768683
-          github-token: ${{ github.token }}
-      - run: node bench/why.mjs
-        env:
-          SUITE: ${{ matrix.suite }}
-        timeout-minutes: 30
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build it after and before
+        run: |
+          cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal
+          mkdir after before judge
+          cp target/release/everytest*.exe after/; cp target/release/everytest*.exe before/; cp target/release/everytest*.exe judge/
+          sed -i 's/CREATE_NO_WINDOW: u32 = 0x0800_0000/CREATE_NO_WINDOW: u32 = 0x8/' crates/engine/src/session.rs
+          git diff --stat crates
+          cargo build --release --locked -p everytest
+          cp target/release/everytest.exe before/
+          ! cmp before/everytest.exe after/everytest.exe
+      - name: The new test
+        run: |
+          (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
+          export PATH="$PATH:/c/Program Files/Git/usr/bin" EVERYTEST_RUNNER="$PWD/judge/everytest.exe"
+          for round in 1 2 3; do for build in after before; do
+            echo "== $build, round $round"
+            EVERYTEST_UNDER_TEST="$PWD/$build/everytest.exe" node selftest/run.mjs core -- running -g window || true
+          done; done
+          echo "== after, all of running"
+          EVERYTEST_UNDER_TEST="$PWD/after/everytest.exe" node selftest/run.mjs core -- running || true
+      - name: The time
+        run: |
+          for build in after before after before; do BUILD=$build/everytest.exe node bench/console.mjs; done

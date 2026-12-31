@@ -118,8 +118,7 @@ This repository has a suite that [runs under both](compat/playwright/conformance
 
 ## Coming from Maestro
 
-`everytest check flow.yaml` runs a flow of Maestro as it is, on an Android emulator. [`compat/maestro`](compat/maestro) has flows
-that are compared with Maestro itself.
+`everytest check flow.yaml` runs a flow of Maestro. [More about Maestro flows](#maestro-flows)
 
 ## For coding agents
 
@@ -167,6 +166,26 @@ test('stores an order', async ({ sqlite }) => {
 
 [Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the
 terminal, the phones, desktop apps and the database are [plugins](plugins) too.
+
+## Maestro flows
+
+EveryTest reads the flows of [Maestro](https://maestro.dev), without Java and without installing an app of ours on the phone. What
+each command does is being compared with Maestro itself, in [`compat/maestro`](compat/maestro); the [changelog](CHANGELOG.md) names
+those that are proven to do the same.
+
+```sh
+everytest check flow.yaml                        # on the Android device that runs
+everytest check --platform ios flows/            # in an iPhone simulator
+everytest check -e USER=ada --include-tags smoke flows/
+```
+
+A flow with `url:` runs in Chromium. `--device` names a phone; `--exclude-tags`, `config.yaml` with its order of flows,
+`runFlow`, `repeat`, `retry`, hooks and JavaScript (`evalScript`, `runScript`, `http`, `output`, `faker`) work too.
+A mistake in a flow is reported with its line before anything runs.
+
+Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
+error. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
+and `doubleTapOn` clicks twice, which is no double click for the page, as with Maestro.
 
 ## Documentation
 

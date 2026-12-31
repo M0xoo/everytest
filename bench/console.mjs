@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { prepare } from './prepare.mjs';
 const { tools: [us], run, end } = await prepare('web', (all) => {
   const one = all.find(({ name }) => name === 'EveryTest');
-  one.binary = realpathSync('target/release/everytest.exe');
+  one.binary = realpathSync(process.env.BUILD);
   return [one];
 });
 const { browserIn } = await import('./suites/web/suite.mjs');
@@ -31,13 +31,11 @@ async function once(warm, { detached = false, pause = 1000, atOnce = 4 }) {
 }
 const ways = {
   'first run': [false, {}],
-  'first run, detached': [false, { detached: true }],
   'kept session': [true, {}],
-  'kept session, at once after the last': [true, { pause: 0 }],
-  'kept session, after 5 s': [true, { pause: 5000 }],
 };
 const seen = Object.fromEntries(Object.keys(ways).map((name) => [name, { took: [], tests: [] }]));
 await once(true, {});
+console.log('WHY', process.env.BUILD, 'windows of our programs while a session waits:', JSON.stringify(spawnSync('powershell', ['-NoProfile', '-Command', 'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { "$($_.Name) $($_.Path)" }'], { encoding: 'utf8' }).stdout));
 for (let round = 0; round <= 10; round++) {
   const names = Object.keys(ways);
   for (const [i] of names.entries()) {
@@ -48,12 +46,7 @@ for (let round = 0; round <= 10; round++) {
 }
 const median = (all) => all.toSorted((a, b) => a - b)[all.length >> 1];
 for (const [name, { took, tests }] of Object.entries(seen)) {
-  console.log(`WHY ${name}: median ${median(took)} ms, each ${took.join(' ')}; test by test ${tests[0].map((_, i) => median(tests.map((all) => all[i] ?? 0))).join(' ')}`);
+  console.log(`WHY ${process.env.BUILD} ${name}: median ${median(took)} ms, each ${took.join(' ')}; test by test ${tests[0].map((_, i) => median(tests.map((all) => all[i] ?? 0))).join(' ')}`);
 }
 console.log('WHY conhost.exe while a session waits:', conhosts());
-for (const name of ['first run', 'kept session']) {
-  await once(...ways[name]);
-  const said = spawnSync(us.binary, ['profile'], { cwd: us.at, env, encoding: 'utf8' });
-  console.log(`PROFILE after ${name}\n${said.stdout}${said.stderr}`);
-}
 end();

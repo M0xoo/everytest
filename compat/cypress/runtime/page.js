@@ -272,6 +272,7 @@ const isolate = async (test) => {
   time.restore();
   Object.keys(root.ctx).forEach((name) => delete root.ctx[name]);
   keyboard.letGo();
+  forgetFields();
   mouse.over = null;
   const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
   if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));
@@ -361,6 +362,7 @@ parent('visit', async function (url, options = {}) {
       win.location.hash = target.hash;
       page.moved(win);
     } else {
+      if (page.hasVisited) await requests.arrive();
       await call('visitWith', { url: target.href, method, headers, body, auth: options.auth, isFirst });
       let isLed = false;
       // The server sent the first visit to another origin, where the tests belong then.

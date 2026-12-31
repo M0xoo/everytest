@@ -49,6 +49,7 @@ pub const METHODS: &[&str] = &[
     "charAt",
     "charCodeAt",
     "clear",
+    "clz32",
     "concat",
     "delete",
     "endsWith",
@@ -124,11 +125,15 @@ pub const METHODS: &[&str] = &[
     "readInt32BE",
     "readInt32LE",
     "readInt8",
+    "readIntBE",
+    "readIntLE",
     "readUInt16BE",
     "readUInt16LE",
     "readUInt32BE",
     "readUInt32LE",
     "readUInt8",
+    "readUIntBE",
+    "readUIntLE",
     "reduce",
     "reject",
     "repeat",
@@ -888,6 +893,15 @@ impl Host for Collection {
 pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) -> Flow<Value> {
     let first = argument(&arguments, 0);
     Ok(match class {
+        "AggregateError" => {
+            let message = argument(&arguments, 1);
+            let error = error(class, &if message.is_nothing() { String::new() } else { message.to_text().to_string() });
+            let Value::List(errors) = first else { return Err(Stop::gap("an AggregateError of something that is no list")) };
+            if let Value::Error(error) = &error {
+                error.members.borrow_mut().insert("errors".into(), Value::list(errors.borrow().iter().cloned()));
+            }
+            error
+        }
         name if ERRORS.contains(&name) => {
             let message = if first.is_nothing() { String::new() } else { first.to_text() };
             let error = error(class, &message);
@@ -1283,6 +1297,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let numbers = vec![
         math("abs", f64::abs),
         math("ceil", f64::ceil),
+        ("clz32", Value::pure("clz32", |arguments| Ok(f64::from(bits(&argument(arguments, 0)).leading_zeros()).into()))),
         math("floor", f64::floor),
         math("round", round),
         math("sqrt", f64::sqrt),
@@ -1370,6 +1385,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         error("ReferenceError"),
         error("SyntaxError"),
         error("URIError"),
+        error("AggregateError"),
         ("Buffer", namespace("Buffer", None, super::web::buffer())),
         empty("URL"),
         empty("URLSearchParams"),

@@ -25,6 +25,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(target_os = "linux")]
+use crate::addresses;
 use crate::{
     cdp::Cdp,
     electron::{Electron, Main},
@@ -111,6 +113,8 @@ pub struct Launch {
     pub number: Option<u64>,
     /// Others use it too, and what they do in it is none of our business.
     pub is_public: bool,
+    /// Tells it from others that are started the same way.
+    start: Option<u64>,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
@@ -251,7 +255,10 @@ struct Started {
 const FAREWELL: Duration = Duration::from_secs(10);
 
 /// How long a browser may take to start.
-pub const START: Duration = Duration::from_secs(30);
+const START: Duration = Duration::from_secs(30);
+
+/// How long an app made with Electron may take to end when its own code is over. macOS may hold it for 15 seconds.
+const LAST_BREATH: Duration = Duration::from_secs(2);
 
 /// How long a browser may take to open the port it was given.
 const OPENING: Duration = Duration::from_secs(5);
@@ -263,6 +270,7 @@ impl Browser {
         }
         if let Some(electron) = &launch.electron {
             let (cdp, main, process) = electron.start(launch).await?;
+            hide_network_changes(&cdp, &process);
             let started = Started { process: Mutex::new(process), profile: PathBuf::new(), is_kept: true };
             return Ok(Self { cdp, started: Some(started), main: Some(main), shared_memory: None, fills: None });
         }
@@ -285,6 +293,7 @@ impl Browser {
         });
         let (cdp, mut process) = spawn(&executable, launch, flags, &profile)
             .map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        hide_network_changes(&cdp, &process);
         if let Some(port) = launch.port() {
             // It answers us before others can join it, who may try to at once.
             let opened = async {
@@ -336,17 +345,33 @@ impl Browser {
         let Some(Started { process, profile, is_kept }) = &self.started else { return self.cdp.hang_up() };
         let mut process = process.lock().await;
         if *is_kept {
-            match &self.main {
-                Some(main) => main.quit().await,
-                None => drop(self.cdp.send(None, "Browser.close", json!({}))),
-            }
-            let _ = timeout(FAREWELL, process.ended()).await;
+            let patience = match &self.main {
+                Some(main) => {
+                    let _ = timeout(FAREWELL, main.quit()).await;
+                    LAST_BREATH
+                }
+                None => {
+                    drop(self.cdp.send(None, "Browser.close", json!({})));
+                    FAREWELL
+                }
+            };
+            let _ = timeout(patience, process.ended()).await;
         }
         process.kill().await;
         if !is_kept {
             remove(profile).await;
         }
     }
+}
+
+fn hide_network_changes(cdp: &Arc<Cdp>, process: &Process) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = process.id() {
+        let cdp = Arc::clone(cdp);
+        tokio::spawn(async move { addresses::hide_changes(&cdp, id).await });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (cdp, process);
 }
 
 /// Windows holds on to files for a moment after those who had them open are gone.

@@ -6,25 +6,30 @@
 use std::{
     env, fs,
     fs::File,
-    io::{BufRead, BufReader as Lines, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader as Lines, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    process::Stdio,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, paths, session, session::Reply};
 use tokio::{
-    io::BufReader,
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
     sync::mpsc,
     task::spawn_blocking,
-    time::{interval, sleep},
+    time::{interval, sleep, timeout},
 };
 
 use crate::{
-    files::{compare, left, pack, unpack, write},
-    wire::{Answer, Entry, GREETING, Hello, Order, Project, receive, send},
+    files::{Draft, Pieces, compare, left},
+    plugin::{apart, is_ours, locate},
+    wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
+/// How long a plugin may take to end what it started once the connection is gone.
+const FAREWELL: Duration = Duration::from_secs(10);
 /// How often it says that it is there.
 const PULSE: Duration = Duration::from_secs(2);
 /// How often it looks for news of a run.
@@ -44,7 +49,11 @@ struct Home {
     directory: PathBuf,
     /// What was sent.
     sent: PathBuf,
+    /// What tests changed since then, and went to the other computer.
+    fetched: PathBuf,
     runs: PathBuf,
+    /// Whether a run ends when whoever started it is gone.
+    is_bound: bool,
 }
 
 impl Home {
@@ -57,7 +66,7 @@ impl Home {
         // Not in a folder with a dot, as many tools leave out what is in one.
         let base = home.join("everytest").join(&project.key);
         // Next to it is what EveryTest keeps itself.
-        let is_taken = ["runs", USED, SENT].contains(&project.name.to_lowercase().as_str());
+        let is_taken = ["runs", USED, SENT, FETCHED].contains(&project.name.to_lowercase().as_str());
         let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
@@ -67,12 +76,10 @@ impl Home {
         // First, so that nobody takes this one for unused.
         File::create(base.join(USED)).map_err(failed)?;
         forget_unused(&home.join("everytest"), UNUSED);
-        let root = root.canonicalize().map_err(failed)?;
-        #[cfg(windows)]
-        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = paths::canonical(&root).map_err(failed)?;
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
-        Ok(Self { root, directory, sent: base.join(SENT), runs })
+        Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })
     }
 
     fn log(&self, run: &str) -> PathBuf {
@@ -80,7 +87,18 @@ impl Home {
     }
 
     fn sent(&self) -> Vec<Entry> {
-        fs::read(&self.sent).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        listed(&self.sent)
+    }
+
+    /// Everything that the other computer had, too.
+    fn shared(&self) -> Vec<Entry> {
+        [self.sent(), listed(&self.fetched)].concat()
+    }
+
+    fn remember_fetched(&self, more: Vec<Entry>) -> std::io::Result<()> {
+        let mut fetched = listed(&self.fetched);
+        fetched.extend(more);
+        fs::write(&self.fetched, serde_json::to_vec(&fetched)?)
     }
 
     /// Whether any run still uses the files.
@@ -95,6 +113,7 @@ impl Home {
         for log in logs.iter().skip(REMEMBERED - 1).filter(|log| !session::is_going_on(log)) {
             let _ = fs::remove_file(session::mark(log));
             let _ = fs::remove_file(stopped(log));
+            let _ = fs::remove_file(told(log));
             let _ = fs::remove_file(log);
         }
     }
@@ -102,8 +121,14 @@ impl Home {
 
 /// Which files a project was sent.
 const SENT: &str = "sent.json";
+/// Which files it changed itself, that were fetched.
+const FETCHED: &str = "fetched.json";
 /// Its time says when a project was last asked for.
 const USED: &str = "used";
+
+fn listed(file: &Path) -> Vec<Entry> {
+    fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+}
 
 fn logs(runs: &Path) -> Vec<PathBuf> {
     let logs = fs::read_dir(runs).into_iter().flatten().flatten().map(|file| file.path());
@@ -133,12 +158,14 @@ pub enum Act {
     Leave,
     /// Says whether another one of these is still running.
     Alone,
+    /// Starts a plugin that came with EveryTest, and passes on what goes to it and comes from it.
+    Plugin,
 }
 
 impl Act {
     /// How many bytes [`Act::Leave`] writes.
     pub const LAST_WORDS: usize = 300_000;
-    const ALL: [Self; 5] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone];
+    const ALL: [Self; 6] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::Plugin];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -147,6 +174,7 @@ impl Act {
             Self::Silence => "silence",
             Self::Leave => "leave",
             Self::Alone => "alone",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -157,6 +185,9 @@ pub async fn act(name: &str) -> Result<()> {
     let act = act.ok_or_else(|| Error::Setup(format!("there is no agent \"{name}\"")))?;
     if act == Act::Serve {
         return serve().await;
+    }
+    if act == Act::Plugin {
+        return pass_on().await;
     }
     println!("{GREETING}{{\"variables\":[]}}");
     let (mut stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
@@ -179,7 +210,7 @@ pub async fn act(name: &str) -> Result<()> {
         Act::Silence => {
             let _ = std::io::copy(&mut stdin, &mut std::io::sink());
         }
-        Act::Echo | Act::Serve => {
+        Act::Echo | Act::Serve | Act::Plugin => {
             let mut buffer = vec![0; 64 * 1024];
             while let Ok(count @ 1..) = std::io::Read::read(&mut stdin, &mut buffer) {
                 stdout.write_all(&buffer[..count]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -187,6 +218,54 @@ pub async fn act(name: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Passes everything between the other side and the plugin that it names in its first line, until one of them hangs up.
+async fn pass_on() -> Result<()> {
+    let failed = |source| Error::Io { context: "the connection is gone".to_owned(), source };
+    println!("{GREETING}{{\"variables\":[]}}");
+    let (mut stdin, mut stdout) = (BufReader::new(tokio::io::stdin()), tokio::io::stdout());
+    let mut name = String::new();
+    stdin.read_line(&mut name).await.map_err(failed)?;
+    let started = beside_us(name.trim());
+    let mut answer = serde_json::to_vec(&started.as_ref().err()).unwrap_or_default();
+    answer.push(b'\n');
+    stdout.write_all(&answer).await.map_err(failed)?;
+    stdout.flush().await.map_err(failed)?;
+    let Ok(mut plugin) = started else { return Ok(()) };
+    let (Some(mut input), Some(mut output)) = (plugin.stdin.take(), plugin.stdout.take()) else { return Ok(()) };
+    let there = async move {
+        let _ = tokio::io::copy_buf(&mut stdin, &mut input).await;
+    };
+    let back = async {
+        let mut piece = vec![0; 64 * 1024];
+        while let Ok(count @ 1..) = output.read(&mut piece).await {
+            if stdout.write_all(&piece[..count]).await.is_err() || stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::pin!(back);
+    tokio::select! {
+        () = &mut back => {}
+        // Its machine has to end before it does, and it hears that nobody is there any more.
+        () = there => {
+            let _ = timeout(FAREWELL, back).await;
+        }
+    }
+    let _ = timeout(FAREWELL, plugin.wait()).await;
+    // Someone may still hold the other end of stdin, and reading from it cannot be given up.
+    std::process::exit(0)
+}
+
+/// Starts the plugin `name`, or says why not. Only one that came with EveryTest: nobody agreed to run another one here.
+fn beside_us(name: &str) -> std::result::Result<Child, String> {
+    let program = locate(name, Path::new(".")).filter(|program| is_ours(program));
+    let program = program.ok_or_else(|| format!("no plugin `{name}` came with EveryTest"))?;
+    let mut command = Command::new(program);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+    apart(&mut command);
+    command.spawn().map_err(|error| format!("the plugin `{name}` does not start: {error}"))
 }
 
 /// Does what the other side orders, over stdin and stdout, until it hangs up.
@@ -211,13 +290,17 @@ async fn serve() -> Result<()> {
             let _ = outbox.try_send((Answer::Alive {}, Vec::new()));
         }
     };
+    let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), outbox: outbox.clone() };
+        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
             if let Err(error) = agent.obey(order, bytes).await {
                 let _ = outbox.send((Answer::Problem(error.to_string()), Vec::new())).await;
+            }
+            if let Some(home) = agent.home.as_ref().filter(|home| home.is_bound) {
+                bound.get_or_init(|| Arc::clone(home));
             }
         }
     };
@@ -225,6 +308,9 @@ async fn serve() -> Result<()> {
         () = speak => {}
         () = pulse => {}
         () = listen => {}
+    }
+    if let Some(home) = bound.get().filter(|home| home.is_in_use()) {
+        let _ = session::stop(Some(&home.directory)).await;
     }
     // Reading from stdin cannot be cancelled, and would keep this process.
     std::process::exit(0)
@@ -234,6 +320,10 @@ struct Agent {
     home: Option<Arc<Home>>,
     /// The files that are expected.
     wanted: Vec<Entry>,
+    /// What tests changed in the run that was asked for last.
+    changed: Vec<Entry>,
+    /// The file that is arriving, and which of the expected ones it is.
+    draft: Option<(usize, Draft)>,
     outbox: Outbox,
 }
 
@@ -263,8 +353,9 @@ impl Agent {
                 }
                 self.wanted.clone_from(&entries);
                 let wants = spawn_blocking(move || {
-                    let wants = compare(&home.root, &home.sent(), &entries)?;
+                    let wants = compare(&home.root, &home.shared(), &entries)?;
                     fs::write(&home.sent, serde_json::to_vec(&entries)?)?;
+                    let _ = fs::remove_file(&home.fetched);
                     fs::create_dir_all(&home.directory)?;
                     Ok::<_, std::io::Error>((wants, home))
                 });
@@ -274,15 +365,24 @@ impl Agent {
                 // It gets ready while the files arrive.
                 tokio::spawn(async move { session::ensure(&home.directory, true).await });
             }
-            Order::Content { index, .. } => {
+            Order::Content { index, is_more, .. } => {
                 let home = self.home()?;
                 let entry = self.wanted.get(index).ok_or_else(|| Error::Setup("a file arrived that nobody asked for".into()))?;
-                let written = unpack(&bytes).and_then(|content| write(&home.root, &entry.path, entry.kind, &content));
-                written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+                let draft = self.draft.take().filter(|(of, _)| *of == index).map(|(_, draft)| draft);
+                let written = draft.map_or_else(|| Draft::new(&home.root, &entry.path), Ok).and_then(|mut draft| {
+                    draft.add(&bytes)?;
+                    if is_more { Ok(Some(draft)) } else { draft.put(entry.kind).map(|()| None) }
+                });
+                let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+                self.draft = written.map(|draft| (index, draft));
             }
-            Order::Run { run, from, options } => {
+            Order::Run { run, from, options, tells } => {
                 let home = self.home()?;
                 start(&home, &run, *options).await?;
+                if let Some(tells) = tells {
+                    tell(tells, home.log(&run))
+                        .map_err(|source| Error::Io { context: "nothing can tell the server about this run".into(), source })?;
+                }
                 tokio::spawn(follow(home.log(&run), from, self.outbox.clone()));
             }
             Order::Follow { run, from } => {
@@ -305,16 +405,31 @@ impl Agent {
                 let home = self.home()?;
                 let found =
                     spawn_blocking(move || results(&home, &run)).await.map_err(|error| Error::Setup(error.to_string()))?;
+                let changed = found.iter().filter(|result| result.left == Left::Changed);
+                self.changed = changed
+                    .map(|result| Entry { path: result.path.clone(), hash: result.hash.clone(), kind: Kind::File })
+                    .collect();
                 self.answer(Answer::Results(found)).await;
             }
             Order::Fetch(paths) => {
                 let home = self.home()?;
+                let fetched = self.changed.drain(..).filter(|entry| paths.contains(&entry.path)).collect();
+                home.remember_fetched(fetched)
+                    .map_err(|source| Error::Io { context: "cannot note which files were fetched".to_owned(), source })?;
                 for path in paths {
-                    let (home, asked) = (Arc::clone(&home), path.clone());
-                    let packed = spawn_blocking(move || pack(&home.root, &asked)).await;
-                    // One that is gone by now is told as empty.
-                    let packed = packed.ok().and_then(std::result::Result::ok).unwrap_or_default();
-                    let _ = self.outbox.send((Answer::Content { path, bytes: packed.len() }, packed)).await;
+                    let mut pieces = Pieces::of(&home.root, &path).ok();
+                    loop {
+                        let next =
+                            spawn_blocking(move || pieces.and_then(|mut pieces| Some((pieces.next().ok()?, pieces)))).await;
+                        // One that is gone by now is told as nothing at all.
+                        let ((packed, is_more), rest) =
+                            next.ok().flatten().map_or_else(Default::default, |(piece, rest)| (piece, Some(rest)));
+                        pieces = rest;
+                        let answer = Answer::Content { path: path.clone(), bytes: packed.len(), is_more };
+                        if self.outbox.send((answer, packed)).await.is_err() || !is_more {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -323,7 +438,8 @@ impl Agent {
 }
 
 /// Starts a run, unless an earlier connection did.
-async fn start(home: &Home, run: &str, options: Options) -> Result<()> {
+async fn start(home: &Home, run: &str, mut options: Options) -> Result<()> {
+    options.ground.root = Some(home.root.clone());
     let log = home.log(run);
     home.forget_old_runs();
     // Another connection may have been faster with the same folder.
@@ -331,6 +447,23 @@ async fn start(home: &Home, run: &str, options: Options) -> Result<()> {
         sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+
+/// Is there once something tells a server about the run with this log.
+fn told(log: &Path) -> PathBuf {
+    log.with_extension("told")
+}
+
+/// Starts what tells a server about a run, unless an earlier connection did. It goes on when this connection ends.
+fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
+    match File::create_new(told(&log)) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
+        begun => begun?,
+    };
+    let mut command = std::process::Command::new(env::current_exe()?);
+    let mut process = session::detached(command.arg("tell").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))?;
+    let telling = serde_json::to_vec(&Telling { tells, log })?;
+    process.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(&telling))
 }
 
 /// Tells what a run said and says, without the first `from` replies.
@@ -398,7 +531,7 @@ fn results(home: &Home, run: &str) -> Vec<crate::wire::Result> {
     let leaves = leaves.and_then(|line| serde_json::from_str(&line).ok());
     let Some(Reply::Leaves(leaves)) = leaves else { return Vec::new() };
     // Some file systems only know seconds.
-    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves)
+    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves, &made(&home.root))
 }
 
 #[cfg(test)]

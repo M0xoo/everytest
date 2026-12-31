@@ -3,7 +3,7 @@
 use std::{process::Stdio, sync::Mutex as Held};
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
     from_json, serve, to_json,
 };
@@ -57,6 +57,10 @@ impl Plugin for Ssh {
 
     fn kinds(&self) -> Vec<String> {
         vec![KIND.to_owned()]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "host".to_owned(), description: "The machine, as `ssh` takes it".to_owned() }])
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
@@ -175,6 +179,8 @@ fn explain(host: &str, said: &[String]) -> String {
             "{who} answers, but lets none of your SSH keys in, and EveryTest asks for no passwords. If your key has a passphrase, \
              unlock it first with `ssh-add`. `{command}` has to work without a question ({denied})"
         )
+    } else if let Some(gone) = find("Could not resolve hostname").or_else(|| find("timed out")) {
+        format!("{gone}. Is it on, and does this computer reach its network (a VPN, for example)?")
     } else {
         said.iter().rfind(|line| !line.contains("UNKNOWN port")).unwrap_or(last).clone()
     }
@@ -203,7 +209,13 @@ mod tests {
         assert!(explained("box", &[denied]).contains("`ssh-add`"));
         let closed = "Connection closed by UNKNOWN port 65535";
         assert!(explained("box", &[denied, closed]).starts_with("the jump host on the way to box answers"));
-        assert!(explained("box", &["ssh: Could not resolve hostname way", closed]).ends_with("hostname way"));
+        let unknown = "ssh: Could not resolve hostname way";
+        assert!(explained("box", &[unknown, closed]).starts_with("ssh: Could not resolve hostname way. Is it on"));
+        assert!(explained("box", &["ssh: connect to host box port 22: Operation timed out"]).contains("a VPN, for example"));
+        assert_eq!(
+            explained("box", &["kex_exchange_identification: read: reset", closed]),
+            "kex_exchange_identification: read: reset"
+        );
         assert_eq!(explained("box", &[closed]), closed);
     }
 }

@@ -23,12 +23,29 @@ test('a command is asked about once, and then runs', async ({ terminal, office }
   expect(JSON.parse(office.read('everytest.lock')).programs['ssh -T -o BatchMode=yes box'].sha256).toHaveLength(64);
 });
 
+test('all commands of a list are asked about at once, and CI can use each', async ({ terminal, office }) => {
+  const list = (...names: string[]) =>
+    `office:\n  machines: { linux: [${names.join(', ')}] }\n  connection: { command: "ssh -T -o BatchMode=yes {name}" }\n`;
+  office.write({ 'machines.yml': list('box', 'nobody') });
+  await ask({ terminal, office }, 'y');
+  await expect(terminal).toHaveExitCode(0);
+  const said = await terminal.output();
+  expect(said.match(/\[y\/N\]/g)).toHaveLength(1);
+  expect(said).toContain('ssh -T -o BatchMode=yes box');
+  expect(said).toContain('ssh -T -o BatchMode=yes nobody');
+  const { programs } = JSON.parse(office.read('everytest.lock'));
+  expect(Object.keys(programs)).toEqual(['ssh -T -o BatchMode=yes box', 'ssh -T -o BatchMode=yes nobody']);
+  // The first is off now.
+  office.write({ 'machines.yml': list('nobody', 'box') });
+  expect((await office.run(AFAR, { CI: '1', XDG_CONFIG_HOME: `${office.folder}/nothing` })).exitCode).toBe(0);
+});
+
 test('a new plugin passes its checks, and is asked about again when it changes', async ({ terminal, office }) => {
   const made = await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
   expect(made.stdout).toContain('everytest plugin check ./tools/tunnel.mjs');
   const checked = await office.run(['plugin', 'check', './tools/tunnel.mjs']);
   expect(checked.stdout).not.toContain('✗');
-  expect(checked.stdout.match(/✓/g)).toHaveLength(10);
+  expect(checked.stdout.match(/✓/g)).toHaveLength(12);
   expect(checked.exitCode).toBe(0);
 
   office.write({ 'machines.yml': 'office:\n  connection: { plugin: ./tools/tunnel.mjs }\n' });
@@ -43,6 +60,23 @@ test('a new plugin passes its checks, and is asked about again when it changes',
   expect((await office.run(AFAR, elsewhere)).stderr).toContain('is not what everytest.lock has a checksum of');
   await office.here('rm everytest.lock');
   expect((await office.run(AFAR, elsewhere)).stderr).toContain('is not in everytest.lock');
+});
+
+test('a plugin can be a folder, of which every file counts', async ({ terminal, office }) => {
+  await office.run(['plugin', 'new', 'connection', 'tools/tunnel/plugin.mjs']);
+  office.write({
+    'tools/tunnel/lib/more.mjs': 'export {};\n',
+    'tools/tunnel/plugin.mjs': office.read('tools/tunnel/plugin.mjs') + "\nawait import('./lib/more.mjs');\n",
+    'machines.yml': 'office:\n  connection: { plugin: ./tools/tunnel }\n',
+  });
+  await ask({ terminal, office }, 'y');
+  await expect(terminal).toHaveExitCode(0);
+  const elsewhere = { CI: '1', XDG_CONFIG_HOME: `${office.folder}/nothing` };
+  expect((await office.run(AFAR, elsewhere)).exitCode).toBe(0);
+  // As when only some of it was copied.
+  await office.here('rm tools/tunnel/lib/more.mjs');
+  expect((await office.run(AFAR)).stderr).toContain('which is not the version in the lock file');
+  expect((await office.run(AFAR, elsewhere)).stderr).toContain('is not what everytest.lock has a checksum of');
 });
 
 test('a plugin that answers `invalid` when it connects again ends the run at once', async ({ terminal, office }) => {
@@ -70,7 +104,7 @@ test('a plugin that answers `invalid` when it connects again ends the run at onc
 test('our own SSH plugin passes the same checks', async ({ office, host }) => {
   const { stdout, exitCode } = await office.run(['plugin', 'check', 'ssh', `host=${host}`]);
   expect(stdout).not.toContain('✗');
-  expect(stdout.match(/✓/g)).toHaveLength(10);
+  expect(stdout.match(/✓/g)).toHaveLength(12);
   expect(exitCode).toBe(0);
 });
 
@@ -78,9 +112,19 @@ test.describe('the checks find a plugin that', () => {
   // What is wrong with it, and which check says so.
   const cases: Record<string, [string, string, string]> = {
     'treats bytes as text': [`data: bytes.toString('base64')`, `data: Buffer.from(String(bytes)).toString('base64')`, 'passes on every byte as it is'],
-    'never tells the end': [`child.on('close', code => tell('ended', { code }));`, '', 'tells the end of a program'],
+    'never tells the end': [`child.on('close', (code, signal) => tell('ended', { code: code ?? 128 + constants.signals[signal] }));`, '', 'tells the end of a program'],
     'leaves programs behind': [`programs.get(session)?.child?.kill();`, '', 'ends the program when its session is closed'],
     'answers everything': [`throw failure('unsupported', \`unsupported action \${action}\`);`, 'return null;', 'refuses an action it does not know'],
+    'keeps to itself what a program complained of': [
+      `child.stderr.on('data', text => tell('said', { text: String(text) }));`,
+      '',
+      'says what a program complained of, and how it ended',
+    ],
+    'does not know how a killed program ended': [
+      'code: code ?? 128 + constants.signals[signal]',
+      'code',
+      'says what a program complained of, and how it ended',
+    ],
     'waits for more before it sends': [
       `child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));`,
       `let kept = Buffer.alloc(0); child.stdout.on('data', bytes => { kept = Buffer.concat([kept, bytes]); if (kept.length < 200 && !kept.includes(10)) return; tell('data', { data: kept.toString('base64') }); kept = Buffer.alloc(0); });`,

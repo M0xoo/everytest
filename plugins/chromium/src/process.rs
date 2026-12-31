@@ -124,13 +124,11 @@ mod platform {
         ptr,
         sync::{Arc, Mutex},
         thread,
-        time::Duration,
     };
 
     use tokio::{
         process::{Child, ChildStderr, Command},
         sync::mpsc,
-        time::{sleep, timeout},
     };
     use windows::{
         Win32::{
@@ -139,9 +137,8 @@ mod platform {
             System::{
                 JobObjects::{
                     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-                    SetInformationJobObject, TerminateJobObject,
+                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                    TerminateJobObject,
                 },
                 Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
             },
@@ -151,9 +148,6 @@ mod platform {
 
     use super::gather;
     use crate::cdp::Cdp;
-
-    /// How long those who are told to end may take.
-    const FAREWELL: Duration = Duration::from_secs(5);
 
     pub struct Process {
         child: Child,
@@ -177,24 +171,7 @@ mod platform {
             // SAFETY: the job is open as long as we are. It fails only when all of it is already gone.
             let _ = unsafe { TerminateJobObject(handle(&self.job), 1) };
             self.ended().await;
-            // What it started may take longer, and keeps the folder they all are in from being deleted.
-            let _ = timeout(FAREWELL, async {
-                while is_busy(&self.job) {
-                    sleep(Duration::from_millis(2)).await;
-                }
-            })
-            .await;
         }
-    }
-
-    /// Whether anybody is left in the job.
-    fn is_busy(job: &OwnedHandle) -> bool {
-        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        let size = size_of_val(&counts) as u32;
-        let kind = JobObjectBasicAccountingInformation;
-        // SAFETY: `counts` is what this kind of information is made of.
-        let asked = unsafe { QueryInformationJobObject(Some(handle(job)), kind, (&raw mut counts).cast(), size, None) };
-        asked.is_ok() && counts.ActiveProcesses > 0
     }
 
     /// The first version that takes the pipes of whoever starts it.
@@ -383,23 +360,5 @@ mod tests {
         while !is_called(ADDRESS).await {}
         process.kill().await;
         assert!(!is_called(ADDRESS).await);
-    }
-
-    #[tokio::test]
-    async fn nobody_is_left_in_the_folder_of_a_browser_that_was_ended() {
-        let folder = std::env::temp_dir().join(format!("everytest-ended-{}", std::process::id()));
-        for _ in 0..5 {
-            std::fs::create_dir_all(&folder).unwrap();
-            let mut command = Command::new("powershell");
-            let many = "1..12 | ForEach-Object { Start-Process ping -ArgumentList '-n 600 127.0.0.118' -NoNewWindow }; \
-                        Set-Content started 1; Start-Sleep 600 #";
-            command.args(["-NoProfile", "-Command", many]).current_dir(&folder);
-            let (_cdp, mut process) = super::start(command).unwrap();
-            while !folder.join("started").exists() {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            process.kill().await;
-            std::fs::remove_dir_all(&folder).unwrap();
-        }
     }
 }

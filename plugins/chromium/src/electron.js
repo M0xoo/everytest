@@ -28,6 +28,8 @@
   globalThis[Symbol.for('everytest')] = { electron, start };
   if (!isHidden) return;
 
+  // Until when a window comes back when macOS takes it away.
+  const settling = new Map();
   for (const flag of ['renderer-backgrounding', 'background-timer-throttling', 'backgrounding-occluded-windows']) {
     app.commandLine.appendSwitch(`disable-${flag}`);
   }
@@ -36,6 +38,11 @@
     app.setActivationPolicy('prohibited');
     app.setActivationPolicy = () => {};
     app.dock.show = async () => {};
+    const hide = app.hide.bind(app);
+    app.hide = () => {
+      settling.clear();
+      hide();
+    };
   }
   app.focus = () => {};
   electron.Menu.prototype.popup = () => {};
@@ -68,27 +75,52 @@
     else window.setSkipTaskbar(true);
     window.setIgnoreMouseEvents = () => {};
     const drop = () => (front = front.filter((other) => other !== window));
-    window.on('hide', drop);
-    window.on('closed', drop);
+    window.on('closed', () => {
+      drop();
+      settling.delete(window);
+    });
     window.isFocused = () => front.at(-1) === window;
     window.focus = () => {
       if (window.isVisible()) raise(window);
+    };
+    // macOS takes away what a program shows before it has settled, and says that a window hides when another covers it.
+    const [isVisible, showInactive] = [window.isVisible.bind(window), window.showInactive.bind(window)];
+    const look = () => {
+      if (!settling.has(window)) return;
+      if (!isVisible()) showInactive();
+      if (Date.now() < settling.get(window)) setTimeout(look, 20);
+      else settling.delete(window);
+    };
+    const keep = () => {
+      if (process.platform !== 'darwin') return;
+      const isKept = settling.has(window);
+      settling.set(window, Date.now() + 1000);
+      if (!isKept) look();
+    };
+    window.on('hide', () => {
+      if (!window.isVisible()) drop();
+    });
+    window.isVisible = () => settling.has(window) || isVisible();
+    window.showInactive = () => {
+      showInactive();
+      keep();
     };
     window.show = () => {
       window.showInactive();
       raise(window);
     };
-    setImmediate(() => {
-      if (window.isDestroyed() || !window.isVisible()) return;
-      raise(window);
-      // macOS takes away what a program shows before it has settled.
-      const end = Date.now() + 1000;
-      const look = () => {
-        if (window.isDestroyed() || !front.includes(window)) return;
-        if (!window.isVisible()) window.showInactive();
-        else if (Date.now() < end) setTimeout(look, 20);
+    for (const name of ['hide', 'minimize']) {
+      const away = window[name].bind(window);
+      window[name] = () => {
+        settling.delete(window);
+        away();
       };
-      if (process.platform === 'darwin') look();
+    }
+    // Before macOS has its turn: later nobody can tell which of the two hid it.
+    queueMicrotask(() => {
+      if (window.isDestroyed() || !isVisible()) return;
+      raise(window);
+      keep();
     });
   });
 }

@@ -14,7 +14,9 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Typed, Usage, VIEW, View};
+use everytest_plugin_sdk::{
+    Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Typed, Usage, VIEW, View, phases,
+};
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
@@ -76,73 +78,70 @@ pub fn film_actions() -> [Action; 2] {
         .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
 }
 
+const ACTIONS: &[(ActionKind, &str, &str)] = &[
+    (ActionKind::Act, "tap", "Tap what was selected, once it can be; { position: { x, y } }"),
+    (ActionKind::Act, "click", "The same as tap"),
+    (ActionKind::Act, "doubleTap", "Tap it twice"),
+    (ActionKind::Act, "longPress", "Hold a finger on it; { duration } in milliseconds"),
+    (
+        ActionKind::Act,
+        "swipe",
+        "Move a finger `up`, `down`, `left` or `right` over it, or over the screen; { distance } from 0 to 1",
+    ),
+    (
+        ActionKind::Act,
+        "drag",
+        "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
+    ),
+    (
+        ActionKind::Act,
+        "tapAt",
+        "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
+    ),
+    (ActionKind::Act, "eraseText", "Remove so many characters from the end of the field that has the focus"),
+    (ActionKind::Act, "hideKeyboard", "Put the keyboard away"),
+    (ActionKind::Act, "waitUntilStill", "Wait until nothing has moved for { still } milliseconds, for { limit } at most"),
+    (ActionKind::Act, "scrollIntoView", "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }"),
+    (ActionKind::Act, "fill", "Replace the text of a field"),
+    (ActionKind::Act, "clear", "Empty a field"),
+    (ActionKind::Act, "type", "Type a text into what has the focus, or into what was selected"),
+    (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
+    (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
+    (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
+    (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
+    (ActionKind::Read, "count", "How many elements match"),
+    (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
+    (ActionKind::Read, VIEW, "What there is to see"),
+    (ActionKind::Read, "outline", "What is on the screen, one element per line"),
+    (ActionKind::Select, "getByText", "By the words on it: a part of them in any case, a regular expression, or { exact: true }"),
+    (ActionKind::Select, "getByRole", "By its role; { name, exact, checked, selected, disabled }"),
+    (ActionKind::Select, "getByLabel", "By its label for accessibility"),
+    (ActionKind::Select, "getByPlaceholder", "By the hint of an empty field"),
+    (ActionKind::Select, "getByTestId", "By its identifier"),
+    (
+        ActionKind::Select,
+        "matching",
+        "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
+    ),
+    (ActionKind::Select, "filter", "Of the matches, those with { hasText, hasNotText }"),
+    (ActionKind::Select, "first", "The first match"),
+    (ActionKind::Select, "last", "The last match"),
+    (ActionKind::Select, "nth", "The match at a position; negative ones count from the end"),
+    (ActionKind::Expect, "toBeVisible", "It can be seen"),
+    (ActionKind::Expect, "toBeHidden", "It is not there or cannot be seen"),
+    (ActionKind::Expect, "toHaveCount", "So many elements match"),
+    (ActionKind::Expect, "toHaveText", "Its text is this, or fits a regular expression"),
+    (ActionKind::Expect, "toContainText", "This is a part of its text"),
+    (ActionKind::Expect, "toHaveValue", "The field holds this"),
+    (ActionKind::Expect, "toBeEnabled", "It can be used"),
+    (ActionKind::Expect, "toBeDisabled", "It cannot be used"),
+    (ActionKind::Expect, "toBeChecked", "It is checked or switched on"),
+    (ActionKind::Expect, "toBeSelected", "It is selected"),
+    (ActionKind::Expect, "toBeFocused", "It has the focus"),
+];
+
 /// The actions that [`answer`] knows for every platform.
 pub fn actions() -> Vec<Action> {
-    const ACTIONS: &[(ActionKind, &str, &str)] = &[
-        (ActionKind::Act, "tap", "Tap what was selected, once it can be; { position: { x, y } }"),
-        (ActionKind::Act, "click", "The same as tap"),
-        (ActionKind::Act, "doubleTap", "Tap it twice"),
-        (ActionKind::Act, "longPress", "Hold a finger on it; { duration } in milliseconds"),
-        (
-            ActionKind::Act,
-            "swipe",
-            "Move a finger `up`, `down`, `left` or `right` over it, or over the screen; { distance } from 0 to 1",
-        ),
-        (
-            ActionKind::Act,
-            "drag",
-            "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
-        ),
-        (
-            ActionKind::Act,
-            "tapAt",
-            "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
-        ),
-        (ActionKind::Act, "eraseText", "Remove so many characters from the end of the field that has the focus"),
-        (ActionKind::Act, "hideKeyboard", "Put the keyboard away"),
-        (ActionKind::Act, "waitUntilStill", "Wait until nothing has moved for { still } milliseconds, for { limit } at most"),
-        (ActionKind::Act, "scrollIntoView", "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }"),
-        (ActionKind::Act, "fill", "Replace the text of a field"),
-        (ActionKind::Act, "clear", "Empty a field"),
-        (ActionKind::Act, "type", "Type a text into what has the focus, or into what was selected"),
-        (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
-        (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
-        (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
-        (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
-        (ActionKind::Read, "count", "How many elements match"),
-        (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
-        (ActionKind::Read, VIEW, "What there is to see"),
-        (ActionKind::Read, "outline", "What is on the screen, one element per line"),
-        (
-            ActionKind::Select,
-            "getByText",
-            "By the words on it: a part of them in any case, a regular expression, or { exact: true }",
-        ),
-        (ActionKind::Select, "getByRole", "By its role; { name, exact, checked, selected, disabled }"),
-        (ActionKind::Select, "getByLabel", "By its label for accessibility"),
-        (ActionKind::Select, "getByPlaceholder", "By the hint of an empty field"),
-        (ActionKind::Select, "getByTestId", "By its identifier"),
-        (
-            ActionKind::Select,
-            "matching",
-            "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
-        ),
-        (ActionKind::Select, "filter", "Of the matches, those with { hasText, hasNotText }"),
-        (ActionKind::Select, "first", "The first match"),
-        (ActionKind::Select, "last", "The last match"),
-        (ActionKind::Select, "nth", "The match at a position; negative ones count from the end"),
-        (ActionKind::Expect, "toBeVisible", "It can be seen"),
-        (ActionKind::Expect, "toBeHidden", "It is not there or cannot be seen"),
-        (ActionKind::Expect, "toHaveCount", "So many elements match"),
-        (ActionKind::Expect, "toHaveText", "Its text is this, or fits a regular expression"),
-        (ActionKind::Expect, "toContainText", "This is a part of its text"),
-        (ActionKind::Expect, "toHaveValue", "The field holds this"),
-        (ActionKind::Expect, "toBeEnabled", "It can be used"),
-        (ActionKind::Expect, "toBeDisabled", "It cannot be used"),
-        (ActionKind::Expect, "toBeChecked", "It is checked or switched on"),
-        (ActionKind::Expect, "toBeSelected", "It is selected"),
-        (ActionKind::Expect, "toBeFocused", "It has the focus"),
-    ];
     let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
         name: (*name).into(),
         description: (*about).into(),
@@ -165,25 +164,63 @@ const STANDS_FOR: Duration = Duration::from_millis(200);
 /// Looks whenever something changes, until `seen` is content.
 pub async fn until<T>(driver: &impl Driver, end: Instant, seen: impl Fn(&Screen) -> Result<Outcome<T>>) -> Result<T> {
     let mut last = "the screen did not answer".to_owned();
+    // What is waited for, and since when.
+    let mut waiting: Option<(&str, Instant)> = None;
     loop {
+        let looked = Instant::now();
         let Ok(screen) = timeout_at(end + Duration::from_secs(1), driver.look()).await else {
             return Err(PluginError::timeout(last));
         };
         let screen = screen?;
         match seen(&screen)? {
-            Ok(outcome) => return Ok(outcome),
-            Err(reason) => last = reason,
+            Ok(outcome) => {
+                if let Some((kind, since)) = waiting {
+                    phases::note(kind, None, since, looked - since);
+                    phases::note(phases::NOTICE, None, looked, looked.elapsed());
+                }
+                return Ok(outcome);
+            }
+            Err(reason) => {
+                let kind = hindrance(&reason);
+                if waiting.is_none_or(|(before, _)| before != kind) {
+                    if let Some((before, since)) = waiting {
+                        phases::note(before, None, since, looked - since);
+                    }
+                    waiting = Some((kind, looked));
+                }
+                last = reason;
+            }
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            if let Some((kind, since)) = waiting {
+                phases::note(phases::LIMIT, Some(kind.to_owned()), since, since.elapsed());
+            }
             return Err(PluginError::timeout(last));
         }
         driver.wait(screen.changes, left.min(LONGEST_WAIT)).await?;
     }
 }
 
+const NOTHING: &str = "nothing on the screen matches";
+const DISABLED: &str = " is disabled";
+const COVERED: &str = " is covered by another window";
+
 fn nothing() -> String {
-    "nothing on the screen matches".to_owned()
+    NOTHING.to_owned()
+}
+
+/// The kind of phase that a wait for this reason is.
+fn hindrance(reason: &str) -> &'static str {
+    if reason == NOTHING {
+        phases::FIND
+    } else if reason.ends_with(DISABLED) {
+        phases::ENABLED
+    } else if reason.ends_with(COVERED) {
+        phases::COVERED
+    } else {
+        phases::CONDITION
+    }
 }
 
 /// The one element that is meant. Those out of sight only count if there is no other.
@@ -221,7 +258,7 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
             };
             let element = &screen.elements[index];
             if !element.is_enabled {
-                return Ok(Err(format!("{} is disabled", screen.describe(index))));
+                return Ok(Err(format!("{}{DISABLED}", screen.describe(index))));
             }
             let point = match position {
                 Some(Point { x, y }) => Point { x: element.area.left + x, y: element.area.top + y },
@@ -233,7 +270,7 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
             Ok(match screen.covering(index, point) {
                 None => Ok(Found::At(point, index)),
                 window if window == screen.keyboard => Ok(Found::UnderKeyboard),
-                _ => Err(format!("{} is covered by another window", screen.describe(index))),
+                _ => Err(format!("{}{COVERED}", screen.describe(index))),
             })
         };
         let found = match seen.take().map(|screen| find(&screen)).transpose()? {
@@ -244,7 +281,7 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
             Found::At(point, element) if before.replace(point) == Some(point) || (!D::TOUCHES_PLACES && position.is_none()) => {
                 return Ok(Finger { on: position.is_none().then_some(element), ..Finger::tap(point) });
             }
-            Found::At(..) => sleep(STILL_FOR).await,
+            Found::At(..) => phases::spend(phases::NOTICE, sleep(STILL_FOR)).await,
             Found::OutOfSight(screen) => seen = scroll_to(driver, usage, None, end, screen).await?,
             Found::UnderKeyboard => {
                 if !driver.hide_keyboard().await? {
@@ -284,7 +321,7 @@ async fn refused(end: Instant) -> Result<()> {
     if Instant::now() >= end {
         return Err(PluginError::timeout("the system refuses the touch"));
     }
-    sleep(STILL_FOR).await;
+    phases::spend(phases::LOAD, sleep(STILL_FOR)).await;
     Ok(())
 }
 
@@ -389,6 +426,16 @@ pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
 
 /// Answers an action that [`actions`] lists.
 pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
+    let is_act = ACTIONS.iter().any(|(kind, name, _)| *name == action && *kind == ActionKind::Act);
+    let whole = match action {
+        "screenshot" | FILM | END_FILM => phases::EVIDENCE,
+        _ if is_act => phases::INPUT,
+        _ => phases::ENGINE,
+    };
+    phases::spend(whole, perform(driver, action, usage, directory)).await
+}
+
+async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
     let first = usage.args.first().unwrap_or(&Value::Null);
     // What was there in the meantime counts as well.
     let since_touch = usage.args.last().is_some_and(|options| options["sinceTouch"] == true);
@@ -494,6 +541,9 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             let area = |screen: &Screen| -> Result<Outcome<Area>> {
                 if has_target {
                     return Ok(only_one(screen, usage)?.map(|element| screen.elements[element].area));
+                }
+                if D::TOUCHES_PLACES {
+                    return Ok(screen.whole().map(|area| screen.above_keyboard(area)).ok_or_else(nothing));
                 }
                 Ok(screen
                     .elements

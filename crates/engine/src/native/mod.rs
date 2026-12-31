@@ -31,6 +31,7 @@ mod launched;
 mod line;
 mod looks;
 mod modules;
+pub use files::is_script;
 pub use modules::{Translated, resolve};
 mod network;
 mod overlays;
@@ -40,6 +41,7 @@ mod promises;
 mod proxies;
 mod request;
 mod run;
+pub use run::snippet;
 mod scripts;
 mod selector;
 mod settings;
@@ -55,12 +57,17 @@ mod windows;
 mod wires;
 mod workers;
 
+/// The config a run in `directory` uses, if it has one.
+pub fn config_file(asked: Option<&Path>, directory: &Path) -> Option<PathBuf> {
+    config::find(asked, directory).ok().flatten()
+}
+
 use std::{
     cell::{Cell, LazyCell, RefCell},
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -85,7 +92,7 @@ use line::Line;
 use modules::Modules;
 use steps::RunningTest;
 use tracing::Tracers;
-use value::{Fields, Place, Scope, Stop, Value};
+use value::{Place, Scope, Stop, Value};
 
 /// How deep the functions of a test can call each other depends on this.
 const STACK: usize = 64 * 1024 * 1024;
@@ -107,12 +114,16 @@ struct World {
     /// The known devices, which take long to read and are seldom used.
     devices: Rc<LazyCell<Value>>,
     depth: Cell<usize>,
+    /// A loop lets others go on for a moment, which is no waiting.
+    is_looping: Cell<bool>,
     random: Cell<u64>,
     /// Where the test's code last called something.
     calling: RefCell<Option<Place>>,
     tracers: Tracers,
     declaring: RefCell<Option<Rc<Suite>>>,
     test: RefCell<Option<Rc<RunningTest>>>,
+    /// What a hook has instead that runs when no test does.
+    hook: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
     table: RefCell<Option<Table>>,
     project: RefCell<Option<Rc<config::Project>>>,
@@ -143,7 +154,7 @@ impl World {
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
         }
-        let environment = Value::object(Fields::new());
+        let environment = Value::Object(Rc::new(value::Object { ignores_case: cfg!(windows), ..value::Object::default() }));
         globals.declare(&"process".into(), process::process(&directory, environment.clone()));
         Rc::new(Self {
             directory,
@@ -159,11 +170,13 @@ impl World {
             test_function: TestFunction::value(Rc::new([])),
             devices: Rc::new(LazyCell::new(config::devices)),
             depth: Cell::default(),
+            is_looping: Cell::default(),
             random: Cell::new(RandomState::new().build_hasher().finish() | 1),
             calling: RefCell::default(),
             tracers: Tracers::default(),
             declaring: RefCell::default(),
             test: RefCell::default(),
+            hook: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
             project: RefCell::default(),
@@ -209,8 +222,8 @@ impl World {
 
     /// Something went wrong where nothing waits for it, such as in a timer.
     fn blame(&self, stop: Stop) {
-        if let Some(test) = self.test() {
-            test.give_up(stop);
+        if let Some(running) = self.test().or_else(|| self.hook.borrow().clone()) {
+            running.give_up(stop);
         }
     }
 
@@ -285,13 +298,21 @@ async fn work(
             message = mail.recv() => message,
         };
         match message {
-            Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
+            Some(ToWorker::Reply { id, result, error, phases }) => {
+                world.line.answer(id, error.map_or(Ok(result), Err), phases);
+            }
             Some(ToWorker::Event { session, event, data, .. }) => {
                 world.line.tell(&world, session, &event, data.as_ref());
                 if event == "url"
                     && let Some(journal) = &*world.journal.borrow()
                 {
                     journal.loaded();
+                }
+                if event == "note"
+                    && let Some(Ok(data)) = data.map(|data| serde_json::from_str::<serde_json::Value>(data.get()))
+                    && let Some(text) = data["text"].as_str()
+                {
+                    world.tracers.printed(&format!("{text}\n"), false);
                 }
             }
             Some(ToWorker::Abort {}) | None => return,

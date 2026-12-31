@@ -12,6 +12,11 @@ pub const GREETING: &str = "everytest-agent ";
 /// The same when there is no EveryTest yet; the system and the processor follow.
 pub const WANTS: &str = "everytest-wants ";
 
+/// How long a message may be: a project of a million files has room.
+const LONGEST: u64 = 256 << 20;
+/// How many bytes may follow a message.
+const MOST: usize = 8 << 20;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Hello {
     /// The names of the variables tests see there.
@@ -27,6 +32,9 @@ pub struct Project {
     pub name: String,
     /// Where in it tests run, separated by `/`.
     pub directory: String,
+    /// Whether a run ends when whoever started it is gone.
+    #[serde(default)]
+    pub is_bound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +53,29 @@ pub enum Kind {
     Link,
 }
 
+/// The server that gets to know what happens in a run.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Tells {
+    pub server: String,
+    /// What the run is called there.
+    pub run: String,
+    pub key: String,
+}
+
+impl std::fmt::Debug for Tells {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} at {}", self.run, self.server)
+    }
+}
+
+/// What the program gets on its stdin that tells about a run.
+#[derive(Serialize, Deserialize)]
+pub struct Telling {
+    pub tells: Tells,
+    /// Where the session writes what the run says.
+    pub log: PathBuf,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Order {
@@ -52,16 +83,20 @@ pub enum Order {
     Project(Project),
     /// All files of the project. Answered with [`Answer::Wants`] once no run uses them.
     Files(Vec<Entry>),
-    /// The content of one of them follows, compressed.
+    /// The content of one of them follows, or a piece of it, compressed.
     Content {
         index: usize,
         bytes: usize,
+        is_more: bool,
     },
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
     Run {
         run: String,
         from: usize,
         options: Box<Options>,
+        /// Who gets to know what happens in it, also when nobody here follows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tells: Option<Tells>,
     },
     /// Tells about a run that was started.
     Follow {
@@ -95,8 +130,6 @@ pub struct Result {
     pub path: String,
     pub hash: String,
     pub left: Left,
-    /// The hash it had when it was sent.
-    pub was: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -115,10 +148,11 @@ pub enum Answer {
     /// Nobody knows this run.
     Unknown {},
     Results(Vec<Result>),
-    /// The content of a file follows, compressed.
+    /// The content of a file follows, or a piece of it, compressed. Nothing follows if the file is gone.
     Content {
         path: String,
         bytes: usize,
+        is_more: bool,
     },
     Problem(String),
 }
@@ -142,7 +176,10 @@ impl Frame for Answer {
 
 /// Reads a message and what follows it; `None` when the other side is gone.
 pub async fn receive<T: Frame>(reader: &mut (impl AsyncBufRead + Unpin), line: &mut String) -> io::Result<Option<(T, Vec<u8>)>> {
-    let Some(frame) = read_frame::<T, _>(reader, line).await? else { return Ok(None) };
+    let Some(frame) = read_frame::<T, _>(&mut (&mut *reader).take(LONGEST), line).await? else { return Ok(None) };
+    if frame.bytes() > MOST {
+        return Err(io::Error::other("more follows than ever is sent at once"));
+    }
     let mut bytes = vec![0; frame.bytes()];
     match reader.read_exact(&mut bytes).await {
         Ok(_) => Ok(Some((frame, bytes))),

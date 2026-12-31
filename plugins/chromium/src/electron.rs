@@ -13,8 +13,8 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{ChildStderr, Command},
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    process::Command,
     sync::watch,
     time::timeout,
 };
@@ -30,7 +30,7 @@ use crate::{
 
 const PRELUDE: &str = include_str!("electron.js");
 /// Node speaks to whoever connects, without sessions.
-const NODE: &str = "";
+pub const NODE: &str = "";
 /// How many of its last lines an app is quoted with when it does not start.
 const QUOTED: usize = 8;
 /// How long Node may take to pause before it is let go once more.
@@ -121,13 +121,14 @@ async fn heard(said: &mut watch::Receiver<Said>, what: impl Fn(&Said) -> Option<
     what(&known).cloned().ok_or_else(ended)
 }
 
-async fn listen(errors: ChildStderr, say: watch::Sender<Said>, node: Arc<Mutex<Option<Arc<Cdp>>>>) {
+async fn listen(errors: impl AsyncRead + Unpin, say: watch::Sender<Said>, node: Arc<Mutex<Option<Arc<Cdp>>>>) {
     let mut lines = BufReader::new(errors).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if line.starts_with("Waiting for the debugger to disconnect")
             && let Some(node) = &*node.lock().unwrap()
         {
-            node.hang_up();
+            // It has answered before it says so, and that may not have been read yet.
+            node.say_goodbye();
         }
         say.send_modify(|said| {
             if let Some(address) = line.strip_prefix("Debugger listening on ") {
@@ -202,12 +203,39 @@ impl Main {
         self.run("globalThis[Symbol.for('everytest')].start()").await
     }
 
+    /// Asks the app to end, and waits until no code of its own runs any more.
     pub async fn quit(&self) {
-        // It may be gone before it has answered.
-        let _ = self.run("setImmediate(() => globalThis[Symbol.for('everytest')].electron.app.quit()), undefined").await;
+        // The answer never comes: Node takes the connection with it. It would come if nobody kept the promise.
+        let quit = "(ours => ours.ending = new Promise(() => setImmediate(() => ours.electron.app.quit())))(globalThis[Symbol.for('everytest')])";
+        let _ = self.0.send(Some(NODE), "Runtime.evaluate", json!({ "expression": quit, "awaitPromise": true })).await;
     }
 
     async fn run(&self, expression: &str) -> Result<()> {
         self.0.send(Some(NODE), "Runtime.evaluate", json!({ "expression": expression })).await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_last_answer_of_an_app_that_ends_is_heard() {
+        let (node, _outgoing) = Cdp::new();
+        let answer = node.send(Some(NODE), "Runtime.callFunctionOn", json!({}));
+        let (say, _said) = watch::channel(Said::default());
+        listen(&b"Waiting for the debugger to disconnect...\n"[..], say, Arc::new(Mutex::new(Some(Arc::clone(&node))))).await;
+        node.hear(br#"{"id":1,"result":7}"#);
+        assert_eq!(answer.await.unwrap().get(), "7");
+    }
+
+    #[tokio::test]
+    async fn an_app_has_ended_when_its_node_is_gone() {
+        let (node, _outgoing) = Cdp::new();
+        let main = Main(Arc::clone(&node));
+        let mut quit = std::pin::pin!(main.quit());
+        assert!(timeout(PAUSE_TIMEOUT, &mut quit).await.is_err());
+        node.end();
+        assert!(timeout(PAUSE_TIMEOUT, quit).await.is_ok());
     }
 }

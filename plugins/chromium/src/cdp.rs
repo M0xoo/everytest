@@ -117,9 +117,19 @@ struct Outgoing<'a, P> {
 type Reply = Result<Json>;
 
 /// What the browser says over one connection, in its order.
-enum Heard {
+pub enum Heard {
     Event(Event),
-    Reply(oneshot::Sender<Reply>, Reply),
+    Reply(Answer),
+}
+
+/// The reply to a command, for the one who sent it.
+pub struct Answer(oneshot::Sender<Reply>, Reply);
+
+impl Answer {
+    pub fn tell(self) {
+        // Nobody may wait for it any more.
+        drop(self.0.send(self.1));
+    }
 }
 
 /// Receives the events of a connection. Replies wait in the same line, so that nobody goes on before what happened
@@ -129,12 +139,16 @@ pub struct Line(mpsc::UnboundedReceiver<Heard>);
 impl Line {
     pub async fn recv(&mut self) -> Option<Event> {
         loop {
-            match self.0.recv().await? {
+            match self.next().await? {
                 Heard::Event(event) => return Some(event),
-                // Nobody may wait for it any more.
-                Heard::Reply(waiting, reply) => drop(waiting.send(reply)),
+                Heard::Reply(answer) => answer.tell(),
             }
         }
+    }
+
+    /// What is next, for those who may have to hold it back. A reply is told by them.
+    pub async fn next(&mut self) -> Option<Heard> {
+        self.0.recv().await
     }
 }
 
@@ -148,8 +162,8 @@ struct Routes {
     closed: bool,
     replies: HashMap<u64, Waiting>,
     sessions: HashMap<String, mpsc::UnboundedSender<Heard>>,
-    /// The connections to tabs that nobody has asked for yet, by target.
-    tabs: HashMap<String, Newcomer>,
+    /// The connections to tabs that nobody has asked for yet and their contexts, by target.
+    tabs: HashMap<String, (Option<String>, Newcomer)>,
     /// How many tabs are being opened right now, any of which may be one of the above.
     opening: usize,
     /// Who wants to know what happens in a browser context.
@@ -190,8 +204,7 @@ impl Routes {
             "Target.attachedToTarget" => {
                 let Attached { session_id: session, target_info, waiting_for_debugger } = event.parse().ok()?;
                 let Target { target_id: target, r#type: kind, url, browser_context_id, opener_id } = target_info;
-                let known = browser_context_id.and_then(|context| self.contexts.get(&context));
-                let is_of_rest = known.is_none();
+                let known = browser_context_id.as_ref().and_then(|context| self.contexts.get(context));
                 let news = known.or(self.rest.as_ref());
                 let window =
                     |opener| Newcomer { target: target.clone(), session: session.clone(), opener, is_old: !waiting_for_debugger };
@@ -199,13 +212,13 @@ impl Routes {
                     let _ = news?.send(News::Service(Service { target, session, url }));
                 } else if !waiting_for_debugger && !self.is_meeting {
                     // Somebody here asked for another connection to what is known already.
-                } else if opener_id.is_some() || (is_of_rest && self.opening == 0) {
+                } else if opener_id.is_some() || self.opening == 0 {
                     match news {
                         Some(news) => drop(news.send(News::Window(window(opener_id)))),
                         None => self.strays.push(session),
                     }
                 } else {
-                    self.tabs.insert(target.clone(), window(None));
+                    self.tabs.insert(target.clone(), (browser_context_id.clone(), window(None)));
                 }
             }
             "Target.detachedFromTarget" => self.leave(&event.parse::<Detached>().ok()?.session_id),
@@ -281,9 +294,14 @@ impl Cdp {
 
     /// Leaves a browser that goes on without us.
     pub fn hang_up(&self) {
+        self.say_goodbye();
+        self.end();
+    }
+
+    /// Says nothing more, and still hears what is on its way.
+    pub fn say_goodbye(&self) {
         // Nothing to say is how whoever writes knows that it is over.
         let _ = self.writer.send(Vec::new());
-        self.end();
     }
 
     /// The browser says nothing more.
@@ -306,10 +324,10 @@ impl Cdp {
                 };
                 let line = session.and_then(|session| routes.sessions.get(&session));
                 let unheard = match line {
-                    Some(line) => line.send(Heard::Reply(waiting, reply)).err().map(|unheard| unheard.0),
-                    None => Some(Heard::Reply(waiting, reply)),
+                    Some(line) => line.send(Heard::Reply(Answer(waiting, reply))).err().map(|unheard| unheard.0),
+                    None => Some(Heard::Reply(Answer(waiting, reply))),
                 };
-                if let Some(Heard::Reply(waiting, reply)) = unheard {
+                if let Some(Heard::Reply(Answer(waiting, reply))) = unheard {
                     let _ = waiting.send(reply);
                 }
             }
@@ -382,13 +400,13 @@ impl Cdp {
     /// The connection to a tab that was just created. Without a `target`, creating it failed.
     pub fn take_tab(&self, target: Option<&str>) -> Option<String> {
         let mut routes = self.routes.lock().unwrap();
-        let ours = target.and_then(|target| routes.tabs.remove(target));
+        let ours = target.and_then(|target| routes.tabs.remove(target)).map(|(_, tab)| tab);
         routes.opening -= 1;
         if routes.opening == 0 {
-            let others: Vec<_> = routes.tabs.drain().map(|(_, newcomer)| newcomer).collect();
-            for newcomer in others {
-                match &routes.rest {
-                    Some(rest) => drop(rest.send(News::Window(newcomer))),
+            let others: Vec<_> = routes.tabs.drain().map(|(_, other)| other).collect();
+            for (context, newcomer) in others {
+                match context.and_then(|context| routes.contexts.get(&context)).or(routes.rest.as_ref()) {
+                    Some(news) => drop(news.send(News::Window(newcomer))),
                     None => routes.strays.push(newcomer.session),
                 }
             }

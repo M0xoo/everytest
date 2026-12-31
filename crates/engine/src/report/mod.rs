@@ -4,6 +4,8 @@ mod blob;
 mod json;
 mod junit;
 mod reporters;
+pub mod show;
+mod told;
 
 use std::{
     collections::HashMap,
@@ -11,17 +13,22 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    thread::available_parallelism,
     time::{Duration, SystemTime},
 };
 
-pub use reporters::Reporters;
 use reporters::{Format, Screen};
+pub use reporters::{Reporters, places};
 use serde::Serialize;
+use serde_json::Value;
+pub use told::{Chosen, Known, Told};
 
 use crate::{
     Error, Result,
-    event::{Event, Problem},
+    aside::Aside,
+    event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
+    run::Again,
     runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -54,8 +61,14 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// How many tests may run at once.
+    pub workers: usize,
+    /// The options of the command that a failure names.
+    pub again: Again,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
+    /// Another file for what failed, as Playwright writes it.
+    pub last_run: Option<PathBuf>,
 }
 
 struct Entry<'a> {
@@ -63,6 +76,13 @@ struct Entry<'a> {
     runs: Vec<Run>,
     /// Which of its tries did not happen, as a test it builds on had failed.
     left_out: Vec<usize>,
+}
+
+/// Whether a test's first error says that its time was up.
+pub fn is_out_of_time(message: &str) -> bool {
+    message.starts_with("Test timeout of ")
+        || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
+        || message.starts_with('"') && message.contains("\" hook timeout of ")
 }
 
 /// A test that ran once.
@@ -80,27 +100,52 @@ impl Run {
         match self.result.status {
             Status::Skipped => "skipped",
             Status::Interrupted => "interrupted",
+            Status::Failed if self.result.errors.first().is_some_and(|error| is_out_of_time(&error.message)) => "timedOut",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
-            Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
         }
     }
 
-    pub fn event(&self, test: &Test) -> Event {
+    pub fn event(&self, test: &Test, attempt: u32, is_over: bool) -> Event {
         let problem = |error: &Failure| Problem {
             message: error.message.clone(),
             file: error.location.as_ref().map(|at| at.file.clone()),
             line: error.location.as_ref().map(|at| at.line),
+            snippet: error.snippet.clone(),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
+        let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
+        let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
+        let attachment = |given: &Value| {
+            let path = given["path"].as_str().map(PathBuf::from);
+            let starts = self.result.video_starts.iter().rfind(|(video, _)| Some(video) == path.as_ref());
+            Some(Attachment {
+                name: text(&given["name"])?,
+                content_type: text(&given["contentType"]).unwrap_or_default(),
+                start: starts.map(|(_, start)| *start),
+                body: text(&given["body"]),
+                path,
+            })
+        };
+        let annotations = if self.result.annotations.is_empty() { &test.annotations } else { &self.result.annotations };
+        let annotations = with_aside(test, annotations);
         Event::Ended {
             test: test.id.clone(),
+            attempt,
             status: self.status().to_owned(),
+            is_failure: Some(self.result.status == Status::Failed && !test.is_aside()),
+            is_aside: self.result.status == Status::Failed && test.is_aside(),
+            tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
+            annotations: annotations.iter().filter_map(note).collect(),
+            attachments: self.result.attachments.iter().filter_map(attachment).collect(),
         }
     }
 
@@ -116,6 +161,8 @@ enum Verdict {
     Passed,
     Flaky,
     Failed,
+    /// Failed, which the project says is fine for now.
+    SetAside,
     Skipped,
     DidNotRun,
     Interrupted,
@@ -126,9 +173,17 @@ struct Totals {
     passed: usize,
     flaky: usize,
     failed: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    set_aside: usize,
     skipped: usize,
     did_not_run: usize,
     interrupted: usize,
+}
+
+impl Verdict {
+    fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::SetAside)
+    }
 }
 
 impl Entry<'_> {
@@ -139,18 +194,20 @@ impl Entry<'_> {
     }
 
     /// Those of its last run, or what is known of a test that never ran.
-    fn annotations(&self) -> &[serde_json::Value] {
+    fn annotations(&self) -> Vec<serde_json::Value> {
         let ran = self.result().map(|result| &result.annotations).filter(|annotations| !annotations.is_empty());
-        ran.unwrap_or(&self.test.annotations)
+        with_aside(self.test, ran.unwrap_or(&self.test.annotations))
     }
 
     fn verdict(&self) -> Verdict {
         match self.result().map(|result| result.status) {
             None => Verdict::DidNotRun,
-            Some(Status::Skipped) => Verdict::Skipped,
             Some(Status::Interrupted) => Verdict::Interrupted,
+            Some(Status::Failed) if self.test.is_aside() => Verdict::SetAside,
             Some(Status::Failed) => Verdict::Failed,
-            Some(Status::Passed) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
+            // One that skips itself on a retry has failed, too.
+            Some(_) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
+            Some(Status::Skipped) => Verdict::Skipped,
             Some(Status::Passed) => Verdict::Passed,
         }
     }
@@ -159,10 +216,26 @@ impl Entry<'_> {
         self.verdict() != Verdict::Failed
     }
 
+    /// How a run of it should end, for Playwright's reports: they know no other failure that is fine.
+    fn expected<'r>(&self, run: &'r Run) -> &'r str {
+        if self.verdict() == Verdict::SetAside { run.status() } else { &run.result.expected }
+    }
+
     /// Milliseconds of all its runs.
     fn duration(&self) -> f64 {
         self.runs.iter().map(|run| run.result.duration).sum()
     }
+}
+
+/// The annotations of a test, and that it is set aside.
+fn with_aside(test: &Test, annotations: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let aside = test.aside.as_ref().filter(|_| test.is_aside()).map(Aside::annotation);
+    annotations.iter().cloned().chain(aside).collect()
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it")]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl<'a> Report<'a> {
@@ -175,7 +248,20 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, stopped: None }
+        Self {
+            config,
+            reporters,
+            env,
+            console,
+            color,
+            began: SystemTime::now(),
+            entries,
+            done: 0,
+            workers: 1,
+            again: Again::default(),
+            stopped: None,
+            last_run: None,
+        }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -215,15 +301,16 @@ impl<'a> Report<'a> {
                 // One line that changes, where there is somebody to see it.
                 let (before, after) = if self.color { ("\r\x1b[2K", "") } else { ("", "\n") };
                 self.console.send(Output::Out(format!("{before}[{}/{}] {title}{retry}{after}", self.done, self.entries.len())));
-                if let Some(result) = entry.result().filter(|_| is_over && entry.verdict() == Verdict::Failed) {
+                if let Some(result) = entry.result().filter(|_| is_over && entry.verdict().is_failure()) {
                     self.console.line(format_args!("{before}{}", self.failure(entry.test, result, true, self.color)));
                 }
             }
             Screen::Dot => {
                 let (mark, style) = match entry.verdict() {
                     Verdict::Skipped | Verdict::DidNotRun => ("°", "33"),
-                    Verdict::Failed if !is_over => ("×", "2"),
+                    Verdict::Failed | Verdict::SetAside if !is_over => ("×", "2"),
                     Verdict::Failed => ("F", "31"),
+                    Verdict::SetAside => ("F", "33"),
                     Verdict::Flaky => ("±", "33"),
                     Verdict::Interrupted => ("!", "33"),
                     Verdict::Passed => ("·", "32"),
@@ -243,7 +330,7 @@ impl<'a> Report<'a> {
             Screen::List | Screen::Nothing => {}
         }
         if matches!(self.reporters.screen, Screen::List | Screen::Dot) {
-            for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Failed) {
+            for entry in self.entries.iter().filter(|entry| entry.verdict().is_failure()) {
                 if let Some(result) = entry.result() {
                     self.console.line(self.failure(entry.test, result, true, self.color));
                 }
@@ -255,6 +342,7 @@ impl<'a> Report<'a> {
                 Verdict::Passed => &mut totals.passed,
                 Verdict::Flaky => &mut totals.flaky,
                 Verdict::Failed => &mut totals.failed,
+                Verdict::SetAside => &mut totals.set_aside,
                 Verdict::Skipped => &mut totals.skipped,
                 Verdict::DidNotRun => &mut totals.did_not_run,
                 Verdict::Interrupted => &mut totals.interrupted,
@@ -262,6 +350,7 @@ impl<'a> Report<'a> {
         }
         let parts = [
             (totals.failed, "failed", "31"),
+            (totals.set_aside, "failed but set aside", "33"),
             (totals.interrupted, "interrupted", "33"),
             (totals.flaky, "flaky", "33"),
             (totals.did_not_run, "did not run", "33"),
@@ -275,6 +364,13 @@ impl<'a> Report<'a> {
             .collect();
         let summary = format!("{} {}", shown.join(", "), self.paint("2", &format!("({})", seconds(elapsed))));
         if self.reporters.screen != Screen::Nothing {
+            let reasons = self.reasons_to_skip();
+            if !reasons.is_empty() {
+                self.console.line("");
+            }
+            for (reason, count) in reasons {
+                self.console.line(format_args!("  {}", self.paint("36", &format!("{count} skipped: {reason}"))));
+            }
             self.console.line(format_args!("\n  {summary}"));
         }
         if self.reporters.github {
@@ -282,9 +378,28 @@ impl<'a> Report<'a> {
             self.console.line(format_args!("::notice title=EveryTest::{}", for_github(&summary)));
         }
         self.write_file(&totals, elapsed)?;
-        let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0);
+        let is_flaky = |entry: &Entry| entry.verdict() == Verdict::Flaky && !entry.test.is_aside();
+        let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && self.entries.iter().any(is_flaky));
+        self.write_last_run(passed)?;
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
+    }
+
+    /// Why tests were skipped, each reason once with the number of its tests.
+    fn reasons_to_skip(&self) -> Vec<(String, usize)> {
+        let mut reasons: Vec<(String, usize)> = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Skipped) {
+            let annotations = entry.annotations();
+            let skip = annotations.iter().rfind(|note| matches!(note["type"].as_str(), Some("skip" | "fixme")));
+            let reason = skip.and_then(|note| note["description"].as_str()).unwrap_or_default();
+            let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            let reason = if reason.is_empty() { "no reason given".to_owned() } else { reason };
+            match reasons.iter_mut().find(|(known, _)| *known == reason) {
+                Some((_, count)) => *count += 1,
+                None => reasons.push((reason, 1)),
+            }
+        }
+        reasons
     }
 
     /// Gives the run to the reporters that Playwright has to do, and answers whether they are content with it.
@@ -311,6 +426,7 @@ impl<'a> Report<'a> {
             .stdin(Stdio::null())
             .output()
             .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let has_finished = folder.join("finished").exists();
         let _ = fs::remove_dir_all(&folder);
         for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
             let text = String::from_utf8_lossy(&text);
@@ -320,7 +436,11 @@ impl<'a> Report<'a> {
                 text => self.console.line(text),
             }
         }
-        Ok(done.status.success())
+        if !has_finished && done.status.success() {
+            let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
+            self.console.error_line(format_args!("  ! no {} report: Playwright ended before it was written", names.join(", ")));
+        }
+        Ok(has_finished && done.status.success())
     }
 
     /// Messages for GitHub to show next to the code.
@@ -335,7 +455,8 @@ impl<'a> Report<'a> {
             let (file, line, column) = at.map_or((&test.file, test.line, test.column), |at| (&at.file, at.line, at.column));
             let file = escaped(&relative(file, top));
             let text = for_github(self.failure(test, &run.result, true, false).trim_matches('\n'));
-            self.console.line(format_args!("::error file={file},title={title},line={line},col={column}::{text}"));
+            let level = if test.is_aside() { "warning" } else { "error" };
+            self.console.line(format_args!("::{level} file={file},title={title},line={line},col={column}::{text}"));
         }
     }
 
@@ -374,6 +495,9 @@ impl<'a> Report<'a> {
     fn failure(&self, test: &Test, result: &TestResult, has_tags: bool, has_color: bool) -> String {
         let mark = if has_color { "\x1b[31m✗\x1b[0m" } else { "✗" };
         let mut text = format!("\n  {mark} {}\n", self.name(test, has_tags));
+        if let Some(aside) = &test.aside {
+            let _ = writeln!(text, "\n    {}", aside.describe());
+        }
         for error in &result.errors {
             text += &describe(error, self.config.root.as_path());
         }
@@ -415,11 +539,17 @@ impl<'a> Report<'a> {
             text += &outline(page);
         }
         text.extend(result.views.iter().map(sight));
-        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
-        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
+        let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
-            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+            let others =
+                self.repeated(&self.again.finds).and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            text.push_str(others.as_deref().unwrap_or_default());
+            text.push_str("\n    It waits where it stopped, for ten minutes");
+            text.push_str(if others.is_some() {
+                ": this command carries on from there."
+            } else {
+                ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
+            });
         }
         text
     }
@@ -427,6 +557,27 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// What runs `test` again, from its start.
+    fn command(&self, test: &Test) -> String {
+        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
+        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
+        format!("everytest check {on}{place}{}", self.repeated(&self.again.finds).unwrap_or_default())
+    }
+
+    /// Options for the command line, unless they would show a secret.
+    fn repeated(&self, options: &[String]) -> Option<String> {
+        let mut all = String::new();
+        for word in options {
+            if self.cleaned(word.clone()) != *word {
+                return None;
+            }
+            let _ = write!(all, " {}", quoted(word, cfg!(windows))?);
+        }
+        Some(all)
     }
 
     fn cleaned(&self, mut said: String) -> String {
@@ -458,11 +609,26 @@ impl<'a> Report<'a> {
         if self.color { format!("\x1b[{style}m{text}\x1b[0m") } else { text.to_owned() }
     }
 
+    /// Writes what failed or never ran as Playwright does, if a file for it was named.
+    fn write_last_run(&self, passed: bool) -> Result<()> {
+        let Some(file) = &self.last_run else { return Ok(()) };
+        let is_open = |entry: &&Entry| matches!(entry.verdict(), Verdict::Failed | Verdict::DidNotRun | Verdict::Interrupted);
+        let failed: Vec<_> = self.entries.iter().filter(is_open).map(|entry| &entry.test.id).collect();
+        let content = serde_json::json!({ "status": if passed { "passed" } else { "failed" }, "failedTests": failed });
+        file.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(file, format!("{content:#}")))
+            .map_err(Error::io(format!("cannot write {}", file.display())))
+    }
+
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
             totals: &'a Totals,
             duration_ms: u128,
+            workers: usize,
+            /// Processors of the computer it ran on.
+            processors: usize,
             tests: Vec<Line<'a>>,
         }
         #[derive(Serialize)]
@@ -474,12 +640,37 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            /// The command that runs it again, if it failed.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            again: Option<String>,
+            #[serde(flatten)]
+            place: Option<Place>,
+            /// The tries before the last one.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            tried: Vec<Tried>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
             #[serde(flatten)]
             result: Option<&'a TestResult>,
         }
+        /// Where and when its last try ran.
+        #[derive(Serialize)]
+        struct Place {
+            worker: usize,
+            /// Milliseconds since the run began.
+            began: u128,
+        }
+        #[derive(Serialize)]
+        struct Tried {
+            #[serde(flatten)]
+            place: Place,
+            duration: f64,
+        }
+        let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
+        let place =
+            |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
+        let tried = |run: &Run| Tried { place: place(run), duration: run.result.duration };
         let tests = self
             .entries
             .iter()
@@ -489,14 +680,20 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                again: matches!(entry.verdict(), Verdict::Failed | Verdict::SetAside | Verdict::Flaky)
+                    .then(|| self.cleaned(self.command(entry.test))),
+                place: entry.runs.last().map(place),
+                tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
             .collect();
+        let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
         let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), tests }).map_err(std::io::Error::other);
+            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
+                .map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))
@@ -515,7 +712,7 @@ fn for_github(text: &str) -> String {
 }
 
 /// The way to a file from a folder.
-fn relative(file: &Path, from: &Path) -> String {
+pub fn relative(file: &Path, from: &Path) -> String {
     let (file, from): (Vec<Component>, Vec<Component>) = (file.components().collect(), from.components().collect());
     let shared = file.iter().zip(&from).take_while(|(a, b)| a == b).count();
     let up = from[shared..].iter().map(|_| Component::ParentDir);
@@ -626,6 +823,19 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
     }
 }
 
+/// A word as a shell has to be given it. `None` if PowerShell and cmd would need different ones.
+fn quoted(word: &str, on_windows: bool) -> Option<String> {
+    let harmless = if on_windows { r"_-.:/=+\" } else { "_-.,:/=@%+" };
+    if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || harmless.contains(c)) {
+        return Some(word.to_owned());
+    }
+    if !on_windows {
+        return Some(format!("'{}'", word.replace('\'', r"'\''")));
+    }
+    let is_same_in_both = !word.contains(['"', '$', '`', '%', '“', '”', '„']) && !word.ends_with('\\');
+    is_same_in_both.then(|| format!("\"{word}\""))
+}
+
 fn indent(text: &str, by: usize) -> String {
     let space = " ".repeat(by);
     text.lines().map(|line| if line.is_empty() { String::new() } else { format!("{space}{line}") }).collect::<Vec<_>>().join("\n")
@@ -645,4 +855,25 @@ fn milliseconds(value: f64) -> String {
 
 fn seconds(duration: Duration) -> String {
     format!("{:.2}s", duration.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn quotes_for_the_shell_of_the_system() {
+        let all = |on_windows| {
+            let words = ["a.spec.ts:3", "html,list", "my config.ts", "Ada's phone", "$HOME", r"some folder\", ""];
+            words.map(|word| quoted(word, on_windows).unwrap_or_else(|| "none".into()))
+        };
+        assert_eq!(
+            all(false),
+            ["a.spec.ts:3", "html,list", "'my config.ts'", r"'Ada'\''s phone'", "'$HOME'", r"'some folder\'", "''"]
+        );
+        assert_eq!(
+            all(true),
+            ["a.spec.ts:3", r#""html,list""#, r#""my config.ts""#, r#""Ada's phone""#, "none", "none", r#""""#]
+        );
+    }
 }

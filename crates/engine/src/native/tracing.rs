@@ -451,7 +451,7 @@ impl Tracing {
                 let (method, about) = if event == "close" {
                     ("pageClosed", json!({ "pageId": name }))
                 } else {
-                    let error = json!({ "name": value.field("name").to_text(), "message": value.field("message").to_text() });
+                    let error = describe(&Stop::Thrown(value.clone()));
                     ("pageError", json!({ "pageId": name, "error": { "error": error } }))
                 };
                 self.with_chunk(|chunk| {
@@ -570,7 +570,7 @@ impl Tracing {
         for (_, content) in files.iter_mut().filter(|(name, _)| !name.starts_with("trace.")) {
             // Pictures and the like have no text.
             if let Ok(mut text) = String::from_utf8(std::mem::take(content)).map_err(|error| *content = error.into_bytes()) {
-                mask.clean(&mut text);
+                mask.clean_known(&mut text);
                 *content = text.into_bytes();
             }
         }

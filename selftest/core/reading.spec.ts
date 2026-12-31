@@ -1,6 +1,10 @@
 // What a person or an agent reads after a run: on the screen, and in .everytest/last-run.json.
 import { existsSync, symlinkSync } from 'node:fs';
-import { expect, test } from '../project';
+import { basename } from 'node:path';
+import { expect, test, unzip } from '../project';
+
+/** For the shell of this system. */
+const ENDS = process.platform === 'win32' ? 'echo hello& exit 2' : 'echo hello; exit 2';
 
 const SHOP = `import { test, expect } from 'everytest';
 
@@ -22,7 +26,7 @@ test('is wrong in the page', async ({ page }) => {
 });
 test('compares', () => expect({ a: 1, b: [1, 2] }).toEqual({ a: 1, b: [1, 3] }));
 test('runs a program', async ({ terminal }) => {
-  await terminal.run('echo hello; exit 2');
+  await terminal.run('${ENDS}');
   await expect(terminal).toHaveExitCode(0, { timeout: 3000 });
 });
 test('never ends', async ({ terminal }) => {
@@ -112,7 +116,7 @@ test('a failure says all there is to know', async ({ project }) => {
     at shop.spec.ts:19:52
 `);
   expect(about(stdout, 'runs a program')).toContain(`
-    The terminal then: echo hello; exit 2 (ended with exit code 2)
+    The terminal then: ${ENDS} (ended with exit code 2)
       hello
 `);
   expect(about(stdout, 'never ends')).toContain('Test timeout of <time> exceeded.');
@@ -159,9 +163,31 @@ for (const [reporter, screen] of [
   });
 }
 
+for (const reporter of ['list', 'line', 'dot']) {
+  test(`--reporter=${reporter} says once why tests were skipped`, async ({ project }) => {
+    project.write({
+      'a.spec.ts': `import { test } from 'everytest';
+test.describe('elsewhere', () => {
+  test.skip(true, 'only on a Mac');
+  test('one', () => {});
+  test('two', () => {});
+});
+test('three', () => test.skip(true, 'only on a Mac'));
+test('four', () => test.fixme(true, 'waits for\\n  the server'));
+test('five', () => test.skip(false, 'does not hold'));
+test.skip('six', () => {});
+`,
+    });
+    const { stdout } = await project.check('-j1', `--reporter=${reporter}`);
+    expect(timeless(stdout)).toMatch(/\n\n  3 skipped: only on a Mac\n  1 skipped: waits for the server\n  1 skipped: no reason given\n\n  5 skipped, 1 passed \(<time>\)\n$/);
+  });
+}
+
 test('--reporter=null and --quiet print nothing of the tests', async ({ project }) => {
   project.write({ 'a.spec.ts': MIXED });
-  expect((await project.check('--reporter=null')).stdout).not.toContain('a.spec.ts');
+  const { stdout } = await project.check('--reporter=null');
+  expect(stdout).not.toContain('a.spec.ts');
+  expect(stdout).not.toContain('skipped');
   const quiet = await project.check('--quiet', '--retries=1');
   expect(quiet.said).not.toMatch(/^to std/m);
   expect(quiet.stdout).toContain('› passes');
@@ -178,7 +204,7 @@ test('several reports at once, in files', async ({ project }) => {
   expect(project.read('out/all.xml')).toContain('tests="4" failures="1" skipped="1" errors="1"');
 });
 
-test('a trace of a failure, and only of that', async ({ project, terminal }) => {
+test('a trace of a failure, and only of that', async ({ project }) => {
   project.write({
     'shop.spec.ts': `${SHOP}test('works', async ({ page }) => { await page.setContent(PAGE); });\n`,
     'everytest.config.ts': "export default { use: { trace: 'retain-on-failure' }, reporter: [['json', { outputFile: 'all.json' }]] };",
@@ -189,8 +215,7 @@ test('a trace of a failure, and only of that', async ({ project, terminal }) => 
   const { path, contentType } = saves.find(({ name }) => name === 'trace');
   expect(contentType).toBe('application/zip');
   expect(existsSync(path)).toBe(true);
-  const { stdout } = await terminal.exec(['unzip', '-p', path, '*.trace']);
-  const events = stdout.trim().split('\n').map((line) => JSON.parse(line));
+  const events = unzip(path, '*.trace').trim().split('\n').map((line) => JSON.parse(line));
   expect(events.some(({ type }) => type === 'context-options')).toBe(true);
   const failed = events.find(({ type, error }) => type === 'after' && error);
   expect(JSON.stringify(failed)).toContain('no element matches');
@@ -204,7 +229,7 @@ const GAP = 'const read = () => new Response().body!.pipeThrough(new TextDecoder
 
 for (const testDir of ['.', './', './tests', 'tests/', 'tests/../tests', '../project/tests', 'linked']) {
   test(`Node finds the tests of a file that is left to it, with testDir ${testDir}`, async ({ project }) => {
-    const name = project.directory.split('/').pop()!;
+    const name = basename(project.directory)!;
     project.write({
       'playwright.config.ts': `export default { testDir: '${testDir.replace('project', name)}' };`,
       'tests/a.spec.ts': plain('in Rust'),

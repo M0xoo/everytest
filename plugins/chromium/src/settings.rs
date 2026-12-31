@@ -1,117 +1,67 @@
 //! What a page sees of the world around it: its screen, language, place, permissions and connection.
 
-use std::collections::BTreeMap;
-
 use everytest_plugin_sdk::{PluginError, Result};
-use serde::{Deserialize, Serialize};
+use everytest_web::{
+    NO_SERVICE_WORKERS,
+    params::{Media, Settings, Topic},
+};
 use serde_json::{Value, json};
 
-use crate::{cdp::ContextId, network::Topic, page::Page};
+use crate::{cdp::ContextId, page::Page, tab::NO_SCRIPTS};
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
-pub struct Viewport {
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Clone, PartialEq, Deserialize)]
-pub struct Media {
-    /// `screen` or `print`; as it is when missing.
-    r#type: Option<String>,
-    /// Media features such as `prefers-color-scheme`. An empty value takes the override away.
-    #[serde(default)]
-    features: BTreeMap<String, String>,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Place {
-    latitude: f64,
-    longitude: f64,
-    #[serde(default)]
-    accuracy: f64,
-}
-
-#[derive(Clone, PartialEq, Deserialize)]
-pub struct Credentials {
-    pub username: String,
-    pub password: String,
-    /// The only origin that gets them.
-    pub origin: Option<String>,
-}
-
-/// Everything is as the browser has it, except what is given.
-#[derive(Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct Settings {
-    viewport: Option<Viewport>,
-    screen: Option<Viewport>,
-    device_scale_factor: Option<f64>,
-    is_mobile: bool,
-    has_touch: bool,
-    user_agent: Option<String>,
-    locale: Option<String>,
-    timezone_id: Option<String>,
-    media: Option<Media>,
-    geolocation: Option<Place>,
-    /// Replaces what was granted before; for `origin` alone when given.
-    permissions: Option<Vec<String>>,
-    origin: Option<String>,
-    http_credentials: Option<Credentials>,
-    #[serde(rename = "bypassCSP")]
-    bypass_csp: bool,
-    #[serde(rename = "ignoreHTTPSErrors")]
-    ignore_https_errors: bool,
-    java_script_disabled: bool,
-    offline: Option<bool>,
-}
-
-impl Settings {
-    pub async fn apply(&self, page: &Page, context: &ContextId) -> Result<()> {
+impl Page {
+    pub async fn apply(&self, settings: &Settings, context: &ContextId) -> Result<()> {
         let mut sent = Vec::new();
-        if let Some(viewport) = &self.viewport {
-            page.set_screen(self.device_scale_factor.unwrap_or(1.0), self.is_mobile);
-            sent.push(page.set_viewport(viewport, self.screen.as_ref()));
+        if let Some(viewport) = &settings.viewport {
+            self.set_screen(settings.device_scale_factor.unwrap_or(1.0), settings.is_mobile);
+            sent.push(self.set_viewport(viewport, settings.screen.as_ref()));
         }
-        if self.has_touch {
-            page.set_touched();
-            sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
+        if settings.has_touch {
+            self.set_touched();
+            sent.push(self.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
-        if self.user_agent.is_some() || self.locale.is_some() {
-            let agent = match &self.user_agent {
-                Some(agent) => agent.clone(),
-                None => page.user_agent().await?,
-            };
-            let details = self.user_agent.as_deref().map(|agent| describe_agent(agent, self.is_mobile));
-            let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale, "userAgentMetadata": details });
-            sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
+        if settings.user_agent.is_some() || settings.locale.is_some() {
+            // An empty one leaves the browser its own.
+            let agent = settings.user_agent.as_deref().unwrap_or_default();
+            let details = settings.user_agent.as_deref().map(|agent| describe_agent(agent, settings.is_mobile));
+            let agent = json!({ "userAgent": agent, "acceptLanguage": settings.locale, "userAgentMetadata": details });
+            sent.push(self.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
         }
-        let timezone = self
+        let timezone = settings
             .timezone_id
             .as_ref()
-            .map(|timezone| (timezone, page.tab.send_to_all("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))));
-        let locale =
-            self.locale.as_ref().map(|locale| page.tab.send_to_all("Emulation.setLocaleOverride", json!({ "locale": locale })));
-        if let Some(Media { r#type, features }) = &self.media {
+            .map(|timezone| (timezone, self.tab.send_to_all("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))));
+        let locale = settings
+            .locale
+            .as_ref()
+            .map(|locale| self.tab.send_to_all("Emulation.setLocaleOverride", json!({ "locale": locale })));
+        if let Some(Media { r#type, features }) = &settings.media {
             let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
             let media = json!({ "media": r#type.as_deref().unwrap_or_default(), "features": features });
-            sent.push(page.tab.send_to_all("Emulation.setEmulatedMedia", media));
+            sent.push(self.tab.send_to_all("Emulation.setEmulatedMedia", media));
         }
-        if let Some(place) = &self.geolocation {
-            sent.push(page.tab.send_to_all("Emulation.setGeolocationOverride", json!(place)));
+        if let Some(place) = &settings.geolocation {
+            sent.push(self.tab.send_to_all("Emulation.setGeolocationOverride", json!(place)));
         }
-        if self.bypass_csp {
-            sent.push(page.tab.send_to_all("Page.setBypassCSP", json!({ "enabled": true })));
+        if settings.bypass_csp {
+            sent.push(self.tab.send_to_all("Page.setBypassCSP", json!({ "enabled": true })));
         }
-        if self.ignore_https_errors {
-            sent.push(page.tab.send_to_all("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
+        if settings.ignore_https_errors {
+            sent.push(self.tab.send_to_all("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
         }
-        if self.java_script_disabled {
-            sent.push(page.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+        if settings.java_script_disabled {
+            sent.push(self.tab.send_to_all(NO_SCRIPTS, json!({ "value": true })));
         }
-        if let Some(offline) = self.offline {
-            page.watch(Topic::Network).await?;
+        if settings.follows_requests {
+            self.tab.follow_requests().await?;
+        }
+        if settings.service_workers.as_deref() == Some("block") {
+            sent.push(self.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", json!({ "source": NO_SERVICE_WORKERS })));
+        }
+        if let Some(offline) = settings.offline {
+            self.watch(Topic::Network).await?;
             let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
-            sent.push(page.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
+            sent.push(self.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
         }
         if let Some((timezone, reply)) = timezone {
             reply.await.map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
@@ -126,18 +76,18 @@ impl Settings {
         for reply in sent {
             reply.await?;
         }
-        if let Some(names) = &self.permissions {
-            self.grant(names, page, context).await?;
+        if let Some(names) = &settings.permissions {
+            self.grant(names, settings.origin.as_deref(), context).await?;
         }
-        if let Some(credentials) = &self.http_credentials {
-            page.sign_in_with(credentials.clone()).await?;
+        if let Some(credentials) = &settings.http_credentials {
+            self.sign_in_with(credentials.clone()).await?;
         }
         Ok(())
     }
 
-    async fn grant(&self, names: &[String], page: &Page, context: &ContextId) -> Result<()> {
+    async fn grant(&self, names: &[String], origin: Option<&str>, context: &ContextId) -> Result<()> {
         if names.is_empty() {
-            return page.browser("Browser.resetPermissions", context.of(json!({}))).await;
+            return self.browser("Browser.resetPermissions", context.of(json!({}))).await;
         }
         let known = |name: &String| {
             PERMISSIONS
@@ -147,8 +97,8 @@ impl Settings {
                 .ok_or_else(|| PluginError::invalid(format!("unknown permission `{name}`")))
         };
         let permissions = names.iter().map(known).collect::<Result<Vec<_>>>()?;
-        let grant = context.of(json!({ "permissions": permissions, "origin": self.origin }));
-        page.browser("Browser.grantPermissions", without_nulls(grant)).await
+        let grant = context.of(json!({ "permissions": permissions, "origin": origin }));
+        self.browser("Browser.grantPermissions", without_nulls(grant)).await
     }
 }
 
@@ -225,7 +175,7 @@ mod tests {
         let context = ContextId::default();
         tokio::select! {
             biased;
-            _ = settings.apply(&page, &context) => panic!("nothing has answered yet"),
+            _ = page.apply(&settings, &context) => panic!("nothing has answered yet"),
             () = std::future::ready(()) => {}
         }
 

@@ -26,11 +26,17 @@ const said = (error) =>
     .replace(/(\n\n|\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
     .trim() ?? null;
 
-function cypress() {
+function cypress(tries = 3) {
   const path = join(output, 'cypress.json');
   const { status, stderr } = spawnSync('node', ['run.mjs', path], { cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (!existsSync(path)) throw new Error(`Cypress did not finish (${status}): ${stderr}`);
   const { version, tests, seen, effects } = read(path);
+  // Then Cypress left out the rest of the file, so there is nothing to compare with.
+  if (tries > 1 && Object.values(tests).some(({ error }) => error?.includes('Renderer process just crashed'))) {
+    console.log("Cypress's own browser crashed: Cypress runs again");
+    rmSync(path);
+    return cypress(tries - 1);
+  }
   const ends = Object.entries(tests).map(([name, { state, error }]) => [name, { state: STATES[state] ?? state, error: said(error) }]);
   return { version, tests: new Map(ends), seen, effects };
 }
@@ -136,6 +142,27 @@ const isIdle = (name) => {
 
 const theirs = cypress();
 const mine = await everytest();
+
+/** The browser does not open one page: that has to be told of what needed it, and the rest has to run. */
+const PAGES = ['cypress/e2e/queries.cy.js', 'cypress/e2e/queue.cy.js'];
+const [opens] = globSync('everytest/runtime-*/cypress/browser.mjs', { cwd: cache }).map((path) => join(cache, path));
+const opening = readFileSync(opens, 'utf8');
+const unopened = [];
+for (const [what, turn] of [['read', 1], ['run', 2]]) {
+  const count = join(output, `opened-${what}`);
+  writeFileSync(count, '');
+  const asks = "await this.send('Browser.getVersion')";
+  if (opening.split(asks).length !== 2) throw new Error('the place where a page is opened is not known any more');
+  writeFileSync(opens, `import { appendFileSync as note, statSync as sizeOf } from 'node:fs';\n${opening.replace(asks, `(note(${JSON.stringify(count)}, '.'), await this.send(sizeOf(${JSON.stringify(count)}).size === ${turn} ? 'Browser.madeUp' : 'Browser.getVersion'))`)}`);
+  const said = await check(`unopened-${what}`, PAGES, 90);
+  const failed = [...(said?.tests ?? [])].filter(([, { error }]) => error?.includes(`EveryTest could not open a page to ${what} `)).map(([name]) => name);
+  const others = [...(said?.tests ?? [])].filter(([name]) => !failed.includes(name));
+  const changed = others.filter(([name, { state }]) => state !== mine.tests.get(name)?.state).map(([name]) => name);
+  const isRight = what === 'read' ? failed.length === PAGES.length && !others.length : failed.length === 1 && others.length > 1 && !changed.length;
+  if (!isRight) unopened.push(`a page that does not open, to ${what} a file: ${failed.length} tests say so, ${others.length} others ended${changed.length && what === 'run' ? `, not as before: ${changed.join(', ')}` : ''}`);
+}
+writeFileSync(opens, opening);
+
 plant();
 const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
 
@@ -155,6 +182,14 @@ const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.jso
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);
+/** Both, from shortly before the place where they part. */
+const apart = (cypress, everytest) => {
+  let at = 0;
+  while (cypress && everytest && at < cypress.length && cypress[at] === everytest[at]) at++;
+  const from = at > 120 ? at - 60 : 0;
+  const cut = (text) => (text && from ? `…${short(text.slice(from))}` : short(text));
+  return `cypress:   ${cut(cypress)}\n      everytest: ${cut(everytest)}`;
+};
 
 let wordings = 0;
 for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
@@ -163,7 +198,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
     differ(name, `cypress: ${cypress?.state ?? 'no such test'}   everytest: ${everytest?.state ?? 'no such test'}\n      ${short(everytest?.error ?? cypress?.error)}`);
   } else if (cypress.error !== everytest.error) {
     wordings++;
-    differ(name, `fails with other words\n      cypress:   ${short(cypress.error)}\n      everytest: ${short(everytest.error)}`);
+    differ(name, `fails with other words\n      ${apart(cypress.error, everytest.error)}`);
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
@@ -176,7 +211,7 @@ for (const [key, facts] of theirSight) {
     continue;
   }
   for (let index = 0; index < Math.max(facts.length, others.length); index++) {
-    if (facts[index] !== others[index]) differ(name, `sees something else\n      cypress:   ${short(facts[index])}\n      everytest: ${short(others[index])}`);
+    if (facts[index] !== others[index]) differ(name, `sees something else\n      ${apart(facts[index], others[index])}`);
   }
 }
 for (const key of mySight.keys()) if (!theirSight.has(key)) differ(key, 'only EveryTest got here');
@@ -190,7 +225,7 @@ for (const name of theirs.tests.keys()) {
   const [command, title] = name.slice(EFFECTS.length).split(' › ');
   const [cypress, everytest, without] = [theirs, mine, idle].map(({ effects }) => JSON.stringify(effects[`${command}-${title}`]));
   if (cypress === undefined) differ(name, 'the application saw nothing of it in Cypress');
-  else if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
+  else if (cypress !== everytest) differ(name, `has another effect\n      ${apart(cypress, everytest)}`);
   else if (!idle.tests.has(name)) differ(name, 'the build with idle commands did not get here');
   else if (cypress === without && idle.tests.get(name).state === 'passed') differ(name, 'a command that does nothing is not noticed');
   const isProven = theirs.tests.get(name).state === 'passed' && !differs.has(name);
@@ -203,7 +238,7 @@ const watched = Object.fromEntries(Object.keys(WATCHED).map((file) => [file, [..
 for (const name of Object.values(watched).flat()) {
   const key = name.split(' › ').at(-1).replaceAll(' ', '-').replaceAll(':', '');
   const [cypress, everytest] = [theirs, mine].map(({ effects }) => JSON.stringify(effects[key]));
-  if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
+  if (cypress !== everytest) differ(name, `has another effect\n      ${apart(cypress, everytest)}`);
 }
 
 // What EveryTest tells about a test beside how it ended: the steps with their time, the page at the failure, and nothing secret.
@@ -224,6 +259,7 @@ for (const { title, steps = [], errors = [], page, duration } of mine.told) {
 }
 console.log(`${timelines} tests of a command show it among their steps, ${mine.told.filter(({ page }) => page).length} failed tests show their page`);
 if (!timelines) untold.push('no test has steps');
+untold.push(...unopened);
 for (const text of untold) console.log(text);
 
 let unexpected = 0;
@@ -246,4 +282,12 @@ console.log(`same verdict only: ${verdictOnly} tests`);
 console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));
 if (unfinished.length) console.log(`did not finish: ${unfinished.join(', ')}`);
-process.exitCode = unexpected || untold.length || gone.length || unfinished.length || !total ? 1 : 0;
+const reasons = [
+  !total && 'Cypress ran no test',
+  unexpected && `${unexpected} differences that known.json does not list`,
+  gone.length && `${gone.length} listed differences that are gone`,
+  untold.length && `${untold.length} things not told as they should be: ${untold.join('; ')}`,
+  unfinished.length && 'EveryTest did not finish',
+].filter(Boolean);
+if (reasons.length) console.log(`FAILED: ${reasons.join('\n        ')}`);
+process.exitCode = reasons.length ? 1 : 0;

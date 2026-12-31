@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 test.describe('a place', () => {
   test.use({ locale: 'fr-FR', timezoneId: 'Asia/Tokyo', geolocation: { latitude: 48.8, longitude: 2.3 }, permissions: ['geolocation'] });
@@ -54,7 +54,8 @@ test('goes offline and back', async ({ page, context }) => {
   expect(await reach()).toBe(false);
   expect(await page.evaluate(() => navigator.onLine)).toBe(false);
   await context.setOffline(false);
-  expect(await reach()).toBe(true);
+  // Chrome answers a moment before requests get through again.
+  await expect.poll(reach).toBe(true);
 });
 
 test.describe('without scripts', () => {
@@ -78,5 +79,62 @@ test.describe('a password', () => {
     await stranger.goto('/api/private');
     await expect(stranger.locator('body')).toHaveText('Basic YWRhOndyb25n');
     await stranger.close();
+  });
+});
+
+const registered = (page: Page) =>
+  page.evaluate(async () => {
+    await navigator.serviceWorker.register('/api/service.js', { scope: '/' });
+    return (await navigator.serviceWorker.getRegistrations()).length;
+  });
+
+test('service workers are let in unless told otherwise', async ({ page }) => {
+  await page.goto('/');
+  expect(await registered(page)).toBe(1);
+});
+
+test.describe('without service workers', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('none is registered', async ({ page }) => {
+    await page.goto('/');
+    expect(await registered(page)).toBe(0);
+  });
+});
+
+test('a context of its own is without service workers', async ({ browser }) => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  const page = await context.newPage();
+  await page.goto('/');
+  expect(await registered(page)).toBe(0);
+  await context.close();
+});
+
+test.describe('a context that a test opens itself', () => {
+  test.use({ locale: 'fr-FR', userAgent: 'Some browser', contextOptions: { colorScheme: 'dark', userAgent: 'Another one' } });
+  const look = () => [navigator.language, matchMedia('(prefers-color-scheme: dark)').matches, navigator.userAgent];
+
+  let before: unknown[];
+  test.beforeAll(async ({ browser }) => {
+    const page = await browser.newPage();
+    before = await page.evaluate(look);
+    await page.close();
+  });
+
+  test('has the options of the test', async ({ browser }) => {
+    const page = await browser.newPage();
+    expect(await page.evaluate(look)).toEqual(['fr-FR', true, 'Some browser']);
+    expect(before).toEqual(['fr-FR', true, 'Some browser']);
+    await page.close();
+  });
+
+  test('has the same ones as the context that is there', async ({ page }) => {
+    expect(await page.evaluate(look)).toEqual(['fr-FR', true, 'Some browser']);
+  });
+
+  test('has its own options before those of the test', async ({ browser }) => {
+    const page = await browser.newPage({ locale: 'de-DE' });
+    expect(await page.evaluate(look)).toEqual(['de-DE', true, 'Some browser']);
+    await page.close();
   });
 });

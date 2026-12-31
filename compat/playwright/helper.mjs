@@ -64,7 +64,7 @@ function letGo([id, times]) {
 }
 
 const reference = (thing) => ({
-  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
+  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
 });
 
@@ -94,8 +94,9 @@ function withMaker(object) {
   return make(type?.__pw_jsx_fragment ? elements.Fragment : type, props, key);
 }
 
-/** Whether what it holds is only known once it is asked for. */
-const isMadeUp = (value) => types.isProxy(value) && Reflect.ownKeys(value).length === 0;
+/** Whether what it holds is only known once it is asked for, or it has methods, which know more than a copy would. */
+const isMadeUp = (value) =>
+  types.isProxy(value) && (Reflect.ownKeys(value).length === 0 || Object.keys(value).some((name) => typeof value[name] === 'function'));
 
 /** Whether its functions work on something that a copy would not have: `{ get data() {…}, set(name, value) {…} }`. */
 function hidesState(value) {
@@ -235,6 +236,9 @@ async function load({ from, specifier, names: wanted }) {
   const entries = names.map((name) => [name, share(module[name])]);
   // and `require` answers just that
   const isCommon = 'module.exports' in module || isBuiltin(specifier);
+  const whole = Object(module['module.exports'] ?? module.default);
+  // Node cannot see every name before the module runs.
+  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, share(whole[name])]);
   if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
   return { ok: { $: 'object', id: 0, entries } };
 }

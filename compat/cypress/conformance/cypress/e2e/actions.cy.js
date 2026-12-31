@@ -203,6 +203,25 @@ describe('the keyboard', () => {
     cy.get('p').type('x');
   });
 
+  it('types into the field that a press on what is around it focuses', () => {
+    show('<div id="around" style="width:200px"><input id="f" value="ab" style="width:190px"></div><script>heard = []; for (const name of ["focus", "input", "change", "blur"]) f.addEventListener(name, () => heard.push(name + f.value))</script>');
+    cy.get('#around').type('cd');
+    cy.get('#f').should('have.value', 'abcd').then(($f) => { note('focused', $f[0].ownerDocument.activeElement); }).blur();
+    cy.window().then(({ heard }) => note('heard', [...heard]));
+  });
+
+  it('types into the field in a label', () => {
+    show('<label id="around">Name <input id="f"></label>');
+    cy.get('#around').type('abc');
+    cy.get('#f').should('have.value', 'abc');
+  });
+
+  it('refuses what is around a field that the press misses', () => {
+    failsWith('not a typeable element');
+    show('<div id="around" style="height:300px"><input id="f"></div>');
+    cy.get('#around').type('abc');
+  });
+
   it('refuses a key nobody knows', () => {
     failsWith('not recognized');
     show('<input>');
@@ -263,6 +282,14 @@ describe('the keyboard', () => {
     cy.get('#i').type('x');
     cy.get('#j').click();
     cy.window().then((win) => note('events', win.log.filter((line) => /^(change|blur|focus)/.test(line)).map((line) => line.split(' ').slice(0, 2).join(' '))));
+  });
+
+  it('says change of a field that came while it typed', () => {
+    record('<button id="b">b</button><input id="j"><script>b.onclick = () => { b.outerHTML = "<input id=i>"; i.focus(); }</script>');
+    cy.get('#b').focus().type('{enter}ab');
+    cy.get('#j').click();
+    cy.get('#i').should('have.value', 'ab');
+    cy.window().then((win) => note('events', win.log.filter((line) => /^(change|blur)/.test(line)).map((line) => line.split(' ').slice(0, 2).join(' '))));
   });
 
   it('clears', () => {
@@ -389,6 +416,11 @@ describe('other things done to elements', () => {
     events('blur');
   });
 
+  it('refuses to take the focus from a number', () => {
+    failsWith('failed because it requires');
+    cy.wrap(5).blur();
+  });
+
   it('refuses the focus for what cannot have it', () => {
     failsWith('focus');
     show('<p>x</p>');
@@ -451,5 +483,61 @@ describe('other things done to elements', () => {
     failsWith('selectFile');
     show('<input type="file">');
     cy.get('input').selectFile('cypress/fixtures/none.txt', { timeout: 200 });
+  });
+});
+
+describe('what is in the way', () => {
+  for (const position of ['sticky', 'fixed']) {
+    it(`is scrolled past in a box, when it is ${position}`, () => {
+      show(`<style>body { margin: 0 } #box { height: 300px; overflow: auto } #bar { position: ${position}; top: 0; height: 80px; width: 100%; background: #ccc } .far { height: 900px }</style>
+        <div id="box"><div id="bar">bar</div><div class="far"></div><button id="b" onclick="this.textContent = 'pressed'">press</button><div class="far"></div></div>`);
+      cy.get('#b').click().should('have.text', 'pressed');
+      cy.get('#box').then(([box]) => note('scrolled', Math.round(box.scrollTop)));
+    });
+  }
+
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    it(`opens at ${type}`, () => {
+      record(`<button id="b" ${box}><span id="s">open</span></button><div id="over" ${box.replace('style="', 'style="display:none;z-index:1;')}>menu</div>
+        <script>b.addEventListener('${type}', () => { over.style.display = 'block'; });</script>`);
+      cy.get('#b').click();
+      events();
+    });
+  }
+
+  it('opens under a forced press', () => {
+    record(`<button id="b" ${box}><span id="s">open</span></button><div id="over" ${box.replace('style="', 'style="display:none;z-index:1;')}>menu</div>
+      <script>b.addEventListener('mousedown', () => { over.style.display = 'block'; });</script>`);
+    cy.get('#b').click({ force: true });
+    events();
+  });
+
+  for (const act of ['dblclick', 'rightclick']) {
+    it(`opens under a ${act}`, () => {
+      record(`<button id="b" ${box}>open</button><div id="over" ${box.replace('style="', 'style="display:none;z-index:1;')}>menu</div>
+        <script>b.addEventListener('mousedown', () => { over.style.display = 'block'; });</script>`);
+      cy.get('#b')[act]();
+      events();
+    });
+  }
+
+  it('is a child that goes away at the press', () => {
+    record(`<button id="b" ${box}><span id="s">open</span></button><script>b.addEventListener('mousedown', () => { b.innerHTML = '<i id="n">new</i>'; });</script>`);
+    cy.get('#b').click();
+    events();
+  });
+
+  it('goes away when it is pressed', () => {
+    record(`<button id="b" ${box}>open</button><div id="over" ${box}>menu</div><script>over.addEventListener('pointerdown', () => over.remove());</script>`);
+    cy.get('#over').click();
+    events();
+  });
+
+  it('is a field that is disabled, and the focus still moves', () => {
+    record('<main tabindex="-1" id="m"><input id="i"><button id="off" disabled>off</button></main>');
+    cy.get('#i').focus();
+    cy.get('#off').click({ force: true });
+    events();
+    cy.focused().should('have.id', 'm');
   });
 });

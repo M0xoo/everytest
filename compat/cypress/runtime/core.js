@@ -140,9 +140,8 @@ const checkSubject = (command, subject) => {
   if (!wanted.length || ([kinds].flat().includes('optional') && !isDefined(subject))) return;
   if (wanted.some((kind) => KINDS[kind]?.(subject))) return;
   const last = previousName(command);
-  const all = wanted.length > 1 ? ` one of the following types: \`${wanted.join('` or `')}\`` : '';
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted[0] === 'element' && !all ? 'a DOM element' : all || `a \`${wanted[0]}\``}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
+    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 
@@ -203,11 +202,12 @@ const retry = async (ask, timeout, { onFail } = {}) => {
 
 const isAssertion = (command) => command?.name === 'should' || command?.name === 'and';
 
-/** The assertions right behind a command, which are a part of it. */
+/** The assertions right behind a command, which are a part of it: for the last one in a callback, also those behind the callback. */
 const assertionsBehind = (list, at) => {
   const found = [];
-  for (let next = at + 1; isAssertion(list[next]) && list[next].chain === list[at].chain; next++) found.push(list[next]);
-  return found;
+  let next = at + 1;
+  for (; isAssertion(list[next]) && list[next].chain === list[at].chain; next++) found.push(list[next]);
+  return next === list.length && list.behind ? [...found, ...list.behind()] : found;
 };
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
@@ -248,9 +248,15 @@ const runQuery = async (command, list, at) => {
   const result = await retry(
     () => {
       base = subjectOf(chain);
-      if (!mayBeNothing) checkExistence(command, base, chain);
+      // What is said right behind it is asked first, as some of it holds for nothing too.
+      if (!mayBeNothing && !assertions.length) checkExistence(command, base, chain);
       if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
-      return [hold(assertions, base, command)];
+      try {
+        return [hold(assertions, base, command)];
+      } catch (error) {
+        if (!mayBeNothing) checkExistence(command, base, chain);
+        throw error;
+      }
     },
     command.timeout,
     { onFail: (error) => command.extra.onFail?.(error) ?? error },
@@ -282,6 +288,14 @@ const MIXED = (name, value) =>
   `\`cy.${name}()\` failed because you are mixing up async and sync code.\n\nIn your callback function you invoked 1 or more cy commands but then returned a synchronous value.\n\nCypress commands are asynchronous and it doesn't make sense to queue cy commands and yet return a synchronous value.\n\nYou likely forgot to properly chain the cy commands using another \`cy.then()\`.\n\nThe value you synchronously returned was: \`${describeSubject(value)}\``;
 
 /** Runs a command that does something once, with whatever it puts in line itself. */
+/** An element never goes on as it is. */
+const handedOn = (value) => (isElement(value) || (Array.isArray(value) && isElement(value[0])) ? $(value) : value);
+
+/** `its`, `invoke` and assertions behind `wrap` hand on the element itself, and most commands fail on it in Cypress too. */
+const TAKES_BARE = ['within', 'scrollTo', 'screenshot'];
+const refuseBare = (name) =>
+  stop(`\`cy.${name}()\` failed because it was given an element itself, and not one in jQuery, as \`cy.its()\`, \`cy.invoke()\` and the assertions behind \`cy.wrap()\` hand it on. Cypress fails here too.\n\nWrap it before:\n\n  > \`.then((element) => cy.wrap(element)).${name}()\``, { isFinal: true });
+
 const runAction = async (command, list, at) => {
   const { definition, name, args } = command;
   const chain = chainOf(command.chain);
@@ -289,20 +303,27 @@ const runAction = async (command, list, at) => {
   if (command.isFirst && definition.subject !== false && ![definition.subject].flat().includes('optional')) childAlone(command);
   let subject;
   if (hasSubject) {
-    subject = definition.retries ? undefined : subjectOf(chain);
+    const now = () => {
+      const given = subjectOf(chain);
+      if (!isElement(given) || !definition.isOwn || ![definition.subject].flat().includes('element')) return given;
+      if (!TAKES_BARE.includes(name) || (name === 'scrollTo' && !isVersion(16))) refuseBare(name);
+      return $(given);
+    };
+    subject = definition.retries ? undefined : now();
     if (!definition.retries) {
       checkSubject(command, subject);
       if (![definition.subject].flat().includes('optional') || isElements(subject)) if (definition.subject !== true || !definition.isOwn) checkAttached(command, subject);
     }
     command.ask = () => {
-      const now = subjectOf(chain);
-      checkSubject(command, now);
-      checkAttached(command, now);
-      return now;
+      const asked = now();
+      checkSubject(command, asked);
+      checkAttached(command, asked);
+      return asked;
     };
   }
   command.subject = subject;
   command.assertions = assertionsBehind(list, at);
+  if (definition.passesOn) command.nested.behind = () => assertionsBehind(list, at);
   state.running.push(command);
   let gives;
   let inner = [];
@@ -323,13 +344,17 @@ const runAction = async (command, list, at) => {
   }
   if (inner.length) {
     const last = await runList(inner, command);
-    const from = gives instanceof Chainer ? gives.chainerId : last;
+    // Assertions that the last one inside has taken decide what it is about from there on.
+    const isTaken = definition.passesOn && assertionsBehind(list, at).some(({ isDone }) => isDone);
+    const from = gives instanceof Chainer && !isTaken ? gives.chainerId : last;
     // What is behind it goes on from there, and may ask again what was asked inside.
     if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
   } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
-    else if (command.keeps !== undefined) state.subjects.set(command.chain, [command.keeps]);
-    else state.subjects.set(command.chain, [gives === undefined ? subject : gives]);
+    else {
+      const given = command.keeps !== undefined ? command.keeps : gives === undefined ? subject : gives;
+      state.subjects.set(command.chain, [definition.isBareToAssertions && assertionsBehind(list, at).length ? given : handedOn(given)]);
+    }
   }
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);

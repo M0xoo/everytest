@@ -33,7 +33,7 @@ const Commands = {
     if (commands.get(name)?.isOwn) stop(`\`Cypress.Commands.add()\` is used to create new commands, but \`${name}\` is an existing Cypress command.\n\nPlease use \`Cypress.Commands.overwrite()\` if you would like to overwrite an existing command.\n`);
     if (name in cy && !commands.has(name)) stop(`\`Cypress.Commands.add()\` cannot create a new command named \`${name}\` because that name is reserved internally by Cypress.`);
     const { prevSubject = false } = options ?? {};
-    define(name, { subject: prevSubject, run: fn, looksOnce: true });
+    define(name, { subject: prevSubject, run: fn, looksOnce: true, passesOn: true });
   },
   addAll(options, all) {
     if (all === undefined) [options, all] = [{}, options];
@@ -158,9 +158,10 @@ const dom = {
   isUndefinedOrHTMLBodyDoc: (value) => !value?.[0] || ['body', 'html'].includes(nameOf(value[0])),
   getActiveElByDocument: (value) => value[0].ownerDocument.activeElement,
   getElementAtPointFromViewport: (doc, x, y) => doc.elementFromPoint(x, y),
-  isVisible: (value) => $(value).toArray().every((element) => !whyHidden(element)),
-  isHidden: (value) => $(value).toArray().some((element) => Boolean(whyHidden(element))),
-  isStrictlyHidden: (value) => $(value).toArray().some((element) => Boolean(whyHidden(element))),
+  // Up to 15 the first of several decides.
+  isHidden: (value) => $(value).toArray().slice(0, isModern() ? undefined : 1).some((element) => Boolean(whyHidden(element))),
+  isVisible: (value) => !dom.isHidden(value),
+  isStrictlyHidden: (value) => dom.isHidden(value),
   isFocusable: (value) => $(value).toArray().every(isFocusable),
   isFocused: (value) => isFocused($(value)),
   isInputElement: (value) => nameOf($(value)[0]) === 'input',
@@ -339,7 +340,7 @@ Object.assign(cy, {
       state.running.splice(state.running.indexOf(command), 1);
     }
     void outer;
-    return Bluebird.resolve(result).then((value) => (command.keeps === undefined ? (command.keepsChain ? command.subject : value) : command.keeps));
+    return Bluebird.resolve(result).then((value) => (command.keeps === undefined ? (value === undefined || command.keepsChain ? command.subject : handedOn(value)) : handedOn(command.keeps)));
   },
   getSubjectFromChain: (chain) => (chain ? subjectOf(chain) : undefined),
   timeout: (ms) => state.runnable?.timeout(ms),

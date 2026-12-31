@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { shelfOf, timesRead } from './support/archive';
@@ -32,6 +33,14 @@ test('keeps things that are more than data', async () => {
   account.owner = 'Grace';
   expect(account.owner).toBe('Grace');
   expect(account).toBe(account);
+});
+
+test('asks a proxy with methods instead of copying it', async () => {
+  const { users } = store.client;
+  expect(users.size).toBe(0);
+  users.add('Ada');
+  expect(users.size).toBe(1);
+  expect(store.client.users.size).toBe(1);
 });
 
 test('lets work go on while something else happens', async () => {
@@ -94,6 +103,22 @@ test('lets a call go on while the test does something else', async ({ page }) =>
   await expect(page.getByRole('heading')).toBeVisible();
   await waiting;
 });
+test('ends a process that it started', async () => {
+  test.skip(process.platform === 'win32', 'there are no groups of processes');
+  const child = spawn('sleep 30', { shell: true, detached: true, stdio: 'ignore' });
+  const signal = new Promise((resolve) => child.on('exit', (_, name) => resolve(name)));
+  expect(process.kill(child.pid!, 0)).toBe(true);
+  process.kill(-child.pid!, 'SIGTERM');
+  expect(await signal).toBe('SIGTERM');
+  let code = '';
+  try {
+    process.kill(child.pid!, 0);
+  } catch (error) {
+    code = (error as NodeJS.ErrnoException).code!;
+  }
+  expect(code).toBe('ESRCH');
+});
+
 test('fails: a call nobody waits for', async ({ page }) => {
   await page.goto('/');
   page.locator('#nowhere').click({ timeout: 100 });

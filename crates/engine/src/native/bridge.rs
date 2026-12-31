@@ -95,9 +95,11 @@ struct Helper {
 pub struct Remote {
     helper: Weak<Helper>,
     id: u64,
-    kind: String,
+    /// The name of its class.
+    pub kind: String,
     text: String,
     pub is_callable: bool,
+    pub is_error: bool,
     /// Whether it still has to be waited for, such as a query that has not begun.
     pub is_pending: bool,
     /// How often the helper told of it. It is kept there until all of them are taken back.
@@ -185,8 +187,8 @@ impl Helper {
             .spawn()
             .map_err(|_| Stop::error(node::complaint(&program)))?;
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
-            tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
-            tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
+            tokio::task::spawn_local(forward(out, Output::Out, world.console.clone(), None));
+            tokio::task::spawn_local(forward(err, Output::Err, world.console.clone(), None));
         }
         let accepted = async {
             let (reader, writer) = door.accept().await?;
@@ -414,6 +416,7 @@ impl Helper {
             kind: text("kind"),
             text: text("text"),
             is_callable: holds("callable"),
+            is_error: holds("error"),
             is_pending: holds("thenable"),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
@@ -485,7 +488,8 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
                     let function = index.and_then(|index| helper.callbacks.borrow().get(index).cloned()).unwrap_or_default();
                     let arguments = callback["args"].as_array().into_iter().flatten();
                     let arguments = arguments.map(|argument| helper.unpack(argument)).collect::<Flow<Vec<_>>>()?;
-                    helper.pack(&call_and_wait(&world, &function, arguments).await?)
+                    let value = call_and_wait(&world, &function, arguments).await?;
+                    helper.pack(&value).map(|packed| (value, packed))
                 };
                 let mut outcome = pin!(tokio::task::unconstrained(outcome));
                 // Whoever called may be holding everything up for the answer, which is fine only while it helps to find it.
@@ -506,9 +510,13 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
                         outcome.await
                     }
                 };
-                let answer = match outcome {
-                    Ok(value) => json!({ "call": callback["call"], "ok": value }),
-                    Err(stop) => json!({ "call": callback["call"], "error": { "name": "Error", "message": stop.message() } }),
+                // The helper forgets what nobody holds here, so the value stays until the answer is on its way.
+                let (_value, answer) = match outcome {
+                    Ok((value, packed)) => (value, json!({ "call": callback["call"], "ok": packed })),
+                    Err(stop) => {
+                        let error = json!({ "name": "Error", "message": stop.message() });
+                        (Value::default(), json!({ "call": callback["call"], "error": error }))
+                    }
                 };
                 if let Err(stop) = helper.send(&world, json!({ "answer": answer })) {
                     world.blame(stop);

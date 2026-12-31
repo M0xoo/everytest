@@ -3,12 +3,12 @@
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ops::Range,
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use everytest_language::{Name, SYMBOL};
@@ -177,6 +177,9 @@ pub const METHODS: &[&str] = &[
     "tan",
     "test",
     "then",
+    "time",
+    "timeEnd",
+    "timeLog",
     "toArray",
     "toDateString",
     "toFixed",
@@ -332,6 +335,35 @@ pub fn position(value: &Value, length: usize, missing: usize) -> usize {
     let number = to_number(value).trunc();
     let from_start = if number < 0.0 { number + length as f64 } else { number };
     if from_start.is_nan() { 0 } else { from_start.clamp(0.0, length as f64) as usize }
+}
+
+/// How many items `lastIndexOf` looks at when it starts at `value`.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
+fn count_up_to(value: &Value, length: usize) -> usize {
+    let at = to_number(value).trunc();
+    let at = if at.is_nan() { 0.0 } else { at };
+    let from_start = if at < 0.0 { at + length as f64 } else { at };
+    (from_start + 1.0).clamp(0.0, length as f64) as usize
+}
+
+/// Looks for `part` with a method of texts that is told where to start, or where to end. Places count UTF-16, as in JavaScript.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
+fn look_from(text: &str, name: &str, part: &str, place: &Value) -> Value {
+    let (units, part): (Vec<u16>, Vec<u16>) = (text.encode_utf16().collect(), part.encode_utf16().collect());
+    let number = to_number(place);
+    let at = match name {
+        "endsWith" if matches!(place, Value::Undefined) => units.len(),
+        "lastIndexOf" if number.is_nan() => units.len(),
+        _ => number.clamp(0.0, units.len() as f64) as usize,
+    };
+    let is_at = |from: &usize| units[*from..].starts_with(&part);
+    let found = match name {
+        "startsWith" => return is_at(&at).into(),
+        "endsWith" => return units[..at].ends_with(&part).into(),
+        "lastIndexOf" => (0..=at).rev().find(is_at),
+        _ => (at..=units.len()).find(is_at),
+    };
+    if name == "includes" { found.is_some().into() } else { found.map_or(Value::Number(-1.0), Value::from) }
 }
 
 /// A number with commas, as English writes it.
@@ -497,6 +529,9 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
     let place =
         |found: Option<usize>| -> Value { found.map_or(Value::Number(-1.0), |at| text[..at].encode_utf16().count().into()) };
     Ok(Some(match name {
+        "includes" | "startsWith" | "endsWith" | "indexOf" | "lastIndexOf" if arguments.len() > 1 => {
+            look_from(text, name, &to_text(&first), &arguments[1])
+        }
         "includes" => text.contains(&to_text(&first)).into(),
         "startsWith" => text.starts_with(&to_text(&first)).into(),
         "endsWith" => text.ends_with(&to_text(&first)).into(),
@@ -659,15 +694,26 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
             let texts = given.iter().map(|item| if item.is_nothing() { String::new() } else { item.to_text() });
             texts.collect::<Vec<_>>().join(&separator).into()
         }
-        "includes" => given.iter().any(|item| item.is_identical(&first) || item.is_same(&first)).into(),
-        "indexOf" => given.iter().position(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from),
-        "lastIndexOf" => given.iter().rposition(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from),
+        "includes" => {
+            let from = position(&argument(arguments, 1), length, 0);
+            given[from..].iter().any(|item| item.is_identical(&first) || item.is_same(&first)).into()
+        }
+        "indexOf" => {
+            let from = position(&argument(arguments, 1), length, 0);
+            let found = given[from..].iter().position(|item| item.is_same(&first));
+            found.map_or(Value::Number(-1.0), |at| (from + at).into())
+        }
+        "lastIndexOf" => {
+            let count = arguments.get(1).map_or(length, |last| count_up_to(last, length));
+            given[..count].iter().rposition(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from)
+        }
         "reverse" => {
             list.borrow_mut().reverse();
             object.clone()
         }
         "fill" => {
-            list.borrow_mut().fill(first);
+            let (from, to) = (position(&argument(arguments, 1), length, 0), position(&argument(arguments, 2), length, length));
+            list.borrow_mut()[from.min(to)..to].fill(first);
             object.clone()
         }
         "keys" => Cursor::over((0..length).map(Value::from)),
@@ -919,7 +965,10 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             error
         }
         "Array" => array(&arguments)?,
-        "Date" => date::construct(&arguments),
+        "Date" => {
+            arguments.iter().try_for_each(|value| only_local(value, "the number"))?;
+            date::construct(&arguments)
+        }
         "Set" | "Map" | "WeakSet" | "WeakMap" => {
             let collection =
                 Collection { is_map: class.ends_with("Map"), is_weak: class.starts_with("Weak"), entries: RefCell::default() };
@@ -983,12 +1032,21 @@ fn namespace(name: &'static str, call: Option<Value>, members: Vec<(&'static str
     Value::Native(Rc::new(Native { name, body: Box::new(body), members }))
 }
 
+/// A function that takes numbers, or what stands for one.
+fn counting(name: &'static str, compute: impl Fn(&[Value]) -> f64 + 'static) -> (&'static str, Value) {
+    let body = move |arguments: &[Value]| {
+        arguments.iter().try_for_each(|value| only_local(value, "the number"))?;
+        Ok(compute(arguments).into())
+    };
+    (name, Value::pure(name, body))
+}
+
 fn math(name: &'static str, compute: fn(f64) -> f64) -> (&'static str, Value) {
-    (name, Value::pure(name, move |arguments| Ok(compute(to_number(&argument(arguments, 0))).into())))
+    counting(name, move |arguments| compute(to_number(&argument(arguments, 0))))
 }
 
 fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'static str, Value) {
-    (name, Value::pure(name, move |arguments| Ok(arguments.iter().map(to_number).fold(start, pick).into())))
+    counting(name, move |arguments| arguments.iter().map(to_number).fold(start, pick))
 }
 
 fn fields_of(value: &Value) -> Flow<Vec<(Value, Value)>> {
@@ -1016,11 +1074,64 @@ fn round(value: f64) -> f64 {
 
 fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
-        let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
-        tell(&world, shown.collect::<Vec<_>>().join(" ") + "\n", is_error);
+        tell(&world, in_a_line(&arguments) + "\n", is_error);
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
+}
+
+fn in_a_line(values: &[Value]) -> String {
+    let shown = values.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+/// `console.time` and what belongs to it.
+fn stopwatches() -> [(&'static str, Value); 3] {
+    let running: Rc<RefCell<HashMap<String, Instant>>> = Rc::default();
+    ["time", "timeLog", "timeEnd"].map(|name| {
+        let running = Rc::clone(&running);
+        let body = move |world: Rc<World>, arguments: Vec<Value>| {
+            let label = match argument(&arguments, 0) {
+                Value::Undefined => "default".to_owned(),
+                label => to_text(&label).to_string(),
+            };
+            let mut running = running.borrow_mut();
+            let began = running.get(&label).copied();
+            let warn = |said| tell(&world, format!("(node:{}) Warning: {said} for console.{name}()\n", std::process::id()), true);
+            match (name, began) {
+                ("time", None) => drop(running.insert(label, Instant::now())),
+                ("time", Some(_)) => warn(format!("Label '{label}' already exists")),
+                (_, None) => warn(format!("No such label '{label}'")),
+                (_, Some(began)) => {
+                    let mut line = format!("{label}: {}", duration(began.elapsed()));
+                    if name == "timeEnd" {
+                        running.remove(&label);
+                    } else if let Some(more @ [_, ..]) = arguments.get(1..) {
+                        line = format!("{line} {}", in_a_line(more));
+                    }
+                    tell(&world, line + "\n", false);
+                }
+            }
+            std::future::ready(Ok(Value::Undefined))
+        };
+        (name, Value::native(name, body))
+    })
+}
+
+/// A duration as Node's console writes it.
+fn duration(duration: Duration) -> String {
+    let seconds = duration.as_secs_f64();
+    let (hours, minutes) = (duration.as_secs() / 3600, duration.as_secs() / 60 % 60);
+    let rest = seconds - (hours * 3600 + minutes * 60) as f64;
+    match (hours, minutes) {
+        (0, 0) if seconds < 1.0 => {
+            let shown = format!("{:.3}", seconds * 1000.0);
+            format!("{}ms", shown.trim_end_matches('0').trim_end_matches('.'))
+        }
+        (0, 0) => format!("{seconds:.3}s"),
+        (0, _) => format!("{minutes}:{rest:06.3} (m:ss.mmm)"),
+        _ => format!("{hours}:{minutes:02}:{rest:06.3} (h:mm:ss.mmm)"),
+    }
 }
 
 /// `process.stdout.write` and its like.
@@ -1303,7 +1414,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let numbers = vec![
         math("abs", f64::abs),
         math("ceil", f64::ceil),
-        ("clz32", Value::pure("clz32", |arguments| Ok(f64::from(bits(&argument(arguments, 0)).leading_zeros()).into()))),
+        counting("clz32", |arguments| bits(&argument(arguments, 0)).leading_zeros().into()),
         math("cos", f64::cos),
         math("exp", f64::exp),
         math("floor", f64::floor),
@@ -1317,12 +1428,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         extreme("hypot", 0.0, f64::hypot),
         extreme("max", f64::NEG_INFINITY, f64::max),
         extreme("min", f64::INFINITY, f64::min),
-        (
-            "pow",
-            Value::pure("pow", |arguments| {
-                Ok(to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1))).into())
-            }),
-        ),
+        counting("pow", |arguments| to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1)))),
         ("random", Value::native("random", |world, _| std::future::ready(Ok(world.random().into())))),
         ("PI", std::f64::consts::PI.into()),
     ];
@@ -1340,12 +1446,11 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         let make = Value::native(name, move |world, arguments| async move { construct(&world, name, arguments).await });
         (name, namespace(name, Some(make), Vec::new()))
     };
-    let float = Value::pure("parseFloat", |arguments| Ok(leading_number(&to_text(&argument(arguments, 0)), "+-.eE").into()));
-    let whole =
-        Value::pure("parseInt", |arguments| Ok(whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)).into()));
+    let float = counting("parseFloat", |arguments| leading_number(&to_text(&argument(arguments, 0)), "+-.eE"));
+    let whole = counting("parseInt", |arguments| whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)));
     let time = vec![
         ("now", Value::pure("now", |_| Ok(now().into()))),
-        ("UTC", Value::pure("UTC", |arguments| Ok(date::utc(arguments).into()))),
+        counting("UTC", date::utc),
         ("parse", Value::pure("parse", |arguments| Ok(date::parse(&argument(arguments, 0).to_text()).into()))),
     ];
     let (symbol, symbols) = Symbol::global();
@@ -1357,7 +1462,13 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("Math", namespace("Math", None, numbers)),
         (
             "Number",
-            namespace("Number", Some(Value::pure("Number", |arguments| Ok(to_number(&argument(arguments, 0)).into()))), number),
+            namespace(
+                "Number",
+                Some(Value::native("Number", |world, arguments| async move {
+                    Ok(super::bridge::number(&world, &argument(&arguments, 0)).await?.into())
+                })),
+                number,
+            ),
         ),
         (
             "String",
@@ -1377,12 +1488,15 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             namespace(
                 "console",
                 None,
-                vec![print("log", false), print("info", false), print("warn", true), print("error", true)],
+                [print("log", false), print("info", false), print("warn", true), print("error", true)]
+                    .into_iter()
+                    .chain(stopwatches())
+                    .collect(),
             ),
         ),
         ("navigator", Value::object(navigator().into_iter().map(|(name, value)| (Name::from(name), value)).collect())),
-        ("parseFloat", float),
-        ("parseInt", whole),
+        float,
+        whole,
         ("decodeURIComponent", decoder("decodeURIComponent", "")),
         ("decodeURI", decoder("decodeURI", ";/?:@&=+$,#")),
         (
@@ -1424,6 +1538,22 @@ mod tests {
 
     #[test]
     fn writes_times_like_javascript() {}
+
+    #[test]
+    fn writes_durations_like_node() {
+        for (milliseconds, written) in [
+            (0.0, "0ms"),
+            (0.133, "0.133ms"),
+            (100.0, "100ms"),
+            (999.9996, "1000ms"),
+            (1234.5, "1.234s"),
+            (60_000.0, "1:00.000 (m:ss.mmm)"),
+            (62_345.6, "1:02.346 (m:ss.mmm)"),
+            (3_723_004.2, "1:02:03.004 (h:mm:ss.mmm)"),
+        ] {
+            assert_eq!(duration(Duration::from_secs_f64(milliseconds / 1000.0)), written);
+        }
+    }
 
     #[test]
     fn reads_numbers_at_the_start_of_a_text() {

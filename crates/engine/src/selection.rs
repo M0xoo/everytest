@@ -241,6 +241,7 @@ mod tests {
             dependencies: dependencies.iter().map(ToString::to_string).collect(),
             teardown: teardown.map(Into::into),
             browser: "chromium".into(),
+            workers: None,
         }
     }
 

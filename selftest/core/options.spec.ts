@@ -199,7 +199,7 @@ test('show-report finds the page of the last run, or of a folder', async ({ proj
   const show = (...given: string[]) => project.run([everytest, 'show-report', ...given], { CLAUDECODE: '1' });
   expect(await show()).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('No report found at') });
   await run(project, ['second', '--reporter=html'], { CLAUDECODE: '1' });
-  expect(await show()).toMatchObject({ exitCode: 0, stdout: expect.stringContaining('playwright-report/index.html') });
+  expect(await show()).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(join('playwright-report', 'index.html')) });
   expect((await show('playwright-report')).exitCode).toBe(0);
   expect((await show('elsewhere')).exitCode).toBe(1);
   expect((await show('--port=9323')).stderr).toContain('no server is needed');

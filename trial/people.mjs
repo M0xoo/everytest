@@ -36,20 +36,24 @@ const all = (suite, titles = []) => [
 ];
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const tools = { playwright: ['playwright', 'test'], everytest: [resolve(everytest), 'check', '--no-session'] };
-const seconds = { playwright: [], everytest: [] };
-const inside = { playwright: [], everytest: [] };
+if (process.env.SHARED) tools['shared browser'] = [...tools.everytest, '--isolate', 'false'];
+const names = Object.keys(tools);
+const each = (make) => Object.fromEntries(names.map((name) => [name, make()]));
+const [seconds, inside, durations] = [each(() => []), each(() => []), new Map()];
 const verdicts = new Map();
 console.log(`MACHINE ${cpus().length} x ${cpus()[0].model}`);
-for (const tool of Object.keys(tools)) console.log(`VERSION ${spawnSync(tools[tool][0], ['--version'], { cwd: folder, env, encoding: 'utf8' }).stdout.trim()}`);
+for (const tool of names.slice(0, 2)) console.log(`VERSION ${spawnSync(tools[tool][0], ['--version'], { cwd: folder, env, encoding: 'utf8' }).stdout.trim()}`);
 // The first round warms the project's own server and its caches, and does not count. Without it (COLD), EveryTest goes first.
 for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
-  for (const tool of round % 2 ? ['everytest', 'playwright'] : ['playwright', 'everytest']) {
+  const first = (round + (process.env.COLD ? 0 : names.length)) % names.length;
+  for (const tool of [...names.slice(first), ...names.slice(0, first)]) {
     rmSync(report, { force: true });
     const [command, ...before] = tools[tool];
     const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
-    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 50 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
+    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;
+    if (tool === 'everytest' && round <= 1) for (const [, why] of (stdout + stderr).matchAll(/Node goes on with a test file[^\n]*\n((?: {4}[^\n]*\n)+)/g)) console.log(`NODE ${round} ${why.trim().replace(/\s+/g, ' ')}`);
     if (!existsSync(report)) {
       console.log(`ROUND ${round} ${tool}: no report, ended with ${status}\n${(stdout + stderr).slice(-3000)}`);
       continue;
@@ -64,8 +68,10 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
       counts[verdict] = (counts[verdict] ?? 0) + 1;
       sum += last?.duration ?? 0;
       if (round) {
-        const seen = verdicts.get(name) ?? verdicts.set(name, { playwright: {}, everytest: {} }).get(name);
+        const seen = verdicts.get(name) ?? verdicts.set(name, each(() => ({}))).get(name);
         seen[tool][verdict] = (seen[tool][verdict] ?? 0) + 1;
+        const spent = durations.get(name) ?? durations.set(name, each(() => [])).get(name);
+        spent[tool].push(last?.duration ?? 0);
       }
       if (test.status === 'expected' || test.status === 'skipped') continue;
       const said = (last?.errors ?? []).map(({ message }) => (message ?? '').replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 500)).join(' || ');
@@ -79,11 +85,15 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
     }
   }
 }
-let same = 0;
-for (const [name, seen] of verdicts) {
-  if (JSON.stringify(seen.playwright) === JSON.stringify(seen.everytest) && Object.keys(seen.playwright).length === 1) same++;
-  else console.log(`DIFFERENT ${name} ${JSON.stringify(seen)}`);
+for (const tool of names.slice(1)) {
+  let same = 0;
+  for (const [name, seen] of verdicts) {
+    if (JSON.stringify(seen.playwright) === JSON.stringify(seen[tool]) && Object.keys(seen.playwright).length === 1) same++;
+    else console.log(`DIFFERENT ${tool} ${name} ${JSON.stringify({ playwright: seen.playwright, [tool]: seen[tool] })}`);
+  }
+  console.log(`SAME ${tool} ${same} of ${verdicts.size} tests in all ${rounds} rounds`);
 }
-console.log(`SAME ${same} of ${verdicts.size} tests in all ${rounds} rounds`);
-for (const tool of Object.keys(tools)) console.log(`TIME ${tool} middle ${middle(seconds[tool])?.toFixed(1)} s of ${seconds[tool].map((one) => one.toFixed(1)).join(', ')}; tests themselves ${middle(inside[tool])?.toFixed(1)} s`);
+const more = [...durations].map(([name, spent]) => [name, middle(spent.playwright) ?? 0, middle(spent.everytest) ?? 0]).sort((a, b) => b[2] - b[1] - (a[2] - a[1]));
+for (const [name, theirs, ours] of more.slice(0, 15)) if (ours > theirs) console.log(`SLOWER ${name}: ${Math.round(ours)} against ${Math.round(theirs)} ms`);
+for (const tool of names) console.log(`TIME ${tool} middle ${middle(seconds[tool])?.toFixed(1)} s of ${seconds[tool].map((one) => one.toFixed(1)).join(', ')}; tests themselves ${middle(inside[tool])?.toFixed(1)} s${process.env.COLD ? ' (one round without a warm-up: no speed)' : ''}`);
 process.exit();

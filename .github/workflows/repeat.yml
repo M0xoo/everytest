@@ -6,23 +6,30 @@ permissions:
   contents: read
 jobs:
   build:
-    name: the preview's own package
     runs-on: ubuntu-24.04
-    permissions:
-      actions: read
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        include:
+          - { name: ours, commit: 3e24ecee5db47c852612a424146047c8f6e0348b }
+    name: build ${{ matrix.name }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
-          gh run download 52938753580 -R "$GITHUB_REPOSITORY" -n built-linux-x86_64
-          echo "207dc0a047bcf1032965686fe3e8b14b409eed4538d77be3b0a581162646dde3  everytest-linux-x86_64.tar.gz" | sha256sum -c
-          mkdir built && tar -xzf everytest-linux-x86_64.tar.gz && mv everytest-linux-x86_64 built/ours
-          test "$(built/ours/everytest --version | grep -o '0.0.1-preview.*')" = 0.0.1-preview.1d1eb663
-          tar -cf built-ours.tar built
+          cargo build --release --locked
+          mkdir -p built/$NAME
+          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/$NAME/ \;
+          tar -cf built-$NAME.tar built
         env:
-          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ matrix.name }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: built-ours
-          path: built-ours.tar
+          name: built-${{ matrix.name }}
+          path: built-${{ matrix.name }}.tar
           retention-days: 3
   people:
     needs: build
@@ -33,33 +40,17 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: waku, node: 26.15.1, shard: '1/4', rounds: 1 }
-          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 1 }
           - { project: waku, node: 26.15.1, shard: '3/4', rounds: 1 }
           - { project: waku, node: 26.15.1, shard: '4/4', rounds: 1 }
-          - { project: next-intl, node: 26.15.1, shard: '', rounds: 3 }
-          - { project: survey-library, node: 22, shard: '', rounds: 1 }
-          - { project: survey-library, node: 22, shard: '', rounds: 10, only: 'survey/autoAdvanceEnter survey/questionsIsAnswered survey/titleActions' }
-          - { project: documenso-api, node: 24, shard: '', rounds: 1 }
-          - { project: documenso-api, node: 24, shard: '', rounds: 3, only: 'api-access-content-image' }
           - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
+          - { project: survey-library, node: 22, shard: '', rounds: 5, only: 'survey/autoAdvanceEnter survey/questionsIsAnswered survey/titleActions' }
+          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 3 }
           - { project: documenso-ui, node: 24, shard: '2/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '4/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '5/6', rounds: 1 }
           - { project: documenso-ui, node: 24, shard: '6/6', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '2/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '7/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '11/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '1/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '3/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '4/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '5/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '6/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '8/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '9/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '10/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '12/12', rounds: 1 }
+          - { project: documenso-api, node: 24, shard: '', rounds: 3 }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,3 +72,4 @@ jobs:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
+          SHARED: ${{ matrix.rounds != 1 && '1' || '' }}

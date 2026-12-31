@@ -1,0 +1,2 @@
+{ "repo": "mdx-editor/editor", "commit": "e3d197bb4317f36612b02aac5c8ee91552e28ac3", "projects": ["chromium"],
+  "install": ["npm install -g pnpm@12.30.1", "pnpm install --frozen-lockfile"] }

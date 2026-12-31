@@ -1,0 +1,20 @@
+{
+  "repo": "slab/quill",
+  "commit": "539cbffd0a13b18e9c65eb84dd35e6596e403158",
+  "folder": "packages/quill",
+  "node": "22",
+  "install": [
+    "cd ../.. && npm ci --no-audit --no-fund"
+  ],
+  "projects": [
+    "Chrome"
+  ],
+  "useCases": [
+    "keyboard",
+    "clipboard",
+    "fixtures",
+    "page-objects",
+    "https-errors",
+    "input-methods"
+  ]
+}

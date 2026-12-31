@@ -1,0 +1,19 @@
+{
+  "repo": "wakujs/waku",
+  "commit": "28694cab0770513c9443aa67686daf03070ae9b8",
+  "projects": [
+    "chromium-dev",
+    "chromium-prd"
+  ],
+  "env": {
+    "E2E_SUITE": "full-matrix",
+    "TEMP_DIR": "/tmp/waku",
+    "VITE_EXPERIMENTAL_WAKU_ROUTER": "true"
+  },
+  "install": [
+    "mkdir -p /tmp/waku",
+    "npm install -g pnpm@11.3.0",
+    "pnpm install --frozen-lockfile",
+    "pnpm run compile"
+  ]
+}

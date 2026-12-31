@@ -350,6 +350,10 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
         (Value::Error(error), "name") => Value::Text(Arc::clone(&error.name)),
         (Value::Error(error), name) if error.members.borrow().contains_key(name) => error.members.borrow()[name].clone(),
         (Value::Error(_), "stack") => object.to_text().into(),
+        // JavaScript names it after the variable or the field it is given to.
+        (Value::Class(class), "name") if class.class.name.is_empty() => {
+            return Err(Stop::gap("the name of a class without one"));
+        }
         (Value::Class(class), "name") => Value::Text(Arc::clone(&class.class.name)),
         (Value::Class(class), _) => {
             let mut class = Some(class);
@@ -361,7 +365,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
             }
             Value::Undefined
         }
-        (Value::Function(closure), "name") => closure.function.name.clone().map_or_else(|| "".into(), Value::Text),
+        (Value::Function(closure), "name") if let Some(name) = &closure.function.name => Value::Text(Arc::clone(name)),
         (Value::Native(native), name) if native.members.contains_key(name) => native.members[name].clone(),
         // Names of its own that a test gives to one of these are kept above, and all else is not there in JavaScript.
         (_, name) if is_of_javascript(object, name) => {

@@ -18,12 +18,24 @@ const [name, binary] = positionals;
 const rounds = Number(options.rounds);
 const wanted = options.tools?.split(',');
 const out = resolve(options.out);
+const SHARED = 'EveryTest, shared browser';
 mkdirSync(out, { recursive: true });
 
-const { suite, copies, tools, run, breakTest, end } = await prepare(name, (all) => {
+/** EveryTest once more, with one browser context for all tests of a worker, so that they are not kept apart. */
+const inSharedBrowser = (us) => ({
+  ...us,
+  name: SHARED,
+  run(how) {
+    const { command, env } = us.run(how);
+    return { command: [...command, '--isolate', 'false'], env };
+  },
+});
+
+const { suite, copies, tools, run, breakTest, end } = await prepare(name, (all, suite) => {
   const chosen = all.filter((tool) => tool.name === 'EveryTest' || !wanted || wanted.includes(tool.name.toLowerCase()));
-  chosen.find((tool) => tool.name === 'EveryTest').binary = realpathSync(binary);
-  return chosen;
+  const us = chosen.find((tool) => tool.name === 'EveryTest');
+  us.binary = realpathSync(binary);
+  return suite.platform === 'web' ? [...chosen, inSharedBrowser(us)] : chosen;
 });
 const AT_ONCE = suite.atOnce ?? [1, 4];
 // A long suite on a phone takes minutes, and hardly any of that is the start that a warm tool saves.
@@ -100,22 +112,32 @@ const browserOf = (runs) => [...new Set(runs.flatMap(({ browsers }) => browsers)
 
 const results = [];
 const us = tools.find((tool) => tool.binary);
-for (const tool of tools.filter((tool) => tool !== us)) {
+for (const tool of tools.filter((tool) => !tool.binary)) {
   for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => (hasNext ? [['first', atOnce], ['next', atOnce]] : [['first', atOnce]])), ...(copies > 1 ? [] : [['failure', 1]])]) {
     const theirMode = mode === 'next' && !isWarm(tool) ? 'first' : mode;
     const theirAtOnce = tool.isSerial ? AT_ONCE[0] : atOnce;
     const theirs = of(tool.name, theirMode, theirAtOnce);
-    const mine = of('EveryTest', mode, atOnce);
     const judged = mode === 'failure' ? [suite.repaired] : suite.tests;
-    const isSame = (title) => [...theirs, ...mine].every((run) => run.verdicts[title] === true);
+    /** What a row says of EveryTest, run as `name`. */
+    const against = (name) => {
+      const runs = of(name, mode, atOnce);
+      const isSame = (title) => [...theirs, ...runs].every((run) => run.verdicts[title] === true);
+      const seen = [inAll(tool.name, theirMode, theirAtOnce), inAll(name, mode, atOnce)];
+      return {
+        same: [judged.filter(isSame).length * copies, judged.length * copies], effect: isSameEffect(...seen, `${tool.name} and ${name}, ${mode}, ${atOnce} at once`),
+        ...(suite.isBrowserSeen && { browser: { tool: browserOf(seen[0]), everytest: browserOf(seen[1]) } }),
+        planted: [Math.min(noticed[tool.name], noticed[name]), copies > 1 ? 1 : rounds],
+        differ: judged.filter((title) => !isSame(title)),
+        everytest: range(runs.map(({ seconds }) => seconds)),
+      };
+    };
+    const { everytest, differ, ...ours } = against(us.name);
     const row = {
       platform: suite.platform, suite: `${suite.name}${copies > 1 ? ', long' : ''}`, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length * copies,
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
-      same: [judged.filter(isSame).length * copies, judged.length * copies], effect: isSameEffect(inAll(tool.name, theirMode, theirAtOnce), inAll('EveryTest', mode, atOnce), `${tool.name}, ${mode}, ${atOnce} at once`),
-      ...(suite.isBrowserSeen && { browser: { tool: browserOf(inAll(tool.name, theirMode, theirAtOnce)), everytest: browserOf(inAll('EveryTest', mode, atOnce)) } }),
-      planted: [Math.min(noticed[tool.name], noticed.EveryTest), copies > 1 ? 1 : rounds],
-      total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest: range(mine.map(({ seconds }) => seconds)) }, app: null,
+      ...ours, total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest }, app: null,
+      ...(suite.platform === 'web' && { shared: against(SHARED) }),
     };
     results.push({ id: rowId(row), ...row });
   }

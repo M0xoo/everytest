@@ -1,0 +1,29 @@
+name: Windows own process trial
+on: { push: { branches: [windows-own-process-trial] } }
+permissions: { contents: read }
+concurrency: { group: windows-own-process-trial, cancel-in-progress: true }
+jobs:
+  turns:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: Build what it is compared with
+        run: |
+          git worktree add --detach "$env:RUNNER_TEMP/old" "$(git merge-base HEAD origin/main)"
+          cargo build --release --locked -p everytest -p everytest-desktop --manifest-path "$env:RUNNER_TEMP/old/Cargo.toml" --target-dir target/old
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - name: The self-test is green with it
+        run: node --test selftest/windows/apps.mjs
+      - name: The self-test is red without it
+        shell: bash
+        env: { EVERYTEST_UNDER_TEST: '${{ github.workspace }}\target\old\release\everytest.exe' }
+        run: if node --test selftest/windows/apps.mjs; then exit 1; fi
+      - run: node turns.mjs 50 ../../../target/old/release/everytest.exe ../../../target/release/everytest.exe
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop/windows

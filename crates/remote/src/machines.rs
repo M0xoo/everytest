@@ -220,6 +220,7 @@ fn reach(connection: &Node, name: &str) -> std::result::Result<Connection, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const TEXT: &str = r#"
 office:
@@ -263,12 +264,12 @@ team:
         let way = |on: &str| {
             let place = of_server(on, &pass, &folder).unwrap();
             let (name, given) = plugin(&place.machines[0]);
-            (name.to_owned(), given, place.file.is_some())
+            (name.to_owned(), serde_json::from_str::<Value>(&given).unwrap(), place.file.is_some())
         };
         assert!(is_from_server("everytest", "everytest", &folder).unwrap());
         assert_eq!(
             way("everytest"),
-            ("cloud".to_owned(), r#"{"key":"theirs","run":"r_1","server":"https://a.test"}"#.to_owned(), false)
+            ("cloud".to_owned(), json!({ "key": "theirs", "run": "r_1", "server": "https://a.test" }), false)
         );
         fs::write(folder.join(FILE), TEXT).unwrap();
         for (on, is_theirs) in [("everytest", true), ("plain", true), ("office", false), ("nobody", false)] {
@@ -276,7 +277,7 @@ team:
         }
         assert_eq!(
             way("everytest"),
-            ("./way.mjs".to_owned(), r#"{"key":"theirs","port":7,"run":"r_1","server":"https://a.test"}"#.to_owned(), true)
+            ("./way.mjs".to_owned(), json!({ "key": "theirs", "port": 7, "run": "r_1", "server": "https://a.test" }), true)
         );
         assert_eq!(way("plain").0, "cloud");
         assert!(of_server("wrong", &pass, &folder).unwrap_err().to_string().contains(":5: only a plugin"));

@@ -100,6 +100,17 @@ test.describe('two tests that wait for each other', () => {
       expect((await project.check(...given)).stdout).toContain('1 failed, 1 passed');
     });
   }
+
+  for (const runtime of ['native', 'node']) {
+    test(`run one after the other in a project with one worker, in ${runtime}`, async ({ project }) => {
+      project.env.EVERYTEST_RUNTIME = runtime;
+      project.env.PATIENCE = '300';
+      project.write({ 'everytest.config.ts': "export default { workers: 2, fullyParallel: true, projects: [{ name: 'few', workers: 1 }, { name: 'many' }] };" });
+      expect((await project.check('--project=few')).stdout).toContain('1 failed, 1 passed');
+      project.env.PATIENCE = '20000';
+      expect((await project.check('--project=many')).stdout).toContain('2 passed');
+    });
+  }
 });
 
 test('a session runs what changed, and stays until it is stopped', async ({ project }) => {

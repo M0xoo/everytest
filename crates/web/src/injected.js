@@ -971,7 +971,7 @@
    * waits looks again once it is known.
    */
   function stoodStill(element) {
-    if (isAtRest()) return true;
+    return true;
     const known = looks.get(element);
     hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
     if (known) return known.place === placeOf(element);

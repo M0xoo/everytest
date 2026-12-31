@@ -46,6 +46,11 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
     // An import that is only used as a type is none at all.
     module.imports.append(&mut translator.imports);
     module.imports.retain(|import| translator.used.contains(&import.local));
+    let named = program.body.iter().filter_map(|statement| match statement {
+        ast::Statement::ImportDeclaration(import) => Some(translator.text(&import.source)),
+        _ => None,
+    });
+    module.types = named.filter(|from| module.imports.iter().all(|import| import.from != *from)).collect();
     let exported =
         |name: &Name| module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name));
     let mut out = translator.out;

@@ -8,12 +8,13 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { filmed } from './film.mjs';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const { MACHINES } = process.env;
-const several = MACHINES ? ['--machines', readFileSync(join(MACHINES, 'machines.yml'), 'utf8').split('\n').find(line => line.includes('linux:')).split(',').length] : [];
+const several = MACHINES ? ['--workers', '1', '--machines', readFileSync(join(MACHINES, 'machines.yml'), 'utf8').split('\n').find(line => line.includes('linux:')).split(',').length] : [];
 const repository = resolve(import.meta.dirname, '../..');
 const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
@@ -163,6 +164,17 @@ function contents(one = 'nothing', other = 'nothing') {
   return `    here:  ${left[index]?.slice(0, 300)}\n    there: ${right[index]?.slice(0, 300)}`;
 }
 
+/** The app under test, for machines that have their ports in common. */
+async function started(project) {
+  const app = spawn('node', ['server.mjs'], { cwd: project, stdio: 'inherit' });
+  const port = Number(readFileSync(globSync(join(project, '*.config.ts'))[0], 'utf8').match(/127\.0\.0\.1:(\d+)/)[1]);
+  const answers = () => new Promise(done => {
+    const socket = connect(port, '127.0.0.1', () => done(!!socket.end())).on('error', () => done(false));
+  });
+  while (!(await answers())) await new Promise(done => setTimeout(done, 50));
+  return app;
+}
+
 /** Runs the suite in a copy of `folder`, called `side`. */
 async function checked(folder, all, side, on) {
   const project = join(all, side, basename(folder));
@@ -170,13 +182,15 @@ async function checked(folder, all, side, on) {
   cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
   if (MACHINES) cpSync(MACHINES, project, { recursive: true });
   await run('git', ['init', '-q'], project);
+  const app = MACHINES && side === 'there' && existsSync(join(project, 'server.mjs')) && (await started(project));
   const began = performance.now();
   const { said, code } = await run(everytest, ['check', ...on, '--reporter=list,json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
   const seconds = ((performance.now() - began) / 1000).toFixed(1);
+  if (app) app.kill();
   const report = join(project, 'report.json');
   if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
   const found = existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map();
-  return { project, code, seconds, breaks: said.split('is lost').length - 1, found };
+  return { project, said, code, seconds, breaks: said.split('is lost').length - 1, found };
 }
 
 let differences = 0;
@@ -184,6 +198,8 @@ for (const folder of folders) {
   const all = realpathSync(mkdtempSync('/tmp/et-compare-'));
   const here = await checked(folder, all, 'here', ['--no-session']);
   const there = await checked(folder, all, 'there', ['--on', machine, ...several]);
+  const gone = MACHINES ? there.said.split('\n').filter(line => / is gone: /.test(line) && !existsSync(join(dirname(MACHINES), `${line.match(/(\S+) is gone: /)[1]}.gone`))) : [];
+  for (const line of gone) console.log(`did not take part to the end: ${line}`);
   const copy = join(all, 'machine');
   const places = MACHINES ? globSync(join(dirname(MACHINES), '*/everytest/*', basename(folder))) : [fetched(basename(folder), copy)];
   const mine = files(here.project, here.project);
@@ -205,13 +221,9 @@ for (const folder of folders) {
     back.set(name, left.get(name));
   }
   if (MACHINES) {
-    // Every machine has an app of its own, which writes down its part.
-    const each = places.map(place => files(place, ...places));
-    const lines = content => content.split('\n').filter(Boolean).sort().join('\n');
-    for (const name of mine.keys()) {
-      const parts = each.flatMap(files => files.get(name) ?? []);
-      if (parts.length > 1 && mine.get(name) !== back.get(name) && lines(parts.join('\n')) === lines(mine.get(name))) back.set(name, mine.get(name));
-    }
+    // The app hears all machines at once, so in another order.
+    const lines = content => content?.split('\n').sort().join('\n');
+    if (lines(back.get('heard.log')) === lines(mine.get('heard.log'))) back.set('heard.log', mine.get('heard.log'));
   }
   const late = new Set();
   for (const [name, { late: folders }] of [...here.found, ...there.found]) {
@@ -240,7 +252,7 @@ for (const folder of folders) {
     const alone = await checked(folder, all, 'alone', ['--no-session', '--grep', titles.join('|')]);
     for (const name of kinds.run.keys()) if (alone.found.has(name) && JSON.stringify(alone.found.get(name)) === JSON.stringify(there.found.get(name))) shaky.add(name);
   }
-  let different = 0;
+  let different = gone.length;
   for (const [kind, found] of Object.entries(kinds)) {
     for (const [name, how] of found) {
       if (!shaky.has(name)) different++;

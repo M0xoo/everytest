@@ -174,6 +174,28 @@ everytest show https://tests.acme.com/runs/r_…
 
 It prints what failed, where and why, and how to run it again. It needs `everytest login`, or the same two variables: a key opens the runs of its project, and only goes to the server that `EVERYTEST_SERVER` names.
 
+### From the command line
+
+```sh
+everytest cloud runs acme/shop
+everytest cloud run r_…
+everytest cloud wait r_…
+everytest cloud stop r_…
+```
+
+| | |
+|---|---|
+| `runs` | The last 20 runs of an account or a project, newest first; `--limit` takes up to 100 |
+| `run` | The same as `everytest show`. It takes the id of a run or the address of its page |
+| `wait` | Waits until the run is over, and shows it |
+| `stop` | Stops the run |
+
+With `--json` each prints what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
+
+```sh
+everytest cloud wait r_… && ./deploy.sh
+```
+
 ### From CI without a key
 
 GitHub Actions and GitLab can prove which repository a job belongs to, so you have no secret to keep. Name them in `server.yml`:

@@ -126,7 +126,8 @@ function createTest(layers) {
       skip: async () => {},
     }),
     setTimeout: (timeout) => {
-      if (current.test) current.test.setTimeout(timeout);
+      if (current.limit) current.limit(timeout);
+      else if (current.test) current.test.setTimeout(timeout);
       else suiteBeingDeclared('test.setTimeout()').timeout = timeout;
     },
     info: () => {

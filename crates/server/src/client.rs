@@ -169,7 +169,9 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
 /// Prints what became of the run whose page has this address.
 pub async fn show(address: &str) -> Result<()> {
     let no_page = || Error::Setup(format!("{address} is not the address of a run, such as https://tests.acme.com/runs/r_…"));
-    let (place, id) = address.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
+    // The link to one of its tests has more behind it.
+    let page = address.split(['?', '#']).next().unwrap_or_default();
+    let (place, id) = page.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
         return Err(no_page());
     }
@@ -179,6 +181,7 @@ pub async fn show(address: &str) -> Result<()> {
     let named = variable("EVERYTEST_SERVER").and_then(|named| Server::at(&named).ok());
     let key = variable("EVERYTEST_KEY").filter(|_| named.is_some_and(|named| named.address == server.address));
     let token = || read(&file().ok()?).ok()?.0.remove(&server.address).map(|entry| entry.token);
+    let is_key = key.is_some();
     let proof = key.or_else(token).ok_or_else(|| {
         let how = "`everytest login --server`, or EVERYTEST_SERVER and EVERYTEST_KEY with a key of its project";
         Error::Setup(format!("nothing here opens {}: use {how}", server.address))
@@ -190,7 +193,13 @@ pub async fn show(address: &str) -> Result<()> {
         let status = answer.status();
         let said = answer.bytes().await.unwrap_or_default();
         let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
-        return Err(Error::Setup(format!("{}: {refusal}", server.address)));
+        // The server does not say that there is one, to whoever may not see it.
+        let hint = if is_key && status == reqwest::StatusCode::NOT_FOUND {
+            ". A key only opens the runs of its own project"
+        } else {
+            ""
+        };
+        return Err(Error::Setup(format!("{}: {refusal}{hint}", server.address)));
     }
     print!("{}", answer.text().await.map_err(failed)?);
     Ok(())

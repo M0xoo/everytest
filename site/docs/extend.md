@@ -31,7 +31,7 @@ Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storag
 
 ## What is the same for all of them
 
-- **Where it is.** A path such as `./tools/notes.mjs`, or a name such as `notes`: that is a program called `everytest-notes`, next to `everytest` or on your `PATH`.
+- **Where it is.** A path such as `./tools/notes.mjs`, or a name such as `notes`: that is a program called `everytest-notes`, next to `everytest` or on your `PATH`. The one next to `everytest` wins, so give yours a name that none of ours has, or name its path.
 - **Its options.** `hello` lists them. EveryTest refuses any other and names the one that was meant.
 - **Trust.** EveryTest asks once in a terminal before it runs a program that a file of your project names, on your `PATH` or not, and again when the program changed. The answer goes into `everytest.lock`. Commit it: CI only runs what is in there. `server.yml` is different: whoever starts the server chose its plugins, so it does not ask.
 - **Versions.** A plugin you write today works with later versions of EveryTest. [How that works](/docs/protocol/)
@@ -48,7 +48,7 @@ export default defineConfig({
 });
 ```
 
-This works with `terminal`, `android`, `ios`, `desktop`, `database`, `redis`, `mongodb`, `rabbitmq`, `kafka`, `mail`, `s3`, `chromium` and the report `html`. Each run says which of them your program stands in for.
+This works with `terminal`, `android`, `ios`, `desktop`, `database`, `redis`, `mongodb`, `rabbitmq`, `kafka`, `mail`, `s3`, `chromium` and the report `html`. Each run says which of them your program stands in for. Your program gets the options the team already sets for ours, so its `hello` has to list them, such as `outputFolder` for `html`: an option it does not list is refused.
 
 ### Another browser
 

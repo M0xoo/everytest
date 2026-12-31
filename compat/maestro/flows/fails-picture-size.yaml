@@ -1,0 +1,7 @@
+appId: com.android.settings
+---
+- launchApp
+- takeScreenshot: whole
+- assertScreenshot:
+    path: whole
+    cropOn: "Network & internet"

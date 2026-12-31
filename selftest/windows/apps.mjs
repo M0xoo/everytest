@@ -52,8 +52,8 @@ test('gets an app after that', async ({ desktop }) => {
 test('an app goes on when the process that uses another one ends', () => {
   const env = { ...process.env, NO_COLOR: '1' };
   const { stdout, stderr, status, error } = spawnSync(everytest, ['check', '--retries=0'], { cwd: project, env, encoding: 'utf8', timeout: 180_000 });
-  assert.ifError(error);
   const said = stdout + stderr;
+  assert.equal(error, undefined, said);
   assert.match(said, /✓.*keeps its app/, said);
   assert.match(said, /✓.*gets an app after that/, said);
   assert.match(said, /✗.*loses the process that uses its app/, said);

@@ -3,6 +3,17 @@ name: Self-hosting
 on:
   push:
     branches: [main]
+    paths:
+      - .github/workflows/selfhost.yml
+      - Cargo.lock
+      - container/**
+      - crates/cli/**
+      - crates/server/**
+      - plugins/oauth/**
+      - plugins/oidc/**
+      - plugins/storage/**
+      - scripts/release/**
+      - selftest/container/**
   workflow_dispatch:
     inputs:
       push:

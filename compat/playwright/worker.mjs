@@ -266,6 +266,10 @@ class RunningTest {
 
   annotate(type, description) {
     this.annotations.push({ type, description });
+    this.obey(type, description);
+  }
+
+  obey(type, description) {
     if (type === 'skip' || type === 'fixme') throw new Skipped(description ?? '');
     if (type === 'fail') this.expected = 'failed';
     if (type === 'slow') this.setTimeout(this.limit * 3);
@@ -400,9 +404,9 @@ class TestRun {
   }
 
   #annotate(test) {
-    for (const { type, description } of [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations]) {
-      if (['skip', 'fixme', 'fail', 'slow'].includes(type)) this.running.annotate(type, description);
-    }
+    const given = [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations];
+    this.running.annotations.push(...given);
+    for (const { type, description } of given) this.running.obey(type, description);
   }
 
   /** Whether the answer to a condition is the same for all tests of its suite. */

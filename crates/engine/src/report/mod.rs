@@ -18,6 +18,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use everytest_protocol::phase;
 use reporters::{Format, Screen};
 pub use reporters::{Reporters, places};
 use serde::Serialize;
@@ -31,7 +32,7 @@ use crate::{
     output::{Console, Output},
     run::{Again, Busy, Late},
     runtime,
-    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
+    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult, is_unanswered},
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -568,7 +569,8 @@ impl<'a> Report<'a> {
                     Step { kept: true, .. } => "kept".to_owned(),
                     _ => milliseconds(step.duration),
                 };
-                let _ = writeln!(text, "      {}{mark} {} {time}", "  ".repeat(*depth), step.title);
+                let note = if is_unanswered(&step.phases) { format!(", {}", phase::UNANSWERED) } else { String::new() };
+                let _ = writeln!(text, "      {}{mark} {} {time}{note}", "  ".repeat(*depth), step.title);
             }
         }
         if !result.page_errors.is_empty() {

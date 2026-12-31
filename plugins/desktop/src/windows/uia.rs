@@ -25,8 +25,8 @@ use super::window::{Window, area_of};
 
 /// More of a text than this is not read.
 const LONGEST_TEXT: i32 = 100_000;
-/// How long an app may take to begin with a click.
-const BEGINS_WITHIN: Duration = Duration::from_secs(2);
+/// How long to wait for an app to begin with a click. Longer than an action takes, so that this ends without an answer.
+const BEGINS_WITHIN: Duration = Duration::from_secs(3);
 
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_AriaRolePropertyId,

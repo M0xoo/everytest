@@ -1,0 +1,44 @@
+name: What a click that waits costs
+on:
+  push:
+    branches: [still-cost]
+permissions:
+  contents: read
+concurrency:
+  group: still-cost
+  cancel-in-progress: true
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: all, id: 81d948d5f3ddb82d8805cce1ce4b683c3d4209db }
+          - { name: without-scripts, id: 282ef4a04a58b00a196d25f2aecb2412086287b3 }
+          - { name: without-look, id: 74a813d00363fb4940dc160fbcbfbb2707403a9f }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          for one in before:7cbc49e1c2c26bccb42f1657ffc98932134a760b after:${{ matrix.id }}; do
+            at="$RUNNER_TEMP/${one%%:*}"
+            git worktree add -q --detach "$at-tree" "${one#*:}"
+            (cd "$at-tree" && CARGO_TARGET_DIR="$at-target" cargo build --release --locked)
+            mkdir "$at"; find "$at-target/release" -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "$at/" \;
+          done
+          if cmp "$RUNNER_TEMP/before/everytest-chromium" "$RUNNER_TEMP/after/everytest-chromium"; then exit 1; fi
+      - run: node bench/gate.mjs "$RUNNER_TEMP/before/everytest" "$RUNNER_TEMP/after/everytest" --suites web --out "$RUNNER_TEMP/gate.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: still-${{ matrix.name }}
+          path: ${{ runner.temp }}/gate.json
+          retention-days: 14

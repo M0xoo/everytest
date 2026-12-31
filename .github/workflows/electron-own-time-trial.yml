@@ -16,10 +16,16 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: The new test fails without the change
+        run: |
+          cargo test --locked -p everytest-web
+          sed -i '/self.0.set_quickack(true)?;/d' crates/web/src/socket.rs
+          code=0; cargo test --locked -p everytest-web > said 2>&1 || code=$?; grep -E "^test |panicked|[0-9.]+m?s$" said
+          test $code != 0; git checkout crates/web/src/socket.rs; rm said
       - run: cargo build --release --locked -p everytest -p everytest-chromium
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
         working-directory: compat/playwright/electron
-      - run: xvfb-run --auto-servernum node compare.mjs ../../../target/release/everytest 3
+      - run: xvfb-run --auto-servernum node compare.mjs ../../../target/release/everytest 9
         working-directory: compat/playwright/electron
       - name: What our time goes on
         if: ${{ !cancelled() }}

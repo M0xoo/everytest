@@ -35,7 +35,7 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
-use crate::formats;
+use crate::{formats, paths};
 
 /// The name under which a file that is no ES module, or JSON, exports all it is.
 const REQUIRED: &str = "module.exports";
@@ -433,7 +433,7 @@ pub fn complete(path: PathBuf) -> Option<PathBuf> {
     let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
-    fs::canonicalize(found).ok()
+    paths::canonical(&found).ok()
 }
 
 impl Modules {

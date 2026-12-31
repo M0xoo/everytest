@@ -12,7 +12,7 @@ const needsMac = {
     ].map((name) => `:!crates/${name}`),
     'plugins', ...[
       'android', 'chromium', 'cloud', 'database', 'desktop', 'html', 'ios', 'kafka', 'mail', 'mongodb', 'oauth', 'oidc',
-      'rabbitmq', 'redis', 's3', 'storage', 'terminal',
+      'rabbitmq', 'redis', 's3', 'sandbox', 'storage', 'terminal',
     ].map((name) => `:!plugins/${name}`),
   ],
   electron: [

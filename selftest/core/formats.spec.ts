@@ -1,5 +1,6 @@
 // Test files in a format that only a plugin knows.
 import { createHash } from 'node:crypto';
+import { normalize } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { everytest, expect, Project, test } from '../project';
 
@@ -29,8 +30,8 @@ test('a new format passes its checks', async ({ project }) => {
 test('its files run beside the usual ones, and fail at their own lines', async ({ project }) => {
   await set(project, '# Sums\n1 + 1 = 2\n\n2 + 3 = 6\n');
   const { said, exitCode } = await project.check();
-  expect(said).toContain('✓ tests/sums.cases:2 › 1 + 1 = 2');
-  expect(said).toContain('✗ tests/sums.cases:4 › 2 + 3 = 6');
+  expect(said).toContain(normalize('✓ tests/sums.cases:2 › 1 + 1 = 2'));
+  expect(said).toContain(normalize('✗ tests/sums.cases:4 › 2 + 3 = 6'));
   expect(said).toMatch(/>\s+4 \| 2 \+ 3 = 6/);
   expect(said).toContain('1 failed, 2 passed');
   expect(exitCode).toBe(1);
@@ -43,7 +44,7 @@ test('its files run beside the usual ones, and fail at their own lines', async (
 test('what is wrong with a file is said before anything runs', async ({ project }) => {
   await set(project, '1 + 1 = 2\nnonsense\n');
   const { said, exitCode } = await project.check();
-  expect(said).toMatch(/tests\/sums\.cases:2:1: expected something like 2 \+ 3 = 5, and found nonsense/);
+  expect(said).toMatch(/tests[\\/]sums\.cases:2:1: expected something like 2 \+ 3 = 5, and found nonsense/);
   expect(said).not.toContain('passed');
   expect(exitCode).toBe(1);
 });
@@ -81,7 +82,7 @@ test('a test of it carries on where it stopped', async ({ project }) => {
   project.agree(CASES);
   try {
     const { said } = await project.checkAgain('sums.cases', '--continue', 'always');
-    expect(said).toContain('tests/sums.cases:1 › a sum');
+    expect(said).toContain(normalize('tests/sums.cases:1 › a sum'));
     expect(said).toContain('Received: 2');
     project.edit('tests/sums.cases', '= 3', '= 2');
     const again = await project.checkAgain('sums.cases', '--continue', 'always');

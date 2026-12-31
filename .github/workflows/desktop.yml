@@ -32,6 +32,9 @@ jobs:
         working-directory: examples/desktop
       - run: ../../target/release/everytest check
         working-directory: examples/desktop
+      - run: NOTES_AWAY=1 ../../target/release/everytest plugin check desktop app=app/build/Notes.app
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop
       # main judges this build, which cannot judge itself
       - name: Build main
         if: ${{ !cancelled() }}

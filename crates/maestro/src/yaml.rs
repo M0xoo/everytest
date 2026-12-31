@@ -5,6 +5,7 @@ use std::{collections::HashMap, iter::Peekable};
 use everytest_language::Position;
 use everytest_playwright::SyntaxError;
 use granit_parser::{BorrowedInput, Event, Marker, Parser, ScalarStyle, ScanError, Span};
+use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -44,6 +45,26 @@ impl Node {
 
     pub fn is_nothing(&self) -> bool {
         matches!(&self.kind, Kind::Scalar(text, true) if matches!(text.as_str(), "" | "~" | "null" | "Null" | "NULL"))
+    }
+
+    /// The same without places. `fill` changes its texts.
+    pub fn value(&self, fill: &dyn Fn(&str) -> String) -> Value {
+        match &self.kind {
+            Kind::Scalar(text, is_plain) => match text.as_str() {
+                _ if self.is_nothing() => Value::Null,
+                "true" if *is_plain => true.into(),
+                "false" if *is_plain => false.into(),
+                number if *is_plain && number.parse::<serde_json::Number>().is_ok() => {
+                    number.parse::<serde_json::Number>().map_or(Value::Null, Value::Number)
+                }
+                text => fill(text).into(),
+            },
+            Kind::List(items) => items.iter().map(|item| item.value(fill)).collect(),
+            Kind::Map(entries) => {
+                let entries = entries.iter().filter_map(|(key, value)| Some((key.text()?.to_owned(), value.value(fill))));
+                Value::Object(entries.collect())
+            }
+        }
     }
 
     pub fn error(&self, message: impl Into<String>) -> SyntaxError {

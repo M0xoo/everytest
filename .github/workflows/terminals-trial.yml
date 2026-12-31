@@ -29,35 +29,52 @@ jobs:
         with:
           save-if: false
       - run: cargo build --locked -p everytest-terminal
-      - run: cargo build --locked -p everytest -p everytest-chromium -p everytest-terminal
-      - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
-      - name: Alone, then beside the self-tests
+      - run: cargo build --locked -p everytest -p everytest-terminal
+      - name: Under more and more load
         run: |
-          mkdir judge late out; cp target/debug/everytest*.exe judge/; printf x >> judge/everytest.exe
+          mkdir late out
           export PATH="$PATH:/c/Program Files/Git/usr/bin"
           here=$(cygpath -m "$PWD")
           echo '{ "name": "late", "private": true }' > late/package.json
-          echo "export default { timeout: 120_000, workers: 4, fullyParallel: true, reporter: 'line' };" > late/everytest.config.ts
+          echo "export default { timeout: 120_000, workers: Number(process.env.ATONCE), fullyParallel: true, reporter: 'line' };" > late/everytest.config.ts
           cat > late/a.spec.ts <<'T'
           import { test, expect } from 'everytest';
-          for (let i = 0; i < 120; i++) test(`none ${i}`, async ({ terminal }) => {
+          const slow = async (what, since, terminal) => {
+            const time = Date.now() - since;
+            if (time > 1000) console.log(`SLOW ${what} ${time} ms`);
+          };
+          for (let i = 0; i < 400; i++) test(`none ${i}`, async ({ terminal }) => {
             await terminal.run('no-such-program');
+            const since = Date.now();
             expect(await terminal.waitForExit({ timeout: 60_000 })).toBe(1);
+            await slow('exit of cmd', since, terminal);
           });
-          for (let i = 0; i < 40; i++) test(`sh ${i}`, async ({ terminal }) => {
+          for (let i = 0; i < 150; i++) test(`shell ${i}`, async ({ terminal }) => {
             await terminal.run('sh');
+            const since = Date.now();
             await terminal.submit('echo $((40 + 2))');
             await expect(terminal.getByText('42')).toBeVisible({ timeout: 60_000 });
+            await slow('answer of sh', since, terminal);
             await terminal.submit('exit');
             await terminal.waitForExit({ timeout: 60_000 });
           });
           T
-          (cd late && ET_TIMES="$here/out/alone.txt" "$here/target/debug/everytest.exe" check --no-session 2>&1 | tail -30)
-          node late.mjs out/alone.txt alone
-          (ET_TIMES="$here/out/core.txt" EVERYTEST_UNDER_TEST="$here/target/debug/everytest.exe" EVERYTEST_RUNNER="$here/judge/everytest.exe" timeout 1200 node selftest/run.mjs core > out/core.log 2>&1; touch out/over) &
-          sleep 15
-          for _ in 1 2 3 4 5 6; do [ -e out/over ] && break; (cd late && ET_TIMES="$here/out/beside.txt" "$here/target/debug/everytest.exe" check --no-session 2>&1 | tail -12); done
-          node late.mjs out/beside.txt beside
-          wait
-          grep -aE '^  ✗|failed|passed \(' out/core.log | tail -30
-          node late.mjs out/core.txt core
+          cat > load.mjs <<'T'
+          // Starts programs and writes files all the time, as the self-tests do.
+          import { spawnSync } from 'node:child_process';
+          import { writeFileSync, rmSync } from 'node:fs';
+          const file = `out/load-${process.pid}`;
+          for (;;) { spawnSync('cmd', ['/d', '/c', 'ver']); writeFileSync(file, Buffer.alloc(20 << 20, Math.random() * 255)); for (let i = 0; i < 2e8; i++); rmSync(file, { force: true }); }
+          T
+          for level in "4 0" "4 8" "8 16" "16 32"; do
+            set -- $level; loads=()
+            for ((n = 0; n < $2; n++)); do node load.mjs > /dev/null 2>&1 & loads+=($!); done
+            sleep 3
+            for kind in none shell; do
+              echo "== $1 at once, $2 loads, $kind"
+              (cd late && ATONCE=$1 ET_TIMES="$here/out/$kind-$2.txt" timeout 240 "$here/target/debug/everytest.exe" check --no-session -g "$kind" > "$here/out/said.txt" 2>&1 || true)
+              grep -aoE 'SLOW .*|[0-9]+ (passed|failed).*' out/said.txt | sort | uniq -c | sort -rn | head -12
+              node late.mjs "out/$kind-$2.txt" "$kind $2" | head -13
+            done
+            [ ${#loads[@]} = 0 ] || kill "${loads[@]}" || true
+          done

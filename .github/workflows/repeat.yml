@@ -41,7 +41,6 @@ jobs:
       matrix:
         include:
           - { project: documenso-look, node: 24, shard: '', rounds: 1, only: 'look/look' }
-          - { project: documenso-ui, node: 24, shard: '', rounds: 5, only: 'documents/delete-documents teams/team-documents folders/team-account-folders admin/organisations/update-organisation-member-role envelope-editor-v2/envelope-field-groups' }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

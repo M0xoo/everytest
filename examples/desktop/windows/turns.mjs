@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 const [kind, minutes, ...names] = process.argv.slice(2);
 const program = (name) => resolve('out', name, 'everytest.exe');
 const env = { ...process.env, NO_COLOR: '1' };
+// where it is set there are no sessions
+delete env.CI;
 const flags = kind === 'noisy'
   ? ['check', '--no-session', 'overtakes.spec.ts']
   : ['check', '--workers=4', '--repeat-each=8', '--grep', 'has typed only once', 'order.spec.ts'];

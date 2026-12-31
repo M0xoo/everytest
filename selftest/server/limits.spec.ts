@@ -86,7 +86,7 @@ function nextMonth(server: Server): { last: string; now: string } {
   });
   const change = `const { DatabaseSync } = require('node:sqlite');
     const [file, now, last] = process.argv.slice(1);
-    new DatabaseSync(file).prepare("UPDATE entries SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2) WHERE key LIKE 'spent/%' OR key LIKE 'minutes/%'").run(now, last);`;
+    new DatabaseSync(file, { timeout: 5000 }).prepare("UPDATE entries SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2) WHERE key LIKE 'spent/%' OR key LIKE 'minutes/%'").run(now, last);`;
   execFileSync('node', ['-e', change, join(server.folder, 'everytest.db'), now, last]);
   return { last, now };
 }
@@ -96,7 +96,7 @@ function kept(server: Server, prefix: string): any[] {
   onlyWithFile(server.folder);
   const read = `const { DatabaseSync } = require('node:sqlite');
     const [file, prefix] = process.argv.slice(1);
-    console.log(JSON.stringify(new DatabaseSync(file, { readOnly: true }).prepare("SELECT value FROM entries WHERE key LIKE ? || '%'").all(prefix).map(row => JSON.parse(row.value))));`;
+    console.log(JSON.stringify(new DatabaseSync(file, { readOnly: true, timeout: 5000 }).prepare("SELECT value FROM entries WHERE key LIKE ? || '%'").all(prefix).map(row => JSON.parse(row.value))));`;
   return JSON.parse(execFileSync('node', ['-e', read, join(server.folder, 'everytest.db'), prefix], { encoding: 'utf8' }));
 }
 

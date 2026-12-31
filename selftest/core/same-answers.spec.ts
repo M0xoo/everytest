@@ -109,6 +109,34 @@ test('answers', () => {
   for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
 });`;
 
+const LANGUAGE = `import { test } from '@playwright/test';
+const answers: Record<string, unknown> = {};
+const thrown = (work: () => unknown) => {
+  try { return work(); } catch (error) { return 'threw ' + error.message; }
+};
+
+test('answers', () => {
+  let text: any = '1', known: any = '5';
+  answers['counts'] = [text++, text, --known, known];
+  const { 0: first, length, 7: none } = ['a', 'b'];
+  const [...{ 1: second }] = ['c', 'd'];
+  answers['places'] = [first, length, none, second];
+  const said: string[] = [];
+  const steps = (end: number) => ({
+    [Symbol.iterator]: () => ({ next: () => ({ done: end-- < 1, value: end }), return: () => { said.push('closed'); return {}; } }),
+  });
+  const [a, b] = steps(1);
+  const [c] = steps(3);
+  answers['closed'] = [a, b, c, said.length];
+  answers['error'] = [thrown(() => { const [x = (() => { throw new Error('no default'); })()] = []; }), thrown(() => { for (const one of steps(3)) throw new Error('mine'); }), said.length];
+  function* given(value: any = (() => { throw new Error('at once'); })()) { yield value; }
+  answers['generator'] = [thrown(() => { given(); return 'nothing'; }), [...given(4)]];
+  var seen = 'outside';
+  const scoped = (look = () => seen) => { var seen = 'inside'; return [look(), seen]; };
+  answers['defaults'] = scoped();
+  for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
+});`;
+
 const answers = async (project: Project, runtime: string) => {
   project.env.EVERYTEST_RUNTIME = runtime;
   const { said, exitCode } = await project.check();
@@ -122,6 +150,7 @@ for (const [title, spec, count] of [
   ['texts and lists are searched from where the test says', SPEC, 10],
   ['numbers, texts and patterns give the same answers', MORE, 10],
   ['a var is there in the whole function, and a method belongs to no object', WHOLE, 7],
+  ['taking apart, counting and generators', LANGUAGE, 6],
 ] as const) {
   test(`${title}, in Rust as in Node`, async ({ project }) => {
     project.write({ 'a.spec.ts': spec });

@@ -71,8 +71,12 @@ fn begin(
         let meeting = Rc::<Meeting>::default();
         let scope = Scope::inside(&scope);
         scope.declare(&MEETING.into(), Value::Host(Rc::clone(&meeting) as Rc<dyn Host>));
-        let body = Box::pin(async move { run_function(&world, &function, &scope, this, owner.as_ref(), arguments).await });
-        return Box::pin(std::future::ready(Ok(Generator::value(meeting, body))));
+        // What it is given is taken apart at once, and only the rest waits until it is asked.
+        return Box::pin(async move {
+            let inner = enter(&world, &function, &scope, this, owner.as_ref(), arguments).await?;
+            let body = Box::pin(async move { run_body(&world, &function, &inner).await });
+            Ok(Generator::value(meeting, body))
+        });
     }
     let is_async = function.is_async;
     let work = Box::pin(async move { run_function(&world, &function, &scope, this, owner.as_ref(), arguments).await });
@@ -163,6 +167,27 @@ async fn run_function(
     if world.depth.get() > DEEPEST {
         return Err(Stop::named("RangeError", "Maximum call stack size exceeded"));
     }
+    let inner = enter(world, function, scope, this, owner, arguments).await?;
+    run_body(world, function, &inner).await
+}
+
+async fn run_body(world: &Rc<World>, function: &Function, scope: &Rc<Scope>) -> Flow<Value> {
+    match statements(world, &function.body, scope).await {
+        Ok(()) => Ok(Value::Undefined),
+        Err(Stop::Return(value)) => Ok(value),
+        Err(other) => Err(other),
+    }
+}
+
+/// The variables a function starts with.
+async fn enter(
+    world: &Rc<World>,
+    function: &Function,
+    scope: &Rc<Scope>,
+    this: Option<Value>,
+    owner: Option<&Rc<ClassValue>>,
+    arguments: Vec<Value>,
+) -> Flow<Rc<Scope>> {
     let inner = Scope::inside(scope);
     if function.has_this {
         inner.declare(&THIS.into(), this.unwrap_or_default());
@@ -178,11 +203,9 @@ async fn run_function(
     if let Some(rest) = &function.rest {
         bind(world, &inner, rest, Value::list(arguments)).await?;
     }
-    match statements(world, &function.body, &inner).await {
-        Ok(()) => Ok(Value::Undefined),
-        Err(Stop::Return(value)) => Ok(value),
-        Err(other) => Err(other),
-    }
+    // A function among the defaults does not see what the body declares.
+    let is_apart = function.parameters.iter().any(|parameter| parameter.default.is_some());
+    Ok(if is_apart { Scope::inside(&inner) } else { inner })
 }
 
 async fn bind_parameter(world: &Rc<World>, scope: &Rc<Scope>, parameter: &Parameter, value: Value) -> Flow<()> {
@@ -209,7 +232,7 @@ pub fn bind<'a>(world: &'a Rc<World>, scope: &'a Rc<Scope>, pattern: &'a Pattern
                 if let Some(rest) = rest {
                     let mut left = match &value {
                         Value::Object(object) => object.fields.borrow().clone(),
-                        _ => Fields::new(),
+                        _ => return Err(Stop::gap("the other fields of something that is no plain object")),
                     };
                     left.retain(|name, _| !fields.iter().any(|(taken, _)| taken == name));
                     scope.declare(rest, Value::object(left));
@@ -217,15 +240,19 @@ pub fn bind<'a>(world: &'a Rc<World>, scope: &'a Rc<Scope>, pattern: &'a Pattern
             }
             Pattern::List { items, rest } => {
                 let mut values = Steps::over(world, value).await?;
-                for item in items {
-                    let part = values.next(world).await?.unwrap_or_default();
-                    if let Some(item) = item {
-                        bind_parameter(world, scope, item, part).await?;
+                let bound = async {
+                    for item in items {
+                        let part = values.next(world).await?.unwrap_or_default();
+                        if let Some(item) = item {
+                            bind_parameter(world, scope, item, part).await?;
+                        }
                     }
-                }
+                    Ok(())
+                };
+                let bound = bound.await;
                 match rest {
-                    Some(rest) => bind(world, scope, rest, Value::list(values.all(world).await?)).await?,
-                    None => values.close(world).await?,
+                    Some(rest) if bound.is_ok() => bind(world, scope, rest, Value::list(values.all(world).await?)).await?,
+                    _ => values.close_after(world, bound).await?,
                 }
             }
         }
@@ -315,8 +342,7 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
                 };
                 let outcome = outcome.await;
                 if !matches!(outcome, Ok(true)) {
-                    steps.close(world).await?;
-                    return outcome.map(drop);
+                    return steps.close_after(world, outcome).await.map(drop);
                 }
             }
             Ok(())
@@ -1090,7 +1116,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             let old = target.get(world, scope).await?;
             let new = binary(*operator, &old, &evaluate(world, value, scope).await?)?;
             target.set(world, scope, new.clone()).await?;
-            if *answers_old { old } else { new }
+            if *answers_old { builtins::to_number(&old).into() } else { new }
         }
         ExprKind::Start(work) => {
             let (world, work, scope) = (Rc::clone(world), work.clone(), Rc::clone(scope));

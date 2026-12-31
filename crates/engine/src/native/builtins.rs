@@ -343,6 +343,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
         (Value::Regex(regex), "unicode") => regex.flags.contains('u').into(),
         (Value::Regex(regex), "dotAll") => regex.flags.contains('s').into(),
         (Value::List(list), "length") => list.borrow().len().into(),
+        (Value::List(list), _) if let Some(at) = index(&name.into()) => list.borrow().get(at).cloned().unwrap_or_default(),
         (Value::List(list), name) if list.members.borrow().contains_key(name) => list.members.borrow()[name].clone(),
         (Value::Regex(regex), "source") => Value::Text(Arc::clone(&regex.source)),
         (Value::Regex(regex), "flags") => Value::Text(Arc::clone(&regex.flags)),

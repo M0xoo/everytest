@@ -46,6 +46,7 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
         used: HashSet::new(),
         is_for_page: false,
         variables: Vec::new(),
+        referred: Vec::new(),
     };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
@@ -68,6 +69,8 @@ struct Translator<'s> {
     out: Translation,
     /// Names something refers to as a value.
     used: HashSet<Name>,
+    /// The same, one for each time.
+    referred: Vec<Name>,
     /// The function that is being translated uses something only a page has.
     is_for_page: bool,
     /// What the function that is being translated declares with `var`.
@@ -182,6 +185,7 @@ impl Translator<'_> {
     fn refer(&mut self, name: &str, span: Span) -> Name {
         self.is_for_page |= OF_PAGES.contains(&name) && !self.out.declared.contains(name);
         let name = Name::from(name);
+        self.referred.push(Arc::clone(&name));
         if self.used.insert(Arc::clone(&name)) {
             self.out.globals.push((Arc::clone(&name), self.at(span)));
         }
@@ -650,11 +654,15 @@ impl Translator<'_> {
         let items = parameters
             .items
             .iter()
-            .map(|item| {
-                let parameter = Parameter {
-                    pattern: self.pattern(&item.pattern),
-                    default: item.initializer.as_ref().map(|value| self.expression(value)),
-                };
+            .enumerate()
+            .map(|(at, item)| {
+                let known = self.referred.len();
+                let default = item.initializer.as_ref().map(|value| self.expression(value));
+                let mut later = parameters.items[at..].iter().flat_map(|item| item.pattern.get_binding_identifiers());
+                if later.any(|id| self.referred[known..].iter().any(|name| **name == *id.name)) {
+                    self.obstacle(item.span, "a default that names a parameter which is not there yet");
+                }
+                let parameter = Parameter { pattern: self.pattern(&item.pattern), default };
                 if (item.accessibility.is_some() || item.readonly)
                     && let Pattern::Name(name) = &parameter.pattern
                 {
@@ -864,12 +872,13 @@ impl Translator<'_> {
             ])),
             ast::Expression::AssignmentExpression(assignment) => self.assignment(assignment),
             ast::Expression::UpdateExpression(update) => {
-                let operator = if update.operator == UpdateOperator::Increment { Binary::Add } else { Binary::Subtract };
+                // Adding to a text would write behind it.
+                let by = if update.operator == UpdateOperator::Increment { -1.0 } else { 1.0 };
                 match self.target(&update.argument) {
                     Some(target) => ExprKind::Update {
                         target: Box::new(target),
-                        operator,
-                        value: Box::new(Expr { at, kind: ExprKind::Number(1.0) }),
+                        operator: Binary::Subtract,
+                        value: Box::new(Expr { at, kind: ExprKind::Number(by) }),
                         answers_old: !update.prefix,
                     },
                     None => NOTHING,

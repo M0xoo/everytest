@@ -290,13 +290,22 @@ impl Steps {
         match self {
             Self::Known(items) => Ok(items.next()),
             Self::Asked(steps) => {
-                let step = wait(call_member(world, steps, &"next".into(), Vec::new()).await?).await?;
-                if member(world, &step, "done").await?.is_true() {
-                    return Ok(None);
+                let next = Self::ask(world, steps).await;
+                if !matches!(next, Ok(Some(_))) {
+                    // It has ended, and is neither asked again nor told to.
+                    *self = Self::Known(Box::new(std::iter::empty()));
                 }
-                member(world, &step, "value").await.map(Some)
+                next
             }
         }
+    }
+
+    async fn ask(world: &Rc<World>, steps: &Value) -> Flow<Option<Value>> {
+        let step = wait(call_member(world, steps, &"next".into(), Vec::new()).await?).await?;
+        if member(world, &step, "done").await?.is_true() {
+            return Ok(None);
+        }
+        member(world, &step, "value").await.map(Some)
     }
 
     /// Nobody wants the rest.
@@ -304,9 +313,21 @@ impl Steps {
         let Self::Asked(steps) = self else { return Ok(()) };
         let name = Arc::from("return");
         if steps.as_host::<Generator>().is_some() || !member(world, &steps, &name).await?.is_nothing() {
-            wait(call_member(world, &steps, &name, Vec::new()).await?).await?;
+            let said = wait(call_member(world, &steps, &name, Vec::new()).await?).await?;
+            if said.is_nothing() || matches!(said, Value::Bool(_) | Value::Number(_) | Value::Text(_)) {
+                return Err(Stop::type_error(format!("{} is not an object", said.show())));
+            }
         }
         Ok(())
+    }
+
+    /// Nobody wants the rest after `outcome`, whose error counts more than one of the end.
+    pub async fn close_after<T>(self, world: &Rc<World>, outcome: Flow<T>) -> Flow<T> {
+        let closed = self.close(world).await;
+        if !matches!(outcome, Err(Stop::Thrown(_))) {
+            closed?;
+        }
+        outcome
     }
 
     pub async fn all(mut self, world: &Rc<World>) -> Flow<Vec<Value>> {

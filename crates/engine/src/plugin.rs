@@ -23,7 +23,7 @@ use tokio::{
     process::{Child, Command},
     sync::{Notify, mpsc, oneshot},
     task::JoinHandle,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use crate::{Error, Result, Tied, hash};
@@ -49,6 +49,8 @@ pub struct Plugin {
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
     crash: Arc<Notify>,
+    /// Dropped with it, which says that nobody needs it any more.
+    _needed: oneshot::Sender<()>,
     ending: Leaving,
 }
 
@@ -213,6 +215,7 @@ impl Plugin {
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
         let crash = Arc::new(Notify::new());
         let crashes = Arc::clone(&crash);
+        let (needed, unneeded) = oneshot::channel::<()>();
         let ending = tokio::spawn(async move {
             let serves = async move {
                 while let Some(request) = outgoing.recv().await {
@@ -225,13 +228,15 @@ impl Plugin {
             let ends = async {
                 serves.await;
                 match &mut held {
-                    Held::Process(process, _) => timeout(FAREWELL, process.wait()).await.is_ok(),
+                    Held::Process(process, _) => process.wait().await.is_ok(),
                     Held::Connection(_) => true,
                 }
             };
             let has_ended = tokio::select! {
                 has_ended = ends => has_ended,
                 () = crashes.notified() => false,
+                // One that reads nothing never sees the end of its input.
+                () = async { _ = unneeded.await; sleep(FAREWELL).await } => false,
             };
             if let Held::Process(process, _) = &mut held
                 && !has_ended
@@ -255,6 +260,7 @@ impl Plugin {
             waiting,
             next: AtomicU64::new(1),
             crash,
+            _needed: needed,
             ending: Leaving(Some(ending)),
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
@@ -312,9 +318,12 @@ impl Plugin {
         let Self { requests, crash, mut ending, .. } = self;
         drop(requests);
         let Some(plugin) = &mut ending.0 else { return false };
-        let has_ended = timeout(patience, plugin).await.is_ok_and(|ended| ended.unwrap_or_default());
-        crash.notify_one();
-        has_ended
+        let Ok(ended) = timeout(patience, plugin).await else {
+            crash.notify_one();
+            return false;
+        };
+        ending.0 = None;
+        ended.unwrap_or_default()
     }
 
     /// Asks for something nobody waits for.
@@ -360,4 +369,39 @@ async fn read(output: impl AsyncRead + Unpin, waiting: Arc<Mutex<Waiting>>, name
     waiting.has_ended = true;
     waiting.calls.clear();
     waiting.sessions.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{io::duplex, time::Instant};
+
+    use super::*;
+
+    /// A plugin that answers `hello` and then reads nothing more.
+    async fn deaf() -> Plugin {
+        let (ours, theirs) = duplex(256);
+        let (output, input) = tokio::io::split(ours);
+        let held = tokio::spawn(async move {
+            let (heard, mut said) = tokio::io::split(theirs);
+            let mut heard = BufReader::new(heard);
+            let hello = read_frame::<Request, _>(&mut heard, &mut String::new()).await.unwrap().unwrap();
+            let manifest =
+                json!({ "name": "deaf", "version": "1.0.0", "protocol": PROTOCOL_VERSION, "kinds": ["report"], "actions": [] });
+            write_frame(&mut said, &json!({ "id": hello.id, "result": manifest })).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        Plugin::over(output, input, Held::Connection(Box::new(held)), "deaf").await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plugin_that_reads_nothing_more_is_not_waited_for_without_end() {
+        let plugin = deaf().await;
+        for _ in 0..100 {
+            plugin.tell(Method::Close, 1);
+        }
+        let began = Instant::now();
+        drop(plugin);
+        timeout(FAREWELL * 2, farewell()).await.expect("it is still waited for");
+        assert!(began.elapsed() >= FAREWELL);
+    }
 }

@@ -114,6 +114,7 @@ impl Plugin for Android {
             ("keepData", "Whether the app keeps what it stored in the test before"),
             ("askPermissions", "Whether the app is asked for its permissions instead of having them"),
             ("waits", "Whether the test starts the app itself"),
+            ("leavesRunning", "Whether the app stays as it is when the test ends"),
             ("ports", "Ports of this computer that are `localhost` on the device too"),
         ])
     }

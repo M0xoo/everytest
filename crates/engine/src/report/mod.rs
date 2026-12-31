@@ -69,6 +69,8 @@ pub struct Report<'a> {
     pub again: Again,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
+    /// Another file for what failed, as Playwright writes it.
+    pub last_run: Option<PathBuf>,
 }
 
 struct Entry<'a> {
@@ -113,6 +115,9 @@ impl Run {
             line: error.location.as_ref().map(|at| at.line),
             snippet: error.snippet.clone(),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
         let attachment = |given: &Value| {
@@ -132,12 +137,12 @@ impl Run {
             test: test.id.clone(),
             attempt,
             status: self.status().to_owned(),
-            is_failure: self.result.status == Status::Failed && !test.is_aside(),
+            is_failure: Some(self.result.status == Status::Failed && !test.is_aside()),
             is_aside: self.result.status == Status::Failed && test.is_aside(),
             tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
             annotations: annotations.iter().filter_map(note).collect(),
             attachments: self.result.attachments.iter().filter_map(attachment).collect(),
@@ -258,6 +263,7 @@ impl<'a> Report<'a> {
             workers: 1,
             again: Again::default(),
             stopped: None,
+            last_run: None,
         }
     }
 
@@ -375,6 +381,7 @@ impl<'a> Report<'a> {
         self.write_file(&totals, elapsed)?;
         let is_flaky = |entry: &Entry| entry.verdict() == Verdict::Flaky && !entry.test.is_aside();
         let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && self.entries.iter().any(is_flaky));
+        self.write_last_run(passed)?;
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
     }
@@ -596,6 +603,18 @@ impl<'a> Report<'a> {
 
     fn paint(&self, style: &str, text: &str) -> String {
         if self.color { format!("\x1b[{style}m{text}\x1b[0m") } else { text.to_owned() }
+    }
+
+    /// Writes what failed or never ran as Playwright does, if a file for it was named.
+    fn write_last_run(&self, passed: bool) -> Result<()> {
+        let Some(file) = &self.last_run else { return Ok(()) };
+        let is_open = |entry: &&Entry| matches!(entry.verdict(), Verdict::Failed | Verdict::DidNotRun | Verdict::Interrupted);
+        let failed: Vec<_> = self.entries.iter().filter(is_open).map(|entry| &entry.test.id).collect();
+        let content = serde_json::json!({ "status": if passed { "passed" } else { "failed" }, "failedTests": failed });
+        file.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(file, format!("{content:#}")))
+            .map_err(Error::io(format!("cannot write {}", file.display())))
     }
 
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {

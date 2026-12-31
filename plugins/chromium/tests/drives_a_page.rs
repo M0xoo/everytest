@@ -1,6 +1,7 @@
 //! Drives the built plugin the way the engine does: over its own stdin and stdout.
 
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -234,12 +235,16 @@ fn a_click_waits_for_what_moves_in_a_page_that_is_slow_to_draw() {
           if (moves < 40) requestAnimationFrame(step); else isMoving = false; }; step(); }";
     let own = format!("everytest-chromium-{}-", plugin.process.id());
     let browser = processes_with(&own).into_iter().find(|line| !line.contains("--type=")).unwrap();
-    let listed = Command::new("ps").args(["-A", "-ww", "-o", "ppid=,pid=,args="]).output().unwrap().stdout;
-    // Only on Linux it has the folder of the profile in its command line, but another parent there.
-    let is_ours = |line: &&str| line.contains(&own) || line.split_whitespace().next() == browser.split(' ').next();
+    let browser = browser.split(' ').next().unwrap();
+    let listed = Command::new("ps").args(["-A", "-ww", "-o", "pid=,ppid=,args="]).output().unwrap().stdout;
     let listed = String::from_utf8_lossy(&listed).into_owned();
-    let drawing = listed.lines().filter(|line| line.contains("--type=gpu-process")).find(is_ours).expect("nothing draws");
-    let drawing = drawing.split_whitespace().nth(1).unwrap().to_owned();
+    let parents: HashMap<_, _> =
+        listed.lines().map(|line| line.split_whitespace()).filter_map(|mut ids| Some((ids.next()?, ids.next()?))).collect();
+    // On Linux another process of the browser starts it.
+    let is_ours = |pid: &&str| std::iter::successors(Some(*pid), |pid| parents.get(pid).copied()).any(|pid| pid == browser);
+    let mut drawing =
+        listed.lines().filter(|line| line.contains("--type=gpu-process")).filter_map(|line| line.split_whitespace().next());
+    let drawing = drawing.find(is_ours).unwrap_or_else(|| panic!("nothing draws for {browser}:\n{listed}")).to_owned();
     let signal = move |name: &str| assert!(Command::new("kill").args([name, &drawing]).status().unwrap().success());
     plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
     signal("-STOP");

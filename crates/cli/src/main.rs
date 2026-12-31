@@ -8,6 +8,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
@@ -390,8 +391,21 @@ impl CarryOn {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("  Error: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(act());
+    // On Windows a process that was left behind can keep what is read from it open forever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    code
+}
+
+async fn act() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let given = Cli::command().get_matches();
     let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
@@ -632,6 +646,12 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
     });
     let outcome = engine.run(options, sender).await;
     let _ = printer.await;
+    // Windows cannot stop reading what they print, so the end of this process waits for them.
+    if cfg!(windows) {
+        for plugin in engine.end().await {
+            eprintln!("  ! the {plugin} plugin did not end after the run, so it was stopped");
+        }
+    }
     outcome
 }
 

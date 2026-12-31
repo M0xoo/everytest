@@ -284,7 +284,7 @@ test('steps in a Cypress project', async ({ client, project }) => {
   project.write({
     'shop/package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
     'shop/cypress.config.js': 'module.exports = { e2e: { supportFile: "cypress/support.js" } };',
-    'shop/cypress/support.js': "Cypress.Commands.add('add', () => cy.contains('Add').click());",
+    'shop/cypress/support.js': "Cypress.Commands.add('addOne', () => cy.contains('Add').click());",
     'shop/cypress/e2e/a.cy.js': `it('fails', () => {
   cy.document().then((document) => { document.body.innerHTML = '<h1>Basket</h1>'; });
   cy.get('h1', { timeout: 100 }).should('have.text', 'Other');
@@ -294,14 +294,14 @@ test('steps in a Cypress project', async ({ client, project }) => {
   const page = '<h1>Shop</h1><button onclick="total.textContent = Number(total.textContent) + 1">Add</button><p id="total">0</p>';
   const first = await client.try(`cy.document().then((document) => { document.body.innerHTML = '${page}'; console.log('page', 'made'); });`, given);
   expect(first.text).toMatch(/page made[^]*Started from the beginning[^]*✓ done[^]*Shop/);
-  await client.try('cy.add();', given);
-  const wrong = await client.try("cy.add();\ncy.contains('Nxt', { timeout: 100 }).click();", given);
+  await client.try('cy.addOne();', given);
+  const wrong = await client.try("cy.addOne();\ncy.contains('Nxt', { timeout: 100 }).click();", given);
   expect(wrong.text).toMatch(/✗ stopped[^]*Nxt[^]*Add/);
-  expect((await client.try('cy.add(', given)).text).toContain('✗ stopped');
+  expect((await client.try('cy.addOne(', given)).text).toContain('✗ stopped');
   const now = await client.try("cy.get('#total').should('have.text', '2');", given);
   expect(now.text).toContain('✓ done');
   expect(now.text).not.toContain('Started');
-  const refused = await client.try('cy.add();', { ...given, fixtures: ['page'] });
+  const refused = await client.try('cy.addOne();', { ...given, fixtures: ['page'] });
   expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('without `fixtures`') });
   const fresh = await client.try("cy.get('#total').should('not.exist');", { ...given, start_over: true });
   expect(fresh.text).toMatch(/Started[^]*✓ done/);

@@ -51,6 +51,11 @@ const ownCommands = new Map(commands);
 window.__everytest_read_again = async (index, scripts) => {
   const before = numbered()[index]?.body ?? '';
   window.__everytest_forget(Cypress.spec);
+  for (const name of commands.keys()) {
+    if (ownCommands.has(name)) continue;
+    delete cy[name];
+    delete Chainer.prototype[name];
+  }
   commands.clear();
   for (const [name, definition] of ownCommands) commands.set(name, definition);
   chance.rewind();
@@ -63,6 +68,8 @@ window.__everytest_carry_on = (index, hasTestChanged, isFollowed) => {
   follows = isFollowed;
   const problem = journal.carryOn(hasTestChanged);
   if (problem) return problem;
+  // From here on the hooks after the test are those of the run that carries it on.
+  journal.letGo = () => {};
   listeners.test.clear();
   new Run(new Set([index]), report).all().then(() => say('over'), (error) => say('broken', { errors: [told(toError(error))] }));
   return null;

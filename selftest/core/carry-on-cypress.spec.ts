@@ -14,7 +14,7 @@ afterEach(() => {
 it('buys', () => {
   cy.intercept('/count', (request) => request.reply(user.step)).as('count');
   cy.visit('/');
-  cy.get('#name').type(user.name + Date.now() + Math.random());
+  cy.get('#name').fill(user.name + Date.now() + Math.random());
   cy.wait(1100);
   cy.get('a').then(($link) => {
     expect($link.text()).to.equal('Next');
@@ -70,7 +70,8 @@ const test = base.extend<{ shop: Shop }>({
     const { port } = server.address() as { port: number };
     project.write({
       'package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
-      'cypress.config.js': `module.exports = { e2e: { supportFile: false, baseUrl: 'http://127.0.0.1:${port}', defaultCommandTimeout: 700 } };`,
+      'cypress.config.js': `module.exports = { e2e: { baseUrl: 'http://127.0.0.1:${port}', defaultCommandTimeout: 700 } };`,
+      'cypress/support/e2e.js': `Cypress.Commands.add('fill', { prevSubject: true }, (subject, text) => { cy.wrap(subject).type(text); });`,
       'cypress/fixtures/user.json': '{ "name": "Ada", "step": "1" }',
       'cypress/e2e/a.cy.js': SPEC,
     });

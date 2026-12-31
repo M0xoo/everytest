@@ -458,7 +458,7 @@ export class Tab {
       this.#call('look', { target: [{ kind: 'css', value: 'iframe[name="everytest-page"]' }, { kind: 'frame' }, { kind: 'css', value: selector }], timeout: 1000 });
     // jQuery knows selectors that the browser does not.
     const view = (missing && (await look(missing).catch(() => null))) || (await look('html').catch(({ message }) => void console.error(`EveryTest could not look at the page: ${message}`)));
-    return view?.url === 'about:blank' ? null : view;
+    return view?.url === 'about:blank' && !view.outline.length ? null : view;
   }
 
   /** What the page looks like now, for those who watch. */

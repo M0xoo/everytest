@@ -1,6 +1,6 @@
 import { test, expect } from 'everytest';
 
-test.use({ desktopOptions: { app: 'build/Order.exe' } });
+test.use({ desktopOptions: { app: 'build/Noisy.exe' } });
 
 test('keys come after the click before them', async ({ desktop }) => {
   test.setTimeout(60_000);

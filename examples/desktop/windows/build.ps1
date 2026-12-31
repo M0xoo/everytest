@@ -12,3 +12,5 @@ foreach ($app in @{ Notes = $forms; Workbench = $forms; Order = $wpf }.GetEnumer
   & "$net\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ $app.Value "/out:$out\$($app.Key).exe" "$here\$($app.Key).cs" "$here\Effects.cs"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
+& "$net\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /define:NOISY $wpf "/out:$out\Noisy.exe" "$here\Order.cs" "$here\Effects.cs"
+exit $LASTEXITCODE

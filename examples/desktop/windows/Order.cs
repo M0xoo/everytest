@@ -6,6 +6,10 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 
 static class Program {
+#if NOISY
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr first, IntPtr second);
+#endif
     [STAThread]
     static void Main() {
         var status = new TextBlock { Text = "Nothing ordered" };
@@ -39,6 +43,11 @@ static class Program {
         parts.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate(object sender, ScrollChangedEventArgs e) {
             if (e.VerticalChange != 0) Effects.Tell("place of parts=" + e.VerticalOffset);
         }));
+#if NOISY
+        // Trial: messages of no meaning come all the time, as from a mouse that moves.
+        var here = GetCurrentThreadId();
+        new Thread(() => { while (true) { PostThreadMessage(here, 0, IntPtr.Zero, IntPtr.Zero); Thread.SpinWait(8000); } }) { IsBackground = true }.Start();
+#endif
         new Application().Run(new Window { Title = "Order", Width = 360, Height = 410, Content = all });
     }
 }

@@ -6,7 +6,7 @@ jobs:
   turns:
     runs-on: windows-2025
     timeout-minutes: 50
-    strategy: { fail-fast: false, matrix: { machine: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { kind: [noisy, session] } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -14,13 +14,13 @@ jobs:
       - name: Build main and two ways to wait
         shell: bash
         run: |
-          for quiet in 0x0 5x1 2x16; do
+          for quiet in 0x0 5x1 2x16 4x16; do
             QUIET=$quiet cargo build --release --locked -p everytest -p everytest-desktop
             mkdir -p "examples/desktop/windows/out/$quiet"
             cp target/release/everytest*.exe "examples/desktop/windows/out/$quiet/"
           done
-          test "$(sha256sum examples/desktop/windows/out/*/everytest-desktop.exe | cut -d' ' -f1 | tr -d '\\' | sort -u | wc -l)" = 3
+          test "$(sha256sum examples/desktop/windows/out/*/everytest-desktop.exe | cut -d' ' -f1 | tr -d '\\' | sort -u | wc -l)" = 4
       - run: ./build.ps1
         working-directory: examples/desktop/windows
-      - run: node turns.mjs 14 0x0 5x1 2x16
+      - run: node turns.mjs ${{ matrix.kind }} 20 ${{ matrix.kind == 'noisy' && '0x0 5x1 2x16 4x16' || '0x0 2x16' }}
         working-directory: examples/desktop/windows

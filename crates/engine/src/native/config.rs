@@ -74,6 +74,7 @@ pub struct Project {
     pub grep_invert: Patterns,
     pub dependencies: Vec<String>,
     pub teardown: Option<String>,
+    pub workers: Option<String>,
     pub retries: u32,
     /// How often to run every test.
     pub rounds: u32,
@@ -275,6 +276,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             grep_invert: Patterns::read(&either("grepInvert"))?,
             dependencies: texts(project.field("dependencies")),
             teardown: project.field("teardown").as_text().map(ToString::to_string),
+            workers: workers(project),
             retries: whole(&either("retries")).unwrap_or(0),
             rounds: whole(&either("repeatEach")).unwrap_or(1),
             timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
@@ -319,7 +321,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     };
     Ok(Config {
         root: root.to_owned(),
-        workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
+        workers: workers(config),
         forbid_only: config.field("forbidOnly").is_true(),
         max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
         shard: config.field("shard").to_json().and_then(|shard| serde_json::from_value(shard).ok()),
@@ -336,6 +338,11 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     })
 }
 
+/// How many workers a config or one of its projects asks for.
+fn workers(asking: &Value) -> Option<String> {
+    Some(asking.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text())
+}
+
 impl Config {
     /// What the engine has to know about it.
     pub fn announce(&self) -> worker::Config {
@@ -345,6 +352,7 @@ impl Config {
                 name: project.name.clone(),
                 dependencies: project.dependencies.clone(),
                 teardown: project.teardown.clone(),
+                workers: project.workers.clone(),
                 browser: browser.as_text().map_or("chromium", |browser| browser).to_owned(),
             }
         });

@@ -93,6 +93,8 @@ const methods = {
       [folder, options] = [given.place ?? directory, given];
       return 1;
     }
+    const { machine, ...others } = given;
+    if (JSON.stringify(others) !== JSON.stringify(options)) throw new Never('the way to a machine has to get the options of server.yml');
     if (!isOn(given.machine)) throw new Never('there is no such machine');
     machines.set(++last, given.machine);
     return last;

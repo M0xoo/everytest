@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 7e0604462fa4dda20273e2e807cd4a164fff4b6d }
+          - { name: ours, commit: 203515d2af1d5625d75467e9b984e397f35434a9 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +40,13 @@ jobs:
       max-parallel: 5
       matrix:
         include:
+          - { project: waku, node: 26.15.1, shard: '1/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '3/4', rounds: 1 }
+          - { project: waku, node: 26.15.1, shard: '4/4', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '2/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '7/12', rounds: 1 }
+          - { project: zag, node: 26.15.1, shard: '11/12', rounds: 1 }
           - { project: survey-library, node: 22, shard: '', rounds: 10, only: 'survey/autoAdvanceEnter survey/questionsIsAnswered survey/titleActions' }
           - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
           - { project: documenso-api, node: 24, shard: '', rounds: 3, only: 'api-access-content-image' }

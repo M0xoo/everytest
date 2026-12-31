@@ -198,6 +198,22 @@ impl Adb {
         Err(PluginError::invalid(format!("{} is no emulator that can do this: {}{}", self.serial, answer.trim(), why.trim())))
     }
 
+    /// Lets a free port of this computer lead to a socket on the device, and answers which.
+    pub async fn forward(&self, socket: &str) -> Result<u16> {
+        let mut stream = connect().await?;
+        ask(&mut stream, &format!("host-serial:{}:forward:tcp:0;localabstract:{socket}", self.serial)).await?;
+        // It answers twice: that it heard, and that it is done.
+        accepted(&mut stream).await?;
+        let port = counted(&mut stream).await?;
+        port.trim().parse().map_err(|_| PluginError::internal(format!("adb answered `{port}`, which is no port")))
+    }
+
+    pub async fn end_forward(&self, port: u64) -> Result<()> {
+        let mut stream = connect().await?;
+        ask(&mut stream, &format!("host-serial:{}:killforward:tcp:{port}", self.serial)).await?;
+        accepted(&mut stream).await
+    }
+
     /// Lets `localhost:port` on the device lead to this computer.
     pub async fn reverse(&self, port: u16) -> Result<()> {
         let mut stream = self.open(&format!("reverse:forward:tcp:{port};tcp:{port}")).await?;

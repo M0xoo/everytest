@@ -4,7 +4,9 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
 const docker = (...given) => execFileSync('docker', given, { encoding: 'utf8' }).trim();
-const id = docker('run', '--detach', '--cap-add=NET_ADMIN', '--publish=127.0.0.1::8080', '--publish=127.0.0.1::9000', process.argv[2]);
+// In a network of its own names are looked up on loopback, as on AWS: the closed network lets no other lookup out.
+const network = docker('network', 'create', `picture-${process.pid}`);
+const id = docker('run', '--detach', '--cap-add=NET_ADMIN', `--network=${network}`, '--publish=127.0.0.1::8080', '--publish=127.0.0.1::9000', process.argv[2]);
 const at = (port) => docker('port', id, String(port)).split('\n')[0];
 const hook = (name) => fetch(`http://${at(9000)}/${name}`, { method: 'POST' }).then(({ status }) => status, () => 0);
 
@@ -68,4 +70,5 @@ try {
   throw error;
 } finally {
   docker('rm', '--force', id);
+  docker('network', 'rm', network);
 }

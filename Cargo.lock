@@ -1039,6 +1039,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-container"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-cypress"
 version = "0.0.1"
 dependencies = [
@@ -1260,6 +1270,7 @@ version = "0.0.1"
 dependencies = [
  "everytest-protocol",
  "regress",
+ "serde",
  "serde_json",
  "tokio",
 ]

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use everytest_protocol::event::{Event, Listed, Problem, Shown};
+use everytest_protocol::event::{Event, Listed, Problem, Seen, Shown};
 use regress::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,9 @@ pub struct Reason {
     pub picture: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// What the screen had then. It is not kept with the reason, only with the run.
+    #[serde(skip)]
+    pub seen: Option<Seen>,
 }
 
 impl Reason {
@@ -56,7 +59,7 @@ struct Step {
 struct Try {
     steps: Vec<Step>,
     shows: Option<Shown>,
-    similar: Vec<String>,
+    seen: Option<Seen>,
     errors: Vec<Problem>,
     status: String,
 }
@@ -106,10 +109,11 @@ impl Try {
             step: blamed.map(|(at, ..)| at),
             title: blamed.map(|(_, step, _)| step.title.clone()),
             error: cut(error.unwrap_or("The test failed, and nothing says why.")),
-            similar: self.similar.clone(),
+            similar: self.seen.as_ref().map(|seen| seen.similar.clone()).unwrap_or_default(),
             tests: 1,
             picture,
             text,
+            seen: self.seen.clone(),
         }
     }
 }
@@ -165,7 +169,7 @@ impl Story {
             }
             Event::Seen { test, view } => {
                 if let Some(now) = self.tries.get_mut(&test) {
-                    now.similar = view.similar;
+                    now.seen = Some(view);
                 }
             }
             Event::Ended { test, status, errors, .. } => {

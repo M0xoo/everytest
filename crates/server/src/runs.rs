@@ -611,6 +611,8 @@ impl Accounts {
 
     /// What became of a run and why, for a coding agent or a terminal.
     pub async fn text(&self, reader: &Reader, id: &str) -> Result<String, Refused> {
+        /// How many lines of a screen are printed. A long page has thousands.
+        const SCREEN: usize = 100;
         let run = self.read_by(reader, id).await?.run.value;
         let story = self.story(id, "").await?;
         let state = serde_json::to_value(run.state()).map_err(PluginError::internal)?;
@@ -631,6 +633,23 @@ impl Accounts {
             }
             for line in reason.error.lines() {
                 let _ = writeln!(text, "    {line}");
+            }
+            if !reason.similar.is_empty() {
+                let _ = writeln!(text, "  the closest: {}", reason.similar.join(", "));
+            }
+            if let Some(seen) = &reason.seen {
+                let _ = writeln!(text, "  on the screen then: {} {}", seen.title, seen.url.as_deref().unwrap_or_default());
+                for line in seen.lines.iter().take(SCREEN) {
+                    let _ = writeln!(text, "    {line}");
+                }
+                if seen.lines.len() > SCREEN {
+                    let _ = writeln!(text, "    … {} more, on the page of the run", seen.lines.len() - SCREEN);
+                }
+            } else if let Some(screen) = &reason.text {
+                let _ = writeln!(text, "  on the screen then:");
+                for line in screen.lines() {
+                    let _ = writeln!(text, "    {line}");
+                }
             }
             if reason.tests > 1 {
                 let _ = writeln!(text, "  {} more failed for the same reason", reason.tests - 1);

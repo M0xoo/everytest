@@ -53,8 +53,8 @@ const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
 const TAKES_A_LINK: &str = "UIOpenURLAction";
 /// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
 const RECEIVED: &str = "Received action(s)";
-/// In the first second of an app a switch feels a quicker finger, and does not turn.
-const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
+/// In the first second of an app a switch feels a quicker finger, and does not turn. On a slow Mac 150 ms were too quick.
+const TURNS_A_SWITCH: Duration = Duration::from_millis(300);
 /// How long a field may take to show what was typed.
 const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);

@@ -39,11 +39,21 @@ const STARTS_WITHIN: Duration = Duration::from_secs(120);
 const LEAVES_WITHIN: Duration = Duration::from_secs(60);
 
 /// Uninstalls the apps it read the names of once nobody holds its input any more, for whatever reason. As long as it runs,
-/// others that want the phone wait.
+/// others that want the phone wait. A run of the helper puts back what it changed first, and would end the next one if it
+/// was still about to end itself.
 const KEEPER: &str = r#"
 trap '' HUP INT TERM
 echo ready
-while read -r app; do apps="$apps $app"; done
+while read -r what it; do
+  case $what in app) apps="$apps $it" ;; run) runs="$runs $it" ;; esac
+done
+for run in $runs; do
+  for _ in $(seq 20); do
+    case $(ps -o stat= -p "$run") in '' | Z*) continue 2 ;; esac
+    sleep 1
+  done
+  kill -9 "$run"
+done
 for app in $apps; do xcrun devicectl device uninstall app --device "$0" "$app"; done > /dev/null 2>&1
 "#;
 
@@ -199,7 +209,7 @@ impl Phone {
             *keeper = Some(Keeper { process, apps });
         }
         let Some(keeper) = keeper.as_mut() else { return Ok(()) };
-        keeper.apps.write_all(format!("{bundle}\n").as_bytes()).await.map_err(PluginError::internal)
+        keeper.apps.write_all(format!("app {bundle}\n").as_bytes()).await.map_err(PluginError::internal)
     }
 
     /// Removes the apps that are there for the tests.
@@ -314,6 +324,9 @@ impl Phone {
         run.env("TEST_RUNNER_EVERYTEST_PORT", port.to_string()).env("TEST_RUNNER_EVERYTEST_SECRET", &secret);
         run.stdout(output.try_clone().map_err(PluginError::internal)?).stderr(output);
         let mut process = run.spawn().map_err(PluginError::internal)?;
+        if let (Some(keeper), Some(id)) = (self.keeper.lock().await.as_mut(), process.id()) {
+            keeper.apps.write_all(format!("run {id}\n").as_bytes()).await.map_err(PluginError::internal)?;
+        }
         let end = Instant::now() + STARTS_WITHIN;
         loop {
             if let Some(connection) = self.connect(port, &secret).await {

@@ -20,7 +20,8 @@
     "desktop"
   ] },
   { "title": "Coming from", "pages": [
-    "playwright"
+    "playwright",
+    "cypress"
   ] },
   { "title": "Run and fix", "pages": [
     "command-line",

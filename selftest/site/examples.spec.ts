@@ -1,4 +1,5 @@
 // Every example is run, or at least read where it needs a phone.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +12,8 @@ const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', repor
 const at = ({ file, line }) => `${file}:${line}`;
 
 for (const file of FILES) {
-  const all = blocks(file).filter((block) => block.lang === 'ts');
+  // Those of Cypress have a test of their own.
+  const all = blocks(file).filter((block) => block.lang === 'ts' && file !== 'site/docs/cypress.md');
   const named = all.filter((block) => block.name);
   // What tests need next to them, such as a schema.
   const files = blocks(file).filter(({ lang }) => lang === 'sql');
@@ -54,6 +56,27 @@ for (const file of FILES) {
     });
   }
 }
+
+test('the project of Cypress runs, with the options that the docs name', async ({ shop }) => {
+  const file = 'site/docs/cypress.md';
+  for (const { name, code } of blocks(file).filter(({ name }) => name)) shop.write(name, code);
+  shop.write('package.json', '{ "devDependencies": { "cypress": "16.7.0" } }');
+  const server = spawn(process.execPath, ['server.mjs'], { cwd: shop.folder, env: { ...process.env, PORT: shop.port }, stdio: 'ignore' });
+  try {
+    await expect.poll(() => fetch(`http://localhost:${shop.port}/`).then(({ ok }) => ok, () => false)).toBe(true);
+    for (const options of [[], ['--spec', 'cypress/e2e/cart*', '--env', 'stage=test', '--config', 'retries=2']]) {
+      const { exitCode, said } = await shop.check(...options);
+      expect(said).toMatch(/^ {2}1 passed/m);
+      expect(exitCode).toBe(0);
+    }
+    const missing = await shop.check('--spec', 'cypress/e2e/other/*');
+    expect(missing.exitCode).toBe(1);
+  } finally {
+    server.kill();
+  }
+  const [, count, names] = read(file).match(/These (\d+) do the same here: (.*)/)!;
+  expect(names.match(/`--[a-z\d-]+`/g)).toHaveLength(Number(count));
+});
 
 test('a missing row looks as the docs show it', async ({ shop }) => {
   shop.write('it.spec.ts', `import { test, expect } from 'everytest';

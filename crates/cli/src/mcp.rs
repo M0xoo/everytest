@@ -41,7 +41,7 @@ use crate::{BUSY, prepare, run_here, text_environment};
 type Outcome<T> = everytest_engine::Result<T>;
 
 const INSTRUCTIONS: &str = "\
-EveryTest runs Playwright test files, and tests everything else there is a plugin for, such as terminal programs and apps.
+EveryTest runs the test files of Playwright and Cypress, and tests everything else there is a plugin for, such as terminal programs and apps.
 
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
@@ -80,6 +80,7 @@ const PAGES: &[(&str, &str)] = pages![
     "ios",
     "desktop",
     "playwright",
+    "cypress",
     "command-line",
     "failures",
     "prove",

@@ -117,7 +117,7 @@ test('sees a variable that was set there after the last run', async ({ office })
   expect((await office.run(AFAR)).stdout).toContain('it is undefined');
   // Which of them counts depends on the shell of the user.
   const profiles = ['.zprofile', '.bash_profile', '.profile'].map(name => `~/${name}`);
-  await office.there(`for file in ${profiles.join(' ')}; do echo "export OFFICE_COLOUR=green" >> $file; done`);
+  await office.there(`for file in ${profiles.join(' ')}; do echo "export OFFICE_COLOUR=green" >> "$file"; done`);
   expect((await office.run(AFAR)).stdout).toContain('it is green');
   await office.there(`for file in ${profiles.join(' ')}; do sed "/OFFICE_COLOUR/d" $file > ~/kept; mv ~/kept $file; done`);
 });

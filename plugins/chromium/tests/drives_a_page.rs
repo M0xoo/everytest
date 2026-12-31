@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+use std::{io::Read, net::TcpStream, os::fd::AsRawFd};
+
 use serde_json::{Value, json};
 
 struct Plugin {
@@ -1081,6 +1084,45 @@ fn sessions_get_another_browser_when_the_room_for_its_files_runs_low() {
     assert!(last.len() == 1 && !last[0].contains("--disable-dev-shm-usage"), "{last:?}");
     assert_eq!(plugin.evaluate(b, "() => 1 + 1"), 2);
     std::fs::remove_file(filler).unwrap();
+}
+
+/// Gives this computer an address and takes it away again, as a container does that starts and stops. Needs sudo.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn a_page_that_still_connects_opens_when_the_network_changes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // SAFETY: the socket is open. With room for one that waits, the browser is the second and has to try again.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let address = listener.local_addr().unwrap();
+    let _first = TcpStream::connect(address).unwrap();
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+
+    let changes = thread::spawn(move || {
+        let connecting = format!(":{:04X} 02 ", address.port());
+        while !std::fs::read_to_string("/proc/net/tcp").unwrap().contains(&connecting) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        for change in ["add", "del"] {
+            let command = ["ip", "address", change, "127.0.0.9/32", "dev", "lo"];
+            assert!(Command::new("sudo").args(command).status().unwrap().success());
+            thread::sleep(Duration::from_millis(200));
+        }
+        thread::spawn(move || {
+            for visitor in listener.incoming() {
+                thread::spawn(move || {
+                    let mut visitor = visitor.unwrap();
+                    let _ = visitor.read(&mut [0; 4096]);
+                    let _ = visitor.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nopen");
+                });
+            }
+        });
+    });
+    let opened = plugin.call(session, "goto", json!({ "url": format!("http://{address}/") }));
+    // Also when the page did not open, or the address would stay.
+    changes.join().unwrap();
+    opened.unwrap();
 }
 
 #[cfg(target_os = "linux")]

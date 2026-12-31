@@ -1,5 +1,7 @@
 //! Drives Chromium for tests. Each session is an isolated browser context.
 
+#[cfg(target_os = "linux")]
+mod addresses;
 mod browser;
 mod cdp;
 mod electron;

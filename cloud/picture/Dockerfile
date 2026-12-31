@@ -1,5 +1,5 @@
 # The disk of a machine: what tests need on Linux, EveryTest, and the door that lets a connection in.
-FROM ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee819f29989902554c324cfc57bf2b3f5c
+FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee819f29989902554c324cfc57bf2b3f5c
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git iproute2 procps sqlite3 vim-tiny xz-utils \
   && rm -rf /var/lib/apt/lists/*
 RUN set -e; version=v24.24.0; \

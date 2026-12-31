@@ -801,7 +801,7 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, console),
             // What was printed says itself which test it is of.
             FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
             FromWorker::Secrets(values) => values.iter().for_each(|value| console.mask().add(value)),

@@ -37,6 +37,10 @@ test('it builds, and no link is dead', async ({ site, page }) => {
   const problems: string[] = [];
   let at = '';
   page.on('pageerror', (error) => problems.push(`${at}: ${error.message}`));
+  // Whoever reads the site is known to nobody else.
+  page.on('request', (request) => {
+    if (/^http/.test(request.url()) && !request.url().startsWith(site)) problems.push(`${at}: it loads ${request.url()}`);
+  });
   page.on('response', (response) => {
     if (response.status() >= 400) problems.push(`${at}: ${response.status()} for ${response.url()}`);
   });

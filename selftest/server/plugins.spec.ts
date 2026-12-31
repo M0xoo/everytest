@@ -26,7 +26,8 @@ const test = base.extend<{ run: (...given: string[]) => Promise<{ said: string; 
 });
 
 test('new plugins pass their checks', async ({ run }) => {
-  for (const [kind, ...options] of [['storage', 'file=check.json'], ['files', 'folder=check'], ['sign-in', ...PAGE], ['ci', `key=${KEY}`]]) {
+  test.setTimeout(120_000);
+  for (const [kind, ...options] of [['storage', 'file=check.json'], ['files', 'folder=check'], ['sign-in', ...PAGE], ['ci', `key=${KEY}`], ['machines', 'folder=machines']]) {
     expect((await run('plugin', 'new', kind, `${kind}.mjs`)).exitCode).toBe(0);
     const { said, exitCode } = await run('plugin', 'check', `./${kind}.mjs`, ...options);
     expect(said).toContain('✓ says which options it has');
@@ -55,15 +56,21 @@ const FAULTS: [kind: string, what: string, from: string, to: string, says: strin
   ['files', 'forgets them when it ends', "options.folder ?? 'files'", 'String(process.pid)', '✗ still knows it'],
   ['sign-in', 'believes whoever comes back', "if (!id || !name || !proof) throw failure('invalid', 'the page did not say who you are');", "if (!proof) return { id: '7', name: 'ada' };", 'it signed in "ada", with no proof of who that is'],
   ['sign-in', 'has no page', 'url: url.href', "url: ''", '✗ says where the browser has to go'],
+  ['machines', 'starts one for a wish that nobody can meet', 'if (wish) throw', 'if (false) throw', '✗ refuses a wish that it cannot meet'],
+  ['machines', 'tells a server of the machines of others', '(place, { owner }) => (existsSync(join(place, owner)) ? readdirSync(join(place, owner)) : []).filter(name => isOn(place, owner, name))', 'place => readdirSync(place).flatMap(owner => readdirSync(join(place, owner)).filter(name => isOn(place, owner, name)))', '✗ keeps the machines of two servers apart'],
+  ['machines', 'forgets that one ends by itself', '> Date.now()', '> 0', '✗ ends a machine whose time is over, though nobody asks'],
+  ['machines', 'complains of one that is gone', 'return {};', 'throw failure(\'invalid\', \'there is none\');', '✗ stops a machine, and says nothing of one that is gone'],
+  ['machines', 'runs a program for a machine that is gone', 'throw failure(\'closed\', `${machine} is not on`)', 'void 0', '✗ has no way to a machine that is gone'],
 ];
 
 for (const [kind, what, from, to, says] of FAULTS) {
   test(`plugin check finds a ${kind} that ${what}`, async ({ run, folder }) => {
+    test.setTimeout(120_000);
     await run('plugin', 'new', kind, 'ours.mjs');
     const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');
     expect(code).toContain(from);
     writeFileSync(join(folder, 'ours.mjs'), code.replace(from, () => to));
-    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ storage: ['file=check.json'], files: ['folder=check'], 'sign-in': PAGE, ci: [`key=${KEY}`] }[kind]!);
+    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ storage: ['file=check.json'], files: ['folder=check'], 'sign-in': PAGE, ci: [`key=${KEY}`], machines: ['folder=machines'] }[kind]!);
     expect(said).toContain(says);
     expect(exitCode).toBe(1);
   });

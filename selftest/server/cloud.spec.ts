@@ -17,7 +17,7 @@ interface Shop {
 
 const test = base.extend<{ cloud: Server & { stop(): Promise<void>; start(): Promise<void> }; shop: Shop }>({
   cloud: async ({ shape }, use) => {
-    const server = await serve(shape, `machines: { plugin: ${PLUGIN} }\nlimits: { minutes: 20, longest: 5 }\n`);
+    const server = await serve(shape, `machines: { plugin: ${PLUGIN}, least: 60 }\nlimits: { minutes: 20, longest: 5 }\n`);
     await use(server as any);
     await server.end();
   },

@@ -281,4 +281,4 @@ sign-in:
 
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/) and [Write a way in for CI](/docs/write-a-ci/) say how. The messages of `machines` are in [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs), and can still change. Ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/), [Write a way in for CI](/docs/write-a-ci/) and [Write a plugin for machines](/docs/write-a-machines-plugin/) say how. Ours use nothing else.

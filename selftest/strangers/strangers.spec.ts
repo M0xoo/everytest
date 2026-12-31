@@ -1,7 +1,7 @@
 // Plugins that strangers wrote from the guide, in the place of ours. See README.md.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, freePort, Project, test as base } from '../project';
 
@@ -76,29 +76,8 @@ test('pays', async ({ page }) => {
 });
 `;
 
-test('a server keeps runs and pictures, and lets people and CI jobs in', async ({ shop, request }) => {
-  shop.take('storage.py', 'files.pl', 'sign-in.rb', 'ci.rb');
-  const keys = { SIGN_IN_KEY: 'key-of-the-page', CI_KEY: 'key-of-the-service' };
-  const [port, page] = [await freePort(), await freePort()];
-  const address = `http://127.0.0.1:${port}`;
-  shop.write({
-    'server.yml': `listen: 127.0.0.1:${port}
-storage: { plugin: ./tools/storage.py, folder: entries }
-files: { plugin: ./tools/files.pl, folder: pictures }
-sign-in:
-  acme: { plugin: ./tools/sign-in.rb, title: Acme, page: "http://127.0.0.1:${page}/?as=ada", key: { secret: SIGN_IN_KEY } }
-ci:
-  acme: { plugin: ./tools/ci.rb, issuer: acme-ci, key: { secret: CI_KEY } }
-`,
-    'a.spec.ts': PAYS,
-  });
-  const programs = join(__dirname, 'programs');
-  const service = await shop.start(['ruby', join(programs, 'ci-service.rb')], /^(\d+)\n/, keys);
-  shop.running.push(spawn('ruby', [join(programs, 'sign-in-page.rb'), `${page}`], { env: { ...process.env, ...keys }, stdio: 'ignore' }));
-  const serve = () => shop.start([shop.everytest, 'server'], /listening on (http:\S+)/, keys);
-  await serve();
-
-  // The browser of somebody whom the page knows already.
+/** Signs in as somebody whom the page of the stranger's sign-in knows already, and makes a project. */
+async function enter(shop: Shop, request: any, address: string) {
   const browser = '#!/bin/sh\nexec curl -sSL --retry 5 --retry-connrefused -c "$HOME/jar" "$1" -o "$HOME/page.txt"\n';
   shop.write({ 'browser/open': browser, 'browser/xdg-open': browser });
   for (const name of ['open', 'xdg-open']) chmodSync(shop.at(`browser/${name}`), 0o755);
@@ -121,6 +100,32 @@ ci:
   };
   const account = (await ask('GET', '/me')).accounts[0].id;
   await ask('POST', `/accounts/${account}/projects`, { id: 'shop' });
+  return { ask, account, headers };
+}
+
+test('a server keeps runs and pictures, and lets people and CI jobs in', async ({ shop, request }) => {
+  shop.take('storage.py', 'files.pl', 'sign-in.rb', 'ci.rb');
+  const keys = { SIGN_IN_KEY: 'key-of-the-page', CI_KEY: 'key-of-the-service' };
+  const [port, page] = [await freePort(), await freePort()];
+  const address = `http://127.0.0.1:${port}`;
+  shop.write({
+    'server.yml': `listen: 127.0.0.1:${port}
+storage: { plugin: ./tools/storage.py, folder: entries }
+files: { plugin: ./tools/files.pl, folder: pictures }
+sign-in:
+  acme: { plugin: ./tools/sign-in.rb, title: Acme, page: "http://127.0.0.1:${page}/?as=ada", key: { secret: SIGN_IN_KEY } }
+ci:
+  acme: { plugin: ./tools/ci.rb, issuer: acme-ci, key: { secret: CI_KEY } }
+`,
+    'a.spec.ts': PAYS,
+  });
+  const programs = join(__dirname, 'programs');
+  const service = await shop.start(['ruby', join(programs, 'ci-service.rb')], /^(\d+)\n/, keys);
+  shop.running.push(spawn('ruby', [join(programs, 'sign-in-page.rb'), `${page}`], { env: { ...process.env, ...keys }, stdio: 'ignore' }));
+  const serve = () => shop.start([shop.everytest, 'server'], /listening on (http:\S+)/, keys);
+  await serve();
+
+  const { ask, account, headers } = await enter(shop, request, address);
 
   const tokenOf = async (audience: string) => {
     const claims = { audience, repository: 'acme/shop', repository_id: '7' };
@@ -155,6 +160,46 @@ ci:
     const got = await request.get(`${address}/v1/runs/${id}/pictures/${name}`, { headers });
     expect(await got.body()).toEqual(picture);
     expect(readFileSync(shop.at(`pictures/blobs/${sha256(picture)}`))).toEqual(picture);
+  }
+});
+
+test('a server gets its machines from a rack', async ({ shop, request }) => {
+  test.setTimeout(120_000);
+  shop.take('machines.py', 'sign-in.rb');
+  cpSync(join(dirname(process.env.EVERYTEST_UNDER_TEST!), 'everytest-cloud'), shop.at('bin/everytest-cloud'));
+  cpSync(join(dirname(process.env.EVERYTEST_UNDER_TEST!), 'everytest-storage'), shop.at('bin/everytest-storage'));
+  const keys = { SIGN_IN_KEY: 'key-of-the-page' };
+  const [port, page] = [await freePort(), await freePort()];
+  const address = `http://127.0.0.1:${port}`;
+  // The path of a socket has to be short.
+  const rack = mkdtempSync('/tmp/rack-');
+  shop.write({
+    'server.yml': `listen: 127.0.0.1:${port}
+storage: { plugin: storage, file: everytest.db }
+machines: { plugin: ./tools/machines.py, socket: ${rack}/socket }
+sign-in:
+  acme: { plugin: ./tools/sign-in.rb, title: Acme, page: "http://127.0.0.1:${page}/?as=ada", key: { secret: SIGN_IN_KEY } }
+`,
+    'project/a.spec.ts': "import { expect, test } from 'everytest';\ntest('is there', () => { console.log(`home ${process.env.HOME}`); });\ntest('fails', () => { expect(1 + 1).toBe(3); });\n",
+    'project/everytest.config.ts': 'export default {};\n',
+  });
+  const programs = join(__dirname, 'programs');
+  try {
+    await shop.start(['python3', join(programs, 'rack.py'), `${rack}/socket`, `${rack}/machines`], /(listening)/);
+    shop.running.push(spawn('ruby', [join(programs, 'sign-in-page.rb'), `${page}`], { env: { ...process.env, ...keys }, stdio: 'ignore' }));
+    await shop.start([shop.everytest, 'server'], /listening on (http:\S+)/, keys);
+    const { ask, account } = await enter(shop, request, address);
+    const { key } = await ask('POST', `/accounts/${account}/keys`, { project: 'shop', name: 'here' });
+    const env = { EVERYTEST_SERVER: address, EVERYTEST_KEY: key };
+    const { said, exitCode } = await shop.run(['sh', '-c', 'cd project && exec "$0" check --on everytest --no-session', shop.everytest], env);
+    expect(exitCode, said).toBe(1);
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toMatch(/home (\/private)?\/tmp\/rack-/);
+    // The machine is given back, and what it left is here.
+    await expect.poll(() => readdirSync(`${rack}/machines`)).toEqual(['machines.json']);
+  } finally {
+    while (shop.running.length) await shop.end();
+    rmSync(rack, { recursive: true, force: true });
   }
 });
 

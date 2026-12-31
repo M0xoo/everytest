@@ -137,7 +137,8 @@ impl Opened {
         machine: &str,
         command: String,
     ) -> std::result::Result<(Joined, UnboundedReceiver<Event>), PluginError> {
-        let options = Map::from_iter([("machine".to_owned(), machine.into())]);
+        let mut options = self.target.options.clone();
+        options.insert("machine".to_owned(), machine.into());
         let target = Target { directory: self.target.directory.clone(), options };
         let running = self.running().await?;
         let (session, events) = running.answer(running.plugin.open(&target)).await?;

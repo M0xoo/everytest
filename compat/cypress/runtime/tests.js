@@ -461,7 +461,7 @@ class Run {
       tell('test:after:run', { ...attributesOf(test), state: test.state, err: test.err, duration: test.duration }, test);
       attempts.push(test.state);
       if (errors.length && attempt < retriesOf(test)) {
-        this.report.again(test, errors);
+        this.report.again(test, errors, state.steps);
         state.steps = [];
         continue;
       }

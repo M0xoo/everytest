@@ -188,8 +188,20 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
     if (isFirst) element.dataset.audit = String(marks++);
   }
 
-  // Sticks out: text of its own block, and of the card that holds it. Pictures and controls of the card.
+  // What a field shows before anybody types, and the choice of a list, cannot be scrolled. What is wider than a phone fits in none.
   const pen = document.createElement('canvas').getContext('2d')!;
+  for (const field of all.filter(one => one.matches('input:placeholder-shown, select:not([multiple], [size])')) as (HTMLInputElement | HTMLSelectElement)[]) {
+    const isList = field instanceof HTMLSelectElement;
+    const text = plain(isList ? field.selectedOptions[0]?.text : field.placeholder);
+    const { font, fontSize, paddingLeft, paddingRight, appearance } = style(field);
+    pen.font = font;
+    const arrow = isList && appearance !== 'none' ? 16 : 0;
+    const { width } = pen.measureText(text);
+    const past = width - (field.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - arrow);
+    if (past > parseFloat(fontSize) * 0.3 && width < wide * 0.7 && !field.title.includes(text)) fault('cut off', field, text, `loses ${px(past)} in its field, and nothing says the rest`);
+  }
+
+  // Sticks out: text of its own block, and of the card that holds it. Pictures and controls of the card.
   for (const { element, text, size, drawn: line } of lines) {
     let isBlock = true;
     // A line is higher than its letters, by how much is up to the font.
@@ -246,6 +258,13 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
       const down = Math.min(one.bottom, other.bottom) - other.top;
       if (across < 3 || down < 2 || one.element === other.element && one.text === other.text) continue;
       if (layer(one.element) !== layer(other.element)) continue;
+      // What is scrolled away in a list lies under nothing.
+      const [x, y] = [Math.max(one.left, other.left) + across / 2, other.top + down / 2];
+      const isAway = [[one, other], [other, one]].some(([line, rival]) => [...up(line.element)].some(pane => {
+        const at = rect(pane);
+        return !isRoot(pane) && isScrolled(style(pane).overflowY) && !pane.contains(rival.element) && (x < at.left || x > at.right || y < at.top || y > at.bottom);
+      }));
+      if (isAway) continue;
       fault('on top of each other', one.element, one.text, `and ${where(other.element)} “${short(other.text)}” share ${px(across)} × ${px(down)}`);
     }
   }

@@ -17,6 +17,7 @@ const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
 // Cypress says "pending" for a test that is marked, and "skipped" for one that a failed hook left out.
 const STATES = { expected: 'passed', unexpected: 'failed', flaky: 'passed', skipped: 'left out', pending: 'left out' };
+const atTry = (state, tries) => (tries > 1 ? `${state} at try ${tries}` : state);
 /** What is said in the first paragraph, without colours, times and the place in the code. */
 const said = (error) =>
   error
@@ -37,7 +38,7 @@ function cypress(tries = 3) {
     rmSync(path);
     return cypress(tries - 1);
   }
-  const ends = Object.entries(tests).map(([name, { state, error }]) => [name, { state: STATES[state] ?? state, error: said(error) }]);
+  const ends = Object.entries(tests).map(([name, { state, attempts, error }]) => [name, { state: atTry(STATES[state] ?? state, attempts.length), error: said(error) }]);
   return { version, tests: new Map(ends), seen, effects };
 }
 
@@ -102,7 +103,7 @@ async function check(name, files, seconds) {
     for (const { title, tests: found } of suite.specs ?? []) {
       const [{ status, results }] = found;
       const error = results.at(-1)?.errors?.[0]?.message;
-      tests.set([...titles, title].join(' › '), { state: STATES[status], error: said(error) });
+      tests.set([...titles, title].join(' › '), { state: atTry(STATES[status], results.length), error: said(error) });
     }
     for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
   };

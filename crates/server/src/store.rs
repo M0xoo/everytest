@@ -1,7 +1,7 @@
 //! What the server knows, wherever the plugin keeps it.
 
 use std::{
-    env,
+    env, iter,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -287,6 +287,16 @@ impl Store {
             Ok((key.rsplit('/').next().unwrap_or_default().to_owned(), Found { value, version }))
         };
         entries.into_iter().map(read).collect()
+    }
+
+    /// Whether all the plugins here can write a copy of what they keep.
+    pub async fn can_copy(&self) -> std::result::Result<bool, PluginError> {
+        for plugin in iter::once(&self.entries).chain(&self.files) {
+            if !plugin.running().await?.plugin.manifest.actions.iter().any(|action| action.name == COPY) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Writes a copy of everything to the folder `to`.

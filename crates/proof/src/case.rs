@@ -197,20 +197,20 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
     case.uncommitted =
         changed.lines().filter_map(|line| line.get(3..).map(clean)).filter(|file| !file.contains(".everytest/")).collect();
     if why {
-        case.cause = Some(cause(directory, &case)?);
+        case.cause = Some(cause(directory, &case, run["config"].as_str().map(PathBuf::from))?);
     }
     keep(directory, &mut case, picture)?;
     Ok(case)
 }
 
 /// Runs the test again, in copies of the project: as it is now, as it was when it passed, and in between.
-fn cause(directory: &Path, case: &Case) -> Result<Cause> {
+fn cause(directory: &Path, case: &Case, config: Option<PathBuf>) -> Result<Cause> {
     let directory = directory.canonicalize().map_err(|source| Error::Io { context: "cannot find the project".into(), source })?;
     let top = PathBuf::from(git_text(&directory, &["rev-parse", "--show-toplevel"])?);
     let top = top.canonicalize().unwrap_or(top);
     let inside = directory.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     let place = Place { directory: inside.clone(), root: inside, top, tests: Vec::new() };
-    let runner = Runner::new(None)?;
+    let runner = Runner::new(config)?;
     runner.make_way(&directory)?;
     // Its line may have been another one before.
     let run = |copy: &Copy, times| runner.run(copy, &place, std::slice::from_ref(&case.file), times);

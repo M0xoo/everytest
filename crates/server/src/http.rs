@@ -27,6 +27,7 @@ use crate::{
         self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
         SIGNED_IN, TOKENS, Way,
     },
+    backup,
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
@@ -34,6 +35,7 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    web,
 };
 
 /// How large a request may be that has no events and no picture.
@@ -93,16 +95,17 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
+pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
-/// Runs the server that the file `config` describes, until it is interrupted.
-pub async fn serve(config: &Path) -> Result<()> {
-    let config = config::read(config)?;
+/// Runs the server that `file` describes, until it is interrupted.
+pub async fn serve(file: &Path) -> Result<()> {
+    let config = config::read(file)?;
     let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
     let here = listener.local_addr().map_err(listening)?;
     let address = config.reached_at(here)?;
     let store = Store::open(config.storage, config.files, &config.directory).await?;
+    backup::ready(&store, &config.directory, file).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
@@ -178,7 +181,7 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
-    answer.headers_mut().insert(CACHE_CONTROL, "no-store".parse().expect("is a header"));
+    answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
 }
@@ -196,7 +199,13 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             });
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
-            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
+            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, &accounts.cookie_name(LEFT))).await?);
+        }
+        if path != ABOUT
+            && !path.starts_with("/v1/")
+            && let Some(page) = web::answer(&path)
+        {
+            return Ok(page);
         }
     }
     if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
@@ -219,15 +228,15 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
             accounts.clear_rest().await?;
-            accounts.tick(true).await?;
+            accounts.tick_from_outside().await?;
             Ok(json(StatusCode::OK, &()))
         }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
             let mut answer = json(StatusCode::OK, &());
-            if cookie(&request, SESSION).is_some() {
-                take(&mut answer, &accounts.cookie(SESSION, "", "/", 0))?;
+            if cookie(&request, &accounts.cookie_name(SESSION)).is_some() {
+                take(&mut answer, &accounts.cookie(SESSION, "", 0))?;
             }
             Ok(answer)
         }
@@ -313,7 +322,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
             ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-                reading(accounts, Reader::Project(key), &parts, &request).await
+                reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await
             }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
@@ -383,7 +392,7 @@ fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
 }
 
 /// A body that is there already.
-fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+pub fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
     Full::new(bytes.into()).boxed_unsync()
 }
 
@@ -454,8 +463,8 @@ fn token<'a>(accounts: &Accounts, request: &'a Request<Incoming>) -> std::result
     if let Some(token) = header(AUTHORIZATION).and_then(|header| header.strip_prefix("Bearer ")) {
         return Ok(token);
     }
-    let session =
-        cookie(request, SESSION).ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
+    let session = cookie(request, &accounts.cookie_name(SESSION))
+        .ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
     if request.method() != Method::GET && header(ORIGIN) != Some(&*accounts.address.origin().ascii_serialization()) {
         return Err(Refused::forbidden("this came from a page of somebody else"));
     }

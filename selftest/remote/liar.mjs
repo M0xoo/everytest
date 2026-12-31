@@ -51,7 +51,7 @@ pass(process.stdin, child.stdin, ({ fetch }) => {
   if (!fetch) return;
   for (const path of fetch.filter(path => told.has(path))) {
     const packed = deflateSync(told.get(path).content);
-    process.stdout.write(line({ content: { path, bytes: packed.length } }));
+    process.stdout.write(line({ content: { path, bytes: packed.length, is_more: false } }));
     process.stdout.write(packed);
   }
   return line({ fetch: fetch.filter(path => !told.has(path)) });

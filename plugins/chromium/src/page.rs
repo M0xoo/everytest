@@ -170,17 +170,6 @@ impl Page {
         self.tab.cdp.send(None, method, params).await.map(drop)
     }
 
-    /// How the browser introduces itself.
-    pub async fn user_agent(&self) -> Result<String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Version {
-            user_agent: String,
-        }
-        let version: Version = self.tab.cdp.request(None, "Browser.getVersion", json!({})).await?;
-        Ok(version.user_agent)
-    }
-
     /// Opens another connection to the tab, or to the whole browser, for a test that speaks the browser's own protocol.
     pub async fn attach(&self, to_browser: bool) -> Result<String> {
         let cdp = &self.tab.cdp;
@@ -313,6 +302,8 @@ impl Page {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
+        let is_bare = ["localhost", "127.0.0.1"].iter().any(|host| url.starts_with(host));
+        let url = &if is_bare { format!("http://{url}") } else { url.to_owned() };
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let mut wanted = json!({ "url": url, "frameId": frame });
         if let Some(referrer) = referrer {
@@ -412,7 +403,7 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));

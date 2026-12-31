@@ -1,7 +1,9 @@
 // The config can put any program in the place of a name, also of a plugin that comes with EveryTest.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { everytest, expect, Project, test } from '../project';
 
 const NOTES = './tools/notes.mjs';
@@ -127,7 +129,7 @@ for (const [what, from, to, said] of [
   ['has no list of options', /options: \[.*\],/, '', 'says which options it has: `hello` has no `options`'],
   ['has an action without words', "'The text of a file'", "''", '`read` has no `description`'],
   ['is met whatever the test says', "throw failure('timeout'", "return failure('timeout'", '`toHaveFile` is met, and with `not` as well'],
-  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 2 s later'],
+  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 5 s later'],
   ['answers what it does not know', "throw failure('unsupported', `unsupported action ${action}`)", 'return 1', '"fly" was answered as if there were such an action'],
   ['stays when nobody needs it', 'answer(request);\n}', 'answer(request);\n}\nsetInterval(() => {}, 1000);', 'it still runs after 10 s'],
 ] as const) {
@@ -140,6 +142,62 @@ for (const [what, from, to, said] of [
   });
 }
 
+for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0'], ['database', 'file=a.db', 'fresh=true']]) {
+  test(`our own ${name} passes the checks for all others`, async ({ project }) => {
+    const checked = await project.run([everytest, 'plugin', 'check', name, ...options]);
+    expect(checked.stdout).toContain('✓ says which options it has (');
+    expect(checked.said).not.toContain('✗');
+    expect(checked.exitCode).toBe(0);
+  });
+}
+
+/** What a plugin of ours answers to `hello` and to `open` with an option it does not have, which it refuses before it needs a device. */
+async function asked(name: string) {
+  const plugin = spawn(join(dirname(everytest), `everytest-${name}`), { stdio: ['pipe', 'pipe', 'ignore'] });
+  plugin.stdin.write('{"id":1,"method":"hello","params":{"protocol":1}}\n{"id":2,"method":"open","params":{"options":{"nonsense":1}}}\n');
+  const answers: Record<number, any> = {};
+  for await (const line of createInterface(plugin.stdout)) {
+    const answer = JSON.parse(line);
+    answers[answer.id] = answer;
+    if (answers[1] && answers[2]) break;
+  }
+  plugin.kill();
+  return { hello: answers[1].result, refusal: answers[2].error.message as string };
+}
+
+// The rest of `plugin check` needs a device, a window or a server for most of them.
+for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
+  test(`our own ${name} lists every option it takes`, async ({ project }) => {
+    test.skip(process.platform === 'win32' && name === 'ios', 'it is not built for Windows');
+    const { hello, refusal } = await asked(name);
+    const taken = [...refusal.split('expected')[1].matchAll(/`(\w+)`/g)].map(([, option]) => option);
+    expect(taken.length).toBeGreaterThan(0);
+    expect((hello.options ?? []).map((option) => option.name).sort()).toEqual(taken.sort());
+    const checked = await project.run([everytest, 'plugin', 'check', name, 'nonsense=1']);
+    expect(checked.said).toContain(`the plugin ${name}: there is no option "nonsense"`);
+    expect(checked.exitCode).toBe(1);
+  });
+}
+
+test('plugin check waits for a plugin that has one device for all tests, and is slow to give it back', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    while (sessions.size) await sleep(10);');
+  // the first of the two sessions that are asked for at once
+  project.edit('tools/notes.mjs', 'close: ({ session }) =>', 'close: async ({ session }) => (session === 4 && await sleep(11_000),');
+  project.edit('tools/notes.mjs', 'void sessions.delete(session),', 'void sessions.delete(session)),');
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toMatch(/✓ keeps two tests apart \(one after the other, `close` took 1\d\.\d s, and every test waits for that\)/);
+  expect(checked.exitCode).toBe(0);
+});
+
+test('plugin check waits for a plugin whose device takes long to start', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    if (id === 2) await sleep(11_000);');
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toMatch(/✓ opens and closes \(`close` took \d+\.\d s\)/);
+  expect(checked.exitCode).toBe(0);
+});
+
 test('plugin check says which checks it could not see waiting', async ({ project }) => {
   await set(project);
   project.edit('tools/notes.mjs', 'const end = Date.now() + timeout;', "if (!name) throw failure('invalid', 'it needs a name');\n      const end = Date.now() + timeout;");
@@ -151,8 +209,8 @@ test('plugin check says which checks it could not see waiting', async ({ project
 
 test('the one from the path is found by its name', async ({ project }) => {
   await set(project);
-  project.write({ 'bin/everytest-notes': `#!/usr/bin/env node\n${project.read('tools/notes.mjs')}`, 'everytest.config.ts': 'export default {};\n' });
-  chmodSync(project.at('bin/everytest-notes'), 0o755);
+  project.program('bin/everytest-notes', `exec node '${project.at('tools/notes.mjs')}'`);
+  project.write({ 'everytest.config.ts': 'export default {};\n' });
   project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
   expect((await project.check()).exitCode).toBe(0);
 });

@@ -15,7 +15,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
-- Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test terminals yet.
+- Tests of Windows apps, on a desktop of their own that nobody sees.
 - Tests of Linux apps made with GTK, Qt or a web view, on X11 and on Wayland, on a display of their own that nobody sees.
 - Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
 - Tests of what an app keeps in Redis or Valkey, with an empty database for every test.
@@ -45,6 +45,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   to begin.
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
+- `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
+  `everytest server check` says what is wrong with a server.
+- A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
@@ -84,7 +87,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   report a bug instead.
 - An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
-  what happens in a run.
+  what happens in a run. After `everytest login` it shows the runs of a team too, and what went wrong in them.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
   use, the error says by which run.
 - An installer for macOS, Linux and Windows, and a package for npm with types for editors.

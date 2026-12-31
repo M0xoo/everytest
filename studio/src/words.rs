@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use everytest_protocol::event::Seen;
+use jiff::{ZonedDateTime, civil::Date};
 
 /// One call of a chain such as `page.getByRole('link').click()`.
 #[derive(Debug, Clone, PartialEq)]
@@ -396,6 +397,17 @@ pub fn uncoloured(text: &str) -> String {
     let mut parts = text.split("\u{1b}[");
     let first = parts.next().unwrap_or_default().to_owned();
     parts.fold(first, |said, part| said + part.trim_start_matches(|sign| matches!(sign, '0'..='?')).get(1..).unwrap_or_default())
+}
+
+/// The day of `at`, seen from `today`.
+pub fn day(at: &ZonedDateTime, today: Date) -> String {
+    let day = at.date();
+    match () {
+        () if day == today => "Today".into(),
+        () if today.yesterday().is_ok_and(|yesterday| day == yesterday) => "Yesterday".into(),
+        () if day.year() == today.year() => at.strftime("%A, %-d %B").to_string(),
+        () => at.strftime("%-d %B %Y").to_string(),
+    }
 }
 
 /// A length of time the way people say it, in milliseconds.

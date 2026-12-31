@@ -64,7 +64,10 @@ impl Drop for Open {
 fn refused(error: PluginError) -> Refused {
     match error.code {
         ErrorCode::Invalid => Refused::invalid(error.message),
-        _ => Refused::unavailable(format!("the machine cannot be reached: {}", error.message)),
+        _ => {
+            eprintln!("  ! machines: {error}");
+            Refused::unavailable("the machine cannot be reached, and the log of the server says why")
+        }
     }
 }
 

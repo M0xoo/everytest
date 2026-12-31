@@ -57,6 +57,12 @@ pub fn is_old(since: u64, now: u64) -> bool {
     since.saturating_add(OLD) <= now
 }
 
+/// The day that has this second since 1970, such as `2026-12-30`.
+pub fn day(seconds: u64) -> String {
+    let month = Month::at(seconds);
+    format!("{}-{:02}", month.key(), (seconds - month.begins()) / DAY + 1)
+}
+
 /// A calendar month, by the clock of UTC.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Month {
@@ -110,9 +116,34 @@ impl Month {
     }
 }
 
+/// How `seconds` is written down. Servers of December 2026 wrote `minutes` instead, which are read as well.
+mod length_of {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Length {
+        Seconds(u32),
+        Minutes(u32),
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn serialize<S: Serializer>(seconds: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        Length::Seconds(*seconds).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        Ok(match Length::deserialize(deserializer)? {
+            Length::Seconds(seconds) => seconds,
+            Length::Minutes(minutes) => minutes.saturating_mul(60),
+        })
+    }
+}
+
 /// What an account used in a month.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Used {
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
     pub parts: Vec<Part>,
     /// What is set aside for the machines that are on, by their names.
@@ -126,15 +157,16 @@ pub struct Part {
     pub key: Option<String>,
     pub by: By,
     pub project: String,
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
 }
 
 impl Used {
-    /// Gives back what was set aside for a machine, and counts what it used.
-    pub fn end(&mut self, name: &str, seconds: u32, is_known: bool) {
+    /// Gives back what was set aside for a machine, and counts what it used: with who it was and for what, if it still `has_names`.
+    pub fn end(&mut self, name: &str, seconds: u32, has_names: bool) {
         let Some(held) = self.held.remove(name) else { return };
         self.seconds += seconds;
-        if !is_known || seconds == 0 {
+        if !has_names || seconds == 0 {
             return;
         }
         let is_same = |part: &&mut Part| {
@@ -167,11 +199,15 @@ pub struct Spent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Going {
     pub run: String,
+    /// A server before this one did not write it down.
+    #[serde(default)]
+    pub account: String,
     /// Where its account keeps what it used.
     pub used: String,
     /// In milliseconds since 1970.
     pub since: u64,
     /// How many seconds it may take.
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
     /// The most that it can cost.
     pub most: u64,
@@ -265,6 +301,8 @@ pub fn left(limit: Option<u32>, (used, held): (u32, u32), wanted: u32, least: u3
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::api::Kind;
 
@@ -327,6 +365,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_minutes_as_seconds() {
+        let by = json!({ "name": "Rosa", "kind": "person" });
+        let part = |length: &str, count: u32| json!({ "key": null, "by": by, "project": "shop", length: count });
+        let whole = |length: &str, count: u32| json!({ length: count, "parts": [part(length, count)], "held": { "a": part(length, count) } });
+        let used: Used = serde_json::from_value(whole("minutes", 2)).unwrap();
+        assert_eq!(serde_json::to_value(used).unwrap(), whole("seconds", 120));
+        let used: Used = serde_json::from_value(whole("seconds", 7)).unwrap();
+        assert_eq!(serde_json::to_value(used).unwrap(), whole("seconds", 7));
+    }
+
+    #[test]
     fn tells_of_the_budget_once() {
         let news = |cost, told, is_over| Spent { cost, told, going: BTreeMap::new() }.news(Some(10.0), is_over);
         assert_eq!(news(7_999_999, 0, false), None);
@@ -334,5 +383,12 @@ mod tests {
         assert_eq!(news(9_000_000, 80, false), None);
         assert_eq!(news(9_000_000, 80, true), Some(100));
         assert_eq!(news(10_000_000, 100, true), None);
+    }
+
+    #[test]
+    fn names_a_day() {
+        assert_eq!(day(0), "1970-01-01");
+        assert_eq!(day(1_709_164_800), "2024-02-29");
+        assert_eq!(day(1_798_674_000), "2026-12-30");
     }
 }

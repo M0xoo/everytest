@@ -135,3 +135,7 @@ DejaVu Sans Mono (https://dejavu-fonts.github.io)
 
 TodoMVC (https://github.com/tastejs/todomvc), only for the benchmark
   - bench/todomvc/app: as hosted on demo.playwright.dev; its license is in bench/todomvc/NOTICE
+
+Inter (https://github.com/rsms/inter) and Geist Mono (https://github.com/vercel/geist-font)
+  - crates/server/web/fonts: the fonts of the pages of `everytest server`, which are part of everytest; under the SIL Open
+    Font License 1.1, which is beside them in inter-OFL.txt and geist-mono-OFL.txt

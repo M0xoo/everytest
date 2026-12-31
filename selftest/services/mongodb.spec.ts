@@ -2,7 +2,7 @@
 import { readdirSync } from 'node:fs';
 import { expect, test } from '../project';
 import { checkWithout, provesSteps } from './outside';
-import { containers, has, killed, leaks } from './shared';
+import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MONGODB;
 const image = process.env.SELFTEST_MONGODB_IMAGE ?? 'mongo:8';
@@ -83,12 +83,12 @@ for (const [name, server] of [['an installed program', 'mongodb'], ['a container
       const data = () => readdirSync(project.directory).filter((file) => file.startsWith('everytest-mongodb-')).join();
       const there = () => (server === image ? containers(project) : data());
       // That of the test before may still be going away.
-      await expect.poll(there, { timeout: 20_000 }).toBe('');
+      await gone(project, there, 20_000);
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project, 'everytest-mongodb');
       await expect.poll(there, { timeout: 60_000 }).not.toBe('');
       expect((await run).said).toContain('the mongodb plugin failed');
-      await expect.poll(there, { timeout: 20_000 }).toBe('');
+      await gone(project, there, 20_000);
     });
   });
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use everytest_protocol::machines::Wants;
 use serde::{Deserialize, Serialize};
 
-use crate::story::Reason;
+use crate::{jobs::Running, story::Reason};
 
 /// How much one request can have, in bytes. Many a place that runs functions takes no more.
 pub const LARGEST: usize = 4 << 20;
@@ -210,6 +210,9 @@ pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
     pub id: Option<String>,
+    /// The job that it is of.
+    #[serde(skip)]
+    pub job: Option<Running>,
     pub name: String,
     pub account: String,
     pub project: String,
@@ -271,6 +274,9 @@ pub struct Repository {
     pub way: String,
     pub by: String,
     pub since: u64,
+    /// When it is not allowed any more unless a job of it comes before, as long as none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 /// A CI job that says where it belongs.
@@ -297,6 +303,8 @@ pub struct NewRun {
     pub id: String,
     pub branch: Option<String>,
     pub commit: Option<String>,
+    /// The first line of what the commit says.
+    pub message: Option<String>,
     pub person: Option<String>,
     pub agent: Option<String>,
     pub ci: Option<String>,
@@ -367,14 +375,19 @@ pub struct Run {
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The first line of what the commit says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub by: By,
     pub started: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     pub state: State,
     pub tests: usize,
+    /// Also those that failed or were skipped.
     pub done: usize,
     pub failed: usize,
+    pub skipped: usize,
     /// What it waits for, or why it was stopped or did not begin, for people to read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,

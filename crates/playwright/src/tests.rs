@@ -53,7 +53,10 @@ fn says_what_it_cannot_translate_and_where() {
 fn knows_what_a_file_needs_from_outside() {
     let translation = typescript("import x from 'y'; const a = 1; process.exit(a + x); function f() { return b; }");
     assert_eq!(translation.globals.iter().map(|(name, _)| &**name).collect::<Vec<_>>(), ["process", "b"]);
-    assert_eq!(translation.methods.iter().map(|(name, at)| (&**name, at.column)).collect::<Vec<_>>(), [("exit", 41)]);
+    assert_eq!(
+        translation.methods.iter().map(|(name, at)| (&**name, at.column)).collect::<Vec<_>>(),
+        [("process.exit", 41), ("exit", 41)]
+    );
 }
 
 #[test]

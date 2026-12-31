@@ -11,9 +11,19 @@ mod programs;
 mod stream;
 mod wire;
 
+use std::fmt::Write;
+
 pub use agent::act;
-pub use client::{Ending, Variables, attach, check, check_here};
+pub use client::{Afar, Asked, Ending, Variables, attach, check, check_here, check_in, why_no_sandbox};
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
 pub use wire::{Telling, Tells};
+
+/// A SHA-256 as text.
+fn as_text(hash: &[u8]) -> String {
+    hash.iter().fold(String::with_capacity(64), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}

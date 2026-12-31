@@ -76,7 +76,7 @@
   },
   {
     "name": "screenshot",
-    "description": "A PNG of the screen, in base64; { path } to write it there",
+    "description": "A PNG of the screen, or of what was selected, in base64; { path } to write it there",
     "kind": "act"
   },
   {
@@ -87,6 +87,11 @@
   {
     "name": "area",
     "description": "Where it is: { left, top, right, bottom } as parts of the screen",
+    "kind": "read"
+  },
+  {
+    "name": "likeness",
+    "description": "How many percent of the screen, or of what was selected, look like the PNG at { path }",
     "kind": "read"
   },
   {
@@ -225,6 +230,16 @@
     "kind": "act"
   },
   {
+    "name": "startRecording",
+    "description": "Film the screen until `stopRecording`; the option `video` films whole tests",
+    "kind": "act"
+  },
+  {
+    "name": "stopRecording",
+    "description": "Write the video to { path }, with an extension, and answer the whole path",
+    "kind": "act"
+  },
+  {
     "name": "launch",
     "description": "Start the app again; { clear } also deletes what it stored, { url } opens it with a link. { package, permissions, arguments, stop } starts any app there is",
     "kind": "act"
@@ -267,6 +282,11 @@
   {
     "name": "setLocation",
     "description": "Where the device is: { latitude, longitude }",
+    "kind": "act"
+  },
+  {
+    "name": "addMedia",
+    "description": "Put pictures and videos into the photo library; takes the paths of the files",
     "kind": "act"
   },
   {

@@ -13,7 +13,7 @@ use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
-    sync::Notify,
+    sync::{Notify, OnceCell},
     time::{Instant, sleep},
 };
 use url::Url;
@@ -96,6 +96,7 @@ pub struct Context {
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    agent: OnceCell<String>,
     /// The service workers, each with the page that stands for it.
     services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
     /// What stands for the main process of an app made with Electron.
@@ -170,6 +171,7 @@ impl Context {
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            agent: OnceCell::new(),
             services: RefCell::default(),
             main: RefCell::default(),
             filming,
@@ -388,6 +390,15 @@ impl Context {
     }
 
     /// For requests that share the cookies of the pages.
+    /// How the browser introduces itself. It is asked once.
+    pub async fn user_agent(&self, world: &World) -> Flow<String> {
+        let ask = async || {
+            let agent = self.ask(world, "user_agent", &json!({})).await;
+            agent.and_then(|agent| parsed(agent.as_ref())).map_err(|error| failed("reading the user agent", &error))
+        };
+        self.agent.get_or_try_init(ask).await.cloned()
+    }
+
     pub async fn read_cookies(&self, world: &World) -> Flow<Vec<Cookie>> {
         let cookies = self.ask(world, "cookies", &json!({})).await;
         cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("reading the cookies", &error))
@@ -1250,8 +1261,18 @@ impl Page {
         [&self.routes, &self.context.routes]
     }
 
-    pub async fn read_response<T: serde::de::DeserializeOwned>(self: &Rc<Self>, world: &World, id: &str) -> Flow<T> {
-        let body = self.ask(world, "response_body", params([("id", id.into())]), None).await;
+    pub async fn read_response<T: serde::de::DeserializeOwned>(
+        self: &Rc<Self>,
+        world: &World,
+        id: &str,
+        is_step: bool,
+    ) -> Flow<T> {
+        const ACTION: &str = "response_body";
+        if !is_step {
+            let body = self.tell_plugin(world, ACTION, json!({ "id": id })).await?;
+            return parsed(body.as_ref()).map_err(|error| failed("reading a response", &error));
+        }
+        let body = self.ask(world, ACTION, params([("id", id.into())]), None).await;
         body.and_then(|body| parsed(body.as_ref())).map_err(|error| failed("reading a response", &error))
     }
 

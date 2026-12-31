@@ -9,7 +9,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Again, Error, Filter, KEEP_AFTER, Options, Output, plugin,
+    Again, Error, Filter, KEEP_AFTER, Options, Output, paths, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -127,6 +127,8 @@ struct RunTests {
     /// Write the snapshots that differ or are missing.
     #[serde(default)]
     update_snapshots: bool,
+    /// A machine of `machines.yml` to run them on, such as `office`, or an address: `ssh://me@host`. This computer if left out.
+    on: Option<String>,
     /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
     #[serde(default)]
     from_start: bool,
@@ -303,8 +305,22 @@ impl Server {
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
-            if let Some(given) = prepare(&directory, &mut options)? {
-                let ending = remote::check_here(&directory, options, given, &show).await?;
+            let sandbox = prepare(&directory, &mut options)?;
+            if let Some(on) = asked.on {
+                let ending = match sandbox {
+                    Some(sandbox) if sandbox.machine.is_some() => {
+                        let afar = remote::Afar::find(&on, &directory)?;
+                        sandbox.check(&directory, options, Some(afar), &show).await?
+                    }
+                    sandbox => {
+                        let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
+                        remote::check(&on, &on, &directory, options, given, None, &show).await?
+                    }
+                };
+                return Ok(ending == remote::Ending::Passed);
+            }
+            if let Some(sandbox) = sandbox {
+                let ending = sandbox.check(&directory, options, None, &show).await?;
                 return Ok(ending == remote::Ending::Passed);
             }
             if env::var_os("CI").is_none() {
@@ -579,7 +595,7 @@ impl Drop for Draft {
 
 fn folder(asked: Option<PathBuf>) -> Outcome<PathBuf> {
     let directory = env::current_dir().unwrap_or_default().join(asked.unwrap_or_default());
-    directory.canonicalize().map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))
+    paths::canonical(&directory).map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))
 }
 
 fn filters(tests: &[String]) -> Vec<Filter> {

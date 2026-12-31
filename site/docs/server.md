@@ -65,6 +65,38 @@ sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 
 What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. For a new link, run `sudo everytest server link /var/lib/everytest/server.yml`.
 
+## When something is wrong
+
+```sh
+everytest server check
+```
+
+It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front.
+
+## Backups
+
+```sh
+everytest server backup --to monday
+```
+
+This makes the folder `monday` with everything that the server keeps, and `server.yml`. The server goes on meanwhile. The folder has all of your runs in it, so keep it as safe as the server. It does not have the secrets that `server.yml` only names.
+
+To bring it back, stop the server first:
+
+```sh
+everytest server restore --from monday --replace
+```
+
+Without `--replace` it only fills a server that is empty. In an empty folder on another computer, `restore --from monday` also brings `server.yml`. So this is how you move a server.
+
+If your storage plugin makes no backups, the command says so. Then the service behind it has to.
+
+## Updates
+
+Install the new version and start the server again. If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before.
+
+An older version does not open what a newer one wrote, and says so. To go back, install the older version again and run `everytest server restore --from before-update --replace`. Runs that came after the update are gone then.
+
 ## How your team signs in
 
 The link is only for the owner. Before others can sign in, add a way to `server.yml` and start the server again:
@@ -88,7 +120,8 @@ sign-in:
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
-| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file |
+| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file, `aws` [in DynamoDB](#dynamodb-and-s3) |
+| `files` | The plugin that keeps pictures and other large things; the one of `storage` if you say nothing |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
@@ -129,7 +162,7 @@ With a key, `everytest check` runs your tests where it is, and sends the run to 
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
@@ -178,13 +211,15 @@ test:
     EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
 ```
 
-Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. If the repository is deleted and somebody else takes its name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
+Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. The first one has to come within 7 days, or an owner allows the repository again. From then on the server knows the repository itself and not only its name: if it is deleted and somebody else takes the name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
 
 For a service of your own that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
 
 ### Limits
 
 A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
+
+With less than 320 MB free on its disk, the server takes no new runs and says why. Those that go on do so until 64 MB are left. Signing in and deleting still work then, and deleting runs makes room again.
 
 ## Machines and limits
 
@@ -217,9 +252,9 @@ Whatever you leave out has no limit, except `longest`. A project and a key can h
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
 
-A run can have several machines. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
+A run can have several machines; for now `everytest check --on everytest` uses one. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
-Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
 ## Services to sign in with
 
@@ -246,6 +281,23 @@ sign-in:
 ```
 
 `id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing. `since` names the field with the day on which they came to the service, for `start-minutes`.
+
+## DynamoDB and S3
+
+Several servers can share what they know when none of them keeps it on its own disk. The plugin `aws` keeps it in a DynamoDB table and the files in an S3 bucket:
+
+```yaml server.yml
+storage: { plugin: aws, table: everytest, region: eu-north-1 }
+files: { plugin: aws, bucket: acme-everytest, region: eu-north-1 }
+```
+
+The credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, and from nowhere else. Without `region`, `AWS_REGION` says it. `endpoint` is the address of another server that speaks the same language.
+
+You make both yourself, and nobody else needs to reach them:
+
+- The table has the partition key `group` and the sort key `name`, both of them strings. Turn on its time to live for `expires`.
+- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing.
+- The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
 
 ## Plugins of your own
 

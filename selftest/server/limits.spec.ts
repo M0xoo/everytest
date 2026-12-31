@@ -433,7 +433,8 @@ test('no machine is left on, and one that does not start costs no minutes', asyn
   await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1 });
 });
 
-test('who signs in where nobody says since when they are there is new for 30 days', async ({ limited, person, request }) => {
+test('who signs in where nobody says since when they are there is new for 30 days', async ({ shape, limited, person, request }) => {
+  test.skip(shape === 'aws', 'it changes the file of SQLite');
   const server = await limited('minutes: 5, start-minutes: 1, longest: 1');
   await fetch(`${server.service}/came?person=gil`);
   const gil = await enter(server, person, request, 'gil');

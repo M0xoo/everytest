@@ -77,32 +77,18 @@ async fn attempt(
         let said = if said.is_empty() { said } else { format!(". What came instead:\n    {said}") };
         Error::Setup(format!("{name} did not answer within {} s{said}", PATIENCE.as_secs()))
     };
-    let mut stream = timeout(PATIENCE, way.start(script)).await.map_err(|_| silent(String::new()))??;
+    let told = Told::default();
+    let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE };
+    let started = patience.wait(way.start(script, told)).await;
+    let mut stream = started.ok_or_else(|| silent(patience.told.text()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
-    let (mut other, mut shown) = (String::new(), String::new());
+    let mut other = String::new();
     let mut is_reached = false;
-    let mut deadline = Instant::now() + PATIENCE;
+    patience.renew();
     loop {
         let mut line = Vec::new();
-        let read = {
-            let mut reading = pin!(reader.read_until(b'\n', &mut line));
-            loop {
-                tokio::select! {
-                    read = &mut reading => break read,
-                    () = sleep_until(deadline) => return Err(silent(said(&stream.told, &other)).into()),
-                    () = sleep(QUIET) => {
-                        // It may want something from the user, such as a visit to a page.
-                        let told = stream.told.text();
-                        if !told.is_empty() && told != shown {
-                            say(format!("Waiting for {name}. Its connection says:\n    {told}"));
-                            shown = told;
-                            // Whoever is asked for something has the whole time from then on.
-                            deadline = Instant::now() + PATIENCE;
-                        }
-                    }
-                }
-            }
-        };
+        let read = patience.wait(reader.read_until(b'\n', &mut line)).await;
+        let read = read.ok_or_else(|| silent(said(&stream.told, &other)))?;
         if !matches!(read, Ok(1..)) {
             // What it says about its end may come a moment later.
             sleep(Duration::from_millis(100)).await;
@@ -137,9 +123,42 @@ async fn attempt(
                 return Err(not_set_up(name, &if said.is_empty() { error.to_string() } else { said }));
             }
             is_reached = true;
-            deadline = Instant::now() + PATIENCE;
+            patience.renew();
         } else if other.len() < 2000 {
             other += &line;
+        }
+    }
+}
+
+/// Waits for the machine `name` as long as its connection goes on saying something.
+struct Patience<'s> {
+    name: &'s str,
+    say: &'s (dyn Fn(String) + Sync),
+    told: Told,
+    deadline: Instant,
+}
+
+impl Patience<'_> {
+    fn renew(&mut self) {
+        self.deadline = Instant::now() + PATIENCE;
+    }
+
+    /// `None` if it was silent for too long.
+    async fn wait<T>(&mut self, what: impl Future<Output = T>) -> Option<T> {
+        let mut what = pin!(what);
+        loop {
+            tokio::select! {
+                result = &mut what => return Some(result),
+                () = sleep_until(self.deadline) => return None,
+                () = sleep(QUIET) => {
+                    // It may want something from the user, such as a visit to a page, or be busy with a download.
+                    let news = self.told.news();
+                    if !news.is_empty() {
+                        (self.say)(format!("Waiting for {}. Its connection says:\n    {news}", self.name));
+                        self.renew();
+                    }
+                }
+            }
         }
     }
 }
@@ -286,4 +305,31 @@ fn pack(programs: &[PathBuf]) -> io::Result<Vec<u8>> {
         archive.append_data(&mut header, program.file_name().unwrap_or_default(), content.as_slice())?;
     }
     archive.into_inner()?.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_as_long_as_the_connection_says_something_new() {
+        let heard = std::sync::Mutex::new(Vec::new());
+        let say = |text: String| heard.lock().unwrap().push(text);
+        let told = Told::default();
+        let mut patience = Patience { name: "box", say: &say, told: told.clone(), deadline: Instant::now() + PATIENCE };
+        let slow = async {
+            for part in 1..=4 {
+                told.add(&format!("part {part}"));
+                sleep(PATIENCE - QUIET * 2).await;
+            }
+        };
+        assert!(patience.wait(slow).await.is_some());
+        let parts: Vec<_> = (1..=4).map(|part| format!("Waiting for box. Its connection says:\n    part {part}")).collect();
+        assert_eq!(*heard.lock().unwrap(), parts);
+
+        patience.renew();
+        let since = Instant::now();
+        assert!(patience.wait(std::future::pending::<()>()).await.is_none());
+        assert_eq!(since.elapsed(), PATIENCE);
+    }
 }

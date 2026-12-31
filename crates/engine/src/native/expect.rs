@@ -446,6 +446,10 @@ impl Host for Expect {
         "expect"
     }
 
+    fn type_name(&self) -> &'static str {
+        "function"
+    }
+
     fn get(&self, name: &str) -> Option<Value> {
         let not = || Self { settings: self.settings.clone(), matchers: Rc::clone(&self.matchers), not: true };
         (name == "not").then(|| Value::Host(Rc::new(not())))

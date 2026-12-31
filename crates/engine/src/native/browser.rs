@@ -888,7 +888,7 @@ impl Host for Context {
                 }
                 "exposeBinding" | "exposeFunction" => {
                     let script = expose(&self.exposed, &world, &method, &arguments, &self.open_pages())?;
-                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).to_text());
+                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).label());
                     for page in self.open_pages() {
                         page.step(&world, title, "expose", params([("source", script.as_str().into())]), None).await?;
                     }
@@ -1049,7 +1049,7 @@ async fn change_routes(
         "unroute" => routes.remove(&url, &handler),
         _ => routes.clear(),
     }
-    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.to_text()) };
+    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.label()) };
     record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
         for page in context.open_pages() {
             page.hold_requests(world).await;
@@ -1631,7 +1631,7 @@ impl Host for Page {
             if let Some(answer) = self.history.call(&world, &method, &first) {
                 return Ok(answer);
             }
-            let shown = first.to_text();
+            let shown = first.label();
             let given = options(Some(&first));
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
             let until = given.get("waitUntil").and_then(Value::to_json);

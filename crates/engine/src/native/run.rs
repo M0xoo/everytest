@@ -546,6 +546,14 @@ impl Worker {
                 result.errors.extend(errors.iter().map(failure));
             }
             let reasons = value::missed();
+            let is_told = result.errors.iter().any(|error| reasons.iter().any(|reason| error.message.contains(reason)));
+            if let [reason, ..] = &reasons[..]
+                && !is_told
+            {
+                // It went on with something else than JavaScript has there.
+                result.status = Status::Failed;
+                result.errors.insert(0, failure(&Stop::error(reason)));
+            }
             if !reasons.is_empty() && !self.world.modules.is_ours(file) {
                 // Whatever came of it says nothing about the test.
                 self.leave(&mut open, 0, &project).await;

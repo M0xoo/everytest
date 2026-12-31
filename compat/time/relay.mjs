@@ -3,20 +3,22 @@
 // usage: node relay.mjs install [folder of Playwright's browsers]   puts it in the place of the browsers there
 // It writes into the folder TIME_FOLDER, and is done with a browser once there is a file `.done` for it. TIME_ALL keeps
 // everything the browser records, for looking at one test closely.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, createWriteStream, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { NAMES } from './split.mjs';
 
 const PROGRAMS = ['chrome-headless-shell', 'headless_shell', 'chrome'];
+const isWindows = process.platform === 'win32';
 const CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'loading', 'blink.user_timing'];
 /** Tools count from one. */
 const OWN = 2_000_000_000;
 const now = () => Number(process.hrtime.bigint() / 1000n);
 
 function install(browsers) {
+  if (isWindows) return installOnWindows(browsers);
   const script = readFileSync(join(import.meta.dirname, 'relay.sh'), 'utf8')
     .replace('NODE', process.execPath)
     .replace('RELAY', import.meta.filename);
@@ -30,6 +32,21 @@ function install(browsers) {
         chmodSync(program, 0o755);
         console.log(program);
       }
+    }
+  }
+}
+
+/** Windows starts no scripts in the place of programs. */
+function installOnWindows(browsers) {
+  for (const browser of readdirSync(browsers).filter((name) => name.startsWith('chromium'))) {
+    for (const file of readdirSync(join(browsers, browser), { recursive: true })) {
+      if (!PROGRAMS.some((name) => basename(file) === `${name}.exe`)) continue;
+      const program = join(browsers, browser, file);
+      const real = program.replace(/\.exe$/, '.real.exe');
+      if (!existsSync(real)) renameSync(program, real);
+      const env = { ...process.env, NODE: process.execPath, RELAY: import.meta.filename };
+      execFileSync('rustc', ['--edition', '2024', '-O', '-o', program, join(import.meta.dirname, 'relay.rs')], { env, stdio: 'inherit' });
+      console.log(program);
     }
   }
 }
@@ -60,7 +77,9 @@ function relay(program, args) {
 
   const browser = spawn(program, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const [, , , toBrowser, fromBrowser] = browser.stdio;
-  const [fromTool, toTool] = [new Socket({ fd: 3, writable: false }), new Socket({ fd: 4, readable: false })];
+  // On Windows relay.rs has made them the first two.
+  const [reads, writes] = isWindows ? [0, 1] : [3, 4];
+  const [fromTool, toTool] = [new Socket({ fd: reads, writable: false }), new Socket({ fd: writes, readable: false })];
   for (const stream of [toBrowser, toTool]) stream.on('error', () => {});
   const zero = Buffer.from([0]);
   const pass = (stream, message) => {
@@ -125,5 +144,5 @@ function relay(program, args) {
 }
 
 const [first, ...rest] = process.argv.slice(2);
-if (first === 'install') install(rest[0] ?? process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), '.cache/ms-playwright'));
+if (first === 'install') install(rest[0] ?? process.env.PLAYWRIGHT_BROWSERS_PATH ?? (isWindows ? join(process.env.LOCALAPPDATA, 'ms-playwright') : join(homedir(), '.cache/ms-playwright')));
 else relay(first, rest);

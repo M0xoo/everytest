@@ -39,7 +39,7 @@ browser say to each other, notes when, and has the browser record what it does, 
 ```sh
 # Changes the tests: only in a copy of the project. After the folder come files to leave alone, such as a server.
 node compat/time/waits.mjs path/to/the/tests server.mjs
-node compat/time/relay.mjs install             # in the place of the browsers that Playwright installed; Linux
+node compat/time/relay.mjs install             # in the place of the browsers that Playwright installed; Linux, and Windows with rustc
 TIME_FOLDER=results/playwright-1 npx playwright test --reporter=json > results/playwright-1/report.json
 TIME_FOLDER=results/everytest-1 everytest check --no-session --reporter=json > results/everytest-1/report.json
 node compat/time/split.mjs results

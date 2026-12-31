@@ -140,12 +140,14 @@ test('two at once do not see each other', async ({ project, check }) => {
 
 for (const signal of ['SIGINT', 'SIGKILL'] as const) {
   test(`nothing stays when the command gets ${signal}`, async ({ project }) => {
-    project.write({ 'a.spec.ts': SPEC('  await new Promise((resolve) => setTimeout(resolve, 60_000));') });
+    project.write({ 'a.spec.ts': SPEC("  appendFileSync('/tmp/runs', '');\n  await new Promise((resolve) => setTimeout(resolve, 60_000));") });
     const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value != null));
     const running = spawn(everytest, ['check'], { cwd: project.directory, env: env as any, stdio: 'ignore' });
     const ended = new Promise((resolve) => running.on('exit', resolve));
     await expect.poll(left, { timeout: 60_000 }).toHaveLength(1);
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    // The test itself writes this, so it runs by then.
+    await expect.poll(() => docker('exec', left()[0], 'sh', '-c', 'ls /tmp'), { timeout: 60_000 }).toContain('runs');
+    expect(running.exitCode).toBe(null);
     running.kill(signal);
     await ended;
     await expect.poll(left, { timeout: 20_000 }).toEqual([]);

@@ -91,7 +91,7 @@ test('a new link ends the one before, and signs in the same owner', async ({ own
 test('a link is over after 15 minutes', async ({ own, request, terminal }) => {
   const secret = (await own.begin()).split('/').pop();
   const later = `const { DatabaseSync } = require('node:sqlite');
-    const store = new DatabaseSync(process.argv[1]);
+    const store = new DatabaseSync(process.argv[1], { timeout: 5000 });
     const { expires } = store.prepare("SELECT expires FROM entries WHERE key = 'owner/link'").get();
     console.log(expires - Math.floor(Date.now() / 1000));
     store.prepare("UPDATE entries SET expires = expires - 900 WHERE key = 'owner/link'").run();`;

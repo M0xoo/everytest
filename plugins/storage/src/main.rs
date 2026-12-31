@@ -198,6 +198,8 @@ impl Plugin for Storage {
             action(KEEP, ActionKind::Act, "Keeps a file"),
             action(FETCH, ActionKind::Read, "What is in a file"),
             action(DROP, ActionKind::Act, "Removes the files whose names begin alike"),
+            action(COPY, ActionKind::Read, "Writes a copy of everything to a new file"),
+            action(RESTORE, ActionKind::Act, "Brings back what a copy has"),
         ]
     }
 

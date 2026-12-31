@@ -81,6 +81,10 @@ pub enum FromWorker {
         env: HashMap<String, String>,
     },
     Broken(Failure),
+    /// A fixture that belongs to no single test could not end.
+    NotCleanedUp {
+        why: String,
+    },
     /// This worker cannot run what it was asked to, and another kind may.
     #[serde(skip)]
     Untranslatable {

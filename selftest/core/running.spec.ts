@@ -358,3 +358,21 @@ test('says', async ({ request${runtime ? '' : ', terminal'} }) => {
     }
   });
 }
+
+for (const runtime of ['native', 'node']) {
+  test(`a worker fixture that cannot end fails the run: ${runtime}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    for (const [end, message] of [[`throw new Error('mine')`, 'mine'], ['await new Promise(() => {})', 'Fixture "it" timeout of 500ms exceeded during teardown.'], ['', '']]) {
+      project.write({
+        'everytest.config.ts': 'export default { timeout: 500 };',
+        'a.spec.ts': `import { test } from '@playwright/test';
+          const own = test.extend({ it: [async ({}, use) => { await use(1); ${end} }, { scope: 'worker' }] });
+          own('a', ({ it }) => {});`,
+      });
+      const { said, exitCode } = await project.check();
+      expect(said).toContain('1 passed');
+      if (message) expect(said).toContain(`! ${message}`);
+      expect(exitCode).toBe(message ? 1 : 0);
+    }
+  });
+}

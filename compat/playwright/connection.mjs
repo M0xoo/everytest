@@ -58,6 +58,11 @@ export class Connection {
     this.#socket.write(`${JSON.stringify(message)}\n`);
   }
 
+  /** Ends it once all that was sent is out. */
+  end() {
+    return new Promise((done) => this.#socket.end(done));
+  }
+
   request(plugin, method, { session, action, params } = {}) {
     const id = this.#next++;
     return new Promise((resolve, reject) => {

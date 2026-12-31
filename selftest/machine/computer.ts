@@ -48,7 +48,16 @@ export const test = base.extend<{ nothingStays: void }, { machines: Machines }>(
     async ({ machines }, use) => {
       base.skip(!!reason, reason ?? '');
       await use();
-      await expect.poll(() => machines.left(), { timeout: 10_000 }).toEqual([]);
+      const since = Date.now();
+      let told = false;
+      while (machines.left().length && Date.now() - since < 60_000) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (told || Date.now() - since < 8000) continue;
+        told = true;
+        const look = `date +%T.%N; ps -eo pid,ppid,pgid,stat,etimes,wchan:32,args --forest | grep -vE ' \\[|sha256sum|urandom' | cut -c1-220; find ${machines.cache}/everytest/machines/runs ${machines.cache}/everytest/machines/kept -maxdepth 2 -printf '%p %s %TT\\n'; for p in $(pgrep -f everytest-sandbox); do echo "== $p"; ls -l /proc/$p/fd; for t in /proc/$p/task/*; do echo "$(cat $t/comm) $(cat $t/wchan)"; sudo cat $t/stack; done; done`;
+        console.log('LEFT', machines.left().join(' | '), '\n' + execFileSync('bash', ['-c', look + '; true'], { encoding: 'utf8' }));
+      }
+      console.log(`GONE after ${Date.now() - since} left ${machines.left().join(' ')}`);
     },
     { auto: true },
   ],

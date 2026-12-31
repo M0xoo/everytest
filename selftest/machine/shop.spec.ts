@@ -121,7 +121,7 @@ test.describe('on another computer', () => {
     expect(exitCode).toBe(1);
   });
 
-  test('nothing stays there when the command gets SIGKILL', async ({ project }) => {
+  for (let i = 0; i < 40; i++) test(`nothing stays there when the command gets SIGKILL ${i}`, async ({ project }) => {
     const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value != null));
     const run = spawn(everytest, ['check', '--on', 'ssh://box', 'slow.spec'], { cwd: project.directory, env: env as any, stdio: 'inherit' });
     await expect.poll(() => running('firecracker').length, { timeout: 300_000 }).toBe(1);

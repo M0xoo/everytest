@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, chown},
+    os::unix::fs::{DirBuilderExt, MetadataExt, chown, lchown},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -49,17 +49,35 @@ pub fn prepare() -> Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(FOLDER).map_err(failed(FOLDER))
 }
 
-/// Starts the service, now and with the computer.
-pub fn start() -> Result<()> {
-    let (user, group) = (id("-u")?, id("-g")?);
-    chown(FOLDER, Some(user), Some(group)).map_err(failed(FOLDER))?;
-    for entry in fs::read_dir(FOLDER).map_err(failed(FOLDER))?.flatten() {
-        match chown(entry.path(), Some(user), Some(group)) {
+/// Gives what root wrote for a server to the user whose folder it is in.
+pub fn hand_over(config: &Path) -> Result<()> {
+    // SAFETY: it takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let folder = config.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let shown = folder.display().to_string();
+    let owner = fs::metadata(folder).map_err(failed(&shown))?;
+    if owner.uid() == 0 { Ok(()) } else { give(folder, owner.uid(), owner.gid()) }
+}
+
+/// Gives a folder and what is right in it to somebody.
+fn give(folder: &Path, user: u32, group: u32) -> Result<()> {
+    let shown = folder.display().to_string();
+    chown(folder, Some(user), Some(group)).map_err(failed(&shown))?;
+    for entry in fs::read_dir(folder).map_err(failed(&shown))?.flatten() {
+        match lchown(entry.path(), Some(user), Some(group)) {
             // What the storage only had while it was open.
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            owned => owned.map_err(failed(FOLDER))?,
+            owned => owned.map_err(failed(&shown))?,
         }
     }
+    Ok(())
+}
+
+/// Starts the service, now and with the computer.
+pub fn start() -> Result<()> {
+    give(Path::new(FOLDER), id("-u")?, id("-g")?)?;
     fs::write(UNIT, unit(&program()?)).map_err(failed(UNIT))?;
     let started = run(Command::new("systemctl").arg("daemon-reload"))
         .and_then(|()| run(Command::new("systemctl").args(["enable", "--quiet", "--now", "everytest"])));

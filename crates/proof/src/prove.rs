@@ -18,6 +18,9 @@ use crate::{
     copy::{Copy, git, git_names, git_text},
 };
 
+/// How often a test runs to see whether it always goes the same way.
+pub const TIMES: u32 = 3;
+
 pub struct Asked {
     /// The folder of the config.
     pub directory: PathBuf,
@@ -191,6 +194,7 @@ pub fn prove(asked: &Asked) -> Result<Proof> {
     }
     let inside = |folder: &Path| folder.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     let place = Place { directory: inside(&directory), root: inside(&root), top, tests };
+    runner.make_way(&directory)?;
     runner.run_all(&mut proof, &place, &changed, timed, asked.times)?;
     Ok(proof.settled())
 }
@@ -224,6 +228,12 @@ impl Runner {
         // With `CI`, configs do not take a server that somebody has running: it serves other files.
         command.env("CI", "1").env("NO_COLOR", "1").env_remove("EVERYTEST_KEY").env_remove("EVERYTEST_PROJECT");
         command
+    }
+
+    /// Ends what waits in `directory` since a failed run: the servers of the copies need its ports.
+    pub fn make_way(&self, directory: &Path) -> Result<()> {
+        let stopped = Command::new(&self.program).arg("stop").current_dir(directory).output();
+        stopped.map(drop).map_err(|source| Error::Io { context: "cannot run everytest".into(), source })
     }
 
     /// The test files that changed, or import something that did.

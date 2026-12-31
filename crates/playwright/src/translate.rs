@@ -47,6 +47,7 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
         is_for_page: false,
         variables: Vec::new(),
         referred: Vec::new(),
+        private: 0,
     };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
@@ -71,6 +72,8 @@ struct Translator<'s> {
     used: HashSet<Name>,
     /// The same, one for each time.
     referred: Vec<Name>,
+    /// How many classes with private members the code is in.
+    private: usize,
     /// The function that is being translated uses something only a page has.
     is_for_page: bool,
     /// What the function that is being translated declares with `var`.
@@ -687,6 +690,12 @@ impl Translator<'_> {
         let decorators = self.decorators(&class.decorators);
         let extends = class.heritage.as_ref().map(|heritage| self.expression(&heritage.expression));
         let mut translated = Class { name, decorators, extends, constructor: None, fields: Vec::new(), methods: Vec::new() };
+        let is_private =
+            class.body.body.iter().any(|element| element.property_key().is_some_and(ast::PropertyKey::is_private_identifier));
+        if is_private && self.private > 0 {
+            self.obstacle(class.span, "private members of a class in a class that has some");
+        }
+        self.private += usize::from(is_private);
         for element in &class.body.body {
             match element {
                 ast::ClassElement::MethodDefinition(method) => {
@@ -734,6 +743,7 @@ impl Translator<'_> {
                 other => drop(self.obstacle(other.span(), "this part of a class")),
             }
         }
+        self.private -= usize::from(is_private);
         translated
     }
 

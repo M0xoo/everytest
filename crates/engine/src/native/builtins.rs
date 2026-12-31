@@ -1536,8 +1536,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
                         _ => Err(Stop::type_error(format!("Iterator value {} is not an entry object", item.show()))),
                     };
                     if put.is_err() {
-                        steps.close(world).await?;
-                        return put.map(|()| Value::Undefined);
+                        return steps.close_after(world, put).await.map(|()| Value::Undefined);
                     }
                 }
             }
@@ -2044,8 +2043,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
                 while let Some(item) = steps.next(&world).await? {
                     let made = call(&world, &change, arguments.get(2).cloned(), vec![item, changed.len().into()]).await;
                     if made.is_err() {
-                        steps.close(&world).await?;
-                        return made;
+                        return steps.close_after(&world, made).await;
                     }
                     changed.extend(made);
                 }

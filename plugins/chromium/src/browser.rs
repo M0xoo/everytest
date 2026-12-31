@@ -25,6 +25,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(target_os = "linux")]
+use crate::addresses;
 use crate::{
     cdp::Cdp,
     electron::{Electron, Main},
@@ -268,6 +270,7 @@ impl Browser {
         }
         if let Some(electron) = &launch.electron {
             let (cdp, main, process) = electron.start(launch).await?;
+            hide_network_changes(&cdp, &process);
             let started = Started { process: Mutex::new(process), profile: PathBuf::new(), is_kept: true };
             return Ok(Self { cdp, started: Some(started), main: Some(main), shared_memory: None, fills: None });
         }
@@ -290,6 +293,7 @@ impl Browser {
         });
         let (cdp, mut process) = spawn(&executable, launch, flags, &profile)
             .map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        hide_network_changes(&cdp, &process);
         if let Some(port) = launch.port() {
             // It answers us before others can join it, who may try to at once.
             let opened = async {
@@ -358,6 +362,16 @@ impl Browser {
             remove(profile).await;
         }
     }
+}
+
+fn hide_network_changes(cdp: &Arc<Cdp>, process: &Process) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = process.id() {
+        let cdp = Arc::clone(cdp);
+        tokio::spawn(async move { addresses::hide_changes(&cdp, id).await });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (cdp, process);
 }
 
 /// Windows holds on to files for a moment after those who had them open are gone.

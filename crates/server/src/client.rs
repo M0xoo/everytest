@@ -236,8 +236,11 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
     let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
     let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
     let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
-    let Repository { name, way, .. } = server.ask(request).await?;
+    let Repository { name, way, until, .. } = server.ask(request).await?;
     println!("  CI jobs of {name} on {way} can send runs to {to}");
+    if until.is_some() {
+        println!("  The first one has to come within 7 days, or you allow it again");
+    }
     Ok(())
 }
 

@@ -23,6 +23,9 @@ use crate::{
 pub const JOB: &str = "everytest_job_";
 /// How long it is good for, in seconds.
 const GOOD_FOR: u64 = 24 * 60 * 60;
+/// How long a repository is allowed before its first job, in seconds. Until then only its name is known, and somebody else could
+/// take that.
+const WAITS: u64 = 7 * 24 * 60 * 60;
 const LONGEST: usize = 200;
 
 #[derive(Serialize, Deserialize)]
@@ -35,8 +38,14 @@ struct Allowed {
     id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Running {
+impl Allowed {
+    fn until(&self) -> Option<u64> {
+        self.id.is_none().then_some(self.since + WAITS)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Running {
     account: String,
     project: String,
     way: String,
@@ -68,10 +77,11 @@ impl Accounts {
         let mut all = Vec::new();
         for (key, allowed) in self.store.list::<Allowed>(&format!("repository/{account}/")).await? {
             let way = key.split(':').next().unwrap_or_default().to_owned();
+            let until = allowed.value.until().map(milliseconds);
             let Allowed { name, by, since, .. } = allowed.value;
             let somebody = self.store.read::<Somebody>(format!("person/{by}")).await?;
             let by = somebody.map(|somebody| somebody.value.name).unwrap_or_default();
-            all.push(Repository { name, way, by, since: milliseconds(since) });
+            all.push(Repository { name, way, by, since: milliseconds(since), until });
         }
         Ok(all)
     }
@@ -94,14 +104,16 @@ impl Accounts {
             let entry = self.enter(me, account, Role::Owner).await?;
             let before = self.store.read::<Allowed>(key.clone()).await?;
             let allowed = Allowed { name: name.clone(), by: me.to_owned(), since: now(), id: None };
+            let version = before.map(|before| before.version);
             let changes = vec![
-                before.map_or_else(|| new(key.clone(), &allowed, None), |before| changed(key.clone(), before.version, &allowed)),
+                Change { version, ..new(key.clone(), &allowed, allowed.until()) },
                 changed(account_key(account), entry.version, &entry.value),
             ];
             if self.store.write(changes).await? {
                 let somebody = self.store.read::<Somebody>(format!("person/{me}")).await?;
                 let by = somebody.map(|somebody| somebody.value.name).unwrap_or_default();
-                return Ok(Repository { name, way, by, since: milliseconds(allowed.since) });
+                let until = allowed.until().map(milliseconds);
+                return Ok(Repository { name, way, by, since: milliseconds(allowed.since), until });
             }
         }
     }
@@ -194,15 +206,26 @@ impl Accounts {
     pub async fn job(&self, secret: &str) -> Result<KeyFor, Refused> {
         let refused = || Refused::unauthorized("this job has ended, or its repository is not allowed any more");
         let running = self.store.read::<Running>(job_key(&hash(secret))).await?.ok_or_else(refused)?.value;
-        let allowed = self.store.read::<Allowed>(repository_key(&running.account, &running.way, &running.repository)).await?;
-        let allowed = allowed.filter(|allowed| allowed.value.id.as_ref() == Some(&running.id)).ok_or_else(refused)?.value;
+        let allowed = self.allowed(&running).await?.ok_or_else(refused)?;
         Ok(KeyFor {
             id: None,
             name: allowed.name,
-            account: running.account,
-            project: running.project,
+            account: running.account.clone(),
+            project: running.project.clone(),
             ends: milliseconds(running.ends),
+            job: Some(running),
         })
+    }
+
+    async fn allowed(&self, running: &Running) -> Result<Option<Allowed>, PluginError> {
+        let key = repository_key(&running.account, &running.way, &running.repository);
+        let allowed = self.store.read::<Allowed>(key).await?.map(|allowed| allowed.value);
+        Ok(allowed.filter(|allowed| allowed.id.as_ref() == Some(&running.id)))
+    }
+
+    /// Whether the repository of a job is still allowed.
+    pub async fn is_allowed(&self, running: &Running) -> Result<bool, PluginError> {
+        Ok(self.allowed(running).await?.is_some())
     }
 }
 

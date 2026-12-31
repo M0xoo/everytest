@@ -5,6 +5,7 @@ cargo build --release
 node selftest/run.mjs              # all parts but studio, which needs a Mac and its app, and services, which need servers and clients
 node selftest/run.mjs core         # one of them
 node selftest/run.mjs core -- -g mcp   # with options of `everytest check`
+node selftest/run.mjs --but core   # all but this one
 ```
 
 Two builds take part. They are never the same file, as a broken build must not judge itself.

@@ -435,7 +435,7 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     phases::spend(whole, perform(driver, action, usage, directory)).await
 }
 
-async fn perform(driver: &impl Driver, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
+async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
     let first = usage.args.first().unwrap_or(&Value::Null);
     // What was there in the meantime counts as well.
     let since_touch = usage.args.last().is_some_and(|options| options["sinceTouch"] == true);
@@ -541,6 +541,9 @@ async fn perform(driver: &impl Driver, action: &str, usage: &Usage, directory: &
             let area = |screen: &Screen| -> Result<Outcome<Area>> {
                 if has_target {
                     return Ok(only_one(screen, usage)?.map(|element| screen.elements[element].area));
+                }
+                if D::TOUCHES_PLACES {
+                    return Ok(screen.whole().map(|area| screen.above_keyboard(area)).ok_or_else(nothing));
                 }
                 Ok(screen
                     .elements

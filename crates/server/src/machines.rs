@@ -31,13 +31,15 @@ use crate::{
     secret::random,
     shells::Shells,
     store::{Found, Opened, Store, changed, new, removed},
-    teams::milliseconds,
+    teams::{Account, account_key, milliseconds},
 };
 
 /// The group of the entries of the runs that wait.
 const WAITING: &str = "waiting";
 /// What the store has the name under that this server has where the machines are.
 const OWNER: &str = "owner";
+/// How long after the last time a clock outside, which anybody can be, has it look for those machines again, in milliseconds.
+const LOOKS: u64 = 10_000;
 /// How often a server that is its own clock does the step.
 const PAUSE: Duration = Duration::from_secs(1);
 /// After how many times it also looks for machines that no run has.
@@ -150,6 +152,15 @@ impl Accounts {
             round = (round + 1) % ROUNDS;
             sleep(PAUSE).await;
         }
+    }
+
+    /// What a clock outside does, however often it calls.
+    pub async fn tick_from_outside(&self) -> Result<(), PluginError> {
+        let (key, now) = ("looked".to_owned(), clock());
+        let looked = self.store.read::<u64>(key.clone()).await?;
+        let is_due = looked.as_ref().is_none_or(|looked| looked.value + LOOKS <= now);
+        let change = Change { version: looked.map(|looked| looked.version), ..new(key, &now, None) };
+        self.tick(is_due && self.store.write(vec![change]).await?).await
     }
 
     /// What a clock does. `is_whole` also looks for machines that no run has.
@@ -350,7 +361,9 @@ impl Accounts {
             let news = spent.news(self.limits.budget, false);
             spent.told = news.unwrap_or(spent.told);
             let (used_version, mut used) = self.used(going.used.clone()).await?;
-            used.end(name, took, known.is_some());
+            // Without its run it still counts for its project and its key. Only a team that is gone leaves no names.
+            let has_names = known.is_some() || self.store.read::<Account>(account_key(&going.account)).await?.is_some();
+            used.end(name, took, has_names);
             let mut changes = vec![
                 put(spent_key(month), version, &spent, month.forgotten()),
                 put(going.used.clone(), used_version, &used, month.forgotten()),
@@ -550,6 +563,7 @@ impl Accounts {
             used.held.insert(name.clone(), part);
             let going = Going {
                 run: run.id.clone(),
+                account: account.to_owned(),
                 used: key.clone(),
                 since: clock(),
                 seconds: each,

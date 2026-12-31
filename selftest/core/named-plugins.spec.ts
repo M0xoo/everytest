@@ -168,6 +168,7 @@ async function asked(name: string) {
 // The rest of `plugin check` needs a device, a window or a server for most of them.
 for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
   test(`our own ${name} lists every option it takes`, async ({ project }) => {
+    test.skip(process.platform === 'win32' && name === 'ios', 'it is not built for Windows');
     const { hello, refusal } = await asked(name);
     const taken = [...refusal.split('expected')[1].matchAll(/`(\w+)`/g)].map(([, option]) => option);
     expect(taken.length).toBeGreaterThan(0);

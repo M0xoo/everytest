@@ -23,7 +23,7 @@ jobs:
           log="$(cygpath "$TEMP")/looklog.txt"; code=0
           for test in 'workbench.spec.ts -g chooses' 'order.spec.ts -g scrolls'; do
             rm -f "$log"
-            ../../../target/release/everytest.exe check --no-session $test 2>&1 | grep -v '^$' || code=1
+            ../../../target/release/everytest.exe check --no-session --workers=1 --repeat-each=3 $test 2>&1 | grep -v '^$' || code=1
             echo "=== $test"; cat "$log"
           done
           exit $code

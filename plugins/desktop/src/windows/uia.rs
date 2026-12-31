@@ -179,12 +179,35 @@ pub fn probe(window: Window) {
         }
         log(&format!("probe {name}: {best:.1} ms"));
     };
+    let without = |left_out: &[UIA_PROPERTY_ID]| -> Vec<UIA_PROPERTY_ID> {
+        PROPERTIES.iter().copied().filter(|property| !left_out.contains(property)).collect()
+    };
+    let patterns = [
+        UIA_IsRangeValuePatternAvailablePropertyId,
+        UIA_IsTextPatternAvailablePropertyId,
+        UIA_IsTogglePatternAvailablePropertyId,
+        UIA_IsValuePatternAvailablePropertyId,
+    ];
+    let values = [
+        UIA_ValueValuePropertyId,
+        UIA_ValueIsReadOnlyPropertyId,
+        UIA_RangeValueValuePropertyId,
+        UIA_ToggleToggleStatePropertyId,
+        UIA_SelectionItemIsSelectedPropertyId,
+        UIA_ScrollHorizontallyScrollablePropertyId,
+        UIA_ScrollVerticallyScrollablePropertyId,
+        UIA_WindowIsModalPropertyId,
+    ];
+    let focus = [UIA_HasKeyboardFocusPropertyId];
     time("none", &[], true);
-    time("none, no references", &[], false);
-    for property in PROPERTIES {
-        time(&format!("{}", property.0), &[*property], true);
-    }
+    time("focus", &focus, true);
+    time("which patterns", &patterns, true);
+    time("values", &values, true);
     time("all", PROPERTIES, true);
+    time("all but focus", &without(&focus), true);
+    time("all but which patterns", &without(&patterns), true);
+    time("all but values", &without(&values), true);
+    time("all but these three", &without(&[&focus[..], &patterns[..], &values[..]].concat()), true);
     time("all, no references", PROPERTIES, false);
 }
 

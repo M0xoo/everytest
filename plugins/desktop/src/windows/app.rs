@@ -609,7 +609,7 @@ impl Driver for App {
                 match got {
                     Some(node) => {
                         look.take_in(node, None, None, 0);
-                        if look.seen.len() > 60 {
+                        if look.seen.len() > 60 || (look.windows[0].is_from_wpf() && look.seen.len() > 30) {
                             super::uia::probe(window);
                         }
                     }

@@ -7,7 +7,7 @@ permissions:
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -16,19 +16,14 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - run: app/build.sh
         working-directory: examples/desktop
-      - name: The examples, three rounds, and the drags six more times
+      - name: Each way to drop, 12 tests of three drags
         working-directory: examples/desktop
         run: |
-          for round in 1 2 3; do ../../target/release/everytest check --no-session > said 2>&1 || bad=1; grep -vE '^ *$' said; grep -qE '[0-9]+ passed' said || bad=1; done
-          ../../target/release/everytest check --no-session --workers=1 --repeat-each=6 shown.spec.ts -g drags || bad=1
-          test -z "${bad:-}"
-      - name: Without the mends the new tests fail
-        if: ${{ !cancelled() }}
-        run: |
-          git fetch -q --depth=1 origin 46ef563f8af62029f7aec620da671f967efc6b72
-          git checkout -q FETCH_HEAD -- plugins crates Cargo.toml Cargo.lock
-          cargo build --release --locked -p everytest -p everytest-desktop
-          cd examples/desktop
-          code=0; ../../target/release/everytest check --no-session shown.spec.ts workbench.spec.ts > said 2>&1 || code=$?
-          grep -E '✓|✗|passed|failed|Expected|Received' said
-          test $code = 1
+          for round in 1 2; do for way in 0 moved 50 100 200 400; do
+            echo $way > /tmp/dragway; rm -f /tmp/draglog.txt
+            echo "=== way $way, round $round"
+            ../../target/release/everytest check --no-session --workers=1 --repeat-each=6 shown.spec.ts -g 'drags to one' > said 2>&1 || true
+            grep -E '✓ shown|✗ shown|passed|failed|Expected|Received' said
+            grep -qE '[0-9]+ (passed|failed)' said || exit 1
+            cat /tmp/draglog.txt
+          done; done

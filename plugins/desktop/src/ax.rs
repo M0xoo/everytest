@@ -49,6 +49,7 @@ const LEFT_UP: u32 = 2;
 const RIGHT_DOWN: u32 = 3;
 const RIGHT_UP: u32 = 4;
 const LEFT_DRAGGED: u32 = 6;
+const MOUSE_MOVED: u32 = 5;
 const CLICKS: u32 = 1;
 /// The window an event is for, the one below the pointer, and the one there that takes events.
 const WINDOWS: [u32; 3] = [51, 91, 92];
@@ -576,13 +577,26 @@ impl Mouse {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
             self.send(LEFT_DRAGGED, *point, 1);
             if self.begins_to_hand_over() {
-                // It may still wait for the pointer to move, and otherwise begins over there.
-                if point != to {
+                let way = std::fs::read_to_string("/tmp/dragway").unwrap_or_default();
+                note(&format!("  picture, way {}", way.trim()));
+                if let Ok(wait) = way.trim().parse() {
+                    thread::sleep(Duration::from_millis(wait));
+                    note(&format!("  picture still there {}", self.hands_over()));
                     self.send(LEFT_DRAGGED, *to, 1);
+                } else {
+                    let end = Instant::now() + DROPS_WITHIN;
+                    while self.hands_over() && Instant::now() < end {
+                        self.send(MOUSE_MOVED, *to, 1);
+                        thread::sleep(Duration::from_millis(20));
+                    }
                 }
                 self.wait_for_drop();
-                if self.begins_to_hand_over() {
+                note("  first picture gone");
+                let again = self.begins_to_hand_over();
+                note(&format!("  begins again {again}"));
+                if again {
                     self.wait_for_drop();
+                    note("  second picture gone");
                 }
                 break;
             }
@@ -613,6 +627,15 @@ impl Mouse {
         while self.hands_over() && Instant::now() < end {
             thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+fn note(line: &str) {
+    use std::io::Write;
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    let at = START.elapsed().as_millis();
+    if let Ok(mut file) = std::fs::File::options().create(true).append(true).open("/tmp/draglog.txt") {
+        let _ = writeln!(file, "{at} {line}");
     }
 }
 

@@ -162,11 +162,11 @@ pub struct Part {
 }
 
 impl Used {
-    /// Gives back what was set aside for a machine, and counts what it used.
-    pub fn end(&mut self, name: &str, seconds: u32, is_known: bool) {
+    /// Gives back what was set aside for a machine, and counts what it used: with who it was and for what, if it still `has_names`.
+    pub fn end(&mut self, name: &str, seconds: u32, has_names: bool) {
         let Some(held) = self.held.remove(name) else { return };
         self.seconds += seconds;
-        if !is_known || seconds == 0 {
+        if !has_names || seconds == 0 {
             return;
         }
         let is_same = |part: &&mut Part| {
@@ -199,6 +199,9 @@ pub struct Spent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Going {
     pub run: String,
+    /// A server before this one did not write it down.
+    #[serde(default)]
+    pub account: String,
     /// Where its account keeps what it used.
     pub used: String,
     /// In milliseconds since 1970.

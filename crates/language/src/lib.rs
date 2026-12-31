@@ -27,6 +27,8 @@ impl PartialEq for Position {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Module {
     pub imports: Vec<Import>,
+    /// The modules of which only types are used.
+    pub types: Vec<Name>,
     pub body: Block,
     pub exports: Vec<Export>,
 }

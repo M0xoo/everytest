@@ -49,7 +49,7 @@ fn found(filter: &Filter, directory: &Path) -> Option<Workspace> {
 
 fn tagged(tags: &[String]) -> Option<String> {
     let tags: Vec<_> = tags.iter().map(|tag| tag.trim_start_matches('@').replace('.', "\\.")).collect();
-    (!tags.is_empty()).then(|| format!("@(?:{})(?=\\s|$)", tags.join("|")))
+    (!tags.is_empty()).then(|| format!("/@(?:{})(?=\\s|$)/", tags.join("|")))
 }
 
 impl FlowArgs {

@@ -46,7 +46,9 @@ const FILES = globSync('cypress/e2e/*.cy.*', { cwd: directory }).sort();
 /** Runs all files at once. When that does not come to an end, each file on its own, so that one does not hide the others. */
 async function everytest() {
   const all = await check('everytest', [], 300);
-  if (all) return all;
+  const local = await check('files', [], 90, join(directory, 'files'));
+  if (!local) unfinished.push('the project without a server');
+  if (all) return joined(all, local);
   console.log('EveryTest did not finish: now each file on its own');
   unfinished.push('all files at once');
   const whole = { tests: new Map(), seen: [], effects: {}, told: [] };
@@ -61,21 +63,22 @@ async function everytest() {
     whole.told.push(...one.told);
     Object.assign(whole.effects, one.effects);
   }
-  return whole;
+  return joined(whole, local);
 }
+const joined = (all, more) => (more ? { ...all, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
 const unfinished = [];
 
-async function check(name, files, seconds) {
+async function check(name, files, seconds, project = directory) {
   const facts = join(output, `${name}.facts`);
   const report = join(output, `${name}.json`);
   process.env.EFFECTS = join(output, `${name}.effects`);
   begin(process.env.EFFECTS);
-  const told = join(directory, '.everytest/last-run.json');
+  const told = join(project, '.everytest/last-run.json');
   for (const path of [facts, report, told]) rmSync(path, { force: true });
   const close = await serve([4600, 4601]);
   const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
-  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env, detached: true });
+  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: project, env, detached: true });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
   let isLate = false;
   let end;

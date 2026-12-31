@@ -1,7 +1,7 @@
 // Begins: takes what the worker says about the project, loads the tests and runs those that were chosen.
 
 const given = window.__everytest_given;
-Object.assign(config, { values: given.config, major: given.major, browser: given.browser });
+Object.assign(config, { values: given.config, files: given.files, major: given.major, browser: given.browser });
 Object.assign(Cypress, { version: given.version, spec: given.spec, browser: given.browser, platform: given.platform, arch: given.arch, testingType: 'e2e' });
 
 /** What was done before the tests moved to another origin. */

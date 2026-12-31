@@ -79,6 +79,8 @@ const specOf = (file) => {
   const name = basename(file);
   return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
 };
+/** Pages are files of the project when it names no server. */
+const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder });
 const givenFor = (file, resumed = null) => {
   const { config, major, version } = project;
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
@@ -86,12 +88,12 @@ const givenFor = (file, resumed = null) => {
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
   const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
-  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
+  return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
 };
 
 const openTab = async (heard) => {
   tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed }, heard);
-  if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
+  if (filesOf(project)) await tab.serve(filesOf(project));
 };
 
 // --- errors ---
@@ -265,7 +267,7 @@ const runFile = async ({ file, tests }) => {
     readFile: (given) => readForTest(project, given),
     writeFile: (given) => writeForTest(project, given),
     fixture: (given) => readFixture(project, given),
-    request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major }),
+    request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major, files: filesOf(project) }),
     env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
     screenshot: picture,
     failed: async ({ titles, attempt, view, hasPicture }) => {

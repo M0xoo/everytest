@@ -33,9 +33,21 @@ describe('a page that is a file of the project', () => {
     });
   }
 
-  it('takes what is asked for with it', () => {
-    cy.visit('pages/first.html', { qs: { a: 'x y' }, onBeforeLoad: (win) => { win.given = 1; } }).its('given').should('equal', 1);
+  it('is changed before it loads', () => {
+    cy.visit('pages/first.html', { onBeforeLoad: (win) => { win.given = 1; } }).its('given').should('equal', 1);
     where('at');
+  });
+
+  it('is asked for something with an option', () => {
+    cy.visit('pages/first.html', { qs: { a: 'x y' }, timeout: 3000 });
+    where('at');
+  });
+
+  it('is asked for by a request', () => {
+    cy.visit('pages/deep/second.html');
+    for (const url of ['pages/words.txt', '/pages/words.txt']) cy.request(url).then(({ status, body }) => { note(url, [status, body]); });
+    failsWith('cy.request()');
+    cy.request('/pages/missing.html');
   });
 
   it('keeps what a page stores', () => {

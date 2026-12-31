@@ -332,8 +332,8 @@ export class Tab {
 
   #pass(requestId, request, changes = {}, more = {}) {
     if (this.#files && request && new URL(request.url).origin === this.#files.origin) {
-      const { status, body, type } = fileFor(this.#files.folder, request.url);
-      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type }), body: body.toString('base64') });
+      const { status, body, type, location } = fileFor(this.#files.folder, request.url);
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type, ...(location && { location }) }), body: body.toString('base64') });
     }
     const { method, text } = this.#changes.get(requestId) ?? {};
     this.#changes.delete(requestId);

@@ -82,6 +82,8 @@ impl Container {
         command.args(["run", "--rm", "-i", "--name", &name, "--entrypoint", "sh"]);
         command.args(["--memory", &memory, "--memory-swap", &memory, "--cpus", &processors]);
         command.args(["--pids-limit", &options.processes.to_string()]);
+        // Podman would give it 10 s to end by itself.
+        command.args(["--stop-timeout", "0"]);
         // Browsers need more of it than containers have. It counts as memory.
         command.args(["--shm-size", &memory]);
         if !options.has_network {
@@ -138,7 +140,8 @@ impl Container {
     /// Starts a program in it.
     pub fn run(&self, command: &str) -> Result<Child> {
         let mut program = Command::new(engine()?);
-        program.args(["exec", "-i", &self.name, "sh", "-c", command]);
+        // Podman would hold back a Ctrl-P, as it may be the first of the keys that detach.
+        program.args(["exec", "-i", "--detach-keys=", &self.name, "sh", "-c", command]);
         program.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         program.spawn().map_err(|error| format!("cannot start a program in the container: {error}"))
     }

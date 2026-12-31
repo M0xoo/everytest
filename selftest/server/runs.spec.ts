@@ -241,6 +241,19 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
 });
 
+test('a run has what its commit says, and how many tests were skipped', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-says');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1', { commit: 'a41c9e2', message: 'Say what the button does' });
+  const about = async () => (await rosa.ask('GET', `/runs/${run}`)).body;
+  const skipped = { ...ended('b'), status: 'skipped' };
+  await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a', 'b'), began('a'), ended('a', 'broken'), began('b'), skipped));
+  const said = { message: 'Say what the button does', tests: 2, done: 2, failed: 1, skipped: 1 };
+  expect(await about()).toMatchObject({ ...said, state: 'running' });
+  await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
+  expect(await about()).toMatchObject({ ...said, state: 'failed' });
+});
+
 test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-large');
   const key = await keyFor(rosa, 'rosa-large', 'shop');
@@ -263,7 +276,7 @@ test('what is left of a run whose removal broke off goes when the server starts 
     const key = await keyFor(rosa, 'rosa', 'shop');
     const run = await ran(own, key, 'broken-off', { pays: 'broken-off-mark' });
     const change = (sql: string) =>
-      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec(process.argv[2])", join(own.folder, 'everytest.db'), sql]);
+      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec('PRAGMA busy_timeout = 5000; ' + process.argv[2])", join(own.folder, 'everytest.db'), sql]);
     // It ends as if the server did, after the run itself and before its events.
     change("CREATE TRIGGER broken BEFORE DELETE ON entries WHEN old.key LIKE 'events/%' BEGIN SELECT RAISE(ABORT, 'broken off'); END");
     expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(500);

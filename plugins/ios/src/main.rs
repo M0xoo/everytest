@@ -17,7 +17,8 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, phases, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, from_json, phases, serve,
+    settings, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -111,6 +112,19 @@ impl Plugin for Ios {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("udid", "A simulator of yours. Without it, tests have simulators of their own"),
+            ("device", "Like `iPhone 18 Pro`"),
+            ("devices", "How many simulators may run, for as many tests at once"),
+            ("app", "An app built for the simulator, a folder that ends in `.app`"),
+            ("bundleId", "An app that is there already"),
+            ("keepData", "Whether the app keeps what it stored in the test before"),
+            ("askPermissions", "Whether the app is asked for its permissions instead of having them"),
+            ("waits", "Whether the test starts the app itself"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
             name: (*name).into(),
@@ -121,11 +135,11 @@ impl Plugin for Ios {
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, events: Events) -> Result<Phone> {
+        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
+        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         if !cfg!(target_os = "macos") {
             return Err(PluginError::invalid("iOS simulators only run on a Mac"));
         }
-        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         let wanted =
             Wanted { udid: options.udid.as_deref(), model: options.device.as_deref(), at_most: options.devices.unwrap_or(1) };
         if let Some(app) = options.app.as_ref().map(|app| setup.directory.join(app)).filter(|app| !app.exists()) {

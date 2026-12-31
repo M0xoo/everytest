@@ -203,6 +203,15 @@ impl Chromium {
             let page = Page::open(&session.cdp, &session.context).await?;
             return to_json(&session.add(page).await?);
         }
+        if action == "user_agent" {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Version {
+                user_agent: String,
+            }
+            let version: Version = session.cdp.request(None, "Browser.getVersion", json!({})).await?;
+            return to_json(&version.user_agent);
+        }
         if action == "hold_worker_requests" {
             #[derive(Deserialize)]
             struct Hold {
@@ -743,6 +752,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("add_init_script", "Run `source` in every new document"),
     ("expose", "Run `source` in every document, where `__everytest_call(text)` sends a `call` event"),
     ("answer_call", "Run a JavaScript `function` with `argument` in the `context` a `call` event came from"),
+    ("user_agent", "How the browser introduces itself when nobody asks for something else"),
     ("emulate", "Change the `settings` a session can be opened with"),
     ("tap", "Touch `target`"),
     ("tap_at", "Touch the page at `x`, `y`"),

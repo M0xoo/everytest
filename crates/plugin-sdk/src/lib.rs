@@ -28,6 +28,13 @@ use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
 
 pub type Result<T> = std::result::Result<T, PluginError>;
 
+/// The list for [`Plugin::options`], from names and what each is.
+pub fn settings(list: &[(&str, &str)]) -> Option<Vec<Setting>> {
+    let setting =
+        |(name, description): &(&str, &str)| Setting { name: (*name).to_owned(), description: (*description).to_owned() };
+    Some(list.iter().map(setting).collect())
+}
+
 pub trait Plugin: Send + Sync + 'static {
     type Session: Send + Sync + 'static;
 

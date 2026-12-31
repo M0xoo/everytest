@@ -23,7 +23,7 @@ All of EveryTest runs on that machine, with its browsers, terminals and servers.
 
 Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
-`linux`, `mac` and `windows` say what the machine is. In a group with several of them, tests go to `linux`; give a Mac a group of its own. **A Windows machine does not work yet**: setting EveryTest up there fails. You can leave `machines` out if the `connection` says enough.
+`linux`, `mac` and `windows` say what the machine is. In a group with several of them, tests go to `linux`; give a Mac a group of its own. You can leave `machines` out if the `connection` says enough.
 
 ## What the machine needs
 
@@ -65,9 +65,9 @@ The output names the files that look like secrets and were not sent. If a test f
 
 EveryTest knows secrets only by these names. **Every other file that Git does not ignore is sent**, such as `service-account.json`: put it in `.gitignore` to keep it here. In a folder without Git, everything goes except `node_modules` and files with these names.
 
-What tests need of all this has to be on the machine: put a file such as `.env` into the folder of the project there, where it stays, and set a variable in the profile of the login shell, such as `~/.profile`. EveryTest there sees a changed variable only after it has had nothing to do for 15 minutes.
+What tests need of all this has to be on the machine: put a file such as `.env` into the folder of the project there, where it stays, and set a variable in the profile of the login shell, such as `~/.profile`.
 
-Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
+Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. In CI, all jobs of a repository share one folder there, and wait for each other. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
 
 Other accounts on the machine cannot read `~/everytest`. Everybody who uses the same account can.
 
@@ -125,17 +125,17 @@ office:
   connection: { plugin: ./tools/our-tunnel.mjs, host: "{name}.our-net" }
 ```
 
-A command or plugin that `machines.yml` names runs on your computer with your rights. EveryTest asks you once before it runs one, for each machine, and again when the command or the file of the plugin has changed. Everyone in the team is asked on their own computer: what somebody else agreed to does not count for you.
+A command or plugin that `machines.yml` names runs on your computer with your rights. EveryTest asks you once before it runs one, for all commands of a group together, and again when the command or the file of the plugin has changed. Everyone in the team is asked on their own computer: what somebody else agreed to does not count for you.
 
 ## With an agent
 
-The [MCP server](/docs/mcp/) runs tests on this computer only. An agent uses the command line for another machine, and can do all of the above but agree to a command or plugin: that takes you, in a terminal.
+The tool `run_tests` of the [MCP server](/docs/mcp/) takes `on` with the same names as `--on`; the other tools work on this computer. An agent can do all of the above, there or on the command line, but not agree to a command or plugin: that takes you, in a terminal. When a call is cancelled, the run goes on there, and `everytest attach` picks it up.
 
 ## In CI
 
-Nobody can be asked in CI. There, EveryTest runs only commands and plugins whose checksum is in `everytest.lock`. It writes that file when you agree. Commit it. With a list of machines, the file has only those that a run went to: agree to each of them once, for example with a group for each.
+Nobody can be asked in CI. There, EveryTest runs only commands and plugins whose checksum is in `everytest.lock`. It writes that file when you agree. Commit it.
 
-The job needs an SSH key and a `known_hosts` file with the machine in it. On a runner that starts empty, every job counts as a new project on the machine: it finds no packages from the job before, and its files stay there for 30 days. Keep `~/.cache/everytest/remote/computer` and the folder of the checkout the same between jobs to avoid both.
+The job needs an SSH key and a `known_hosts` file with the machine in it.
 
 - **Review changes to `everytest.lock` like changes to code.** A pull request that changes it decides what runs in your CI, with the rights of that job.
 - **Pull requests from forks get no machines of the team.** Do not give their jobs an SSH key or another way in: a test is a program, and whoever opens the pull request wrote it. GitHub gives such jobs no secrets, unless you use `pull_request_target` or turn that on.

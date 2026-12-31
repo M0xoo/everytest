@@ -1,26 +1,25 @@
-name: Terminals trial
+name: Kept session trial
 on:
   push:
     branches: [windows-terminals-trial]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: windows-terminals-trial
   cancel-in-progress: true
 jobs:
-  part:
+  measure:
     strategy:
       fail-fast: false
       matrix:
-        part: [rest]
-    name: ${{ matrix.part }}
+        suite: [why]
+    name: ${{ matrix.suite }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
-    env:
-      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,17 +27,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - if: matrix.part == 'units'
-        run: cargo test --locked -p everytest-engine -p everytest-proof
-      - if: matrix.part != 'units'
-        run: |
-          (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
-          cargo build --locked -p everytest -p everytest-terminal -p everytest-chromium
-      - if: matrix.part != 'units'
-        timeout-minutes: 14
-        run: |
-          export PATH="$PATH:/c/Program Files/Git/usr/bin"
-          mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
-          export EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe"
-          for round in 1 2 3 4 5; do node selftest/run.mjs core -- running || true; done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: target/release
+          run-id: 52968768683
+          github-token: ${{ github.token }}
+      - run: node bench/why.mjs
+        env:
+          SUITE: ${{ matrix.suite }}
+        timeout-minutes: 30

@@ -40,7 +40,7 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
-      - name: Test with a disk that gets full
+      - name: Test with a disk that gets full, and a network that changes
         run: |
           truncate -s 3G "$RUNNER_TEMP/small.img"
           mkfs.ext4 -q "$RUNNER_TEMP/small.img"

@@ -6,6 +6,32 @@
   const normalize = (text) => (text ?? '').replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
   class Invalid extends Error {}
 
+  // --- the clock ---
+
+  /** What is to run later. In a page without scripts no timer runs and no event arrives: the browser plugin calls `tick` there. */
+  const alarms = new Set();
+  let isTicked = false;
+
+  const alarm = (start) => (run, delay = 0, ...given) => {
+    const set = { at: performance.now() + delay, ring: () => alarms.delete(set) && run(...given) };
+    alarms.add(set);
+    set.id = start(set.ring, delay);
+    return set;
+  };
+  const setTimeout = alarm((ring, delay) => globalThis.setTimeout(ring, delay));
+  const requestAnimationFrame = alarm((ring) => globalThis.requestAnimationFrame(ring));
+  const requestIdleCallback = alarm((ring) => globalThis.requestIdleCallback(ring));
+  const clearTimeout = (set) => {
+    alarms.delete(set);
+    globalThis.clearTimeout(set.id);
+  };
+
+  function tick() {
+    isTicked = true;
+    for (const set of [...alarms]) if (set.at <= performance.now()) set.ring();
+    for (const wake of waiting) wake();
+  }
+
   // --- text patterns: a string, or { regex, flags } ---
 
   const toRegex = (pattern) => new RegExp(pattern.regex, pattern.flags.replace(/[gy]/g, ''));
@@ -248,7 +274,9 @@
       found.push(element);
       return true;
     };
-    for (const child of root instanceof Document ? [root.documentElement] : childrenOf(root)) visit(child);
+    if (root instanceof Document) visit(root.documentElement);
+    else if (root instanceof Element) visit(root);
+    else for (const child of childrenOf(root)) visit(child);
     return found.sort(documentOrder);
   }
 
@@ -361,17 +389,23 @@
     'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
   ]);
 
+  /** What adds its content to the name of an element around it. Others, such as a group of tree items, are left out. */
+  const ADDS_CONTENT = new Set([
+    ...NAMED_BY_CONTENT, '', 'caption', 'code', 'contentinfo', 'definition', 'deletion', 'emphasis', 'insertion', 'list', 'listitem', 'mark',
+    'none', 'paragraph', 'presentation', 'region', 'rowgroup', 'section', 'strong', 'subscript', 'superscript', 'table', 'term', 'time',
+  ]);
+
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
-  /** What an element adds to the name of `owner`; `naming` collects those that add something. */
-  function partOf(element, owner, naming) {
-    const text = nameOf(element, true, owner, naming);
+  /** What an element adds to the name of `owner`, as a `label` or its `content`; `naming` collects those that add something. */
+  function partOf(element, owner, naming, nested = 'label') {
+    const text = nameOf(element, nested, owner, naming);
     if (normalize(text)) naming?.add(element);
     return text;
   }
 
-  function contentName(element, owner, naming) {
+  function contentName(element, owner, naming, nested) {
     const parts = [];
     const pseudo = (which) => {
       const content = getComputedStyle(element, which).content;
@@ -382,7 +416,7 @@
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
       else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
         const block = !getComputedStyle(node).display.startsWith('inline');
-        const text = partOf(node, owner, naming);
+        const text = partOf(node, owner, naming, nested);
         parts.push(block ? ` ${text} ` : text);
       }
     }
@@ -396,7 +430,7 @@
    */
   function descriptionOf(element) {
     const described = referenced(element, 'aria-describedby');
-    if (described.length) return normalize(described.map((part) => nameOf(part, true, element)).join(' '));
+    if (described.length) return normalize(described.map((part) => nameOf(part, 'label', element)).join(' '));
     const description = normalize(element.getAttribute('aria-description'));
     return description || (normalize(element.title) === nameOf(element) ? '' : normalize(element.title));
   }
@@ -412,7 +446,7 @@
   function ownNameOf(element, naming) {
     const label = normalize(element.getAttribute('aria-label'));
     if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
-    return normalize(contentName(element, element, naming)) || normalize(element.title);
+    return normalize(contentName(element, element, naming, 'label')) || normalize(element.title);
   }
 
   /** What a field adds to the name of what it stands in: its value, whatever it is called itself. Undefined for what is no field. */
@@ -436,7 +470,7 @@
     return role === 'menu' ? '' : undefined;
   }
 
-  function nameOf(element, nested = false, owner = element, naming = undefined) {
+  function nameOf(element, nested = undefined, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
@@ -460,8 +494,8 @@
       const child = [...element.children].find((item) => item.nodeName.toLowerCase() === caption);
       if (child) return normalize(child.textContent);
     }
-    if (nested || tag === 'SUMMARY' || NAMED_BY_CONTENT.has(roleOf(element))) {
-      const text = contentName(element, owner, naming);
+    if (nested === 'label' || tag === 'SUMMARY' || (nested ? ADDS_CONTENT : NAMED_BY_CONTENT).has(roleOf(element) ?? '')) {
+      const text = contentName(element, owner, naming, nested ?? 'content');
       if (normalize(text)) return nested ? text : normalize(text);
     }
     return normalize(element.title || element.getAttribute('placeholder'));
@@ -506,7 +540,11 @@
     return element.getAttribute('aria-checked') === 'true';
   }
 
-  const controlOf = (element) => element.closest('label')?.control ?? element;
+  /** What takes the input meant for an element: the field of the label around it, unless it takes input itself. */
+  function controlOf(element) {
+    if (element.isContentEditable || element.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]')) return element;
+    return element.closest('label')?.control ?? element;
+  }
 
   // --- locators: a list of parts, each narrowing the last ---
 
@@ -682,7 +720,7 @@
         if (queued) return;
         queued = true;
         woken = performance.now();
-        queueMicrotask(check);
+        Promise.resolve().then(check); // unlike `queueMicrotask`, also in a page without scripts
       };
       const observer = new MutationObserver(wake);
       // Covers what no event announces: property changes, layout, and shadow roots.
@@ -1289,7 +1327,7 @@
     const isOneText = element.childNodes.length === 1 && element.firstChild.nodeType === Node.TEXT_NODE;
     if (role === 'generic' && style.display === 'inline' && isOneText) return null;
     const naming = new Set();
-    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, false, element, naming);
+    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, undefined, element, naming);
     const item = { role, name, states: {}, props: {}, children: [], element, naming };
     if (!isFrame) for (const state of Object.keys(STATES)) item.states[state] = stateOf(element, role, state);
     if (role === 'link' && element.hasAttribute('href')) {
@@ -1596,7 +1634,7 @@
     let found = [];
     if (part.kind === 'role') {
       const same = elements.filter((element) => roleOf(element) === part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
-      found = rank(same, wanted(part.name), 0);
+      found = rank(same, wanted(part.name), 0.3);
       if (part.name !== undefined) {
         const others = elements.filter((element) => roleOf(element) && roleOf(element) !== part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
         found = [...found, ...rank(others, wanted(part.name), 0.6)].sort((a, b) => b.score - a.score);
@@ -1606,7 +1644,7 @@
       found = rank(leaves.map((element) => [element, textOf(element), line(element, hidden(element))]), wanted(part.value ?? part.hasText), 0.4);
     } else if (part.kind === 'label') {
       const fields = elements.filter((element) => element.labels?.length || element.hasAttribute('aria-label') || element.hasAttribute('placeholder'));
-      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0);
+      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0.3);
     } else if (part.kind === 'attribute') {
       const having = elements.filter((element) => element.hasAttribute(part.name));
       found = rank(having.map((element) => [element, element.getAttribute(part.name), describe(element)]), wanted(part.value), 0.3);
@@ -1780,7 +1818,7 @@
     // A new document has no press to report on: the click landed and navigated.
     landed: ({ inFrame }) => {
       // A press that never arrived went to what is around the frame.
-      const landed = press ? press.landed ?? !inFrame : true;
+      const landed = press ? press.landed ?? (!inFrame || isTicked) : true;
       press = null;
       return { ok: landed };
     },
@@ -1942,6 +1980,7 @@
   }
 
   globalThis.__everytest = {
+    tick,
     introduce,
     outwards,
     query: (target) => (target ? query(target) : []),

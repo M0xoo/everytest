@@ -17,8 +17,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub use reporters::Reporters;
 use reporters::{Format, Screen};
+pub use reporters::{Reporters, places};
 use serde::Serialize;
 use serde_json::Value;
 pub use told::{Chosen, Known, Told};
@@ -28,6 +28,7 @@ use crate::{
     aside::Aside,
     event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
+    run::Again,
     runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -62,12 +63,12 @@ pub struct Report<'a> {
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
-    /// Whether the command that a failure names is all that was asked for.
-    pub is_plain: bool,
-    /// Whether that command needs `--continue always` to carry on.
-    pub keeps_always: bool,
+    /// The options of the command that a failure names.
+    pub again: Again,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
+    /// Another file for what failed, as Playwright writes it.
+    pub last_run: Option<PathBuf>,
 }
 
 struct Entry<'a> {
@@ -79,7 +80,9 @@ struct Entry<'a> {
 
 /// Whether a test's first error says that its time was up.
 pub fn is_out_of_time(message: &str) -> bool {
-    message.starts_with("Test timeout of ") || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
+    message.starts_with("Test timeout of ")
+        || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
+        || message.starts_with('"') && message.contains("\" hook timeout of ")
 }
 
 /// A test that ran once.
@@ -112,6 +115,9 @@ impl Run {
             line: error.location.as_ref().map(|at| at.line),
             snippet: error.snippet.clone(),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
         let attachment = |given: &Value| {
@@ -131,12 +137,12 @@ impl Run {
             test: test.id.clone(),
             attempt,
             status: self.status().to_owned(),
-            is_failure: self.result.status == Status::Failed && !test.is_aside(),
+            is_failure: Some(self.result.status == Status::Failed && !test.is_aside()),
             is_aside: self.result.status == Status::Failed && test.is_aside(),
             tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
             annotations: annotations.iter().filter_map(note).collect(),
             attachments: self.result.attachments.iter().filter_map(attachment).collect(),
@@ -252,9 +258,9 @@ impl<'a> Report<'a> {
             entries,
             done: 0,
             workers: 1,
-            is_plain: false,
-            keeps_always: false,
+            again: Again::default(),
             stopped: None,
+            last_run: None,
         }
     }
 
@@ -374,6 +380,7 @@ impl<'a> Report<'a> {
         self.write_file(&totals, elapsed)?;
         let is_flaky = |entry: &Entry| entry.verdict() == Verdict::Flaky && !entry.test.is_aside();
         let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && self.entries.iter().any(is_flaky));
+        self.write_last_run(passed)?;
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
     }
@@ -532,13 +539,13 @@ impl<'a> Report<'a> {
             text += &outline(page);
         }
         text.extend(result.views.iter().map(sight));
-        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
-        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let always = if result.kept && self.is_plain && self.keeps_always { "--continue always " } else { "" };
-        let _ = write!(text, "\n    Run it again: everytest check {on}{always}{}:{}", file.display(), test.line);
+        let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
+            let others =
+                self.repeated(&self.again.finds).and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            text.push_str(others.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
-            text.push_str(if self.is_plain {
+            text.push_str(if others.is_some() {
                 ": this command carries on from there."
             } else {
                 ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
@@ -550,6 +557,27 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// What runs `test` again, from its start.
+    fn command(&self, test: &Test) -> String {
+        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
+        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
+        format!("everytest check {on}{place}{}", self.repeated(&self.again.finds).unwrap_or_default())
+    }
+
+    /// Options for the command line, unless they would show a secret.
+    fn repeated(&self, options: &[String]) -> Option<String> {
+        let mut all = String::new();
+        for word in options {
+            if self.cleaned(word.clone()) != *word {
+                return None;
+            }
+            let _ = write!(all, " {}", quoted(word, cfg!(windows))?);
+        }
+        Some(all)
     }
 
     fn cleaned(&self, mut said: String) -> String {
@@ -581,6 +609,18 @@ impl<'a> Report<'a> {
         if self.color { format!("\x1b[{style}m{text}\x1b[0m") } else { text.to_owned() }
     }
 
+    /// Writes what failed or never ran as Playwright does, if a file for it was named.
+    fn write_last_run(&self, passed: bool) -> Result<()> {
+        let Some(file) = &self.last_run else { return Ok(()) };
+        let is_open = |entry: &&Entry| matches!(entry.verdict(), Verdict::Failed | Verdict::DidNotRun | Verdict::Interrupted);
+        let failed: Vec<_> = self.entries.iter().filter(is_open).map(|entry| &entry.test.id).collect();
+        let content = serde_json::json!({ "status": if passed { "passed" } else { "failed" }, "failedTests": failed });
+        file.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(file, format!("{content:#}")))
+            .map_err(Error::io(format!("cannot write {}", file.display())))
+    }
+
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
@@ -600,8 +640,14 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            /// The command that runs it again, if it failed.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            again: Option<String>,
             #[serde(flatten)]
             place: Option<Place>,
+            /// The tries before the last one.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            tried: Vec<Tried>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
@@ -615,9 +661,16 @@ impl<'a> Report<'a> {
             /// Milliseconds since the run began.
             began: u128,
         }
+        #[derive(Serialize)]
+        struct Tried {
+            #[serde(flatten)]
+            place: Place,
+            duration: f64,
+        }
         let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
         let place =
             |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
+        let tried = |run: &Run| Tried { place: place(run), duration: run.result.duration };
         let tests = self
             .entries
             .iter()
@@ -627,7 +680,10 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                again: matches!(entry.verdict(), Verdict::Failed | Verdict::SetAside | Verdict::Flaky)
+                    .then(|| self.cleaned(self.command(entry.test))),
                 place: entry.runs.last().map(place),
+                tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
@@ -767,6 +823,19 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
     }
 }
 
+/// A word as a shell has to be given it. `None` if PowerShell and cmd would need different ones.
+fn quoted(word: &str, on_windows: bool) -> Option<String> {
+    let harmless = if on_windows { r"_-.:/=+\" } else { "_-.,:/=@%+" };
+    if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || harmless.contains(c)) {
+        return Some(word.to_owned());
+    }
+    if !on_windows {
+        return Some(format!("'{}'", word.replace('\'', r"'\''")));
+    }
+    let is_same_in_both = !word.contains(['"', '$', '`', '%', '“', '”', '„']) && !word.ends_with('\\');
+    is_same_in_both.then(|| format!("\"{word}\""))
+}
+
 fn indent(text: &str, by: usize) -> String {
     let space = " ".repeat(by);
     text.lines().map(|line| if line.is_empty() { String::new() } else { format!("{space}{line}") }).collect::<Vec<_>>().join("\n")
@@ -786,4 +855,25 @@ fn milliseconds(value: f64) -> String {
 
 fn seconds(duration: Duration) -> String {
     format!("{:.2}s", duration.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn quotes_for_the_shell_of_the_system() {
+        let all = |on_windows| {
+            let words = ["a.spec.ts:3", "html,list", "my config.ts", "Ada's phone", "$HOME", r"some folder\", ""];
+            words.map(|word| quoted(word, on_windows).unwrap_or_else(|| "none".into()))
+        };
+        assert_eq!(
+            all(false),
+            ["a.spec.ts:3", "html,list", "'my config.ts'", r"'Ada'\''s phone'", "'$HOME'", r"'some folder\'", "''"]
+        );
+        assert_eq!(
+            all(true),
+            ["a.spec.ts:3", r#""html,list""#, r#""my config.ts""#, r#""Ada's phone""#, "none", "none", r#""""#]
+        );
+    }
 }

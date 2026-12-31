@@ -576,3 +576,161 @@ describe('scroll bars', () => {
     cy.window().then((win) => { note('percent', [win.scrollX, win.scrollY]); });
   });
 });
+
+describe('contains inside', () => {
+  const PAGES = {
+    button: '<button id="x"><b id="i">one</b></button>',
+    'button with more around it': '<button id="x"><i id="o"><b id="i">one</b></i> two</button>',
+    link: '<a id="x" href="#"><b id="i">one</b></a>',
+    label: '<label id="x"><b id="i">one</b></label>',
+    'button in a list': '<ul id="x"><li id="l"><button id="b"><b id="i">one</b></button></li></ul>',
+    'link in a button': '<button id="x"><a id="l" href="#"><b id="i">one</b></a></button>',
+    'button with the words of its own': '<button id="x">one</button>',
+    'part of a button': '<button id="b"><i id="x"><b id="i">one</b></i></button>',
+    'box in a box': '<div id="x"><div id="o"><div id="i">one</div></div></div>',
+  };
+  for (const [name, body] of Object.entries(PAGES)) {
+    it(`a ${name}`, () => {
+      show(body);
+      const id = (way) => ($found) => { note(way, $found.toArray().map((one) => one.id)); };
+      cy.get('#x').contains('one').then(id('words'));
+      cy.get('#x').contains(/^one$/).then(id('an expression'));
+      cy.get('#x').contains('*', 'one').then(id('any element'));
+      cy.get('#x').contains('#x', 'one').then(id('itself'));
+      cy.get('#x').within(() => { cy.contains('one').then(id('within')); });
+      cy.contains('one').then(id('the page'));
+    });
+  }
+
+  const LISTS = {
+    'the first has them itself': '<li id="a">one</li><li id="b"><b id="bb">one</b></li>',
+    'the last has them itself': '<li id="a"><b id="ab">one</b></li><li id="b">one</li>',
+    'both have a button': '<li id="a">one <button id="ab">two</button></li><li id="b"><button id="bb">one</button></li>',
+    'one in the other': '<li id="a">one<ul><li id="b"><b id="bb">one</b></li></ul></li>',
+  };
+  for (const [name, body] of Object.entries(LISTS)) {
+    it(`several: ${name}`, () => {
+      show(`<ul>${body}</ul>`);
+      const id = (way) => ($found) => { note(way, $found.toArray().map((one) => one.id)); };
+      cy.get('li').contains('one').then(id('words'));
+      cy.get('li').contains(/^one$/).then(id('an expression'));
+      cy.get('li').contains('li', 'one').then(id('with a selector'));
+    });
+  }
+});
+
+describe('contains with a selector', () => {
+  const PAGES = {
+    'boxes in each other': ['div', '<div id="a"><div id="b"><div id="c">one</div></div></div>'],
+    'boxes with words between': ['div', '<div id="a">one<div id="b">two <div id="c">one</div></div></div>'],
+    'a word in a button': ['span', '<button id="a"><span id="b">one</span></button>'],
+    'words in a word in a button': ['span, i', '<button id="a"><span id="b"><i id="c">one</i></span></button>'],
+    'a link in a button': ['button, a', '<button id="a"><a id="b" href="#"><i id="c">one</i></a></button>'],
+    'a button in a link': ['*', '<a id="a" href="#"><button id="b"><i id="c">one</i></button></a>'],
+    'a box around a button': ['div, button', '<div id="a"><button id="b"><div id="c">one</div></button></div>'],
+    'a class': ['.k', '<div id="a" class="k"><p id="b" class="k">one</p></div><p id="c" class="k">one</p>'],
+  };
+  for (const [name, [selector, body]] of Object.entries(PAGES)) {
+    it(name, () => {
+      show(`<section id="s">${body}</section>`);
+      const id = (way) => ($found) => { note(way, $found.toArray().map((one) => one.id)); };
+      cy.contains(selector, 'one').then(id('the page'));
+      cy.get('#s').contains(selector, 'one').then(id('inside'));
+      cy.get('#s').contains(selector, /^one$/).then(id('an expression'));
+      cy.get('#a').contains(selector, 'one').then(id('inside the first'));
+    });
+  }
+});
+
+describe('a field that has the focus once it can be used', () => {
+  const page = (later) => `<input id="x" disabled><input id="y"><script>
+    log = [];
+    for (const type of ['pointerover', 'mouseover', 'mousemove', 'pointerdown', 'mousedown', 'mouseup', 'click', 'focusin', 'focusout', 'keydown', 'input', 'change']) {
+      document.addEventListener(type, (event) => { log.push(type + ' ' + event.target.id); }, true);
+    }
+    setTimeout(() => { x.disabled = false; ${later} }, 400);
+  </script>`;
+  const pages = { 'the page gives it': 'x.focus();', 'another has it': 'y.focus();', 'nothing has it': '' };
+  const ways = {
+    type: ($x) => $x.type('ab'),
+    'type with force': ($x) => $x.type('ab', { force: true }),
+    clear: ($x) => $x.clear(),
+    click: ($x) => $x.click(),
+  };
+  for (const [name, later] of Object.entries(pages)) for (const [way, act] of Object.entries(ways)) {
+    it(`${way}, and ${name}`, () => {
+      show(page(later));
+      act(cy.get('#x'));
+      cy.window().then((win) => { note('says', win.log); note('value', win.x.value); });
+    });
+  }
+});
+
+describe('cy.focus on what is disabled', () => {
+  const pages = {
+    'a field': '<input id="x" disabled>',
+    'a text area': '<textarea id="x" disabled></textarea>',
+    'a list': '<select id="x" disabled><option>1</option></select>',
+    'a button': '<button id="x" disabled>x</button>',
+    'a field with a tabindex': '<input id="x" tabindex="0" disabled>',
+    'a button with a tabindex': '<button id="x" tabindex="0" disabled>x</button>',
+    'a field in a group': '<fieldset disabled><input id="x"></fieldset>',
+    'a button in a group': '<fieldset disabled><button id="x">x</button></fieldset>',
+    'a link': '<a id="x" href="#" disabled>x</a>',
+    'a box': '<div id="x" tabindex="0" disabled>x</div>',
+    'a field that is read-only': '<input id="x" readonly>',
+    'a field that is hidden': '<input id="x" style="display: none">',
+  };
+  for (const [name, body] of Object.entries(pages)) {
+    it(name, () => {
+      show(`${body}<script>
+        log = [];
+        for (const type of ['focus', 'focusin', 'blur', 'focusout']) document.addEventListener(type, (event) => { log.push(type + ' ' + event.target.id); }, true);
+        setTimeout(() => { for (const one of document.querySelectorAll('[disabled]')) one.disabled = false; x.removeAttribute('disabled'); x.style.display = ''; log.push('usable'); }, 600);
+      </script>`);
+      cy.on('fail', (error) => {
+        note('fails', error.message.split('\n')[0]);
+        note('says', cy.state('window').log);
+        return false;
+      });
+      cy.get('#x').focus({ timeout: 1500 });
+      cy.window().then((win) => { note('says', win.log); note('has it', win.document.activeElement.id); });
+    });
+  }
+});
+
+describe('typing where the focus is inside or around', () => {
+  const pages = {
+    'a box around the field': ['#x', '#f', '<div id="x"><input id="f"></div>'],
+    'a box whose middle is not the field': ['#x', '#f', '<div id="x" style="height: 200px"><input id="f"></div>'],
+    'a box whose middle is another field': ['#x', '#f', '<div id="x" style="width: 300px"><input id="f" style="width: 50px"><input id="g" style="width: 200px"></div>'],
+    'a label around the field': ['#x', '#f', '<label id="x">l<input id="f"></label>'],
+    'a label beside the field': ['#x', '#f', '<label id="x" for="f">label</label><input id="f">'],
+    'a box around an editor': ['#x', '#f', '<div id="x"><div id="f" contenteditable>e</div></div>'],
+    'a box around an editor with an element': ['#x', '#f', '<div id="x"><div id="f" contenteditable><p id="g">e</p></div></div>'],
+    'an element of an editor': ['#x', '#f', '<div id="f" contenteditable><p id="x">e</p></div>'],
+    'a box with a box in it that has the focus': ['#x', '#f', '<div id="x"><div id="f" tabindex="0">f</div></div>'],
+    'a box that has the focus and an element in it': ['#x', '#x', '<div id="x" tabindex="0"><p id="g">g</p></div>'],
+    'a button that has the focus and an element in it': ['#x', '#x', '<button id="x"><b id="g">g</b></button>'],
+    'a box that has the focus and a field in it': ['#x', '#x', '<div id="x" tabindex="0"><input id="f"></div>'],
+    'an element of a button that has the focus': ['#x', '#f', '<button id="f"><b id="x">x</b></button>'],
+  };
+  for (const [name, [subject, focused, body]] of Object.entries(pages)) for (const force of [false, true]) {
+    it(`${name}${force ? ', by force' : ''}`, () => {
+      show(`${body}<script>
+        log = [];
+        for (const type of ['pointerdown', 'mousedown', 'click', 'focusin', 'focusout', 'keydown', 'input']) {
+          document.addEventListener(type, (event) => { log.push(type + ' ' + event.target.id); }, true);
+        }
+      </script>`);
+      cy.on('fail', (error) => {
+        note('fails', error.message.split('\n')[0]);
+        note('says', cy.state('window').log);
+        return false;
+      });
+      cy.window().then((win) => { win.document.querySelector(focused).focus(); win.log.length = 0; });
+      cy.get(subject).type('a', { force });
+      cy.window().then((win) => { note('says', win.log); note('has it', win.document.activeElement.id); });
+    });
+  }
+});

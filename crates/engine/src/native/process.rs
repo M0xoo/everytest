@@ -12,7 +12,7 @@ use super::{
     value::{Fields, Flow, Native, Stop, Value},
 };
 
-pub const METHODS: &[&str] = &["bigint", "cwd", "hrtime", "nextTick", "uptime", "write"];
+pub const METHODS: &[&str] = &["bigint", "cwd", "hrtime", "kill", "nextTick", "uptime", "write"];
 
 /// The Node whose behavior this follows.
 const VERSION: &str = "24.0.0";
@@ -68,6 +68,71 @@ fn hrtime() -> Value {
     }))
 }
 
+const SIGNALS: &[(&str, i32)] = &[
+    #[cfg(unix)]
+    ("SIGHUP", libc::SIGHUP),
+    #[cfg(unix)]
+    ("SIGINT", libc::SIGINT),
+    #[cfg(unix)]
+    ("SIGQUIT", libc::SIGQUIT),
+    #[cfg(unix)]
+    ("SIGKILL", libc::SIGKILL),
+    #[cfg(unix)]
+    ("SIGUSR1", libc::SIGUSR1),
+    #[cfg(unix)]
+    ("SIGUSR2", libc::SIGUSR2),
+    #[cfg(unix)]
+    ("SIGTERM", libc::SIGTERM),
+    #[cfg(unix)]
+    ("SIGCONT", libc::SIGCONT),
+    #[cfg(unix)]
+    ("SIGSTOP", libc::SIGSTOP),
+];
+
+fn kill(arguments: &[Value]) -> Flow<Value> {
+    let id = match argument(arguments, 0) {
+        // Anything else would become 0, which means ourselves.
+        Value::Number(id) if id.fract() == 0.0 && id.abs() <= f64::from(i32::MAX) => id as i32,
+        other => return Err(Stop::type_error(format!("The \"pid\" argument must be of type number. Received {}", other.show()))),
+    };
+    let signal = match argument(arguments, 1) {
+        Value::Undefined => signal_named("SIGTERM"),
+        Value::Text(name) => signal_named(&name),
+        number => Some(to_number(&number) as i32),
+    };
+    let Some(signal) = signal else {
+        return Err(Stop::gap(format_args!("process.kill() with {}", argument(arguments, 1).show())));
+    };
+    send(id, signal)
+}
+
+fn signal_named(name: &str) -> Option<i32> {
+    SIGNALS.iter().find(|(known, _)| *known == name).map(|(_, signal)| *signal)
+}
+
+#[cfg(unix)]
+fn send(id: i32, signal: i32) -> Flow<Value> {
+    // SAFETY: has no other effect on us than the signal, which the test asked for.
+    if unsafe { libc::kill(id, signal) } == 0 {
+        return Ok(true.into());
+    }
+    let code = match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => "ESRCH",
+        Some(libc::EPERM) => "EPERM",
+        _ => "EINVAL",
+    };
+    let stop = Stop::error(format!("kill {code}"));
+    if let Stop::Thrown(Value::Error(error)) = &stop {
+        error.members.borrow_mut().extend([(Name::from("code"), code.into()), ("syscall".into(), "kill".into())]);
+    }
+    Err(stop)
+}
+
+#[cfg(windows)]
+fn send(_: i32, _: i32) -> Flow<Value> {
+    Err(Stop::gap("process.kill()"))
+}
+
 #[cfg(unix)]
 use std::os::unix::process::parent_id;
 
@@ -111,6 +176,7 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("cwd", Value::pure("cwd", move |_| Ok(directory.clone()))),
         ("uptime", Value::pure("uptime", |_| Ok(uptime().into()))),
         ("hrtime", hrtime()),
+        ("kill", Value::pure("kill", kill)),
         timers::next_tick(),
         ("stdout", object([print_as_is(false)])),
         ("stderr", object([print_as_is(true)])),

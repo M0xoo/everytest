@@ -621,6 +621,10 @@ fn a_look_explains_why_nothing_matches() {
 
     let hidden = plugin.call(session, "look", json!({ "target": role("button", "Remove") })).unwrap();
     assert_eq!(hidden["similar"], json!(["button \"Remove\" [hidden]"]));
+    for nothing_like_it in [role("button", "Log in"), json!([{ "kind": "label", "value": "City" }])] {
+        let seen = plugin.call(session, "look", json!({ "target": nothing_like_it })).unwrap();
+        assert_eq!((&seen["missing"], &seen["similar"]), (&json!(true), &json!([])));
+    }
     let css = json!({ "target": [{ "kind": "css", "value": "#saveorder" }] });
     let css = plugin.call(session, "look", css).unwrap();
     assert!(css["similar"][0].as_str().unwrap().contains("save-order"), "{css}");
@@ -755,6 +759,37 @@ fn waits_for_frames_and_says_when_there_is_none() {
     plugin.call(session, "expect", check("toBeVisible", true)).unwrap();
     let error = plugin.call(session, "click", json!({ "target": inside, "timeout": 200 })).unwrap_err();
     assert_eq!(error["message"], "no frame matches");
+}
+
+#[test]
+fn only_a_password_in_a_frame_is_a_secret() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<iframe srcdoc='<p contenteditable>text</p><input type=password>'></iframe>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    for (place, is_secret) in [("p", false), ("input", true)] {
+        let target = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": place }]);
+        plugin.call(session, "click", json!({ "target": target })).unwrap();
+        let typed = plugin.call(session, "types_secret", json!({})).unwrap();
+        assert_eq!(typed["is_secret"], is_secret, "{place}: {typed}");
+    }
+}
+
+#[test]
+fn measures_what_a_click_opened_once_it_is_in_its_place() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "requestAnimationFrame(() => (menu.style.top = '300px'))";
+    let html = format!(
+        "<button onclick=\"{script}\">Open</button><p id=menu style='position: absolute; top: 100px; margin: 0'>Menu</p>"
+    );
+    for _ in 0..5 {
+        plugin.call(session, "goto", page(&html)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Open") })).unwrap();
+        let menu = json!([{ "kind": "css", "value": "#menu" }]);
+        let place = plugin.call(session, "read", json!({ "target": menu, "property": "box" })).unwrap();
+        assert_eq!(place["y"], 300.0, "{place}");
+    }
 }
 
 /// A page may load what comes next in a second frame, and show that one instead of the first.
@@ -899,8 +934,8 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
 }
 
-/// Serves `html` at `/`, a stream that never ends at `/events` and, for every other path, an answer that takes a while.
-/// Tells when it gave the last one.
+/// Serves `html` at `/`, a stream that never ends at `/events` and, at `/last`, an answer that takes a while. Tells when
+/// it gave that one. Chrome asks for an icon too, which does not count.
 fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -919,11 +954,12 @@ fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
                         write!(stream, "{head}: text/event-stream\r\n\r\ndata: x\n\n").unwrap();
                         thread::sleep(Duration::from_mins(1));
                     }
-                    _ => {
+                    "/last" => {
                         thread::sleep(Duration::from_millis(700));
                         *answered.lock().unwrap() = Some(Instant::now());
                         let _ = write!(stream, "{head}: text/html\r\nContent-Length: 1\r\n\r\nx");
                     }
+                    _ => write!(stream, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap(),
                 }
             });
         }

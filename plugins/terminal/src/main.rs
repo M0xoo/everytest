@@ -13,8 +13,8 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_plugin_sdk::{
-    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json,
-    phases, serve, to_json,
+    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW,
+    from_json, phases, serve, settings, to_json,
 };
 use find::{Found, find};
 use keys::MouseEvent;
@@ -77,6 +77,16 @@ impl Plugin for Terminals {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("columns", "How many characters fit into a line"),
+            ("rows", "How many lines it has"),
+            ("cwd", "The folder that programs start in"),
+            ("env", "Added to the environment of the test, or removed from it when null"),
+            ("timeout", "How long `run()` may take, in milliseconds"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

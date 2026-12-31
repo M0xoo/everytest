@@ -153,6 +153,7 @@ impl Page {
                 test, status, is_failure, is_aside, duration, errors, page_errors, annotations, attachments, ..
             } => {
                 let notes = annotations.into_iter().map(|note| match note.description {
+                    Some(text) if note.kind == "set aside" => format!("Set aside {text}"),
                     Some(text) => format!("{}: {text}", note.kind),
                     None => note.kind,
                 });
@@ -172,7 +173,12 @@ impl Page {
                     "views": if status == "skipped" { Vec::new() } else { views },
                     "output": printed,
                 });
-                self.tried.entry(test).or_default().push(Tried { status, is_failure, is_aside, shown });
+                self.tried.entry(test).or_default().push(Tried {
+                    status,
+                    is_failure: is_failure.unwrap_or_default(),
+                    is_aside,
+                    shown,
+                });
             }
             Event::Finished { duration, .. } => return self.write(duration),
             _ => {}

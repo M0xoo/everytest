@@ -12,7 +12,8 @@ use adb::Output;
 use device::Device;
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, phases, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, from_json, phases, serve,
+    settings, to_json,
 };
 use pool::{Pool, Wanted};
 use serde::Deserialize;
@@ -97,6 +98,21 @@ impl Plugin for Android {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("serial", "A device by its name in `adb devices`"),
+            ("avd", "The emulator to start"),
+            ("devices", "How many emulators may run, for as many tests at once"),
+            ("app", "An APK to install"),
+            ("package", "An app that is there already"),
+            ("activity", "The activity to start"),
+            ("keepData", "Whether the app keeps what it stored in the test before"),
+            ("askPermissions", "Whether the app is asked for its permissions instead of having them"),
+            ("waits", "Whether the test starts the app itself"),
+            ("ports", "Ports of this computer that are `localhost` on the device too"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

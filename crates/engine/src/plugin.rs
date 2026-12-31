@@ -25,7 +25,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Error, Result, hash};
+use crate::{Error, Result, Tied, hash};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -45,6 +45,8 @@ pub struct Plugin {
     requests: mpsc::UnboundedSender<Request>,
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
+    /// What it started ends with it, such as the `ssh` to a jump host.
+    _tied: Tied,
     /// Ends with this.
     process: Mutex<Child>,
 }
@@ -165,6 +167,7 @@ impl Plugin {
         let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
+        let tied = Tied::to(&process).map_err(|error| failed(format!("does not start: {error}")))?;
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
         tokio::spawn(async move {
             while let Some(request) = outgoing.recv().await {
@@ -187,6 +190,7 @@ impl Plugin {
             requests,
             waiting,
             next: AtomicU64::new(1),
+            _tied: tied,
             process: Mutex::new(process),
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });

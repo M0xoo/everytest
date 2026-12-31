@@ -52,9 +52,15 @@ impl Limits {
     }
 }
 
-/// Whether an account at a service that was made at `since` is old enough.
-pub fn is_old(since: Option<u64>, now: u64) -> bool {
-    since.is_some_and(|since| since + OLD <= now)
+/// Whether an account that was made at `since` is old enough.
+pub fn is_old(since: u64, now: u64) -> bool {
+    since.saturating_add(OLD) <= now
+}
+
+/// The day that has this second since 1970, such as `2026-12-30`.
+pub fn day(seconds: u64) -> String {
+    let month = Month::at(seconds);
+    format!("{}-{:02}", month.key(), (seconds - month.begins()) / DAY + 1)
 }
 
 /// A calendar month, by the clock of UTC.
@@ -110,9 +116,34 @@ impl Month {
     }
 }
 
+/// How `seconds` is written down. Servers of December 2026 wrote `minutes` instead, which are read as well.
+mod length_of {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Length {
+        Seconds(u32),
+        Minutes(u32),
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn serialize<S: Serializer>(seconds: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        Length::Seconds(*seconds).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        Ok(match Length::deserialize(deserializer)? {
+            Length::Seconds(seconds) => seconds,
+            Length::Minutes(minutes) => minutes.saturating_mul(60),
+        })
+    }
+}
+
 /// What an account used in a month.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Used {
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
     pub parts: Vec<Part>,
     /// What is set aside for the machines that are on, by their names.
@@ -126,6 +157,7 @@ pub struct Part {
     pub key: Option<String>,
     pub by: By,
     pub project: String,
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
 }
 
@@ -172,6 +204,7 @@ pub struct Going {
     /// In milliseconds since 1970.
     pub since: u64,
     /// How many seconds it may take.
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
     /// The most that it can cost.
     pub most: u64,
@@ -217,6 +250,13 @@ pub fn most(offer: &Offer, seconds: u32) -> u64 {
     millionths(offer.start) + (millionths(offer.minute) * u64::from(seconds)).div_ceil(60)
 }
 
+/// How many seconds a machine can be on for so much.
+#[allow(clippy::cast_possible_truncation)]
+pub fn lasts(offer: &Offer, cost: u64) -> u32 {
+    let rest = cost.saturating_sub(millionths(offer.start)).saturating_mul(60);
+    rest.checked_div(millionths(offer.minute)).unwrap_or(0).min(u32::MAX.into()) as u32
+}
+
 /// How many seconds something took. One that has begun counts.
 pub fn seconds(since: u64, until: u64) -> u32 {
     u32::try_from(until.saturating_sub(since).div_ceil(1000)).unwrap_or(u32::MAX).max(1)
@@ -258,6 +298,8 @@ pub fn left(limit: Option<u32>, (used, held): (u32, u32), wanted: u32, least: u3
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::api::Kind;
 
@@ -302,6 +344,7 @@ mod tests {
         assert_eq!([20, 60, 90].map(length), ["20 s", "1 min", "1 min 30 s"]);
         let offer = Offer { processors: 2, memory: 4, start: 0.5, minute: 0.1, least: 0 };
         assert_eq!([0, 30, 60].map(|seconds| most(&offer, seconds)), [500_000, 550_000, 600_000]);
+        assert_eq!([0, 500_000, 550_000, 551_000].map(|cost| lasts(&offer, cost)), [0, 0, 30, 30]);
     }
 
     #[test]
@@ -319,6 +362,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_minutes_as_seconds() {
+        let by = json!({ "name": "Rosa", "kind": "person" });
+        let part = |length: &str, count: u32| json!({ "key": null, "by": by, "project": "shop", length: count });
+        let whole = |length: &str, count: u32| json!({ length: count, "parts": [part(length, count)], "held": { "a": part(length, count) } });
+        let used: Used = serde_json::from_value(whole("minutes", 2)).unwrap();
+        assert_eq!(serde_json::to_value(used).unwrap(), whole("seconds", 120));
+        let used: Used = serde_json::from_value(whole("seconds", 7)).unwrap();
+        assert_eq!(serde_json::to_value(used).unwrap(), whole("seconds", 7));
+    }
+
+    #[test]
     fn tells_of_the_budget_once() {
         let news = |cost, told, is_over| Spent { cost, told, going: BTreeMap::new() }.news(Some(10.0), is_over);
         assert_eq!(news(7_999_999, 0, false), None);
@@ -326,5 +380,12 @@ mod tests {
         assert_eq!(news(9_000_000, 80, false), None);
         assert_eq!(news(9_000_000, 80, true), Some(100));
         assert_eq!(news(10_000_000, 100, true), None);
+    }
+
+    #[test]
+    fn names_a_day() {
+        assert_eq!(day(0), "1970-01-01");
+        assert_eq!(day(1_709_164_800), "2024-02-29");
+        assert_eq!(day(1_798_674_000), "2026-12-30");
     }
 }

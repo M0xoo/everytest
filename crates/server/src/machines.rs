@@ -26,7 +26,7 @@ use crate::{
     api::{Bounds, Role, Share, State, Use},
     config::Chosen,
     http::Refused,
-    limits::{Going, Left, Month, Part, Spent, Used, left, length, millionths, minutes, most, seconds},
+    limits::{Going, Left, Month, Part, Spent, Used, lasts, left, length, millionths, minutes, most, seconds},
     runs::{Kept, Known, SILENCE, clock},
     secret::random,
     shells::Shells,
@@ -200,7 +200,8 @@ impl Accounts {
         for (name, going, is_over) in self.take(month).await? {
             if is_over { over.push((name, going)) } else { off.push((name, going)) }
         }
-        let (ended, started) = tokio::join!(self.end_all(machines, month, over, None), self.start_all(machines, month, off));
+        let (ended, started) =
+            tokio::join!(self.end_all(machines, month, over, None, None), self.start_all(machines, month, off));
         ended.and(started)
     }
 
@@ -257,9 +258,9 @@ impl Accounts {
                     going.failed += 1;
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
-                        why = Some(format!("there is no such machine: {error}"));
+                        why = Some((format!("there is no such machine: {error}"), Some(0)));
                     } else if going.failed >= FAILS {
-                        why = Some("no machine could be started, which is not your fault. Try again".into());
+                        why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
                     }
                 }
             }
@@ -275,7 +276,8 @@ impl Accounts {
         }
         self.note(month, kept).await?;
         for (name, going, why) in given_up {
-            self.end_all(machines, month, vec![(name, going)], Some(why)).await?;
+            let (why, cost) = why;
+            self.end_all(machines, month, vec![(name, going)], Some(&why), cost).await?;
         }
         Ok(())
     }
@@ -298,20 +300,22 @@ impl Accounts {
         Ok(())
     }
 
-    /// Ends machines and counts what they were used. `why` says why they never came.
+    /// Ends machines and counts what they were used. `why` says why they never came. `known` is what each cost, if the plugin
+    /// does not have to say it.
     async fn end_all(
         &self,
         machines: &Machines,
         month: Month,
         all: Vec<(String, Going)>,
-        why: Option<String>,
+        why: Option<&str>,
+        known: Option<u64>,
     ) -> Result<(), PluginError> {
         let ended = join_all(all.iter().map(|(name, _)| machines.stop(name.clone()))).await;
         let mut problem = None;
         // One after the other, as all of them write the same entry.
         for ((name, going), ended) in all.iter().zip(ended) {
             match ended {
-                Ok(cost) => self.settle(machines, month, name, going, cost, why.as_deref()).await?,
+                Ok(cost) => self.settle(machines, month, name, going, known.or(cost), why).await?,
                 Err(error) => problem = Some(error),
             }
         }
@@ -338,8 +342,11 @@ impl Accounts {
                 Some((run, State::Passed | State::Failed)) => seconds(going.since, run.heard),
                 _ => seconds(going.since, clock()),
             };
-            let took = if going.is_on { took.max(machines.offer.least).min(going.seconds) } else { 0 };
-            spent.cost += cost.unwrap_or_else(|| most(&machines.offer, took));
+            let counted = |took: u32| if going.is_on { took.max(machines.offer.least).min(going.seconds) } else { 0 };
+            // It was on until now, also while it waited for somebody to fetch what the tests left there.
+            let was_on = counted(seconds(going.since, clock()));
+            let took = counted(took);
+            spent.cost += cost.unwrap_or_else(|| most(&machines.offer, was_on));
             let news = spent.news(self.limits.budget, false);
             spent.told = news.unwrap_or(spent.told);
             let (used_version, mut used) = self.used(going.used.clone()).await?;
@@ -476,7 +483,7 @@ impl Accounts {
         let mut fewer = None;
         let bounds = [(self.limits.runs, format!("{account} may have")), (self.limits.machines, "this server has".into())];
         for (most, who) in bounds {
-            if let Some(most) = most.map(|most| most.max(1)).filter(|most| *most < count) {
+            if let Some(most) = most.filter(|most| *most < count) {
                 (count, fewer) = (most, Some(format!("{who} {most} at once")));
             }
         }
@@ -504,11 +511,11 @@ impl Accounts {
             }
         }
         let before = self.used(used_key(&purse, month.before())).await?.1;
-        if let Some(most) = self.limits.runs.filter(|most| used.held.len() + before.held.len() + count > (*most).max(1)) {
+        if let Some(most) = self.limits.runs.filter(|most| used.held.len() + before.held.len() + count > *most) {
             return wait(format!("{account} has as many machines as it may have at once, which is {most}"), false);
         }
         let on = spent.going.len() + self.spent(month.before()).await?.1.going.len();
-        if self.limits.machines.is_some_and(|most| on + count > most.max(1)) {
+        if self.limits.machines.is_some_and(|most| on + count > most) {
             return wait("all machines are busy".into(), true);
         }
         let enough = usize::try_from(granted / least).unwrap_or(usize::MAX);
@@ -525,6 +532,10 @@ impl Accounts {
                 cost = most(&machines.offer, each);
             }
             if cost > rest {
+                each = lasts(&machines.offer, rest);
+                cost = most(&machines.offer, each);
+            }
+            if each < least {
                 let why =
                     format!("this server has used its budget for {}. It starts again on 1 {}", month.name(), month.next().name());
                 return refuse(format!("{why}. {instead}"), true);
@@ -559,7 +570,10 @@ impl Accounts {
         let most =
             self.limits.minutes.filter(|most| !is_proven && self.limits.start_minutes.is_some_and(|start| start < *most))?;
         let ways: Vec<_> = self.ways.values().map(|(way, _)| way.name.as_str()).collect();
-        Some(format!(". With an account at {} that is at least 30 days old it is {most} minutes", ways.join(" or ")))
+        Some(format!(
+            ". With an account at {} that is at least 30 days old, or 30 days after you first came here, it is {most} minutes",
+            ways.join(" or ")
+        ))
     }
 
     /// Tells whoever looks after this server how much of the budget is used.

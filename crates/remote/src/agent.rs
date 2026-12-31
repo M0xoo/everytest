@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use crate::{
-    files::{compare, left, pack, unpack, write},
+    files::{Draft, Pieces, compare, left},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
@@ -234,7 +234,7 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), outbox: outbox.clone() };
+        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -264,6 +264,8 @@ struct Agent {
     wanted: Vec<Entry>,
     /// What tests changed in the run that was asked for last.
     changed: Vec<Entry>,
+    /// The file that is arriving, and which of the expected ones it is.
+    draft: Option<(usize, Draft)>,
     outbox: Outbox,
 }
 
@@ -305,11 +307,16 @@ impl Agent {
                 // It gets ready while the files arrive.
                 tokio::spawn(async move { session::ensure(&home.directory, true).await });
             }
-            Order::Content { index, .. } => {
+            Order::Content { index, is_more, .. } => {
                 let home = self.home()?;
                 let entry = self.wanted.get(index).ok_or_else(|| Error::Setup("a file arrived that nobody asked for".into()))?;
-                let written = unpack(&bytes).and_then(|content| write(&home.root, &entry.path, entry.kind, &content));
-                written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+                let draft = self.draft.take().filter(|(of, _)| *of == index).map(|(_, draft)| draft);
+                let written = draft.map_or_else(|| Draft::new(&home.root, &entry.path), Ok).and_then(|mut draft| {
+                    draft.add(&bytes)?;
+                    if is_more { Ok(Some(draft)) } else { draft.put(entry.kind).map(|()| None) }
+                });
+                let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+                self.draft = written.map(|draft| (index, draft));
             }
             Order::Run { run, from, options, tells } => {
                 let home = self.home()?;
@@ -352,11 +359,19 @@ impl Agent {
                 home.remember_fetched(fetched)
                     .map_err(|source| Error::Io { context: "cannot note which files were fetched".to_owned(), source })?;
                 for path in paths {
-                    let (home, asked) = (Arc::clone(&home), path.clone());
-                    let packed = spawn_blocking(move || pack(&home.root, &asked)).await;
-                    // One that is gone by now is told as empty.
-                    let packed = packed.ok().and_then(std::result::Result::ok).unwrap_or_default();
-                    let _ = self.outbox.send((Answer::Content { path, bytes: packed.len() }, packed)).await;
+                    let mut pieces = Pieces::of(&home.root, &path).ok();
+                    loop {
+                        let next =
+                            spawn_blocking(move || pieces.and_then(|mut pieces| Some((pieces.next().ok()?, pieces)))).await;
+                        // One that is gone by now is told as nothing at all.
+                        let ((packed, is_more), rest) =
+                            next.ok().flatten().map_or_else(Default::default, |(piece, rest)| (piece, Some(rest)));
+                        pieces = rest;
+                        let answer = Answer::Content { path: path.clone(), bytes: packed.len(), is_more };
+                        if self.outbox.send((answer, packed)).await.is_err() || !is_more {
+                            break;
+                        }
+                    }
                 }
             }
         }

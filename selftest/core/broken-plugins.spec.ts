@@ -1,26 +1,10 @@
 // A plugin is a program of somebody else. Whatever it does, a test fails with the reason, and the other tests run.
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect, Project, test } from '../project';
 
 const greets = (title: string) => `test('${title}', async ({ odd }) => { expect(await odd.greet()).toBe('hello'); });\n`;
 
-const install = (project: Project, script: string) => {
-  project.write({ 'bin/everytest-odd': `#!/bin/sh\n${script}\n` });
-  chmodSync(project.at('bin/everytest-odd'), 0o755);
-  if (process.platform === 'win32' && !existsSync(project.at('bin/everytest-odd.exe'))) startWithShell(project.at('bin/everytest-odd'));
-};
-
-/** Windows starts no scripts, so it gets a program that has `sh` run this one. */
-function startWithShell(script: string) {
-  const code = `using System.Diagnostics; class Start { static int Main() {
-    var shell = Process.Start(new ProcessStartInfo("sh", "\\"${script.replaceAll('\\', '/')}\\"") { UseShellExecute = false });
-    shell.WaitForExit(); return shell.ExitCode; } }`;
-  const build = `Add-Type -OutputType ConsoleApplication -OutputAssembly '${script}.exe' -TypeDefinition '${code}'`;
-  writeFileSync(`${script}.ps1`, build);
-  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', `${script}.ps1`]);
-}
+const install = (project: Project, script: string) => project.program('bin/everytest-odd', script);
 
 test.beforeEach(({ project }) => {
   install(project, `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);

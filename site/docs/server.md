@@ -65,6 +65,38 @@ sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 
 What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. For a new link, run `sudo everytest server link /var/lib/everytest/server.yml`.
 
+## When something is wrong
+
+```sh
+everytest server check
+```
+
+It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front.
+
+## Backups
+
+```sh
+everytest server backup --to monday
+```
+
+This makes the folder `monday` with everything that the server keeps, and `server.yml`. The server goes on meanwhile. The folder has all of your runs in it, so keep it as safe as the server. It does not have the secrets that `server.yml` only names.
+
+To bring it back, stop the server first:
+
+```sh
+everytest server restore --from monday --replace
+```
+
+Without `--replace` it only fills a server that is empty. In an empty folder on another computer, `restore --from monday` also brings `server.yml`. So this is how you move a server.
+
+If your storage plugin makes no backups, the command says so. Then the service behind it has to.
+
+## Updates
+
+Install the new version and start the server again. If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before.
+
+An older version does not open what a newer one wrote, and says so. To go back, install the older version again and run `everytest server restore --from before-update --replace`. Runs that came after the update are gone then.
+
 ## How your team signs in
 
 The link is only for the owner. Before others can sign in, add a way to `server.yml` and start the server again:
@@ -130,7 +162,7 @@ With a key, `everytest check` runs your tests where it is, and sends the run to 
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 

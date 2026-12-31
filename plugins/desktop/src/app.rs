@@ -446,6 +446,7 @@ impl Driver for App {
     const TOUCHES_PLACES: bool = false;
 
     async fn look(&self) -> Result<Screen> {
+        ax::log("look");
         let Look { mut screen, seen, .. } = loop {
             let (windows, used, root) = (self.windows().await?, self.used.lock().unwrap().clone(), self.root.clone());
             let look = move || {
@@ -554,7 +555,10 @@ impl Driver for App {
         let root = self.root.clone();
         let drag = move || {
             mouse.drag(&path);
-            root.windows().is_some()
+            ax::log("  let go");
+            let is_there = root.windows().is_some();
+            ax::log("  app answers");
+            is_there
         };
         // An app that hands something to other apps waits for the pointer, which is not ours to move.
         spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(true).ok_or_else(|| {

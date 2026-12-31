@@ -627,6 +627,7 @@ impl Driver for App {
     async fn look(&self) -> Result<Screen> {
         let used = self.used.lock().unwrap().clone();
         let look = |windows: Vec<Window>, used: Option<Node>| {
+            let begin = Instant::now();
             let mut look = Look { used, windows, ..Look::default() };
             for window in look.windows.clone() {
                 match Node::of(window)? {
@@ -638,6 +639,7 @@ impl Driver for App {
                     return Ok(None);
                 }
             }
+            super::uia::log(&format!("look {} ms, {} elements", begin.elapsed().as_millis(), look.seen.len()));
             look.drop_twins();
             look.cover();
             let front = look.windows.iter().find(|window| window.is_enabled());
@@ -663,6 +665,7 @@ impl Driver for App {
     }
 
     async fn show(&self, element: usize) -> Result<bool> {
+        super::uia::log("show");
         let Seen { screen, nodes } = self.last_seen();
         let show = move || {
             let around = || std::iter::once(element).chain(screen.around(element));
@@ -722,7 +725,10 @@ impl Driver for App {
             Ok(None)
         };
         *self.used.lock().unwrap() = None;
-        if let Some(used) = self.act(touch).await? {
+        super::uia::log("touch");
+        let touched = self.act(touch).await?;
+        super::uia::log("touched");
+        if let Some(used) = touched {
             *self.used.lock().unwrap() = used?;
         }
         Ok(true)

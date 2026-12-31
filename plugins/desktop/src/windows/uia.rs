@@ -84,7 +84,8 @@ static AUTOMATION: LazyLock<windows::core::Result<Automation>> = LazyLock::new(|
         let everything = client.CreateCacheRequest()?;
         everything.SetTreeScope(TreeScope_Subtree)?;
         everything.SetTreeFilter(&client.ControlViewCondition()?)?;
-        for property in PROPERTIES {
+        let is_without = std::env::temp_dir().join("nofocus").exists();
+        for property in PROPERTIES.iter().filter(|property| !is_without || **property != UIA_HasKeyboardFocusPropertyId) {
             everything.AddProperty(*property)?;
         }
         Ok(Automation { client, everything })
@@ -140,6 +141,15 @@ impl IUIAutomationEventHandler_Impl for Begins_Impl {
         // It may come after nobody waits any more.
         let _ = self.0.send(());
         Ok(())
+    }
+}
+
+pub fn log(line: &str) {
+    use std::io::Write;
+    static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    let at = START.elapsed().as_millis();
+    if let Ok(mut file) = std::fs::File::options().create(true).append(true).open(std::env::temp_dir().join("looklog.txt")) {
+        let _ = writeln!(file, "{} {at} {line}", std::process::id());
     }
 }
 

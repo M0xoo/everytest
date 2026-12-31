@@ -161,6 +161,9 @@ const checkAttached = (command, subject) => {
 
 const wait = (ms) => new Promise((resolve) => pristine.setTimeout(resolve, ms));
 
+/** Cypress looks only now and then whether something holds, so a page has had this long to go on before the next command, in milliseconds. */
+const pace = () => (isVersion(16) ? 25 : 40);
+
 /** Lets the page do what it has to before anything else happens. */
 const breathe = () =>
   new Promise((resolve) => {

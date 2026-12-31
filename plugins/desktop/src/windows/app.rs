@@ -579,7 +579,7 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
             "option" if window.is_kind("SYSLISTVIEW32") => {
                 let is_clicked = window.click_inside(point, 1).is_ok();
                 // Some lists only take a click on the name.
-                if is_clicked && !node.is_selected() {
+                if is_clicked && !node.is_selected() && !node.select_with_focus() {
                     node.select();
                 }
                 is_clicked

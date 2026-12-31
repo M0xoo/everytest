@@ -782,6 +782,7 @@
   }
 
   const OUT_OF_SIGHT = 100;
+  const SLOW = self === top ? Infinity : 1000;
 
   /** Calls `then` when the page is about to be drawn, after what its scripts do for that, or without the time of it at `limit`. */
   function beforeDrawing(then, limit = self === top ? 1000 : OUT_OF_SIGHT) {
@@ -796,15 +797,15 @@
 
   /**
    * Calls `then` with where `element` is in one picture and the next, until it answers that it has seen enough. A page that is slow
-   * to draw moves nothing meanwhile, so only pictures count. A frame of another site has none while it is out of sight.
+   * to draw moves nothing meanwhile, so only pictures count. A frame has none while it is out of sight, so there time counts too.
    */
   function inPictures(element, then) {
     const next = (before, limit) =>
       beforeDrawing((now) => {
         const place = placeOf(element);
-        if (!then(place, before)) next(place, now === undefined ? limit : Infinity);
+        if (!then(place, before)) next(place, now === undefined ? limit : SLOW);
       }, limit);
-    next(undefined, self === top ? Infinity : OUT_OF_SIGHT);
+    next(undefined, self === top ? SLOW : OUT_OF_SIGHT);
   }
 
   /** Calls `then` once what the page is like now is on the screen, and has had its effects. */

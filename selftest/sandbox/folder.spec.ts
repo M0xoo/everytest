@@ -209,6 +209,17 @@ test('shows what would run, and starts nothing', async ({ shop }) => {
   expect(shop.servers()).toEqual([]);
 });
 
+test('says that tests do not go to other machines yet', async ({ shop }) => {
+  const needs = 'needs:\n  "ios/**": mac\n';
+  const says = '`needs` of everytest.yml does nothing yet, so all tests run on the same machine';
+  shop.write({ 'everytest.yml': needs, 'a.spec.ts': "import { test } from 'everytest';\ntest('one', () => {});" });
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain(says);
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect((await shop.run(['sandbox'])).stdout).toContain('needs    ios/** on mac  (not followed yet)');
+});
+
 test('a coding agent runs tests the same way', async ({ shop }) => {
   const calls = [
     { method: 'initialize', id: 1, params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'selftest', version: '1' } } },

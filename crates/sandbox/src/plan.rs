@@ -42,7 +42,7 @@ pub fn plan(recipe: &Recipe, is_set: impl Fn(&str) -> bool) -> (String, bool) {
     }
     for need in &recipe.needs {
         let with = need.with.as_ref().map(|with| format!(" with {with}")).unwrap_or_default();
-        lines.push(("needs", format!("{} on {}{with}", need.tests, need.system.name())));
+        lines.push(("needs", format!("{} on {}{with}  (not followed yet)", need.tests, need.system.name())));
     }
     let mut text = String::new();
     for (what, line) in lines {

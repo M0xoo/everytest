@@ -500,11 +500,27 @@ fn a_look_explains_why_nothing_matches() {
 
     let hidden = plugin.call(session, "look", json!({ "target": role("button", "Remove") })).unwrap();
     assert_eq!(hidden["similar"], json!(["button \"Remove\" [hidden]"]));
+    for nothing_like_it in [role("button", "Log in"), json!([{ "kind": "label", "value": "City" }])] {
+        let seen = plugin.call(session, "look", json!({ "target": nothing_like_it })).unwrap();
+        assert_eq!((&seen["missing"], &seen["similar"]), (&json!(true), &json!([])));
+    }
     let css = json!({ "target": [{ "kind": "css", "value": "#saveorder" }] });
     let css = plugin.call(session, "look", css).unwrap();
     assert!(css["similar"][0].as_str().unwrap().contains("save-order"), "{css}");
     let found = plugin.call(session, "look", json!({ "target": role("button", "Pay now") })).unwrap();
     assert_eq!((&found["missing"], &found["focus"]), (&json!(false), &json!(3)));
+}
+
+#[test]
+fn a_password_is_in_no_name() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<h1>Code <input type=password aria-label=Code value=secret></h1><h2>User <input aria-label=User value=ada></h2>";
+    plugin.call(session, "goto", page(html)).unwrap();
+
+    let seen = plugin.call(session, "look", json!({ "target": role("button", "Save") })).unwrap();
+    let outline = seen["outline"].to_string();
+    assert!(outline.contains("User ada") && !outline.contains("secret"), "{outline}");
 }
 
 #[test]

@@ -2481,6 +2481,8 @@ pub struct Mismatch {
     pub title: String,
     pub expected: Option<Value>,
     pub received: Value,
+    /// Whether it is about a password.
+    pub is_secret: bool,
 }
 
 /// Waits until a check holds for a page or a locator.
@@ -2488,6 +2490,8 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     #[derive(Deserialize)]
     struct Received {
         received: serde_json::Value,
+        #[serde(flatten)]
+        typed: Typed,
     }
     let locator = subject.as_host::<Locator>();
     let Some(page) = locator.as_ref().map(|locator| Rc::clone(&locator.page)).or_else(|| subject.as_host::<Page>()) else {
@@ -2505,15 +2509,25 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     asked.extend(target.map(|target| ("target".to_owned(), target.into())));
     asked.extend(check.expected.as_ref().and_then(Value::to_json).map(|expected| ("expected".to_owned(), expected)));
     asked.extend(check.name.as_ref().and_then(Value::to_json).map(|name| ("name".to_owned(), name)));
+    let hide = |typed: Typed, value: Option<&Value>| {
+        if let Some(text) = value.and_then(Value::as_text).filter(|_| typed.is_secret) {
+            world.console.mask().add(text);
+        }
+    };
     let error = match page.ask(world, "expect", asked, timeout).await {
-        Ok(_) => return Ok(Ok(())),
+        Ok(answer) => {
+            hide(parsed(answer.as_ref()).unwrap_or_default(), check.expected.as_ref());
+            return Ok(Ok(()));
+        }
         Err(error) if error.code == ErrorCode::Timeout => error,
         Err(error) => return Err(failed(&title, &error)),
     };
-    let received = match serde_json::from_str::<Received>(&error.message) {
-        Ok(Received { received }) => Value::from_json(&received),
+    let (received, typed) = match serde_json::from_str::<Received>(&error.message) {
+        Ok(Received { received, typed }) => (Value::from_json(&received), typed),
         // The page itself stopped answering, and says so.
-        Err(_) => error.message.into(),
+        Err(_) => (error.message.into(), Typed::default()),
     };
-    Ok(Err(Mismatch { title, expected: check.expected, received }))
+    hide(typed, check.expected.as_ref());
+    hide(typed, Some(&received));
+    Ok(Err(Mismatch { title, expected: check.expected, received, is_secret: typed.is_secret }))
 }

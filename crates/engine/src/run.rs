@@ -206,6 +206,7 @@ const PASSING_VARIABLES: &[&str] = &[
     "LINES",
     "OLDPWD",
     "SHLVL",
+    "SSH_AUTH_SOCK",
     "SSH_CLIENT",
     "SSH_CONNECTION",
     "SSH_TTY",
@@ -216,6 +217,7 @@ const PASSING_VARIABLES: &[&str] = &[
     "WEZTERM_PANE",
     "WINDOW",
     "WINDOWID",
+    "XDG_SESSION_ID",
 ];
 
 impl Kept {

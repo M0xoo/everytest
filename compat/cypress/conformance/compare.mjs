@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { lines } from './options/lines.mjs';
 import { serve } from './server.mjs';
 import { begin, seenIn } from './witness.mjs';
 
@@ -48,7 +49,14 @@ async function everytest() {
   const all = await check('everytest', [], 300);
   const local = await check('files', [], 90, join(directory, 'files'));
   if (!local) unfinished.push('the project without a server');
-  if (all) return joined(all, local);
+  const others = [local];
+  for (const [index, words] of lines(theirs.version).entries()) {
+    const line = `line ${index + 1}, `;
+    const one = await check(`line-${index + 1}`, words, 60);
+    if (!one) unfinished.push(`line ${index + 1} of the options`);
+    else others.push({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${line}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${line}${entry.title}` })), told: [] });
+  }
+  if (all) return others.reduce(joined, all);
   console.log('EveryTest did not finish: now each file on its own');
   unfinished.push('all files at once');
   const whole = { tests: new Map(), seen: [], effects: {}, told: [] };
@@ -63,7 +71,7 @@ async function everytest() {
     whole.told.push(...one.told);
     Object.assign(whole.effects, one.effects);
   }
-  return joined(whole, local);
+  return others.reduce(joined, whole);
 }
 const joined = (all, more) => (more ? { ...all, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
 const unfinished = [];
@@ -206,7 +214,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
-const names = new Map([...theirs.tests.keys()].map((name) => [name.split(' › ').slice(1).join(' '), name]));
+const names = new Map([...theirs.tests.keys()].map((name) => [`${/^line \d+, /.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
 for (const [key, facts] of theirSight) {
   const name = names.get(key.replace(/ #\d+$/, '')) ?? key;
   const others = mySight.get(key);

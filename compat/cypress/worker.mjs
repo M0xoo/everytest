@@ -111,7 +111,8 @@ const specFiles = () => {
   const excluded = [excludeSpecPattern].flat().filter(Boolean);
   const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
   const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
-  return [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+  return project.specs ? all.filter((path) => project.specs.some((spec) => path === spec || matchesGlob(path, spec))) : all;
 };
 const selects = ({ file }, path) => {
   if (path.includes(file)) return true;
@@ -338,7 +339,7 @@ const HANDLERS = {
     for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
-    project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
+    project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries }, overrides?.cypress);
     project.headed = use?.headless === false;
     connection.send({
       ready: {

@@ -3,3 +3,4 @@ cypress/screenshots
 cypress/videos
 cypress/written
 files/cypress/screenshots
+options/cypress/screenshots

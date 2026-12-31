@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
+        os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
+        os: [windows-2025, ubuntu-24.04]
     name: app time, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -60,7 +60,8 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$PWD"); suffix=.exe; browsers=$(cygpath -m "$LOCALAPPDATA")/ms-playwright; fi
           cp -r bench/suites/web/playwright short; cp -r short long
           for file in long/tests/*.spec.ts; do for i in $(seq 2 17); do cp "$file" "${file%.spec.ts}-$i.spec.ts"; done; done
-          for project in short long compat/time/known; do (cd $project && npm install --no-audit --no-fund --no-save @playwright/test@1.66.1 && npm ls @playwright/test); done
+          cp -r compat/time/known known; node compat/time/waits.mjs known server.mjs; cat known/known.spec.ts | tail -22 | head -8
+          for project in short long known; do (cd $project && npm install --no-audit --no-fund --no-save @playwright/test@1.66.1 && npm ls @playwright/test); done
           (cd short && npx playwright install --with-deps --only-shell chromium)
           node compat/time/relay.mjs install "$browsers"
           shell=$(find "$browsers"/chromium_headless_shell-* -name "chrome-headless-shell$suffix" -type f); echo "$shell"
@@ -84,11 +85,11 @@ jobs:
             echo "## $1, $RUNNER_OS" | tee -a "$GITHUB_STEP_SUMMARY"
             node compat/time/split.mjs times/$1 $4 | tee -a "$GITHUB_STEP_SUMMARY"
           }
-          run known compat/time/known 5 known
+          run known known 5 known
           run short short 10 ""
           run long long 5 ""
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: times-known
-          path: times/known
+          name: times-${{ matrix.os }}
+          path: times

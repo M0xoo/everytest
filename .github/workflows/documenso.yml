@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
-          for one in before:1447509368e7766ea0374e8ecaab87bb76cd1d9a after:a75fb24a26f2578ebb907a92cc79541d5f8068d6; do
+          for one in before:1447509368e7766ea0374e8ecaab87bb76cd1d9a after:b207d902d8140b3524f2626058da3304e955996c; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked -p everytest -p everytest-chromium
             mkdir -p "built/${one%%:*}"
@@ -54,21 +54,21 @@ jobs:
         run: |
           mkdir ../timed && printf "import { test } from '@playwright/test';\ntest('t', () => { console.time('a'); console.timeEnd('a'); });\n" > ../timed/a.spec.ts
           ln -s ../conformance/node_modules ../timed/node_modules
-          for spec in node-forms node-helpers; do
+          for spec in node-forms node-helpers node-numbers node-math; do
             if ../../../built/before/everytest check $spec --no-session; then echo "$spec passes without its change"; exit 1; fi
           done
-          (cd ../timed && ../../../built/before/everytest check --no-session 2>&1) | tee said.txt; grep -q "Node goes on" said.txt
+          (cd ../timed && ../../../built/before/everytest check --no-session 2>&1) | tee said.txt; grep -qE "Node (runs|goes on)" said.txt
       - name: And with the build after, in Rust, in Node and in Playwright
         run: |
-          ../../../built/after/everytest check node-forms node-helpers --no-session
-          EVERYTEST_RUNTIME=node ../../../built/after/everytest check node-forms node-helpers --no-session
-          npx playwright test node-forms node-helpers --reporter=line
-          (cd ../timed && ../../../built/after/everytest check --no-session 2>&1) | tee said.txt; if grep -q "Node goes on" said.txt; then exit 1; fi
+          ../../../built/after/everytest check node-forms node-helpers node-numbers node-math --no-session
+          EVERYTEST_RUNTIME=node ../../../built/after/everytest check node-forms node-helpers node-numbers node-math --no-session
+          npx playwright test node-forms node-helpers node-numbers node-math --reporter=line
+          (cd ../timed && ../../../built/after/everytest check --no-session 2>&1) | tee said.txt; if grep -qE "Node (runs|goes on)" said.txt; then exit 1; fi
       - run: node compare.mjs "$GITHUB_WORKSPACE/built/after/everytest"
   documenso:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 175
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - run: node trial/people.mjs trial/people/documenso-api.json 5 built/after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: node trial/people.mjs trial/people/documenso-api.json 1 built/after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}

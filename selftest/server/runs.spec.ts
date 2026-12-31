@@ -1,6 +1,6 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
 import { Follower } from './follow.mjs';
@@ -285,7 +285,6 @@ test('events and failures that are too large for an entry are there as they came
 });
 
 test('what is left of a run whose removal broke off goes when the server starts again', async ({ shape, person, request }) => {
-  test.skip(shape === 'aws', 'it changes the file of SQLite');
   const own = await serve(shape);
   try {
     const rosa = await enter(own, person, request, 'rosa');
@@ -304,74 +303,6 @@ test('what is left of a run whose removal broke off goes when the server starts 
     await expect.poll(() => onDisk(own)).not.toContain('broken-off-mark');
   } finally {
     await own.end();
-  }
-});
-
-test('the file of the server gets smaller when runs are deleted', async ({ shape, person, request }) => {
-  const own = await serve(shape);
-  try {
-    const rosa = await enter(own, person, request, 'rosa');
-    const key = await keyFor(rosa, 'rosa', 'shop');
-    const run = await begin(own, key, 'a');
-    for (const number of [1, 2, 3]) expect((await send(own, key, 'PUT', `/runs/${run}/pictures/${number}.png`, Buffer.concat([PNG, Buffer.alloc(3 << 20, 1)]))).status).toBe(200);
-    // With what is beside it.
-    const size = () => readdirSync(own.folder).filter(name => name.startsWith('everytest.db')).reduce((sum, name) => sum + (statSync(join(own.folder, name), { throwIfNoEntry: false })?.size ?? 0), 0);
-    await expect.poll(size).toBeGreaterThan(8 << 20);
-    expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
-    await expect.poll(size).toBeLessThan(1 << 20);
-  } finally {
-    await own.end();
-  }
-});
-
-/** Puts a disk of 400 MB at `folder`, and answers how to take it away. */
-function disk(folder: string): () => void {
-  mkdirSync(folder);
-  if (process.platform === 'darwin') {
-    const image = `${folder}.sparseimage`;
-    execFileSync('hdiutil', ['create', '-quiet', '-size', '400m', '-type', 'SPARSE', '-fs', 'HFS+', image]);
-    execFileSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', folder, image]);
-    return () => void execFileSync('hdiutil', ['detach', '-quiet', '-force', folder]);
-  }
-  execFileSync('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', 'size=400m,mode=777', 'tmpfs', folder]);
-  return () => void execFileSync('sudo', ['-n', 'umount', '-l', folder]);
-}
-
-test('a disk that is almost full takes no new runs, and what is there can be deleted', async ({ shape, person, request }) => {
-  test.skip(shape === 'calls' || process.platform === 'win32' || (process.platform === 'linux' && !process.env.CI), 'needs a disk of its own');
-  const own = await serve(shape);
-  await own.stop();
-  const folder = join(own.folder, 'disk');
-  const away = disk(folder);
-  try {
-    const config = join(own.folder, 'server.yml');
-    writeFileSync(config, readFileSync(config, 'utf8').replace('file: everytest.db', 'file: disk/everytest.db'));
-    await own.start();
-    const rosa = await enter(own, person, request, 'rosa');
-    const key = await keyFor(rosa, 'rosa', 'shop');
-    const run = await begin(own, key, 'a');
-    const picture = (number: number) => send(own, key, 'PUT', `/runs/${run}/pictures/${number}.png`, PNG);
-    const events = (from: number) => send(own, key, 'POST', `/runs/${run}/events?from=${from}`, lines(found('a')));
-
-    const fill = (name: string, size: number) =>
-      execFileSync('node', ['-e', 'fs.writeFileSync(process.argv[1], Buffer.alloc(process.argv[2] << 20, 1))', join(folder, name), String(size)]);
-    fill('other-1', 200);
-    const refused = await send(own, key, 'POST', '/runs', JSON.stringify({ id: 'b' }));
-    expect(refused).toMatchObject({ status: 409, body: { error: expect.stringContaining('the disk of this server is almost full') } });
-    // One that began goes on.
-    expect((await picture(1)).status).toBe(200);
-    expect((await events(0)).status).toBe(200);
-
-    fill('other-2', 150);
-    expect((await picture(2)).status).toBe(409);
-    expect((await events(1)).status).toBe(409);
-    expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
-
-    rmSync(join(folder, 'other-1'));
-    rmSync(join(folder, 'other-2'));
-    await begin(own, key, 'c');
-  } finally {
-    await own.end().finally(away);
   }
 });
 

@@ -1,7 +1,7 @@
 //! What the server knows, wherever the plugin keeps it.
 
 use std::{
-    env, iter,
+    env,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -13,11 +13,11 @@ use everytest_engine::{
     plugin::{Event, Plugin, locate},
 };
 use everytest_protocol::{
-    ErrorCode, Method, PluginError, SessionId,
+    Method, PluginError, SessionId,
     connection::{self, Data, Start, Target},
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json,
-    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, ROOM, Read, Restore, WRITE, Write},
+    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, Read, Restore, WRITE, Write},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -286,16 +286,6 @@ impl Store {
         entries.into_iter().map(read).collect()
     }
 
-    /// Whether all the plugins here can write a copy of what they keep.
-    pub async fn can_copy(&self) -> std::result::Result<bool, PluginError> {
-        for plugin in iter::once(&self.entries).chain(&self.files) {
-            if !plugin.running().await?.plugin.manifest.actions.iter().any(|action| action.name == COPY) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     /// Writes a copy of everything to the folder `to`.
     pub async fn copy(&self, to: &Path) -> std::result::Result<(), PluginError> {
         self.entries.ask_for::<()>(PATIENCE_FOR_COPY, COPY, &Copy { file: to.join(ENTRIES) }).await?;
@@ -311,19 +301,6 @@ impl Store {
             files.ask_for::<()>(PATIENCE_FOR_COPY, RESTORE, &Restore { file: from.join(FILES), replace }).await?;
         }
         self.entries.ask_for(PATIENCE_FOR_COPY, RESTORE, &Restore { file: from.join(ENTRIES), replace }).await
-    }
-
-    /// For how many more bytes there is room, where the storage says so.
-    pub async fn room(&self) -> std::result::Result<Option<u64>, PluginError> {
-        let mut least = None;
-        for opened in [Some(&self.entries), self.files.as_ref()].into_iter().flatten() {
-            let room = match opened.ask::<Option<u64>>(ROOM, &()).await {
-                Err(error) if error.code == ErrorCode::Unsupported => None,
-                room => room?,
-            };
-            least = least.into_iter().chain(room).min();
-        }
-        Ok(least)
     }
 
     pub async fn keep(&self, name: String, bytes: &[u8], expires: u64) -> std::result::Result<(), PluginError> {

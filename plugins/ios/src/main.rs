@@ -17,8 +17,8 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, ErrorCode, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, from_json, phases,
-    serve, settings, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, from_json, phases, serve,
+    settings, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,9 +56,6 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Read, "colorScheme", "Which of them it is"),
     (ActionKind::Read, "logs", "What the app logged since the test began"),
 ];
-
-/// How long `simctl` gets to end an app, which it does in less than a second.
-const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The system takes its time to write about a crash.
 const REPORTED_WITHIN: Duration = Duration::from_secs(20);
@@ -227,15 +224,10 @@ impl Phone {
     }
 
     async fn stop(&self) {
-        let pid = self.running.lock().await.take();
+        *self.running.lock().await = None;
         if let Some(bundle) = &self.bundle {
-            // Which fails if it does not run, and hangs at times.
-            let ended = simctl::run_within(ENDS_WITHIN, &["terminate", &self.device.udid, bundle]).await;
-            if ended.is_err_and(|error| error.code == ErrorCode::Timeout)
-                && let Some(pid) = pid
-            {
-                simctl::kill(&self.device.udid, pid);
-            }
+            // Which fails if it does not run.
+            let _ = simctl::run(&["terminate", &self.device.udid, bundle]).await;
         }
     }
 

@@ -398,20 +398,6 @@
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
-  /** Whether something hidden is read right now because an element refers to it: then all in it counts. */
-  let isReadHidden = false;
-
-  /** What an element that another refers to adds to the name of that one. */
-  function referredPart(element, owner, naming) {
-    const before = isReadHidden;
-    isReadHidden = hiddenFromAccessibility(element);
-    try {
-      return partOf(element, owner, naming);
-    } finally {
-      isReadHidden = before;
-    }
-  }
-
   /** What an element adds to the name of `owner`, as a `label` or its `content`; `naming` collects those that add something. */
   function partOf(element, owner, naming, nested = 'label') {
     const text = nameOf(element, nested, owner, naming);
@@ -428,7 +414,7 @@
     pseudo('::before');
     for (const node of [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]) {
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
-      else if (node.nodeType === Node.ELEMENT_NODE && !(isReadHidden ? SILENT.has(node.nodeName) : hiddenFromAccessibility(node))) {
+      else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
         const block = !getComputedStyle(node).display.startsWith('inline');
         const text = partOf(node, owner, naming, nested);
         parts.push(block ? ` ${text} ` : text);
@@ -440,12 +426,11 @@
 
   /**
    * The accessible name, by the parts of the accname algorithm that pages rely on.
-   * `owner` is the element a `<label>` is read for: what it holds is not part of its own name.
-   * With `aria-labelledby` it is: there is no owner then.
+   * `owner` is the element a label is read for: what it holds is not part of its own name.
    */
   function descriptionOf(element) {
     const described = referenced(element, 'aria-describedby');
-    if (described.length) return normalize(described.map((part) => referredPart(part, null)).join(' '));
+    if (described.length) return normalize(described.map((part) => nameOf(part, 'label', element)).join(' '));
     const description = normalize(element.getAttribute('aria-description'));
     return description || (normalize(element.title) === nameOf(element) ? '' : normalize(element.title));
   }
@@ -489,7 +474,7 @@
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : referredPart(label, null, naming))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
     const value = nested ? valueInName(element, owner, naming) : undefined;
     if (value !== undefined) return value;
@@ -501,7 +486,7 @@
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
-    if (element.labels?.length) return normalize([...element.labels].map((item) => referredPart(item, element, naming)).join(' '));
+    if (element.labels?.length) return normalize([...element.labels].map((item) => partOf(item, element, naming)).join(' '));
     if (tag === 'INPUT' && element.type === 'file') return 'Choose File';
     if (tag === 'IMG' || tag === 'AREA' || (tag === 'INPUT' && element.type === 'image')) return normalize(element.alt || element.title);
     const caption = { FIELDSET: 'legend', TABLE: 'caption', FIGURE: 'figcaption', SVG: 'title' }[tag];

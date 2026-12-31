@@ -186,7 +186,7 @@ test('plugin check waits for a plugin that has one device for all tests, and is 
   project.edit('tools/notes.mjs', 'close: ({ session }) =>', 'close: async ({ session }) => (session === 4 && await sleep(11_000),');
   project.edit('tools/notes.mjs', 'void sessions.delete(session),', 'void sessions.delete(session)),');
   const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
-  expect(checked.stdout).toMatch(/✓ keeps two tests apart \(one after the other, `close` took 1\d\.\d s, and every test waits for that\)/);
+  expect(checked.stdout).toContain('✓ keeps two tests apart (one after the other)');
   expect(checked.exitCode).toBe(0);
 });
 
@@ -194,7 +194,7 @@ test('plugin check waits for a plugin whose device takes long to start', async (
   await set(project);
   project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    if (id === 2) await sleep(11_000);');
   const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
-  expect(checked.stdout).toMatch(/✓ opens and closes \(`close` took \d+\.\d s\)/);
+  expect(checked.stdout).toContain('✓ opens and closes');
   expect(checked.exitCode).toBe(0);
 });
 

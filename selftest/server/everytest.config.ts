@@ -1,5 +1,4 @@
 import { defineConfig } from 'everytest';
-import { isThere } from './aws';
 import type { Shape } from './team';
 
 export default defineConfig<{}, { shape: Shape }>({
@@ -7,10 +6,5 @@ export default defineConfig<{}, { shape: Shape }>({
   outputDir: '.everytest/results',
   timeout: 60_000,
   fullyParallel: true,
-  projects: [
-    { name: 'server' },
-    { name: 'calls', testIgnore: ['cloud.spec.ts', 'storage.spec.ts'], use: { shape: 'calls' } },
-    // Needs servers that talk like DynamoDB and S3, see aws.ts.
-    ...(isThere ? [{ name: 'aws', use: { shape: 'aws' as const } }] : []),
-  ],
+  projects: [{ name: 'server' }, { name: 'calls', testIgnore: 'cloud.spec.ts', use: { shape: 'calls' } }],
 });

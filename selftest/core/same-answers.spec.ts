@@ -303,12 +303,15 @@ test('one', () => { let said; try { said = answer(); } catch (error) { said = [e
     project.env.EVERYTEST_RUNTIME = runtime;
     const { said, exitCode } = await project.check();
     expect(exitCode, said).toBe(0);
-    return said.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('= ')).sort();
+    if (!runtime) expect(said).toContain('a new value for a constant');
+    const lines = said.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('= '));
+    // What Node goes on with has said something in Rust before.
+    return Object.fromEntries(lines.map((line) => line.slice(2).split(/ (?=\[)/)));
   };
   const node = await found('node');
-  expect(node).toHaveLength(files.length);
-  expect(node).toContain('= a constant ["Assignment to constant variable."]');
-  expect(await found('native')).toEqual(node);
+  expect(Object.keys(node)).toHaveLength(files.length);
+  expect(node['a constant']).toBe('["Assignment to constant variable."]');
+  expect(await found('')).toEqual(node);
 });
 
 const TAGGED = `import { test } from 'everytest';

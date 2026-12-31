@@ -29,6 +29,7 @@ use crate::{
     plugins::{Need, Plugins},
     runtime,
     selection::Listed,
+    starting,
     web_server::WebServer,
 };
 
@@ -633,7 +634,8 @@ impl Launcher {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script(script)?;
-        let mut process = Command::new(&self.node)
+        let mut command = Command::new(&self.node);
+        command
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(runtime::script("start.cjs")?)
             .arg(script)
@@ -643,9 +645,8 @@ impl Launcher {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
+            .kill_on_drop(true);
+        let mut process = starting::start(&mut command).map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
         let ((out_ends, out_ended), (err_ends, err_ended)) = (watch::channel(0), watch::channel(0));

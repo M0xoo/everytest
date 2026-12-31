@@ -27,6 +27,7 @@ use crate::{
     Error, hash,
     output::Console,
     plugin::{command, content, is_ours, locate},
+    starting,
     trust::{self, Named},
     worker::{Call, Outbox, ToWorker, WorkerId},
 };
@@ -276,12 +277,13 @@ impl Plugin {
 
     fn run(name: &str, mut command: Command, executable: PathBuf, console: Console) -> Result<Arc<Self>, PluginError> {
         let built = modified(&executable);
-        let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| {
-            match not_here_yet(name).filter(|_| !executable.is_file()) {
-                Some(why) => PluginError::invalid(why),
-                None => PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())),
-            }
-        })?;
+        let mut process =
+            starting::start(command.stdin(Stdio::piped()).stdout(Stdio::piped())).map_err(|e| {
+                match not_here_yet(name).filter(|_| !executable.is_file()) {
+                    Some(why) => PluginError::invalid(why),
+                    None => PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())),
+                }
+            })?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };

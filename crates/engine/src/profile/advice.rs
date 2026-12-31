@@ -177,8 +177,11 @@ fn pauses(run: &Run, seen: &[Seen]) -> Vec<Finding> {
                 continue;
             }
             let unchanged = pause.iter().find(|segment| segment.detail == Some(phase::UNCHANGED));
-            let own =
-                test.actions.iter().find(|step| tenths(step.start) <= from + 5 && tenths(step.start + step.duration) + 5 >= to);
+            // A slow computer may begin or end the pause a moment outside of its step.
+            let own = test.actions.iter().find(|step| {
+                let (began, ended) = (tenths(step.start).max(from), tenths(step.start + step.duration).min(to));
+                ended.saturating_sub(began) * 2 > to - from
+            });
             let Some(place) = run.place(own.unwrap_or(next)) else { continue };
             let known = pauses.entry(place).or_insert(Pause { is_seen: true, ..Pause::default() });
             known.times += 1;
@@ -455,6 +458,13 @@ mod tests {
             assert!(!finding.is_at_most, "{moment}: {}", finding.evidence);
             assert_eq!(finding.evidence, "a fixed pause of 1.0 s: the page did not change any more after 200 ms");
         }
+    }
+
+    #[test]
+    fn a_pause_that_begins_a_moment_before_its_step_is_still_that_step() {
+        let mut ran = paused("a");
+        ran["phases"].as_array_mut().unwrap().push(json!({ "kind": "sleep", "at": 99.2, "ms": 0.8 }));
+        assert_eq!(found(Cause::FixedPause, json!([ran])).place.as_deref(), Some("a.spec.ts:3"));
     }
 
     #[test]

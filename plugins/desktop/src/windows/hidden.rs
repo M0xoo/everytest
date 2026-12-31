@@ -4,9 +4,9 @@
 use std::{
     env,
     ffi::c_void,
-    io,
+    io::{self, PipeReader, PipeWriter},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
-    process,
+    sync::{Mutex, PoisonError},
 };
 
 use windows::{
@@ -19,8 +19,8 @@ use windows::{
                 HDESK, UOI_FLAGS, UOI_NAME, USEROBJECTFLAGS,
             },
             Threading::{
-                CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentThreadId, GetExitCodeProcess, INFINITE,
-                PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentThreadId, INFINITE, PROCESS_INFORMATION,
+                ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
             },
         },
     },
@@ -29,18 +29,14 @@ use windows::{
 
 use super::process::{handle, job, size_of_it, wide};
 
-const NAME: &str = "everytest-";
+pub const NAME: &str = "everytest-";
 
-/// A process stays on the desktop that it starts on, and so do the apps that it starts. So this one starts itself again on a
-/// new desktop, and is only there to wait for that.
-pub fn move_there() -> io::Result<()> {
-    if desktop()?.starts_with(NAME) {
-        // The apps have no use for them.
-        return share_streams(HANDLE_FLAGS(0)).map(drop);
+/// Whether this process is one that [`run_there`] has started. Apps never get its streams, nor those that it was given.
+pub fn is_there() -> io::Result<bool> {
+    for stream in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+        share(stream, false)?;
     }
-    let name = format!("{NAME}{}", process::id());
-    let _desktop = create(&name).map_err(|error| io::Error::other(format!("cannot make a desktop for the apps: {error}")))?;
-    process::exit(run_there(&name)?.cast_signed())
+    Ok(desktop()?.starts_with(NAME))
 }
 
 /// Whether windows can be there at all. They cannot where nobody is signed in, such as in a service or over SSH.
@@ -81,45 +77,49 @@ fn create(name: &str) -> windows::core::Result<Owned<HDESK>> {
     }
 }
 
-/// Lets the processes that this one starts have its streams, or not.
-fn share_streams(flags: HANDLE_FLAGS) -> io::Result<[HANDLE; 3]> {
-    let share = |stream: RawHandle| -> io::Result<HANDLE> {
-        let stream = HANDLE(stream);
-        // Whoever started this may have given it no place for errors.
-        if !stream.is_invalid() {
-            // SAFETY: the streams are open as long as the process runs.
-            unsafe { SetHandleInformation(stream, HANDLE_FLAG_INHERIT.0, flags)? };
-        }
-        Ok(stream)
-    };
-    Ok([share(io::stdin().as_raw_handle())?, share(io::stdout().as_raw_handle())?, share(io::stderr().as_raw_handle())?])
+/// Lets the processes that this one starts have a stream, or not.
+fn share(stream: RawHandle, is_shared: bool) -> io::Result<HANDLE> {
+    let stream = HANDLE(stream);
+    // Whoever started this may have given it no place for errors.
+    if !stream.is_invalid() {
+        let flags = if is_shared { HANDLE_FLAG_INHERIT } else { HANDLE_FLAGS(0) };
+        // SAFETY: the stream is open as long as whoever calls this has it.
+        unsafe { SetHandleInformation(stream, HANDLE_FLAG_INHERIT.0, flags)? };
+    }
+    Ok(stream)
 }
 
-/// Runs this program on another desktop until it ends, and answers its exit code. It ends with this process at the latest.
-fn run_there(desktop: &str) -> io::Result<u32> {
+/// Runs this program on a new desktop, does `work` meanwhile and waits for its end. A process stays on the desktop that it
+/// starts on, and so do the apps that it starts. It ends with this process at the latest.
+pub fn run_there(desktop: &str, input: PipeReader, output: PipeWriter, work: impl FnOnce()) -> io::Result<()> {
+    /// A process gets all streams that are shared when it starts, also those for another one.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _desktop = create(desktop).map_err(|error| io::Error::other(format!("cannot make a desktop for the apps: {error}")))?;
     let (program, mut desktop) = (wide(env::current_exe()?), wide(desktop));
-    let [input, out, error] = share_streams(HANDLE_FLAG_INHERIT)?;
+    let (job, mut started) = (job()?, PROCESS_INFORMATION::default());
+    let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let mut about = STARTUPINFOW {
         lpDesktop: PWSTR(desktop.as_mut_ptr()),
         dwFlags: STARTF_USESTDHANDLES,
-        hStdInput: input,
-        hStdOutput: out,
-        hStdError: error,
+        hStdInput: share(input.as_raw_handle(), true)?,
+        hStdOutput: share(output.as_raw_handle(), true)?,
+        hStdError: share(io::stderr().as_raw_handle(), true)?,
         ..STARTUPINFOW::default()
     };
     about.cb = size_of_it(&about);
-    let (job, mut started) = (job()?, PROCESS_INFORMATION::default());
-    let mut code = 0;
     // SAFETY: all texts end in a zero and outlive the call, and the new handles are ours to close.
-    unsafe {
+    let process = unsafe {
         let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
         CreateProcessW(PCWSTR(program.as_ptr()), None, None, None, true, flags, None, None, &about, &raw mut started)?;
         let process = OwnedHandle::from_raw_handle(started.hProcess.0);
         let thread = OwnedHandle::from_raw_handle(started.hThread.0);
         AssignProcessToJobObject(handle(&job), handle(&process))?;
         ResumeThread(handle(&thread));
-        WaitForSingleObject(handle(&process), INFINITE);
-        GetExitCodeProcess(handle(&process), &raw mut code)?;
-    }
-    Ok(code)
+        process
+    };
+    drop((input, output, alone));
+    work();
+    // SAFETY: the process is ours.
+    unsafe { WaitForSingleObject(handle(&process), INFINITE) };
+    Ok(())
 }

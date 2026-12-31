@@ -20,11 +20,19 @@ jobs:
         with:
           node-version: 24
       - run: sudo chmod 666 /dev/kvm
-      - run: git checkout -q 935d7db5 -- crates plugins Cargo.lock && cargo build --release --locked && mkdir /tmp/before && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/before/ \;
+      - run: git checkout -q 6a448b83 -- crates plugins Cargo.lock && rm -rf plugins/folder && cargo build --release --locked && mkdir /tmp/before && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/before/ \;
       - run: git checkout -q HEAD -- crates plugins Cargo.lock && git diff --stat HEAD && cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
         id: built
-      - run: bash trial/slow.sh
-      - run: node selftest/run.mjs sandbox machine
+      - run: node trial/pairs.mjs
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo clippy --all-targets --locked -p everytest-remote -p everytest-vm -- -D warnings && cargo test --locked -p everytest-remote -p everytest-vm
+      - run: |
+          mkdir /tmp/one && cd /tmp/one
+          /tmp/after/everytest plugin check vm; vm=$?
+          /tmp/after/everytest plugin check folder; folder=$?
+          sleep 5; echo "LEFT:"; pgrep -af "firecracker|everytest-vm|everytest-folder" || echo nothing
+          echo "CHECK vm $vm folder $folder"; [ $vm$folder = 00 ]
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: node selftest/run.mjs sandbox machine remote
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-remote -p everytest-folder -p everytest-engine
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

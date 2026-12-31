@@ -223,11 +223,19 @@ fn options_of(manifest: &Manifest) -> Checked {
     Ok(options.iter().map(|option| option.name.as_str()).collect::<Vec<_>>().join(", "))
 }
 
+/// Numbers, `true` and `false` are what they would be in a file, and everything else is a text.
+fn read_option(value: &str) -> Value {
+    match serde_json::from_str(value) {
+        Ok(read @ (Value::Number(_) | Value::Bool(_))) => read,
+        _ => value.into(),
+    }
+}
+
 /// Sees whether a plugin does all that EveryTest needs of its kind, and answers whether it does.
 pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let program = locate(name, &directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
-    let options: Map<String, Value> = options.iter().map(|(key, value)| (key.clone(), value.as_str().into())).collect();
+    let options: Map<String, Value> = options.iter().map(|(key, value)| (key.clone(), read_option(value))).collect();
     let plugin = Plugin::start(&program, name).await?;
     let manifest = &plugin.manifest;
     println!("  {} {}, version {} of the messages", manifest.name, manifest.version, manifest.protocol);

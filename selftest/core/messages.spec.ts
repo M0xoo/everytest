@@ -105,3 +105,14 @@ test('a title is found from its start and to its end', async ({ project }) => {
     expect((await project.check('--list', '-g', grep)).said).toContain(found);
   }
 });
+
+test('says that Node is gone instead of waiting for it', async ({ project }) => {
+  project.write({
+    'node_modules/ends/index.js': 'exports.end = () => process.exit(0);\nexports.one = () => 1;\n',
+    'a.spec.ts': `import { test } from 'everytest';\nimport { end } from 'ends';\nend();\ntest('one', () => {});\n`,
+    'b.spec.ts': `import { test } from 'everytest';\nimport { one } from 'ends';\ntest(String(one()), () => {});\n`,
+  });
+  const { exitCode, stderr } = await project.check('--workers=1');
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain('b.spec.ts could not be loaded');
+});

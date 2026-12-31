@@ -328,6 +328,7 @@ impl Sending {
             id: run.id,
             branch: run.branch,
             commit: run.commit,
+            message: run.message,
             person: run.person,
             agent: run.agent,
             ci: run.ci,

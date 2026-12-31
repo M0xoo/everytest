@@ -154,6 +154,21 @@ test('a test that is set aside has to pass all the same', async ({ repair, proje
   expect({ answer, repaired }).toEqual({ answer: 'proven', repaired: ['orders.spec.ts:4 › orders'] });
 });
 
+test('a failed test that still waits with its server is in nobody\'s way', async ({ repair, project }) => {
+  repair.spec("'Order' }).click()", "'Order' }).click({ timeout: 500 })");
+  await repair.app('>Order<', '>Buy<');
+  const waits = async () => expect((await project.checkAgain('orders.spec.ts:4', '--retries', '0', '--continue=always')).said).toContain('It waits where it stopped');
+  await waits();
+  const { stdout, stderr } = await project.run([everytest, 'case', '--why', '--json']);
+  expect(stderr).toBe('');
+  expect(JSON.parse(stdout).cause.is).toBe('before');
+  await waits();
+  repair.spec("{ name: 'Order' }", "{ name: 'Buy' }");
+  const { answer, said } = await repair.prove();
+  expect(said).toBe('');
+  expect(answer).toBe('proven');
+});
+
 test('without a failure there is no repair', async ({ repair, project }) => {
   expect((await repair.prove()).answer).toBe('nothing');
   repair.spec("  await page.goto('/');\n  await fill", "  await page.goto('/?a');\n  await fill");

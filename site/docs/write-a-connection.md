@@ -169,7 +169,7 @@ sandbox:
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after 15 minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
 - says which options it has
 - refuses an action it does not know

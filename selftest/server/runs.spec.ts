@@ -441,7 +441,9 @@ test('nothing is added to a run that somebody stopped, nor with what came from a
   expect((await send(server, teller, 'PUT', picture, PNG)).status).toBe(200);
   expect((await rosa.ask('POST', `/runs/${run}/stop`)).status).toBe(200);
   for (const secret of [key, teller]) {
-    expect((await send(server, secret, 'POST', `${events}2`, lines(ended('a'), finished(true)))).status).toBe(409);
+    // Its command ends when it hears this.
+    const told = await send(server, secret, 'POST', `${events}2`, lines(ended('a'), finished(true)));
+    expect(told).toMatchObject({ status: 200, body: { lines: 2, state: 'stopped' } });
     expect((await send(server, secret, 'PUT', picture, PNG)).status).toBe(409);
   }
   expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ state: 'stopped', done: 0 });

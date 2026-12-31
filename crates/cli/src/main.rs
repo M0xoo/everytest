@@ -4,10 +4,12 @@ mod mcp;
 use std::{
     collections::HashMap,
     env, fs,
+    future::pending,
     hash::{BuildHasher, Hasher, RandomState},
     io::IsTerminal,
     net::SocketAddr,
     path::{Path, PathBuf},
+    pin::pin,
     process::ExitCode,
     time::Duration,
 };
@@ -354,6 +356,10 @@ struct CheckArgs {
     /// Milliseconds the whole run may take
     #[arg(long, value_name = "MS")]
     global_timeout: Option<u32>,
+    /// Milliseconds that loading a file, the global setup, the global teardown and a report of Playwright may take each,
+    /// instead of 30 minutes; 0 for as long as they want
+    #[arg(long, value_name = "MS")]
+    stage_timeout: Option<u32>,
     /// Stop after this many failures
     #[arg(long)]
     max_failures: Option<usize>,
@@ -537,6 +543,8 @@ async fn show_sandbox(directory: &Path) -> Result<bool> {
 const BUSY: &str =
     "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
 
+const STOPPED: &str = "somebody stopped this run on its page";
+
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
     let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
@@ -695,7 +703,11 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
+    let stopped = || {
+        let stopped = sender.as_ref().map(server::Sender::stopped);
+        async { if let Some(stopped) = stopped { stopped.await } else { pending().await } }
+    };
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone(), stopped())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
@@ -717,10 +729,17 @@ async fn check_here(
     mut options: Options,
     use_session: bool,
     show: impl Fn(Output) + Send + 'static,
+    stopped: impl Future<Output = ()>,
 ) -> Result<bool> {
+    let mut stopped = pin!(stopped);
     if use_session {
+        // The session ends a run when nobody waits for it any more.
+        let outcome = tokio::select! {
+            outcome = session::run(&directory, &options, &show) => outcome,
+            () = &mut stopped => return Err(Error::Setup(STOPPED.into())),
+        };
         // A run there can also leave a failed test there to carry on with.
-        match session::run(&directory, &options, &show).await {
+        match outcome {
             Ok(Some(outcome)) => return outcome,
             Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
@@ -728,10 +747,19 @@ async fn check_here(
         }
     }
     options.keep_after = None;
-    run_here(directory, options, show).await
+    run_until(directory, options, show, stopped).await
 }
 
 async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
+    run_until(directory, options, show, pending()).await
+}
+
+async fn run_until(
+    directory: PathBuf,
+    options: Options,
+    show: impl Fn(Output) + Send + 'static,
+    stopped: impl Future<Output = ()>,
+) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let printer = tokio::spawn(async move {
@@ -739,7 +767,15 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
             show(output);
         }
     });
-    let outcome = engine.run(options, sender).await;
+    let outcome = tokio::select! {
+        outcome = engine.run(options, sender) => outcome,
+        () = stopped => {
+            engine.abandon().await;
+            // What is left of the run may still hold the other end.
+            printer.abort();
+            Err(Error::Setup(STOPPED.into()))
+        }
+    };
     let _ = printer.await;
     // Windows cannot stop reading what they print, so the end of this process waits for them.
     if cfg!(windows) {
@@ -868,6 +904,7 @@ fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
 fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
+        stage_timeout: args.stage_timeout,
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,

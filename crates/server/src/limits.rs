@@ -193,6 +193,8 @@ pub struct Spent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Going {
     pub run: String,
+    /// A server before this one did not write it down.
+    #[serde(default)]
     pub account: String,
     /// Where its account keeps what it used.
     pub used: String,

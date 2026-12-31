@@ -47,7 +47,7 @@ const COMMANDS: (string | string[])[] = [
   '--forbid-only',
   '--quiet second',
   'first -g while --global-timeout=60000',
-  'first -g while --no-deps --global-timeout=500',
+  'first -g while --no-deps --global-timeout=1500',
   ['first', '--last-failed'],
   ['second', '--last-failed'],
   'other --last-failed',

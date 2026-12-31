@@ -10,7 +10,7 @@ mod table;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json,
@@ -33,6 +33,13 @@ struct Options {
     /// Another server that talks like AWS.
     endpoint: Option<String>,
 }
+
+const OPTIONS: &[(&str, &str)] = &[
+    ("table", "The DynamoDB table that keeps the entries"),
+    ("bucket", "The S3 bucket that keeps the files"),
+    ("region", "Where both are; without it, AWS_REGION says it"),
+    ("endpoint", "The address of another server that talks like AWS"),
+];
 
 struct Plug;
 
@@ -88,6 +95,12 @@ impl Plugin for Plug {
 
     fn actions(&self) -> Vec<Action> {
         Vec::new()
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        let settings =
+            OPTIONS.iter().map(|(name, description)| Setting { name: (*name).into(), description: (*description).into() });
+        Some(settings.collect())
     }
 
     fn kinds(&self) -> Vec<String> {

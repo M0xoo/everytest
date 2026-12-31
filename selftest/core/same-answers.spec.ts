@@ -38,7 +38,7 @@ const answers: Record<string, unknown> = {
   'Math.max': [Math.max(1, NaN), Math.min(NaN, 1), Math.max(), Math.max(1, undefined as any), Math.min(2, '1' as any)],
   'hypot': [Math.hypot(3, 4), Math.hypot(1, 2, 3), Math.hypot(NaN, Infinity), Math.hypot(0.1, 0.2, 0.3), Math.hypot()],
   'power': [1 ** NaN, Math.pow(1, Infinity), 2 ** 10],
-  'lengths': ['é😀a'.length, '😀'.charCodeAt(1), 'a😀b'.slice(3), 'a😀b'.indexOf('b'), '😀'.padStart(4, '-'), '😀b'.at(-1)],
+  'lengths': ['é😀a'.length, '😀'.charCodeAt(1), 'a😀b'.slice(3), 'a😀b'.indexOf('b'), '😀'.padStart(4, '-'), '😀b'.at(-1), 'a 😀 [b'.split(/ (?=\\[)/), 'x😀y'.match(/x.*/)?.[0], ('a' as any).name],
   'toFixed': [(1.005).toFixed(2), (2.5).toFixed(0), (1e21).toFixed(2), (-0.5).toFixed(0), (1.45).toFixed(1)],
   'localeCompare': [['b', 'a', 'B', 'A', '_', '1'].sort((a, b) => a.localeCompare(b)), 'a'.localeCompare('B'), 'a'.localeCompare('A')],
   'replace': [

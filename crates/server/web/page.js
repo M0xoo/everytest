@@ -166,7 +166,7 @@ export function recount(projects) {
 export function projectLinks(account, projects, here) {
   const link = (name, project, failing) => h('a', { href: runsOf(account, project), 'data-project': project, 'aria-current': here === (project ?? '') && 'page' }, h('span', {}, name), fails(failing));
   const all = projects.map(({ id, failing }) => link(id, id, failing));
-  const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
+  const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find', title: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
     for (const [at, { id }] of projects.entries()) all[at].hidden = !id.includes(event.target.value.trim().toLowerCase());
   } }));
   return h('nav', { class: 'projects', 'aria-label': 'Projects' }, projects.length !== 1 && link(projects.length ? 'All runs' : 'Runs'), find, all);

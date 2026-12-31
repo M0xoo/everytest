@@ -127,7 +127,8 @@ function fetched(name, to) {
   const there = process.env.THERE?.split(' ') ?? ['ssh', machine.replace('ssh://', '')];
   const line = command => execFileSync(there[0], [...there.slice(1), `cd "$(ls -td ~/everytest/*/'${name}' | head -1)" && ${command}`], { maxBuffer: 1 << 30 });
   mkdirSync(to);
-  execFileSync('tar', ['-xf', '-', '-C', to], { input: line('tar -cf - --exclude=./node_modules .') });
+  // A Mac's tar leaves at the end of the archive, before it was given the padding that follows.
+  execFileSync('sh', ['-c', 'tar -xf - -C "$0" && cat > /dev/null', to], { input: line('tar -cf - --exclude=./node_modules .') });
   return line('pwd -P').toString().trim();
 }
 

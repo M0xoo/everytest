@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Error, Filter, KEEP_AFTER, Options, Output, paths, plugin,
+    Again, Error, Filter, KEEP_AFTER, Options, Output, paths, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -248,6 +248,10 @@ impl Server {
         let mut options = Options {
             filters: filters(&asked.tests),
             grep: asked.grep,
+            again: Again {
+                finds: asked.projects.iter().flat_map(|name| ["--project".to_owned(), name.clone()]).collect(),
+                others: None,
+            },
             projects: asked.projects,
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,

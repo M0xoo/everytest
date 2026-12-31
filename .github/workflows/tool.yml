@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p out && cp -r trial out/ && mkdir -p out/compat/real && cp -r compat/real/projects out/compat/real/ && cp -r compat/time out/compat/ && mkdir out/bench && cp -r bench/todomvc out/bench/
-          for one in now:81d948d5f3ddb82d8805cce1ce4b683c3d4209db before:7cbc49e1c2c26bccb42f1657ffc98932134a760b still:a099b1ce9db9d3622b0bba7d2e4021389c45632b; do
+          for one in now:81d948d5f3ddb82d8805cce1ce4b683c3d4209db before:7cbc49e1c2c26bccb42f1657ffc98932134a760b still:554a54fd8110adb874d1d57006da7cfc96f7b650; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked
             mkdir "out/${one%%:*}"

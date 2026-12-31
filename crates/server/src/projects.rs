@@ -127,7 +127,7 @@ impl Accounts {
         }
     }
 
-    /// Removes a project, its keys and its runs.
+    /// Removes a project, its keys, its webhooks and its runs.
     pub async fn end_project(&self, me: &str, account: &str, id: &str) -> Result<(), Refused> {
         loop {
             let found = self.enter(me, account, Role::Owner).await?;
@@ -135,20 +135,24 @@ impl Accounts {
             let key = project_key(account, id);
             let project = self.store.read::<Kept>(key.clone()).await?.ok_or_else(|| no_project(account, id))?;
             let last = vec![removed(key, project.version)];
-            let keys = self.without_keys(account, |key| key.project == id).await?;
+            let mut others = self.without_keys(account, |key| key.project == id).await?;
+            others.extend(self.without_hooks(account, id).await?);
             // Before the project, as one with the same name may come after it. A run that begins now makes the write fail.
             self.forget_runs(account, Some(id)).await?;
-            if self.store.remove(keys, last, held).await? {
+            if self.store.remove(others, last, held).await? {
                 return Ok(());
             }
         }
     }
 
-    /// What removes all projects and keys of an account.
+    /// What removes all projects, webhooks and keys of an account.
     pub async fn without_projects(&self, account: &str) -> Result<Vec<Change>, PluginError> {
         let projects = self.store.list::<Kept>(&project_key(account, "")).await?;
-        let mut changes: Vec<_> =
-            projects.into_iter().map(|(id, project)| removed(project_key(account, &id), project.version)).collect();
+        let mut changes = Vec::new();
+        for (id, project) in projects {
+            changes.push(removed(project_key(account, &id), project.version));
+            changes.extend(self.without_hooks(account, &id).await?);
+        }
         changes.extend(self.without_keys(account, |_| true).await?);
         Ok(changes)
     }

@@ -34,6 +34,7 @@ clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 getrandom = "0.4"
 gif = "0.14"
+hmac = "0.13"
 http-body-util = "0.1"
 httpdate = "1"
 hyper = "1"

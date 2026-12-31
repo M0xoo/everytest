@@ -24,6 +24,7 @@
     "cd ../.. && npm run prisma:generate",
     "cd ../.. && npm run build -w @documenso/remix",
     "cd ../.. && npm run dx:up",
+    "for i in $(seq 60); do docker run --rm --network host postgres:15 pg_isready -q -h 127.0.0.1 -p 54320 && exit; sleep 1; done; exit 1",
     "cd ../.. && npm run prisma:migrate-dev",
     "cd ../.. && npm run prisma:seed"
   ],

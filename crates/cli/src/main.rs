@@ -4,10 +4,12 @@ mod mcp;
 use std::{
     collections::HashMap,
     env, fs,
+    future::pending,
     hash::{BuildHasher, Hasher, RandomState},
     io::IsTerminal,
     net::SocketAddr,
     path::{Path, PathBuf},
+    pin::pin,
     process::ExitCode,
     time::Duration,
 };
@@ -15,6 +17,7 @@ use std::{
 use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
     Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
+    plugin::farewell,
     profile::{Profile, Run, compare, trace},
     session, show,
 };
@@ -364,6 +367,10 @@ struct CheckArgs {
     /// Milliseconds the whole run may take
     #[arg(long, value_name = "MS")]
     global_timeout: Option<u32>,
+    /// Milliseconds that loading a file, the global setup, the global teardown and a report of Playwright may take each,
+    /// instead of 30 minutes; 0 for as long as they want
+    #[arg(long, value_name = "MS")]
+    stage_timeout: Option<u32>,
     /// Stop after this many failures
     #[arg(long)]
     max_failures: Option<usize>,
@@ -454,7 +461,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let code = runtime.block_on(act());
+    let code = runtime.block_on(async {
+        let code = act().await;
+        farewell().await;
+        code
+    });
     // On Windows a process that was left behind can keep what is read from it open forever.
     runtime.shutdown_timeout(Duration::from_secs(1));
     code
@@ -474,9 +485,9 @@ async fn act() -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(error) => Err(error),
         },
-        Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
         Command::Show { address } => server::show(&address).await.map(|()| true),
-        Command::Sandbox => show_sandbox(&directory),
+        Command::Sandbox => show_sandbox(&directory).await,
         Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),
         Command::Login { server, with, .. } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
@@ -520,9 +531,12 @@ async fn act() -> ExitCode {
 }
 
 /// Whether a run on another machine passed. One that was interrupted ends as it would have here.
-fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
+async fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     match ending? {
-        remote::Ending::Stopped => std::process::exit(130),
+        remote::Ending::Stopped => {
+            farewell().await;
+            std::process::exit(130)
+        }
         ending => Ok(ending == remote::Ending::Passed),
     }
 }
@@ -536,7 +550,7 @@ fn untyped(file: &Path) -> Result<()> {
 }
 
 /// Whether a run has all that `everytest.yml` asks for.
-fn show_sandbox(directory: &Path) -> Result<bool> {
+async fn show_sandbox(directory: &Path) -> Result<bool> {
     let Some(recipe) = sandbox::find(directory)? else {
         println!("  there is no {} here or in a folder above, so tests run as they are", sandbox::FILE);
         return Ok(true);
@@ -544,12 +558,19 @@ fn show_sandbox(directory: &Path) -> Result<bool> {
     let (plan, is_complete) = sandbox::plan(&recipe, |name| env::var_os(name).is_some_and(|value| !value.is_empty()));
     println!("  {}\n", recipe.folder.join(sandbox::FILE).display());
     print!("{plan}");
-    Ok(is_complete)
+    let Some(sandbox::Machine { plugin, options }) = recipe.machine else { return Ok(is_complete) };
+    let why = remote::why_no_sandbox(plugin, options, &recipe.folder.join(sandbox::FILE)).await?;
+    if let Some(why) = &why {
+        println!("\n  ! There can be no such machine here, so no test would run: {why}");
+    }
+    Ok(is_complete && why.is_none())
 }
 
 /// Why a run is on its own, and may find the ports of its servers taken.
 const BUSY: &str =
     "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
+
+const STOPPED: &str = "somebody stopped this run on its page";
 
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
@@ -565,13 +586,40 @@ async fn stop(all: bool) -> Result<()> {
     Ok(())
 }
 
-/// Puts what `everytest.yml` asks for into `options`, and answers the variables it lets in. None without such a file.
-fn prepare(directory: &Path, options: &mut Options) -> Result<Option<remote::Variables>> {
+/// Where `everytest.yml` wants the tests to run.
+#[derive(Clone)]
+struct Sandbox {
+    /// The variables it lets in.
+    given: remote::Variables,
+    machine: Option<sandbox::Machine>,
+    file: PathBuf,
+}
+
+impl Sandbox {
+    /// Runs the tests there, or on the machine `afar` if there is one.
+    async fn check(
+        self,
+        directory: &Path,
+        options: Options,
+        afar: Option<remote::Afar>,
+        show: &(dyn Fn(Output) + Sync),
+    ) -> Result<remote::Ending> {
+        let Some(sandbox::Machine { plugin, options: sandbox }) = self.machine else {
+            return remote::check_here(directory, options, self.given, show).await;
+        };
+        let asked = remote::Asked { plugin, options: sandbox, file: &self.file };
+        remote::check_in(asked, directory, options, self.given, afar, show).await
+    }
+}
+
+/// Puts what `everytest.yml` asks for into `options`, and answers where. None without such a file.
+fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     // Looking for tests starts nothing.
     let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
     let Some(recipe) = recipe else { return Ok(None) };
     options.ground = recipe.ground()?;
-    recipe.secrets(&options.env).map(Some)
+    let given = recipe.secrets(&options.env)?;
+    Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
 }
 
 fn profile(args: &ProfileArgs) -> Result<()> {
@@ -624,7 +672,7 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
     let mut options = options(args, again, &directory)?;
-    let given = prepare(&directory, &mut options)?;
+    let sandbox = prepare(&directory, &mut options)?;
     if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
         eprintln!(
             "PWDEBUG does nothing here, as there is no inspector. --headed shows the browser, and at a terminal a failed test stays open to carry on."
@@ -634,32 +682,50 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
-        // In CI nobody comes back for a failed test.
-        options.keep_after = options.keep_after.filter(|_| use_session);
-        // A group of that name in `machines.yml` means what it says there.
-        if on == server::CLOUD && !remote::names(&on, &directory)? {
-            return shown_afar(
-                server::check(proof, &directory, options, given.unwrap_or_default(), &|output| output.print()).await,
-            );
+        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
+            return Err(Error::Setup(format!(
+                "{} asks for the sandbox `{}`, which cannot start on {on}: each run has a machine of its own there. Without `machine`, \
+                 the tests run in that one",
+                sandbox::FILE,
+                machine.plugin
+            )));
         }
-        if proof.is_some() {
+        if proof.is_some() && !is_cloud {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        let given = given.unwrap_or_default();
+        let sandbox = match sandbox {
+            Some(sandbox) if sandbox.machine.is_some() => {
+                let run = || async {
+                    let show = |output: Output| output.print();
+                    let afar = remote::Afar::find(&on, &directory)?;
+                    shown_afar(sandbox.clone().check(&directory, options.clone(), Some(afar), &show).await).await
+                };
+                return until_agreed(run).await;
+            }
+            sandbox => sandbox,
+        };
+        // In CI nobody comes back for a failed test.
+        options.keep_after = options.keep_after.filter(|_| use_session);
+        let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
+        // A group of that name in `machines.yml` means what it says there.
+        if is_cloud {
+            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await).await;
+        }
         let run = || async {
             let show = |output: Output| output.print();
-            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await)
+            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await).await
         };
         return until_agreed(run).await;
     }
-    if let Some(given) = given {
+    if let Some(sandbox) = sandbox {
         if proof.is_some() {
             eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
         }
         options.keep_after = options.keep_after.filter(|_| use_session);
         let run = || async {
             let show = |output: Output| output.print();
-            shown_afar(remote::check_here(&directory, options.clone(), given.clone(), &show).await)
+            shown_afar(sandbox.clone().check(&directory, options.clone(), None, &show).await).await
         };
         return until_agreed(run).await;
     }
@@ -670,7 +736,11 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
+    let stopped = || {
+        let stopped = sender.as_ref().map(server::Sender::stopped);
+        async { if let Some(stopped) = stopped { stopped.await } else { pending().await } }
+    };
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone(), stopped())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
@@ -692,10 +762,17 @@ async fn check_here(
     mut options: Options,
     use_session: bool,
     show: impl Fn(Output) + Send + 'static,
+    stopped: impl Future<Output = ()>,
 ) -> Result<bool> {
+    let mut stopped = pin!(stopped);
     if use_session {
+        // The session ends a run when nobody waits for it any more.
+        let outcome = tokio::select! {
+            outcome = session::run(&directory, &options, &show) => outcome,
+            () = &mut stopped => return Err(Error::Setup(STOPPED.into())),
+        };
         // A run there can also leave a failed test there to carry on with.
-        match session::run(&directory, &options, &show).await {
+        match outcome {
             Ok(Some(outcome)) => return outcome,
             Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
@@ -703,10 +780,19 @@ async fn check_here(
         }
     }
     options.keep_after = None;
-    run_here(directory, options, show).await
+    run_until(directory, options, show, stopped).await
 }
 
 async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
+    run_until(directory, options, show, pending()).await
+}
+
+async fn run_until(
+    directory: PathBuf,
+    options: Options,
+    show: impl Fn(Output) + Send + 'static,
+    stopped: impl Future<Output = ()>,
+) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let printer = tokio::spawn(async move {
@@ -714,7 +800,15 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
             show(output);
         }
     });
-    let outcome = engine.run(options, sender).await;
+    let outcome = tokio::select! {
+        outcome = engine.run(options, sender) => outcome,
+        () = stopped => {
+            engine.abandon().await;
+            // What is left of the run may still hold the other end.
+            printer.abort();
+            Err(Error::Setup(STOPPED.into()))
+        }
+    };
     let _ = printer.await;
     // Windows cannot stop reading what they print, so the end of this process waits for them.
     if cfg!(windows) {
@@ -868,6 +962,7 @@ fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
 fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
+        stage_timeout: args.stage_timeout,
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,
@@ -889,6 +984,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         live: None,
         env: text_environment(),
         ground: Default::default(),
+        only_set_up: false,
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,

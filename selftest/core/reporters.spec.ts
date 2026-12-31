@@ -47,7 +47,7 @@ function junit(text: string) {
 function github(text: string) {
   const errors = text.split('\n').filter((line) => line.startsWith('::error'));
   // Without a place in the code, Playwright says only the file, and EveryTest where the test is.
-  const places = errors.map((line) => line.split('::')[1].replace(/(takes too long|should fail),line=.*/, '$1'));
+  const places = errors.map((line) => line.split('::')[1].replaceAll('\\', '/').replace(/(takes too long|should fail),line=.*/, '$1'));
   return [...new Set(places)].sort().join('\n');
 }
 
@@ -70,7 +70,7 @@ test.describe('for other programs', () => {
     test(name, async ({ project }) => {
       const { stdout, exitCode } = await run(project, [`--reporter=${reporter}`], { CI: '1', GITHUB_WORKSPACE: project.directory, ...env });
       expect(exitCode).toBe(1);
-      const said = read(stdout).replaceAll(project.directory, '<project>');
+      const said = read(stdout).replaceAll(JSON.stringify(project.directory).slice(1, -1), '<project>').replaceAll(/(<project>|file="tests)[^"]*/g, (path) => path.replaceAll(/\\+/g, '/'));
       expect(`${said}\n`).toMatchSnapshot(['reporters', `${name.replaceAll(' ', '-')}.txt`]);
     });
   }
@@ -125,10 +125,11 @@ test.describe('what Playwright has to write', () => {
     });
 
   test('is there when the cache is behind a link', async ({ project }) => {
-    install(project, `import(process.argv[process.argv.indexOf('--config') + 1]).then(async config => {
+    install(project, `const { pathToFileURL } = require('node:url');
+    import(pathToFileURL(process.argv[process.argv.indexOf('--config') + 1])).then(async config => {
       require('node:fs').writeFileSync('written', process.argv[2]);
       const [last] = config.default.reporter.at(-1);
-      new (await import(last)).default().onEnd();
+      new (await import(pathToFileURL(last))).default().onEnd();
     });`);
     mkdirSync(project.at('real'));
     symlinkSync(project.at('real'), project.at('linked'));

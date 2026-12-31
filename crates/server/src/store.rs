@@ -13,11 +13,11 @@ use everytest_engine::{
     plugin::{Event, Plugin, locate},
 };
 use everytest_protocol::{
-    Method, PluginError, SessionId,
+    ErrorCode, Method, PluginError, SessionId,
     connection::{self, Data, Start, Target},
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json,
-    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, Read, Restore, WRITE, Write},
+    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, ROOM, Read, Restore, WRITE, Write},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -46,7 +46,6 @@ pub struct Opened {
     program: PathBuf,
     target: Target,
     kinds: Vec<String>,
-    /// What nobody may read in an error.
     secrets: Vec<String>,
     running: Mutex<Arc<Running>>,
 }
@@ -54,6 +53,8 @@ pub struct Opened {
 struct Running {
     plugin: Plugin,
     session: SessionId,
+    /// What nobody may read in an error.
+    secrets: Vec<String>,
 }
 
 /// A program on a machine. It belongs to the plugin as it runs now, and not to one that is started again.
@@ -75,7 +76,27 @@ impl Running {
         let opened = plugin.open(target).await;
         let failed = |error: PluginError| hide(secrets, &format!("the plugin {name} does not start: {error}"));
         let (session, _) = opened.map_err(|error| Error::Setup(failed(error)))?;
-        Ok(Self { plugin, session })
+        Ok(Self { plugin, session, secrets: secrets.to_vec() })
+    }
+
+    /// Waits for an answer, but not for ever.
+    async fn answer<T>(
+        &self,
+        asked: impl Future<Output = std::result::Result<T, PluginError>>,
+    ) -> std::result::Result<T, PluginError> {
+        self.answer_within(PATIENCE, asked).await
+    }
+
+    async fn answer_within<T>(
+        &self,
+        patience: Duration,
+        asked: impl Future<Output = std::result::Result<T, PluginError>>,
+    ) -> std::result::Result<T, PluginError> {
+        let late = |_| PluginError::internal(format!("the plugin {} does not answer", self.plugin.manifest.name));
+        timeout(patience, asked).await.map_err(late)?.map_err(|mut error| {
+            error.message = hide(&self.secrets, &error.message);
+            error
+        })
     }
 }
 
@@ -119,10 +140,11 @@ impl Opened {
         let options = Map::from_iter([("machine".to_owned(), machine.into())]);
         let target = Target { directory: self.target.directory.clone(), options };
         let running = self.running().await?;
-        let (session, events) = running.plugin.open(&target).await?;
+        let (session, events) = running.answer(running.plugin.open(&target)).await?;
         let joined = Joined { running, session };
-        let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &Start { command }).await;
-        if let Err(error) = started {
+        let start = Start { command };
+        let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &start);
+        if let Err(error) = joined.running.answer(started).await {
             joined.end();
             return Err(error);
         }
@@ -141,18 +163,16 @@ impl Opened {
     ) -> std::result::Result<T, PluginError> {
         let running = self.running().await?;
         let asked = running.plugin.ask(Method::Call, Some(running.session), Some(action), params);
-        let late = |_| PluginError::internal(format!("the plugin {} does not answer", self.name));
-        let answer = timeout(patience, asked).await.map_err(late)?.map_err(|mut error| {
-            error.message = hide(&self.secrets, &error.message);
-            error
-        })?;
+        let answer = running.answer_within(patience, asked).await?;
         from_json(answer.as_deref())
     }
 }
 
 impl Joined {
     pub async fn pass_on(&self, data: Vec<u8>) -> std::result::Result<(), PluginError> {
-        self.running.plugin.ask(Method::Call, Some(self.session), Some(connection::WRITE), &Data { data }).await.map(|_| ())
+        let data = Data { data };
+        let written = self.running.plugin.ask(Method::Call, Some(self.session), Some(connection::WRITE), &data);
+        self.running.answer(written).await.map(|_| ())
     }
 
     pub fn end(&self) {
@@ -281,6 +301,19 @@ impl Store {
             files.ask_for::<()>(PATIENCE_FOR_COPY, RESTORE, &Restore { file: from.join(FILES), replace }).await?;
         }
         self.entries.ask_for(PATIENCE_FOR_COPY, RESTORE, &Restore { file: from.join(ENTRIES), replace }).await
+    }
+
+    /// For how many more bytes there is room, where the storage says so.
+    pub async fn room(&self) -> std::result::Result<Option<u64>, PluginError> {
+        let mut least = None;
+        for opened in [Some(&self.entries), self.files.as_ref()].into_iter().flatten() {
+            let room = match opened.ask::<Option<u64>>(ROOM, &()).await {
+                Err(error) if error.code == ErrorCode::Unsupported => None,
+                room => room?,
+            };
+            least = least.into_iter().chain(room).min();
+        }
+        Ok(least)
     }
 
     pub async fn keep(&self, name: String, bytes: &[u8], expires: u64) -> std::result::Result<(), PluginError> {

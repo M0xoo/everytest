@@ -1,0 +1,30 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- assertVisible: "Main page"
+- assertVisible: "main PAGE"
+- assertVisible: "Main.*"
+- assertNotVisible: "Main"
+- assertNotVisible: "Never shown"
+- assertNotVisible: "Row 60"
+- assertVisible:
+    id: "counter"
+    text: "Clicked 0"
+- assertVisible:
+    id: "double"
+- assertVisible:
+    css: "button.count"
+- assertNotVisible:
+    css: "button.nothing"
+- assertVisible:
+    text: "Double"
+    rightOf: "Clicked 0"
+- assertVisible:
+    text: "Clicked 0"
+    below: "Main page"
+- assertVisible:
+    id: "said"
+    index: 0
+- copyTextFrom:
+    id: "said"
+- assertTrue: ${maestro.copiedText == 'Hello nobody'}

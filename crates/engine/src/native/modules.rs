@@ -16,7 +16,7 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{GLOBAL, Obstacle, Translation, translate, translate_from};
+use everytest_playwright::{GLOBAL, OF_PROCESS, Obstacle, Translation, translate, translate_from};
 
 use super::{
     STACK, World,
@@ -35,7 +35,7 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
-use crate::formats;
+use crate::{formats, paths};
 
 /// The name under which a file that is no ES module, or JSON, exports all it is.
 const REQUIRED: &str = "module.exports";
@@ -395,7 +395,7 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
-const MAESTRO: &str = include_str!("maestro.ts");
+const MAESTRO: &str = concat!(include_str!("maestro.ts"), include_str!("faker.ts"));
 const MAESTRO_FILE: &str = "/everytest/maestro.ts";
 
 /// Whether a file is a part of this program, which nobody wants to hear about.
@@ -436,7 +436,7 @@ pub fn complete(path: PathBuf) -> Option<PathBuf> {
     let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
-    fs::canonicalize(found).ok()
+    paths::canonical(&found).ok()
 }
 
 impl Modules {
@@ -739,8 +739,16 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
     };
     let translated = translated
         .map_err(|error| Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at }))?;
-    let Translation { module, mut obstacles, globals, methods, declared } = translated;
+    let Translation { module, mut obstacles, globals, mut methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
+    // Known before anything runs: Node starts the test anew, and what it did to files until then would still be there.
+    methods.retain(|(name, at)| {
+        let of_process = name.strip_prefix(OF_PROCESS);
+        if of_process.is_some_and(|method| !process::METHODS.contains(&method)) {
+            gap(*at, format!("{name}()"));
+        }
+        of_process.is_none()
+    });
     let mut borrowed = HashSet::new();
     let is_common = module.exports.is_empty() && globals.iter().any(|(name, _)| matches!(&**name, "module" | "exports"));
     for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {

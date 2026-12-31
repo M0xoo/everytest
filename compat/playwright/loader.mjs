@@ -2,7 +2,7 @@
 // `@playwright/test` answered by us.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire, findPackageJSON, registerHooks, stripTypeScriptTypes } from 'node:module';
 import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,6 +27,19 @@ function findFile(path) {
   for (const extension of EXTENSIONS) if (isFile(path + extension)) return path + extension;
   for (const extension of EXTENSIONS) if (isFile(join(path, `index${extension}`))) return join(path, `index${extension}`);
   return null;
+}
+
+/** The file that a path in another package of the same repository means, as `require` would find it: a file before a folder. */
+function findInPackage(specifier, directory) {
+  const [, name, path] = /^((?:@[^/]+\/)?[^/]+)\/(.+)$/.exec(specifier) ?? [];
+  if (!name) return null;
+  const home = join(directory, 'node_modules', name);
+  if (!existsSync(home)) return directory === dirname(directory) ? null : findInPackage(specifier, dirname(directory));
+  const place = realpathSync(home);
+  if (place.split(sep).includes('node_modules')) return null;
+  const description = join(place, 'package.json');
+  if (existsSync(description) && JSON.parse(readFileSync(description, 'utf8')).exports) return null;
+  return findFile(join(place, path));
 }
 
 /** The files of the project that are in use, as they were when they were loaded. */
@@ -159,7 +172,7 @@ function resolve(specifier, context, next) {
   const importer = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : null;
   if (importer && !importer.includes('/node_modules/') && !specifier.startsWith('node:')) {
     const directory = dirname(importer);
-    const found = /^\.{0,2}\//.test(specifier) ? findFile(resolvePath(directory, specifier)) : resolveAlias(specifier, directory);
+    const found = /^\.{0,2}\//.test(specifier) ? findFile(resolvePath(directory, specifier)) : resolveAlias(specifier, directory) ?? findInPackage(specifier, directory);
     // `require` knows files by their path, `import` by their address.
     const isRequired = context.conditions?.includes('require');
     if (found) return { ...next(isRequired ? found : pathToFileURL(found).href, context), shortCircuit: true };

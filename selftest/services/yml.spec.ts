@@ -34,13 +34,20 @@ for (const name of ['PG', 'MY']) test.describe(name, () => {
 test.describe('the others', () => {
   test.use({
     redisOptions: { url: process.env.CACHE }, mongodbOptions: { url: process.env.PAPERS }, kafkaOptions: { url: process.env.LOG },
-    rabbitmqOptions: { server: process.env.POST }, s3Options: { url: process.env.FILES },
+    s3Options: { url: process.env.FILES },
   });
   test('redis', async ({ redis }) => { await redis.set('a', 'b'); await expect(redis.key('a')).toHaveValue('b'); });
   test('mongodb', async ({ mongodb }) => { await mongodb.insert('things', { name: 'mine' }); await expect(mongodb.find('things')).toHaveCount(1); });
   test('kafka', async ({ kafka }) => { await kafka.send('things', { name: 'mine' }); await expect(kafka.topic('things')).toContainMessage({ name: 'mine' }); });
-  test('rabbitmq', async ({ rabbitmq }) => { await rabbitmq.declare('things'); await rabbitmq.publish('things', { name: 'mine' }); await expect(rabbitmq.published('things')).toContainMessage({ name: 'mine' }); });
   test('s3', async ({ s3 }) => { await s3.put('things/a.json', { name: 'mine' }); await expect(s3.object('things/a.json')).toHaveValue({ name: 'mine' }); });
+});
+// Its fixture also needs the port for management, which the address does not have, so the server itself is asked.
+test('rabbitmq', async ({ terminal }) => {
+  const { username, password, port, pathname } = new URL(process.env.POST!);
+  const id = (await terminal.exec(['docker', 'ps', '-q', '--filter', 'publish=' + port])).stdout.trim();
+  expect((await terminal.exec(['docker', 'exec', id, 'rabbitmqctl', 'authenticate_user', username, password])).stdout).toContain('Success');
+  const permissions = await terminal.exec(['docker', 'exec', id, 'rabbitmqctl', '-q', 'list_permissions', '-p', decodeURIComponent(pathname.slice(1))]);
+  expect(permissions.stdout).toContain(username);
 });
 test('words', () => console.log(process.env.WORDS));
 `;

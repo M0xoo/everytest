@@ -47,12 +47,13 @@ const test = base.extend<{ asked: () => string[] }>({
   shop: async ({ shop, project }, use) => {
     shop.write({
       'store.mjs': STORE,
+      'put.mjs': 'const [, , place, authorization] = process.argv; await fetch(`http://${place}`, { headers: { authorization } });',
       'a.spec.ts': SPEC,
       'everytest.yml': `sandbox:
   services:
     store: { plugin: ./store.mjs, seen: ${shop.seen}/asked }
   setup:
-    run: node -e "fetch('http://{store.host}:{store.port}/chair', { headers: { authorization: '{store.password}' } })"
+    run: node put.mjs {store.host}:{store.port}/chair {store.password}
     when: always
   env: { STORE_URL: "{store.url}", STORE_HOST: "{store.host}", STORE_PORT: "{store.port}", STORE_USER: "{store.user}", STORE_WORD: "{store.password}", STORE_NAME: "{store.name}" }
 `,

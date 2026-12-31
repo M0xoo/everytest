@@ -61,6 +61,15 @@ test('what is hidden names an element that refers to it, with all it holds', asy
   await expect(page.locator('#told')).toHaveAccessibleDescription('a choice');
 });
 
+test('what stands in a line as a block is a word of its own in a name', async ({ page }) => {
+  await page.setContent(`<style>.apart { display: inline-block } .row { display: inline-flex }</style>
+    <label for="title">Title<span class="apart">*</span></label><input id="title">
+    <button id="row">Save<span class="row">all</span><i>s</i></button><button id="lines">One<br>two</button>`);
+  await expect(page.getByRole('textbox', { name: 'Title *', exact: true })).toHaveCount(1);
+  await expect(page.locator('#row')).toHaveAccessibleName('Save all s');
+  await expect(page.locator('#lines')).toHaveAccessibleName('One two');
+});
+
 test('an element in what names it is a part of its name', async ({ page }) => {
   await page.setContent(`<h5 id="title">Question <span><button id="clear" aria-labelledby="title"><b>Clear</b></button></span></h5>
     <div id="around">Name <input id="typed" aria-labelledby="around" value="Ada"></div>

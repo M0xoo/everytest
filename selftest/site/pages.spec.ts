@@ -87,7 +87,7 @@ test('the guides from other tools all have the same parts', () => {
   }
 });
 
-const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp' };
+const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp', woff2: 'font/woff2' };
 
 const serve = (page: Page, site: string) => page.route('**/*', async (route) => {
   const url = new URL(route.request().url());

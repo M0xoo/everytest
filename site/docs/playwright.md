@@ -98,7 +98,7 @@ On a Mac the app's windows stay invisible and do not take the focus. On Linux th
 Some things cannot be translated yet. They still work, if Node 22.15 or newer is installed:
 
 - A package or helper file that has nothing to do with Playwright, such as a database client, runs in a Node process next to the test.
-- A test file that uses a part of Playwright that is not built in Rust yet runs in Node as a whole.
+- A test file that uses a part of Playwright, or of JavaScript, that is not built in Rust yet runs in Node as a whole.
 
 A run says how many files Node had to run, and names the first five with the line and the reason.
 

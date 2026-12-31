@@ -687,7 +687,9 @@ impl Translator<'_> {
                     .iter()
                     .map(|item| match item {
                         ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
-                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        ast::ArrayExpressionElement::Elision(gap) => {
+                            Item::One(Expr { at, kind: self.obstacle(gap.span, "a list with an empty place") })
+                        }
                         other => Item::One(self.expression(other.to_expression())),
                     })
                     .collect(),
@@ -825,7 +827,9 @@ impl Translator<'_> {
                     .iter()
                     .map(|item| match item {
                         ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
-                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        ast::ArrayExpressionElement::Elision(gap) => {
+                            Item::One(Expr { at, kind: self.obstacle(gap.span, "a list with an empty place") })
+                        }
                         other => Item::One(self.wait(other.to_expression())),
                     })
                     .collect(),
@@ -1215,13 +1219,13 @@ impl Translator<'_> {
         let at = self.at(template.span);
         let callee = Box::new(self.expression(&tagged.tag));
         let raw = template.quasis.iter().map(|part| part.value.raw.as_str().into()).collect();
-        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: texts_of(template), raw } });
+        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: self.texts_of(template), raw } });
         let values = template.expressions.iter().map(|value| Item::One(self.expression(value)));
         ExprKind::Call { callee, arguments: [texts].into_iter().chain(values).collect(), optional: false }
     }
 
     fn template(&mut self, template: &ast::TemplateLiteral) -> ExprKind {
-        let texts = texts_of(template);
+        let texts = self.texts_of(template);
         ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() }
     }
 
@@ -1237,9 +1241,25 @@ impl Translator<'_> {
     }
 
     fn text(&mut self, literal: &ast::StringLiteral) -> Name {
+        if literal.value.has_lone_surrogate() {
+            self.obstacle(literal.span, HALF);
+        }
         literal.value.display().to_string().into()
     }
+
+    fn texts_of(&mut self, template: &ast::TemplateLiteral) -> Vec<Name> {
+        if template.quasis.iter().any(|part| part.value.cooked.is_some_and(|text| text.has_lone_surrogate())) {
+            self.obstacle(template.span, HALF);
+        }
+        let text = |part: &ast::TemplateElement| {
+            part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
+        };
+        template.quasis.iter().map(text).collect()
+    }
 }
+
+/// What texts cannot hold here.
+const HALF: &str = "a text with half of a character";
 
 /// The label of a single turn of a loop that has a label.
 fn next_turn(label: &str) -> Name {
@@ -1318,11 +1338,4 @@ fn element_of(at: Position, kind: ExprKind, properties: Vec<Entry>, key: Expr) -
         field(at, "props", ExprKind::Object(properties)),
         field(at, "key", key.kind),
     ])
-}
-
-fn texts_of(template: &ast::TemplateLiteral) -> Vec<Name> {
-    let text = |part: &ast::TemplateElement| {
-        part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
-    };
-    template.quasis.iter().map(text).collect()
 }

@@ -62,6 +62,12 @@ async function start(session, room, command) {
     room.asked('start');
     await sleep(2000);
   }
+  if (room.without === 'speed' && !room.from) {
+    for (let part = 1; part <= 7; part++) {
+      send({ event: 'said', session, data: { text: `Downloading part ${part}` } });
+      await sleep(5000);
+    }
+  }
   const child = (room.child = spawn('/bin/sh', ['-c', command], { env: environment(room) }));
   const tell = (event, data) => send({ event, session, data });
   child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));

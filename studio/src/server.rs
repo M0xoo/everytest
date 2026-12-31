@@ -127,6 +127,19 @@ pub struct Fix {
     pub since: u64,
 }
 
+#[derive(Default, Deserialize)]
+pub struct Fixes {
+    pub fixes: Vec<Fix>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub failing: usize,
+}
+
 #[derive(Deserialize)]
 pub struct Runs {
     pub runs: Vec<Run>,
@@ -186,15 +199,16 @@ impl Server {
         self.ask(&format!("/v1/accounts/{account}/runs"), &asked)
     }
 
-    pub fn fixes(&self, account: &str) -> Result<Vec<Fix>, Problem> {
-        #[derive(Deserialize)]
-        struct Fixes {
-            fixes: Vec<Fix>,
-        }
-        self.ask::<Fixes>(&format!("/v1/accounts/{account}/fixes"), &[]).map(|known| known.fixes)
+    /// What the newest run of each project and branch says.
+    pub fn fixes(&self, account: &str) -> Result<Fixes, Problem> {
+        self.ask(&format!("/v1/accounts/{account}/fixes"), &[])
     }
 
-    fn picture(&self, id: &str, name: &str) -> Option<Vec<u8>> {
+    pub fn run(&self, id: &str) -> Result<Run, Problem> {
+        self.ask(&format!("/v1/runs/{id}"), &[])
+    }
+
+    pub fn picture(&self, id: &str, name: &str) -> Option<Vec<u8>> {
         self.get(&format!("/v1/runs/{id}/pictures/{name}"), &[]).ok()?.body_mut().read_to_vec().ok()
     }
 
@@ -206,15 +220,8 @@ impl Server {
         let mut line = String::new();
         while lines.read_line(&mut line).is_ok_and(|read| read > 0) && line.ends_with('\n') {
             *heard += 1;
-            if let Ok(mut event) = serde_json::from_str(&line) {
-                if let Event::Screen { shows, .. } = &mut event
-                    && let Shown::File(name) = shows
-                {
-                    *shows = Shown::Picture(BASE64_STANDARD.encode(self.picture(id, name).unwrap_or_default()));
-                }
-                if !tell(event) {
-                    return Ok(false);
-                }
+            if serde_json::from_str(&line).is_ok_and(|event| !tell(event)) {
+                return Ok(false);
             }
             line.clear();
         }
@@ -252,13 +259,9 @@ impl Server {
     }
 }
 
-impl Keeper for Server {
-    /// Those of a team are asked for page by page, see [`Server::runs`].
-    fn list(&self) -> Vec<Past> {
-        Vec::new()
-    }
-
-    fn tell(&self, id: &str, tell: &dyn Fn(News) -> bool) {
+impl Server {
+    /// What [`Keeper::tell`] does, with the names of the pictures only.
+    pub fn hear(&self, id: &str, tell: &dyn Fn(News) -> bool) {
         let (mut heard, mut finished, mut failures) = (0, None, 0);
         let problem = loop {
             let before = heard;
@@ -272,7 +275,7 @@ impl Keeper for Server {
             match told {
                 Ok(false) => return,
                 Ok(true) if finished.is_some() => break finished.flatten(),
-                Ok(true) => match self.ask::<Run>(&format!("/v1/runs/{id}"), &[]) {
+                Ok(true) => match self.run(id) {
                     Ok(run) if !run.state.goes_on() => break run.why,
                     _ => {}
                 },
@@ -283,6 +286,25 @@ impl Keeper for Server {
             thread::sleep(Duration::from_secs(1));
         };
         tell(News::Over { is_ok: problem.is_none(), said: problem.unwrap_or_default() });
+    }
+}
+
+impl Keeper for Server {
+    /// Those of a team are asked for page by page, see [`Server::runs`].
+    fn list(&self) -> Vec<Past> {
+        Vec::new()
+    }
+
+    fn tell(&self, id: &str, tell: &dyn Fn(News) -> bool) {
+        self.hear(id, &|mut news| {
+            if let News::Happened(event) = &mut news
+                && let Event::Screen { shows, .. } = &mut **event
+                && let Shown::File(name) = shows
+            {
+                *shows = Shown::Picture(BASE64_STANDARD.encode(self.picture(id, name).unwrap_or_default()));
+            }
+            tell(news)
+        });
     }
 
     /// The server is not sent any code.

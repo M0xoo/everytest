@@ -237,7 +237,7 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 
 | | |
 |---|---|
-| `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
+| `minutes` | How many an account has in a calendar month, by the clock of UTC. Every second counts, and a machine that is paid for by the minute counts at least that long |
 | `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
 | `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
@@ -249,7 +249,7 @@ Whatever you leave out has no limit, except `longest`. A project and a key can h
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
 
-A run can have several machines. Each counts for itself, with its own minutes. If a limit never allows as many as the run wants, it gets fewer and says why.
+A run can have several machines. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
 Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
@@ -281,4 +281,4 @@ sign-in:
 
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/) and [Write a way in for CI](/docs/write-a-ci/) say how. The messages of `machines` are in [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs), and can still change. Ours use nothing else.

@@ -300,14 +300,15 @@ describe('asking directly', () => {
 });
 
 describe('a request of a page that is left', () => {
-  const later = (value) => new Promise((resolve) => setTimeout(resolve, 400, value));
+  // Long enough that the old page is gone first, also on a slow machine.
+  const later = (value) => new Promise((resolve) => setTimeout(resolve, 1000, value));
   const cases = {
-    'that the server still thinks about': [400, undefined],
+    'that the server still thinks about': [1000, undefined],
     'that a test still thinks about': [0, () => later()],
     'that a test still thinks about, to see the answer': [0, (req) => later().then(() => { req.continue(() => {}); })],
-    'that the server still thinks about, though a test wants to see the answer': [400, (req) => { req.continue(() => {}); }],
+    'that the server still thinks about, though a test wants to see the answer': [1000, (req) => { req.continue(() => {}); }],
     'whose answer a test still thinks about': [0, (req) => { req.continue(() => later()); }],
-    'that a test answers late': [0, (req) => { req.reply({ delay: 400, body: { slow: 'mine' } }); }],
+    'that a test answers late': [0, (req) => { req.reply({ delay: 1000, body: { slow: 'mine' } }); }],
   };
   for (const [index, [name, [ms, handler]]] of Object.entries(cases).entries()) {
     it(name, () => {

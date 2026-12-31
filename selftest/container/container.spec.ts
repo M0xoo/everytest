@@ -34,6 +34,8 @@ test('a server, its owner, a run with a failure, and all of it after a new start
   const answers = () => expect.poll(async () => (await ask('GET', '').catch(() => ({ status: 0 }))).status, { timeout: 60_000 }).toBe(200);
 
   writeFileSync(join(folder, '.env'), 'ADDRESS=localhost\n');
+  // Some machines of GitHub have a program of their own at 127.0.0.2:443.
+  writeFileSync(join(folder, 'compose.override.yml'), 'services: { proxy: { ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"] } }\n');
   try {
     await compose('up', '--detach');
     await answers();
@@ -55,6 +57,8 @@ test('a server, its owner, a run with a failure, and all of it after a new start
 
     // As when the computer loses its power, and then with new containers.
     await compose('kill');
+    // It can come back before Docker knows that all have ended, and `up` leaves alone what it takes for running.
+    await expect.poll(() => compose('ps', '--quiet', '--status', 'running')).toBe('');
     await compose('up', '--detach');
     await answers();
     expect(await runs()).toEqual(before);

@@ -1,8 +1,13 @@
 // Every example is run, or at least read where it needs a phone.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { CATALOG, FILES, SKILL, blocks, expect, read, steady, test } from './docs';
 
 /** What needs a phone, or an app that only its author has. */
 const PHONES = /\b(androidOptions|iosOptions|desktopOptions)\b/;
+/** What a config names plugins for, and what `plugin new` calls it. */
+const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', reporter: 'report' };
 const at = ({ file, line }) => `${file}:${line}`;
 
 for (const file of FILES) {
@@ -37,7 +42,13 @@ for (const file of FILES) {
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
       const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron/.test(code);
-      const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
+      const [, key, plugin] = (isConfig && /^ {2}(\w+): .*'(\.\/tools\/[\w-]+\.mjs)'/m.exec(code)) || [];
+      if (plugin) {
+        expect((await shop.run(['everytest', 'plugin', 'new', KINDS[key], plugin])).exitCode).toBe(0);
+        const sha256 = createHash('sha256').update(readFileSync(join(shop.folder, plugin))).digest('hex');
+        shop.write('everytest.lock', JSON.stringify({ programs: { [plugin]: { sha256 } } }));
+      }
+      const { exitCode, said } = await shop.run(['everytest', 'check', ...(needsMore ? ['--list'] : ['--continue', 'never'])], plugin && { env: { CI: '1' } });
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
     });
@@ -126,10 +137,10 @@ for (const file of FILES) {
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
   let help = '';
-  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
+  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile'], ['prove'], ['case'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install', '--repo', '--port', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];
+  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

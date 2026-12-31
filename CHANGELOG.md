@@ -41,6 +41,12 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   service of your own. With a key, `everytest check` sends its run there while it goes on;
   jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
+- `plugins` in the config: which program stands for a name, also in place of a plugin that comes with EveryTest.
+- `everytest plugin new` and `everytest plugin check` for each kind of plugin: an example to start from, and what it has to do.
+- Test files in formats of your own: a plugin writes them as tests, with failures at the lines of the original, or runs them
+  itself.
+- Secret options of plugins: `{ secret: 'NAME' }` takes the value from the environment, or from a plugin for your password store.
+- Reports of your own: a plugin that is told what happens in a run while it goes on.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - The end of a run says why tests were skipped, each reason once with the number of its tests.
 - `everytest profile` also says what would make a run faster, with the line, the evidence and about how much it saves.
@@ -50,13 +56,18 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there. A server that only shows a change after a restart
   is restarted for it.
+- `everytest.aside.json` sets a flaky test aside, with a reason and an end date: it still runs and is reported, but does not fail the
+  run.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
-- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
-  and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.
+- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field
+  or expects there, what an address says after names such as `?token=`, and environment variables with names such as
+  `SHOP_PASSWORD` or `API_TOKEN`.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. Reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
+- `everytest prove` says whether a repaired test still checks what it did before, whoever repaired it: it compares the code, and
+  runs the tests before and after. `everytest case` says all that is known about a failure, and with `--why` which commit it is from.
 - An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
   what happens in a run.

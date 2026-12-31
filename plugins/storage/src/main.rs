@@ -8,7 +8,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json, serve,
@@ -190,7 +190,19 @@ impl Plugin for Storage {
     }
 
     fn actions(&self) -> Vec<Action> {
-        Vec::new()
+        let action = |name: &str, kind, description: &str| Action { name: name.into(), description: description.into(), kind };
+        vec![
+            action(READ, ActionKind::Read, "An entry"),
+            action(LIST, ActionKind::Read, "The entries whose keys begin alike"),
+            action(WRITE, ActionKind::Act, "Changes entries, all or none"),
+            action(KEEP, ActionKind::Act, "Keeps a file"),
+            action(FETCH, ActionKind::Read, "What is in a file"),
+            action(DROP, ActionKind::Act, "Removes the files whose names begin alike"),
+        ]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "file".into(), description: "The database, from the folder of server.yml".into() }])
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -200,7 +212,7 @@ impl Plugin for Storage {
     async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Entries> {
         let Target { directory, options } = from_json(config)?;
         let file = options.get("file").and_then(|file| file.as_str());
-        let file = directory.join(file.ok_or_else(|| PluginError::invalid("store needs a `file`"))?);
+        let file = directory.join(file.ok_or_else(|| PluginError::invalid("storage needs a `file`"))?);
         Entries::open(&file).map_err(|error| PluginError::invalid(format!("cannot open {}: {error}", file.display())))
     }
 

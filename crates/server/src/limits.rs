@@ -119,42 +119,42 @@ impl Month {
 /// What an account used in a month.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Used {
-    pub minutes: u32,
+    pub seconds: u32,
     pub parts: Vec<Part>,
     /// What is set aside for the machines that are on, by their names.
     pub held: BTreeMap<String, Part>,
 }
 
-/// The minutes of one who ran something in one project.
+/// The time of one who ran something in one project.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Part {
     /// The key it was done with.
     pub key: Option<String>,
     pub by: By,
     pub project: String,
-    pub minutes: u32,
+    pub seconds: u32,
 }
 
 impl Used {
     /// Gives back what was set aside for a machine, and counts what it used.
-    pub fn end(&mut self, name: &str, minutes: u32, is_known: bool) {
+    pub fn end(&mut self, name: &str, seconds: u32, is_known: bool) {
         let Some(held) = self.held.remove(name) else { return };
-        self.minutes += minutes;
-        if !is_known || minutes == 0 {
+        self.seconds += seconds;
+        if !is_known || seconds == 0 {
             return;
         }
         let is_same = |part: &&mut Part| {
             part.key == held.key && part.project == held.project && part.by.kind == held.by.kind && part.by.name == held.by.name
         };
         match self.parts.iter_mut().find(is_same) {
-            Some(part) => part.minutes += minutes,
-            None => self.parts.push(Part { minutes, ..held }),
+            Some(part) => part.seconds += seconds,
+            None => self.parts.push(Part { seconds, ..held }),
         }
     }
 
-    /// How many minutes the parts have that `is_meant` picks: those used, and those set aside.
+    /// How many seconds the parts have that `is_meant` picks: those used, and those set aside.
     pub fn sum(&self, is_meant: impl Fn(&Part) -> bool) -> (u32, u32) {
-        let sum = |parts: &mut dyn Iterator<Item = &Part>| parts.filter(|part| is_meant(part)).map(|part| part.minutes).sum();
+        let sum = |parts: &mut dyn Iterator<Item = &Part>| parts.filter(|part| is_meant(part)).map(|part| part.seconds).sum();
         (sum(&mut self.parts.iter()), sum(&mut self.held.values()))
     }
 }
@@ -177,8 +177,8 @@ pub struct Going {
     pub used: String,
     /// In milliseconds since 1970.
     pub since: u64,
-    /// How many it may take.
-    pub minutes: u32,
+    /// How many seconds it may take.
+    pub seconds: u32,
     /// The most that it can cost.
     pub most: u64,
     pub is_on: bool,
@@ -191,7 +191,7 @@ pub struct Going {
 impl Going {
     /// In milliseconds since 1970.
     pub fn deadline(&self) -> u64 {
-        self.since + u64::from(self.minutes) * 60_000
+        self.since + u64::from(self.seconds) * 1000
     }
 }
 
@@ -219,13 +219,27 @@ pub fn millionths(dollars: f64) -> u64 {
 }
 
 /// The most that a machine costs that is on for so long.
-pub fn most(offer: &Offer, minutes: u32) -> u64 {
-    millionths(offer.start) + millionths(offer.minute) * u64::from(minutes)
+pub fn most(offer: &Offer, seconds: u32) -> u64 {
+    millionths(offer.start) + (millionths(offer.minute) * u64::from(seconds)).div_ceil(60)
 }
 
-/// How many minutes something took. One that has begun counts.
-pub fn minutes(since: u64, until: u64) -> u32 {
-    u32::try_from(until.saturating_sub(since).div_ceil(60_000)).unwrap_or(u32::MAX).max(1)
+/// How many seconds something took. One that has begun counts.
+pub fn seconds(since: u64, until: u64) -> u32 {
+    u32::try_from(until.saturating_sub(since).div_ceil(1000)).unwrap_or(u32::MAX).max(1)
+}
+
+/// So many seconds as minutes. One that has begun counts.
+pub fn minutes(seconds: u32) -> u32 {
+    seconds.div_ceil(60)
+}
+
+/// So many seconds, for people to read.
+pub fn length(seconds: u32) -> String {
+    match (seconds / 60, seconds % 60) {
+        (minutes, 0) => format!("{minutes} min"),
+        (0, seconds) => format!("{seconds} s"),
+        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    }
 }
 
 /// What there is to say to a run that wants something of which only so much is there.
@@ -238,12 +252,12 @@ pub enum Left {
     Nothing,
 }
 
-/// What is left of `limit` for a run that would take `wanted`.
-pub fn left(limit: Option<u32>, (used, held): (u32, u32), wanted: u32) -> Left {
+/// What is left of `limit` for a run that would take `wanted`, and for which less than `least` is nothing.
+pub fn left(limit: Option<u32>, (used, held): (u32, u32), wanted: u32, least: u32) -> Left {
     let Some(limit) = limit else { return Left::Some(wanted) };
     match limit.saturating_sub(used) {
-        0 => Left::Nothing,
-        rest if rest <= held => Left::Later,
+        rest if rest < least => Left::Nothing,
+        rest if rest < held + least => Left::Later,
         rest => Left::Some(wanted.min(rest - held)),
     }
 }
@@ -275,25 +289,31 @@ mod tests {
 
     #[test]
     fn a_run_gets_what_no_other_has() {
-        assert_eq!(left(None, (900, 90), 10), Left::Some(10));
-        assert_eq!(left(Some(200), (100, 10), 10), Left::Some(10));
-        assert_eq!(left(Some(200), (185, 10), 10), Left::Some(5));
-        assert_eq!(left(Some(200), (190, 10), 10), Left::Later);
-        assert_eq!(left(Some(200), (200, 0), 10), Left::Nothing);
+        assert_eq!(left(None, (900, 90), 10, 1), Left::Some(10));
+        assert_eq!(left(Some(200), (100, 10), 10, 1), Left::Some(10));
+        assert_eq!(left(Some(200), (185, 10), 10, 1), Left::Some(5));
+        assert_eq!(left(Some(200), (190, 10), 10, 1), Left::Later);
+        assert_eq!(left(Some(200), (200, 0), 10, 1), Left::Nothing);
         // The limit fell while something was going on.
-        assert_eq!(left(Some(50), (45, 10), 10), Left::Later);
-        assert_eq!(left(Some(50), (120, 10), 10), Left::Nothing);
+        assert_eq!(left(Some(50), (45, 10), 10, 1), Left::Later);
+        assert_eq!(left(Some(50), (120, 10), 10, 1), Left::Nothing);
+        assert_eq!(left(Some(50), (45, 0), 10, 6), Left::Nothing);
+        assert_eq!(left(Some(50), (35, 10), 10, 6), Left::Later);
     }
 
     #[test]
-    fn a_minute_that_began_counts() {
-        assert_eq!([0, 1, 60_000, 60_001].map(|took| minutes(5, 5 + took)), [1, 1, 1, 2]);
+    fn a_second_that_began_counts() {
+        assert_eq!([0, 1, 1000, 1001].map(|took| seconds(5, 5 + took)), [1, 1, 1, 2]);
+        assert_eq!([0, 1, 60, 61].map(minutes), [0, 1, 1, 2]);
+        assert_eq!([20, 60, 90].map(length), ["20 s", "1 min", "1 min 30 s"]);
+        let offer = Offer { processors: 2, memory: 4, start: 0.5, minute: 0.1, least: 0 };
+        assert_eq!([0, 30, 60].map(|seconds| most(&offer, seconds)), [500_000, 550_000, 600_000]);
     }
 
     #[test]
     fn counts_what_a_run_used_once() {
         let by = By { name: "Rosa".into(), kind: Kind::Person };
-        let part = Part { key: Some("k".into()), by, project: "shop".into(), minutes: 10 };
+        let part = Part { key: Some("k".into()), by, project: "shop".into(), seconds: 10 };
         let mut used = Used::default();
         for run in ["a", "b", "c"] {
             used.held.insert(run.into(), part.clone());
@@ -301,7 +321,7 @@ mod tests {
         used.end("a", 3, true);
         used.end("a", 3, true);
         used.end("b", 2, false);
-        assert_eq!((used.minutes, used.parts.len(), used.sum(|part| part.project == "shop")), (5, 1, (3, 10)));
+        assert_eq!((used.seconds, used.parts.len(), used.sum(|part| part.project == "shop")), (5, 1, (3, 10)));
     }
 
     #[test]

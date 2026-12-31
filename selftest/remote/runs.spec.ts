@@ -1,6 +1,8 @@
 // What a run on another machine gives, next to the same run here.
+import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { counting, expect, test, type Office } from './office';
 
 const AFAR = ['check', '--on', 'office'];
@@ -119,7 +121,7 @@ test('sees a variable that was set there after the last run', async ({ office })
   const profiles = ['.zprofile', '.bash_profile', '.profile'].map(name => `~/${name}`);
   await office.there(`for file in ${profiles.join(' ')}; do echo "export OFFICE_COLOUR=green" >> "$file"; done`);
   expect((await office.run(AFAR)).stdout).toContain('it is green');
-  await office.there(`for file in ${profiles.join(' ')}; do sed "/OFFICE_COLOUR/d" $file > ~/kept; mv ~/kept $file; done`);
+  await office.there(`for file in ${profiles.join(' ')}; do sed "/OFFICE_COLOUR/d" "$file" > ~/kept; mv ~/kept "$file"; done`);
 });
 
 test('has one folder there for all jobs of a repository in CI', async ({ office }) => {
@@ -188,7 +190,7 @@ for (const runtime of ['native', 'node']) {
   });
 }
 
-test('runs there for an agent that names the machine', async ({ office, terminal }) => {
+test('runs there for an agent that names the machine', async ({ office }) => {
   office.write({
     'data/a.txt': 'a',
     'tests/where.spec.ts': `import { readFileSync, writeFileSync } from 'node:fs';\nimport { test } from 'everytest';
@@ -201,9 +203,17 @@ test('writes', () => writeFileSync('data/a.txt', 'from ' + process.cwd()));\ntes
     const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } };
     const messages = [{ id: 1, method: 'initialize', params: hello }, { method: 'notifications/initialized' }, { id: 2, method: 'tools/call', params: call }];
     const input = messages.map(message => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`).join('');
-    const { stdout } = await terminal.exec(['env', '-u', 'CI', office.everytest, 'mcp'], { cwd: office.project, env: office.env, input });
-    const { result } = stdout.trim().split('\n').map(line => JSON.parse(line)).find(message => message.id === 2);
-    return { text: result.content[0].text, isError: result.isError ?? false };
+    const { CI, ...env } = process.env;
+    const server = spawn(office.everytest, ['mcp'], { cwd: office.project, env: { ...env, ...office.env }, stdio: ['pipe', 'pipe', 'inherit'] });
+    server.stdin.write(input);
+    // It gives up what it is asked 5 s after its input has ended.
+    for await (const line of createInterface({ input: server.stdout })) {
+      const { id, result } = JSON.parse(line);
+      if (id !== 2) continue;
+      server.stdin.end();
+      return { text: result.content[0].text, isError: result.isError ?? false };
+    }
+    throw new Error('the server ended without an answer');
   };
   const { text, isError } = await ask('office');
   expect(isError, text).toBe(false);

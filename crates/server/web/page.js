@@ -177,7 +177,7 @@ export function side(me, account, projects, here, project) {
   const other = ({ id, name, own, people, used, of }) =>
     h('a', { href: `/${id}`, 'aria-current': id === account.id && 'true' },
       h('b', {}, name),
-      h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${used} of ${of} minutes`].filter(Boolean).join(', ')), id === account.id && icon('tick'));
+      h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${number(used)} of ${number(of)} minutes`].filter(Boolean).join(', ')), id === account.id && icon('tick'));
   const menu = h('details', { class: 'switch' },
     h('summary', { 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
     h('div', {}, me.accounts.map(other),
@@ -240,7 +240,8 @@ export function long(ms) {
 /** What the server says of a run, as a sentence of its own. */
 export const sentence = said => `${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? '' : '.'}`;
 
-export const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
+export const number = value => value.toLocaleString('en');
+export const count = (many, one, more = `${one}s`) => `${number(many)} ${many === 1 ? one : more}`;
 /** On a phone everything is below each other. */
 export const PHONE = matchMedia('(max-width: 700px)');
 export const picture = (run, file) => `/v1/runs/${encodeURIComponent(run)}/pictures/${encodeURIComponent(file)}`;

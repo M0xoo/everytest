@@ -153,7 +153,7 @@ export async function run(server, me, id) {
     const some = isBad(picked) ? listedFailed() : recording.done;
     const index = some.indexOf(picked);
     const go = (by, said, drawn) => h('button', { class: 'turn', 'aria-label': said, disabled: !some[index + by], onclick: () => pick(some[index + by]) }, icon(drawn));
-    return [h('span', { class: 'file' }, place(picked)), h('span', { class: 'slash', 'aria-hidden': 'true' }, '/'), h('h1', { title: name(picked) }, picked.titles.at(-1)),
+    return [h('span', { class: 'file', title: place(picked) }, place(picked)), h('span', { class: 'slash', 'aria-hidden': 'true' }, '/'), h('h1', { title: name(picked) }, picked.titles.at(-1)),
       index >= 0 && h('div', { class: 'turns' }, h('span', {}, `${index + 1} of ${some.length}${isBad(picked) ? ' failed' : ''}`), go(-1, 'The test before', 'left'), go(1, 'The next test', 'right')), !isBad(picked) && h('span', { class: 'how' }, SAID[picked.status]),
       held && h('div', { class: 'tools' }, h('span', {}, `The machine waits until ${hour(held.until)}`), h('button', { class: 'button', onclick: () => dialog.showModal() }, `Carry on from ${from}`)), dialog];
   }

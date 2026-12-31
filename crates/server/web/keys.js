@@ -1,5 +1,5 @@
 // The projects of an account, and the keys for what cannot sign in.
-import { $, ask, command, count, date, day, h, hour, NAME, panel, projectLinks, projectsOf, say, show, side, sure } from './page.js';
+import { $, ask, command, count, date, day, h, hour, NAME, number, panel, projectLinks, projectsOf, say, show, side, sure } from './page.js';
 
 /** What a field for a day wants, in the time of whoever looks. */
 function field(days) {
@@ -36,7 +36,7 @@ export async function keys(server, me, account, places) {
     }, keys.filter(key => key.project === id)) }, 'Delete'));
 
   const key = ({ id, name, project, by, made, ends, last, minutes, used }) => h('li', {},
-    h('p', { title: `Made by ${by}, ${date(made)}` }, h('b', {}, name), ' ', h('small', {}, `${project}, by ${by}${minutes === undefined ? '' : `, ${used} of ${minutes} minutes`}`)),
+    h('p', { title: `Made by ${by}, ${date(made)}` }, h('b', {}, name), ' ', h('small', {}, `${project}, by ${by}${minutes === undefined ? '' : `, ${number(used)} of ${number(minutes)} minutes`}`)),
     h('span', {}, last === undefined ? 'never used' : `used ${day(last)}, ${hour(last)}`), h('span', {}, `ends ${date(ends)}`),
     // Members end their own keys. If another person has the same name, the server still refuses it.
     (isOwner || by === me.name) && h('button', { class: 'link', 'aria-label': `Withdraw ${name}`, onclick: () => sure(`Withdraw ${name}?`, 'It stops working at once, wherever it is used.', 'Withdraw', async () => {

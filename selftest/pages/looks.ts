@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { expect } from '../server/team';
 
-export const SIZES = [[1440, 900], [390, 844]] as const;
+export const SIZES = [[1440, 900], [768, 1024], [390, 844]] as const;
 export const SCHEMES = ['light', 'dark'] as const;
 
 /** Text whose colour is too close to what is behind it, as WCAG measures it. */
@@ -65,6 +65,21 @@ function spilled() {
   return found;
 }
 
+/** Text with only a letter or two in a line, for want of room. */
+function squeezed() {
+  const found: string[] = [];
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const text = texts.currentNode;
+    if (text.textContent!.trim().length < 6 || !text.parentElement!.checkVisibility({ visibilityProperty: true })) continue;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const { width, height } = range.getBoundingClientRect();
+    if (width < 30 && height > 60) found.push(text.textContent!.trim().slice(0, 40));
+  }
+  return found;
+}
+
 /** Parts that scroll sideways though they should not. */
 const sideways = () => [...document.querySelectorAll('.panel, .flat, .body, .middle, .times, .beside, .tests, .screen, .alone')].filter(part => part.scrollWidth > part.clientWidth + 1).map(part => part.className);
 
@@ -76,6 +91,7 @@ export async function looksGood(page: any, name: string) {
   await page.screenshot({ path: join(__dirname, `.everytest/pictures/${name}-${width}-${scheme}.png`), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth), `${name} is not wider than the screen`).toBeLessThanOrEqual(width);
   expect(await page.evaluate(spilled), `the text of ${name} stays in its place`).toEqual([]);
+  expect(await page.evaluate(squeezed), `the text of ${name} has room`).toEqual([]);
   expect(await page.evaluate(sideways), `${name} does not scroll sideways`).toEqual([]);
   expect(await page.evaluate(crowded), `the times of ${name} are apart`).toEqual([]);
   expect(await page.evaluate(faint), `${name} can be read`).toEqual([]);

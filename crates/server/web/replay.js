@@ -65,8 +65,16 @@ export function replay(run, test, one, goesOn) {
   const box = h('i', { hidden: true });
   const shot = h('div', { class: 'shot' }, image, box);
   const text = h('pre', { class: 'terminal', tabindex: 0 });
+  /** The frames whose picture the server does not have any more. */
+  const lost = new Set();
+  const gone = h('p', { class: 'soft', hidden: true }, 'This picture is not there any more.');
+  image.addEventListener('error', () => {
+    lost.add(shown);
+    shot.hidden = true;
+    gone.hidden = false;
+  });
   const early = h('p', { class: 'soft' }, 'Only the last screen was kept. ', RECORD, ' keeps those of all steps.');
-  const screen = h('div', { class: frames.length ? 'screen' : 'no-screen' }, frames.length ? [shot, text, early]
+  const screen = h('div', { class: frames.length ? 'screen' : 'no-screen' }, frames.length ? [shot, gone, text, early]
     : h('p', { class: 'soft' }, isBad || goesOn ? 'This test showed no screen.' : ['No screens are kept of tests that pass. ', RECORD, ' keeps them.']));
 
   const reasons = isBad && why(test, one, failed);
@@ -78,7 +86,7 @@ export function replay(run, test, one, goesOn) {
     item.append(
       h('button', { onclick: () => { stop(); go(after(step), step); } },
         isOn && goesOn ? h('i', { class: 'dot' }) : icon(step === failed ? 'cross' : isOn ? 'dash' : 'tick'),
-        h('span', {}, h('b', {}, plain(step.title)), plain(step.title) !== step.title && h('code', {}, step.title)),
+        h('span', {}, h('b', {}, plain(step.title)), plain(step.title) !== step.title && h('code', { title: step.title }, step.title)),
         h('em', {}, step.kept ? 'kept' : isOn ? (goesOn ? '' : 'not ended') : long(step.duration))));
     return item;
   }), !failed && below);
@@ -126,7 +134,8 @@ export function replay(run, test, one, goesOn) {
     clock.textContent = long(now);
     const frame = frameAt(now);
     early.hidden = !isLastOnly || frame !== undefined;
-    shot.hidden = !isPicture(frame);
+    shot.hidden = !isPicture(frame) || lost.has(frame);
+    gone.hidden = !lost.has(frame);
     text.hidden = !frame || isPicture(frame);
     if (frame && frame !== shown) {
       shown = frame;

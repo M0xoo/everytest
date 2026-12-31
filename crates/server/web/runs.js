@@ -175,6 +175,6 @@ export async function runs(server, me, account, projects) {
 
   earlier.hidden = !more;
   add(newest);
-  const columns = h('div', { class: 'run columns', 'aria-hidden': 'true' }, h('span', {}), h('span', {}, 'Run'), h('span', {}, 'Branch'), h('span', {}, 'Tests'), h('span', {}, 'By'), h('span', { class: 'length' }, 'Time'), h('time', {}, 'When'));
+  const columns = h('div', { class: 'run columns', 'aria-hidden': 'true' }, h('span', {}), h('span', {}, 'Run'), h('span', {}, 'Branch'), h('span', {}, 'Tests'), h('span', { class: 'by' }, 'By'), h('span', { class: 'length' }, 'Time'), h('time', {}, 'When'));
   show(title, left, panel([heading, tools], h('div', { class: 'flat' }, columns, list, none, earlier)));
 }

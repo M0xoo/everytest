@@ -378,3 +378,10 @@ test('a run that nothing was heard of says what can be done', async ({ pages, pa
   await expect(page.getByText('Nothing was heard of it for a minute.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copy: everytest check' })).toBeVisible();
 });
+
+test('a picture that is gone says so', async ({ pages, page }) => {
+  await page.route('**/v1/runs/r_214/pictures/*', route => route.fulfill({ status: 404, body: '' }));
+  await pages.open('/runs/r_214');
+  await expect(page.getByText('This picture is not there any more.')).toBeVisible();
+  await expect(page.locator('.shot')).toBeHidden();
+});

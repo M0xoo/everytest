@@ -316,6 +316,8 @@ body:has(.alone) { display: grid; place-items: center; }
 
 @media (max-width: 1000px) and (min-width: 701px) {
   .stage { grid-template-columns: minmax(0, 1fr) 280px; }
+  /* What opens with the button beside it says this too. */
+  .bar .tools > span { display: none; }
   .find input { width: 160px; }
 }
 @media (max-width: 1000px) and (min-width: 901px) {

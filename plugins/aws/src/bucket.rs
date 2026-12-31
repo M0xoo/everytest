@@ -45,11 +45,11 @@ impl Bucket {
 
     pub async fn keep(&self, name: &str, bytes: Vec<u8>, expires: Option<u64>) -> Result<()> {
         let headers = expires.map(|expires| (EXPIRES, expires.to_string())).into_iter().collect();
-        good(self.send(Method::PUT, name, String::new(), headers, bytes).await?).map(|_| ())
+        good(self.send(Method::PUT, &key(name), String::new(), headers, bytes).await?).map(|_| ())
     }
 
     pub async fn fetch(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let answer = self.send(Method::GET, name, String::new(), Vec::new(), Vec::new()).await?;
+        let answer = self.send(Method::GET, &key(name), String::new(), Vec::new(), Vec::new()).await?;
         if answer.status == StatusCode::NOT_FOUND && !text(&answer).contains("NoSuchBucket") {
             return Ok(None);
         }
@@ -59,7 +59,7 @@ impl Bucket {
     }
 
     pub async fn drop(&self, prefix: &str) -> Result<()> {
-        let query = format!("encoding-type=url&list-type=2&prefix={}", utf8_percent_encode(prefix, IN_QUERY));
+        let query = format!("encoding-type=url&list-type=2&prefix={}", utf8_percent_encode(&key(prefix), IN_QUERY));
         loop {
             // What was listed is gone after each round, so the next one begins at the front again.
             let answer = good(self.send(Method::GET, "", query.clone(), Vec::new(), Vec::new()).await?)?;
@@ -77,6 +77,11 @@ impl Bucket {
             }
         }
     }
+}
+
+/// What a file is called in the bucket. No part of it is `.` or `..`, as those get lost on the way in an address.
+fn key(name: &str) -> String {
+    name.replace('%', "%25").replace('.', "%2E")
 }
 
 fn text(answer: &Answer) -> String {

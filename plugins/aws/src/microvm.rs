@@ -30,10 +30,12 @@ const LETS_IN_FOR: u32 = 5;
 const SPARE: u64 = 600;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Options {
     /// The ARN of what is on the disk of a machine.
     pub image: String,
+    /// Without it, the newest that works.
+    pub image_version: Option<String>,
     pub table: String,
     pub region: Option<String>,
     pub endpoint: Option<String>,
@@ -49,6 +51,7 @@ pub struct Microvms {
     aws: Aws,
     table: Table,
     image: String,
+    image_version: Option<String>,
     processor: String,
     offer: Offer,
 }
@@ -127,7 +130,8 @@ impl Microvms {
             least: 0,
         };
         let table = Table::new(aws.clone(), options.table);
-        Ok(Self { aws, table, image: options.image, processor: options.processor, offer })
+        let Options { image, image_version, processor, .. } = options;
+        Ok(Self { aws, table, image, image_version, processor, offer })
     }
 
     pub fn offer(&self) -> &Offer {
@@ -186,13 +190,16 @@ impl Microvms {
     /// Starts it, or finds the one that was started for this name.
     async fn run(&self, at: &Find, seconds: u32) -> Result<std::result::Result<Told, No>> {
         let region = self.aws.region();
-        let body = json!({
+        let mut body = json!({
             "clientToken": format!("{}/{}", at.owner, at.name),
             "imageIdentifier": self.image,
             "maximumDurationInSeconds": seconds,
             "ingressNetworkConnectors": [format!("arn:aws:lambda:{region}:aws:network-connector:aws-network-connector:HTTP_INGRESS")],
             "logging": { "disabled": {} },
         });
+        if let Some(version) = &self.image_version {
+            body["imageVersion"] = version.as_str().into();
+        }
         match self.ask(Method::POST, "", Some(body)).await? {
             Ok(told) => Ok(Ok(read(&told)?)),
             Err(no) => Ok(Err(no)),

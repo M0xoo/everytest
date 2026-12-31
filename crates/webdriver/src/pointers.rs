@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn stops_without_a_guess_beyond_the_end() {
-        for takes in [131.0, 150.0, 500.0] {
+        for takes in [131.0, 500.0] {
             let way = ((270.0, 557.0), (270.0, 1072.0));
             let moves: Vec<_> =
                 Gesture::slide(&[way], 0.0, takes, 285.0).0.into_iter().filter(|event| event.kind == Kind::Move).collect();

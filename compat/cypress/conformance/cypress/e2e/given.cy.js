@@ -656,13 +656,45 @@ describe('a field that has the focus once it can be used', () => {
     'type with force': ($x) => $x.type('ab', { force: true }),
     clear: ($x) => $x.clear(),
     click: ($x) => $x.click(),
-    focus: ($x) => $x.focus(),
   };
   for (const [name, later] of Object.entries(pages)) for (const [way, act] of Object.entries(ways)) {
     it(`${way}, and ${name}`, () => {
       show(page(later));
       act(cy.get('#x'));
       cy.window().then((win) => { note('says', win.log); note('value', win.x.value); });
+    });
+  }
+});
+
+describe('cy.focus on what is disabled', () => {
+  const pages = {
+    'a field': '<input id="x" disabled>',
+    'a text area': '<textarea id="x" disabled></textarea>',
+    'a list': '<select id="x" disabled><option>1</option></select>',
+    'a button': '<button id="x" disabled>x</button>',
+    'a field with a tabindex': '<input id="x" tabindex="0" disabled>',
+    'a button with a tabindex': '<button id="x" tabindex="0" disabled>x</button>',
+    'a field in a group': '<fieldset disabled><input id="x"></fieldset>',
+    'a button in a group': '<fieldset disabled><button id="x">x</button></fieldset>',
+    'a link': '<a id="x" href="#" disabled>x</a>',
+    'a box': '<div id="x" tabindex="0" disabled>x</div>',
+    'a field that is read-only': '<input id="x" readonly>',
+    'a field that is hidden': '<input id="x" style="display: none">',
+  };
+  for (const [name, body] of Object.entries(pages)) {
+    it(name, () => {
+      show(`${body}<script>
+        log = [];
+        for (const type of ['focus', 'focusin', 'blur', 'focusout']) document.addEventListener(type, (event) => { log.push(type + ' ' + event.target.id); }, true);
+        setTimeout(() => { for (const one of document.querySelectorAll('[disabled]')) one.disabled = false; x.removeAttribute('disabled'); x.style.display = ''; log.push('usable'); }, 600);
+      </script>`);
+      cy.on('fail', (error) => {
+        note('fails', error.message.split('\n')[0]);
+        note('says', cy.state('window').log);
+        return false;
+      });
+      cy.get('#x').focus({ timeout: 1500 });
+      cy.window().then((win) => { note('says', win.log); note('has it', win.document.activeElement.id); });
     });
   }
 });

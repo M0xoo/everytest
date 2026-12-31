@@ -34,6 +34,7 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    web,
 };
 
 /// How large a request may be that has no events and no picture.
@@ -93,7 +94,7 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
+pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Runs the server that the file `config` describes, until it is interrupted.
 pub async fn serve(config: &Path) -> Result<()> {
@@ -178,7 +179,7 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
-    answer.headers_mut().insert(CACHE_CONTROL, "no-store".parse().expect("is a header"));
+    answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
 }
@@ -197,6 +198,12 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
             return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
+        }
+        if path != ABOUT
+            && !path.starts_with("/v1/")
+            && let Some(page) = web::answer(&path)
+        {
+            return Ok(page);
         }
     }
     if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
@@ -383,7 +390,7 @@ fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
 }
 
 /// A body that is there already.
-fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+pub fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
     Full::new(bytes.into()).boxed_unsync()
 }
 

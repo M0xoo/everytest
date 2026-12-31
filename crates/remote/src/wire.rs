@@ -27,6 +27,9 @@ pub struct Project {
     pub name: String,
     /// Where in it tests run, separated by `/`.
     pub directory: String,
+    /// Whether a run ends when whoever started it is gone.
+    #[serde(default)]
+    pub is_bound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +46,29 @@ pub enum Kind {
     File,
     Program,
     Link,
+}
+
+/// The server that gets to know what happens in a run.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Tells {
+    pub server: String,
+    /// What the run is called there.
+    pub run: String,
+    pub key: String,
+}
+
+impl std::fmt::Debug for Tells {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} at {}", self.run, self.server)
+    }
+}
+
+/// What the program gets on its stdin that tells about a run.
+#[derive(Serialize, Deserialize)]
+pub struct Telling {
+    pub tells: Tells,
+    /// Where the session writes what the run says.
+    pub log: PathBuf,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -62,6 +88,9 @@ pub enum Order {
         run: String,
         from: usize,
         options: Box<Options>,
+        /// Who gets to know what happens in it, also when nobody here follows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tells: Option<Tells>,
     },
     /// Tells about a run that was started.
     Follow {
@@ -95,8 +124,6 @@ pub struct Result {
     pub path: String,
     pub hash: String,
     pub left: Left,
-    /// The hash it had when it was sent.
-    pub was: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

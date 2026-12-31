@@ -1,7 +1,7 @@
 //! A Node process that loads test files and runs the tests it is told to.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::PathBuf,
     process::Stdio,
@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -21,9 +21,10 @@ use tokio::{
 
 use crate::{
     Error, Filter, Result,
+    aside::Aside,
     door::{self, Door},
     event::Area,
-    native, node,
+    format_worker, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
@@ -59,6 +60,9 @@ pub struct Call {
 pub enum FromWorker {
     Call(Call),
     Ready(Box<Config>),
+    /// The same from a worker that does not read the config.
+    #[serde(skip)]
+    Up,
     Collected(Collected),
     Begin {
         index: TestIndex,
@@ -70,7 +74,7 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
-    CarriedOn(CarriedOn),
+    CarriedOn(Box<CarriedOn>),
     GlobalDone {
         env: HashMap<String, String>,
     },
@@ -91,6 +95,8 @@ pub enum ToWorker {
         result: Option<Json>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<PluginError>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        phases: Vec<Phase>,
     },
     Event {
         plugin: String,
@@ -105,11 +111,16 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        /// Scripts that are not here, but on the computer that started the run.
+        kept_back: Vec<PathBuf>,
     },
     Run {
         project: usize,
         file: PathBuf,
         tests: Vec<Turn>,
+        /// Milliseconds that each of them may take, or 0, and how often it is tried again, for a worker that cannot know.
+        #[serde(skip)]
+        limits: Vec<(u64, u32)>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
     },
@@ -190,6 +201,15 @@ pub struct Config {
     /// Which reports to give, as the config says it.
     #[serde(default)]
     pub reporter: serde_json::Value,
+    /// Programs that are plugins by these names.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, String>,
+    /// Plugins that know other formats of test files, each as a report is named.
+    #[serde(default)]
+    pub formats: serde_json::Value,
+    /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
+    #[serde(default)]
+    pub secrets: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,
@@ -294,6 +314,16 @@ pub struct Test {
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
+    /// What the project says of it, which no worker knows.
+    #[serde(skip)]
+    pub aside: Option<Aside>,
+}
+
+impl Test {
+    /// Whether it may fail without failing the run.
+    pub fn is_aside(&self) -> bool {
+        self.aside.as_ref().is_some_and(|aside| !aside.is_over)
+    }
 }
 
 fn passed() -> String {
@@ -312,6 +342,9 @@ pub struct LoadError {
     #[serde(flatten)]
     pub failure: Failure,
 }
+
+/// Why a test file that was not sent makes the run fail.
+pub const KEPT_BACK: &str = "Git ignores this file, so it stayed on your computer and its tests cannot run here.\nSend it with `git add -f`, or copy it to the machine once";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Failure {
@@ -350,8 +383,10 @@ pub struct CarriedOn {
     /// Why it says nothing about the test, which has to run from the start.
     pub problem: Option<String>,
     pub result: Option<TestResult>,
-    /// Milliseconds of steps that were not run again.
-    pub saved: f64,
+    /// Whether it stopped at the same step, and can be tried once more.
+    pub stuck: bool,
+    /// How many steps were done again, if the app was taken for the one that changed.
+    pub repeated: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -362,6 +397,9 @@ pub struct TestResult {
     pub duration: f64,
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
+    /// What the time between its steps went on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub page_errors: Vec<String>,
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
@@ -395,11 +433,16 @@ pub struct TestResult {
 
 impl TestResult {
     fn clean(&mut self, mask: &Mask) {
+        fn clean_phases(phases: &mut [Phase], mask: &Mask) {
+            phases.iter_mut().filter_map(|phase| phase.detail.as_mut()).for_each(|said| mask.clean(said));
+        }
         fn clean_step(step: &mut Step, mask: &Mask) {
             [&mut step.title].into_iter().chain(&mut step.error).for_each(|said| mask.clean(said));
+            clean_phases(&mut step.phases, mask);
             step.steps.iter_mut().for_each(|step| clean_step(step, mask));
         }
         self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        clean_phases(&mut self.phases, mask);
         for Failure { message, snippet, .. } in &mut self.errors {
             [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
         }
@@ -461,6 +504,9 @@ pub struct PageView {
 pub struct Step {
     pub title: String,
     pub kind: String,
+    /// The line of the test that did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     pub start: f64,
     pub duration: f64,
     pub error: Option<String>,
@@ -470,6 +516,9 @@ pub struct Step {
     /// Still going when the test was given up on.
     #[serde(default)]
     pub unfinished: bool,
+    /// What its time went on, as far as no step inside of it says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
 }
 
@@ -521,6 +570,8 @@ pub enum Runtime {
     Native,
     /// Node, for all others.
     Node,
+    /// The plugin that knows their format, by its place among the formats of the run.
+    Format(usize),
 }
 
 pub struct Worker {
@@ -542,6 +593,12 @@ impl Launcher {
     pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
             return self.launch_node(id, script);
+        }
+        if let Runtime::Format(at) = runtime {
+            let runner = formats::runner(at).ok_or_else(|| Error::Setup("the plugin of a format is gone".into()))?;
+            let (plugins, inbox) = (Arc::clone(&self.plugins), self.inbox.clone());
+            let (outbox, done) = format_worker::launch(id, runner, plugins, inbox, self.console.of(id));
+            return Ok(Worker { outbox, body: Body::Thread(done) });
         }
         let (outbox, done) = native::launch(
             id,
@@ -664,4 +721,27 @@ async fn receive(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_the_time_went_on_shows_no_secret() {
+        let phases = json!([{ "kind": "request", "at": 0, "ms": 5, "detail": "/reset/hunter22" }]);
+        let step =
+            json!({ "title": "a", "kind": "expect", "start": 0, "duration": 5, "error": null, "phases": phases, "steps": [] });
+        let result = json!({
+            "index": 0, "status": "passed", "duration": 5, "errors": [], "steps": [step], "phases": phases, "page_errors": []
+        });
+        let mut result: TestResult = serde_json::from_value(result).unwrap();
+        let mut mask = Mask::default();
+        mask.add("hunter22");
+        result.clean(&mask);
+        let shown = serde_json::to_string(&result).unwrap();
+        assert_eq!(shown.matches("/reset/•••").count(), 2, "{shown}");
+    }
 }

@@ -1,29 +1,32 @@
 //! Starts plugins and routes calls between them and the workers.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, SystemTime},
 };
 
 use everytest_protocol::{
-    Destination, Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, TYPING_INTO, Typed,
-    from_json, read_frame, to_json, write_frame,
+    Destination, Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, Phase, PluginError, Request, SECRET, SessionId,
+    TYPING_INTO, Typed, from_json, read_frame, to_json, write_frame,
 };
 use serde::Deserialize;
 use tokio::{
     io::{BufReader, BufWriter},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout},
     runtime::Handle,
     sync::mpsc,
     time::timeout,
 };
 
 use crate::{
+    Error, hash,
     output::Console,
+    plugin::{command, content, is_ours, locate},
+    trust::{self, Named},
     worker::{Call, Outbox, ToWorker, WorkerId},
 };
 
@@ -49,7 +52,7 @@ struct Typing {
 
 impl Typing {
     fn of(call: &Call, console: &Console) -> Option<Self> {
-        const TYPING: [&str; 4] = ["fill", "key_up", "press", "types_secret"];
+        const TYPING: [&str; 5] = ["expect", "fill", "key_up", "press", "types_secret"];
         #[derive(Deserialize)]
         struct Params {
             typing: Option<Typing>,
@@ -59,6 +62,10 @@ impl Typing {
         }
         let Params { typing } = from_json(call.params.as_deref()).ok()?;
         let typing = Self { console: console.clone(), ..typing? };
+        if call.action.as_deref() == Some("expect") {
+            // Its title does not say what is expected.
+            return Some(typing);
+        }
         console.mask().hide(&typing.title, &typing.hidden, (!typing.goes_on).then_some(&typing.text));
         if call.action.as_deref() == Some("key_up") {
             // Nobody is going to say where that was typed.
@@ -102,12 +109,38 @@ struct Plugin {
     built: Option<SystemTime>,
     requests: mpsc::UnboundedSender<Request>,
     routes: Mutex<Routes>,
+    console: Console,
+}
+
+/// A program that the config puts in the place of a name.
+#[derive(Clone, PartialEq)]
+struct StandIn {
+    /// As the config calls it, seen from `root`.
+    called: String,
+    root: PathBuf,
+    program: PathBuf,
+    /// Of what the user agreed to.
+    checksum: String,
+}
+
+impl StandIn {
+    fn checksum(&self) -> Option<String> {
+        content(&self.called, &self.root, &self.program).ok().map(|content| hash(&content))
+    }
+}
+
+/// Fixtures are looked up where nobody knows of a run, and there is one run at a time.
+static STAND_INS: RwLock<BTreeMap<String, StandIn>> = RwLock::new(BTreeMap::new());
+
+fn stand_in(name: &str) -> Option<StandIn> {
+    STAND_INS.read().unwrap().get(name).cloned()
 }
 
 /// The running plugins, by name.
 pub struct Plugins {
     /// Plugins outlive the workers that call them, and with those their runtimes.
     runtime: Handle,
+    console: Console,
     running: Mutex<HashMap<String, Arc<Plugin>>>,
 }
 
@@ -122,8 +155,8 @@ pub struct Need {
 
 impl Plugins {
     /// Has to be called where the plugins are to live.
-    pub fn new() -> Self {
-        Self { runtime: Handle::current(), running: Mutex::default() }
+    pub fn new(console: Console) -> Self {
+        Self { runtime: Handle::current(), console, running: Mutex::default() }
     }
 
     /// Starts a plugin, unless it runs, so that it is there when a test needs it.
@@ -145,7 +178,7 @@ impl Plugins {
     pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: &Console) {
         match self.get(&call.plugin) {
             Ok(plugin) => plugin.send(call, worker, outbox, console),
-            Err(error) => reply(outbox, call.id, Err(error)),
+            Err(error) => reply(outbox, call.id, Err(error), Vec::new()),
         }
     }
 
@@ -160,10 +193,44 @@ impl Plugins {
         }
     }
 
+    /// Takes these programs for these names, once the user agreed to them, and answers which of them are there without the config
+    /// as well. `by` is the config.
+    pub fn stand_in(
+        &self,
+        chosen: &BTreeMap<String, String>,
+        by: &Path,
+        root: &Path,
+        goes_by_lock: bool,
+    ) -> crate::Result<Vec<String>> {
+        let mut stand_ins = BTreeMap::new();
+        for (name, called) in chosen {
+            let missing = || Error::Setup(format!("there is no plugin \"{called}\", which the config has for \"{name}\""));
+            let program = locate(called, root).ok_or_else(missing)?;
+            let content = content(called, root, &program).map_err(Error::io(format!("cannot read {}", program.display())))?;
+            if !is_ours(&program) {
+                let named = Named { name: called, content: &content, by };
+                trust::check(&named, goes_by_lock)?;
+                if !goes_by_lock {
+                    trust::lock(&named, None)?;
+                }
+            }
+            let checksum = hash(&content);
+            stand_ins.insert(name.clone(), StandIn { called: called.clone(), root: root.to_owned(), program, checksum });
+        }
+        let before = std::mem::replace(&mut *STAND_INS.write().unwrap(), stand_ins.clone());
+        self.keep(|name, _| before.get(name) == stand_ins.get(name));
+        Ok(chosen.keys().filter(|name| installed(name).is_file()).cloned().collect())
+    }
+
     /// Stops plugins whose executable is another one by now. A session would go on with the old one otherwise.
     pub fn drop_outdated(&self) {
+        self.keep(|name, plugin| find(name) == plugin.executable && modified(&plugin.executable) == plugin.built);
+    }
+
+    /// Stops all others.
+    fn keep(&self, is_wanted: impl Fn(&str, &Plugin) -> bool) {
         self.running.lock().unwrap().retain(|name, plugin| {
-            let current = find(name) == plugin.executable && modified(&plugin.executable) == plugin.built;
+            let current = is_wanted(name, plugin);
             if !current {
                 plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
             }
@@ -176,28 +243,32 @@ impl Plugins {
         if let Some(plugin) = running.get(name).filter(|plugin| plugin.routes.lock().unwrap().failure.is_none()) {
             return Ok(Arc::clone(plugin));
         }
-        let plugin = Plugin::start(name, &self.runtime)?;
+        let plugin = Plugin::start(name, &self.runtime, self.console.clone())?;
         running.insert(name.to_owned(), Arc::clone(&plugin));
         Ok(plugin)
     }
 }
 
 impl Plugin {
-    fn start(name: &str, runtime: &Handle) -> Result<Arc<Self>, PluginError> {
+    fn start(name: &str, runtime: &Handle, console: Console) -> Result<Arc<Self>, PluginError> {
         // Processes are watched over by the runtime they are started in.
         let _here = runtime.enter();
         let executable = find(name);
+        if stand_in(name).is_some_and(|stand_in| stand_in.checksum().as_ref() != Some(&stand_in.checksum)) {
+            return Err(PluginError::internal(format!("{} has changed since this run began", executable.display())));
+        }
         let built = modified(&executable);
-        let mut process = Command::new(&executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())))?;
+        let mut process = command(&executable).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| {
+            match not_here_yet(name).filter(|_| !executable.is_file()) {
+                Some(why) => PluginError::invalid(why),
+                None => PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())),
+            }
+        })?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };
         let (requests, outgoing) = mpsc::unbounded_channel();
-        let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default() });
+        let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default(), console });
         tokio::spawn(write(input, outgoing));
         tokio::spawn(Arc::clone(&plugin).read(output, process));
         let hello = to_json(&Hello { protocol: PROTOCOL_VERSION })?;
@@ -209,7 +280,7 @@ impl Plugin {
         let typing = Typing::of(&call, console);
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
-            return reply(outbox, call.id, Err(failure.clone()));
+            return reply(outbox, call.id, Err(failure.clone()), Vec::new());
         }
         if call.method == Method::Close
             && let Some(session) = call.session
@@ -254,7 +325,7 @@ impl Plugin {
         let mut routes = self.routes.lock().unwrap();
         for (_, caller) in routes.callers.drain() {
             if let Caller::Worker { outbox, id, .. } = caller {
-                reply(&outbox, id, Err(error.clone()));
+                reply(&outbox, id, Err(error.clone()), Vec::new());
             }
         }
         routes.failure.get_or_insert(error);
@@ -270,8 +341,16 @@ impl Plugin {
             match routes.callers.remove(&id) {
                 Some(Caller::Worker { worker, outbox, id, method, typing, console }) => {
                     // The test may print it as soon as it has the answer.
-                    if let (Some(typing), Ok(answer)) = (&typing, &outcome) {
-                        typing.went(answer.as_deref());
+                    match (&typing, &outcome) {
+                        (Some(typing), Ok(answer)) => typing.went(answer.as_deref()),
+                        // What did not hold says so in its message.
+                        (Some(typing), Err(error)) => {
+                            let said = serde_json::from_str(&error.message).ok();
+                            if let Some(Typed { is_secret: true }) = said {
+                                typing.console.mask().add(&typing.text);
+                            }
+                        }
+                        _ => {}
                     }
                     if method == Method::Open
                         && let Ok(session) = &outcome
@@ -279,7 +358,7 @@ impl Plugin {
                     {
                         routes.sessions.insert(session, Owner { worker, outbox: outbox.clone(), console });
                     }
-                    reply(&outbox, id, outcome);
+                    reply(&outbox, id, outcome, message.phases);
                 }
                 Some(Caller::Engine) => {
                     // The only answer the engine needs is a refused handshake.
@@ -289,6 +368,11 @@ impl Plugin {
                     }
                 }
                 None => {}
+            }
+        } else if message.event.as_deref() == Some(SECRET) {
+            // It comes before the answer that has it, and may belong to a session that is not open yet.
+            if let Ok(secret) = from_json::<String>(message.data.as_deref()) {
+                self.console.mask().add(&secret);
             }
         } else if let (Some(session), Some(event)) = (message.session, message.event)
             && let Some(owner) = routes.sessions.get(&session)
@@ -326,12 +410,12 @@ fn signal(_: ExitStatus) -> Option<i32> {
     None
 }
 
-fn reply(outbox: &Outbox, id: u64, outcome: Result<Option<Json>, PluginError>) {
+fn reply(outbox: &Outbox, id: u64, outcome: Result<Option<Json>, PluginError>, phases: Vec<Phase>) {
     let (result, error) = match outcome {
         Ok(result) => (result, None),
         Err(error) => (None, Some(error)),
     };
-    let _ = outbox.send(ToWorker::Reply { id, result, error });
+    let _ = outbox.send(ToWorker::Reply { id, result, error, phases });
 }
 
 async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>) {
@@ -343,13 +427,31 @@ async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>
     }
 }
 
-/// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
 fn find(name: &str) -> PathBuf {
+    stand_in(name).map_or_else(|| installed(name), |stand_in| stand_in.program)
+}
+
+/// The program that the config has for this name.
+pub fn replacement(name: &str) -> Option<PathBuf> {
+    stand_in(name).map(|stand_in| stand_in.program)
+}
+
+/// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
+fn installed(name: &str) -> PathBuf {
     let file = format!("everytest-{name}{}", env::consts::EXE_SUFFIX);
     let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
     let on_path = env::var_os("PATH").unwrap_or_default();
     let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));
     candidates.find(|path| path.is_file()).unwrap_or_else(|| file.into())
+}
+
+/// Why there is no such plugin, when it is one of ours that this system does not have yet.
+pub fn not_here_yet(name: &str) -> Option<&'static str> {
+    match name {
+        "chromium" if cfg!(windows) => Some("EveryTest cannot test web pages on Windows yet"),
+        "terminal" if cfg!(windows) => Some("EveryTest cannot test programs in a terminal on Windows yet"),
+        _ => None,
+    }
 }
 
 /// Whether there is a plugin by this name.

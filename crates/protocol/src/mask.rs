@@ -108,8 +108,15 @@ impl Mask {
         );
     }
 
-    /// Hides every secret in `said`, also as an address, JSON or a page spells it.
+    /// Hides every secret in `said`, also as an address, JSON or a page spells it, and what an address in it says by the
+    /// name of one.
     pub fn clean(&self, said: &mut String) {
+        self.clean_known(said);
+        hide_in_addresses(said);
+    }
+
+    /// Only hides the secrets that are known, for files such as scripts, which have to stay as they are otherwise.
+    pub fn clean_known(&self, said: &mut String) {
         for Entry { text, instead, is_sure, .. } in &self.entries {
             if *is_sure {
                 replace(said, text, instead);
@@ -124,7 +131,15 @@ impl Mask {
         match said {
             Value::String(text) => self.clean(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.clean_json(item)),
-            Value::Object(fields) => fields.values_mut().for_each(|value| self.clean_json(value)),
+            Value::Object(fields) => {
+                // So a trace lists what an address asks for.
+                if fields.get("name").and_then(Value::as_str).is_some_and(asks_with_a_secret)
+                    && let Some(Value::String(value)) = fields.get_mut("value")
+                {
+                    HIDDEN.clone_into(value);
+                }
+                fields.values_mut().for_each(|value| self.clean_json(value));
+            }
             _ => {}
         }
     }
@@ -134,7 +149,45 @@ fn names_a_secret(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     let last = name.rsplit('_').next().unwrap_or_default();
     ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].contains(&last)
-        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY"].iter().any(|end| name.ends_with(end))
+        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "EVERYTEST_KEY"].iter().any(|end| name.ends_with(end))
+}
+
+/// Whether an address says a secret by this name, such as `access_token` or `apiKey`.
+fn asks_with_a_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace('-', "_");
+    ["password", "passwd", "passphrase", "secret", "token", "_key", "apikey", "accesskey", "privatekey"]
+        .iter()
+        .any(|end| name.ends_with(end))
+        || name == "key"
+}
+
+/// Hides what comes after `?token=` and the like.
+fn hide_in_addresses(said: &mut String) {
+    let ends = |letter: char| letter.is_whitespace() || letter.is_control() || "&#\"'`\\<>".contains(letter);
+    let mut clean = String::new();
+    let mut from = 0;
+    for (at, _) in said.match_indices('=') {
+        if at < from {
+            continue;
+        }
+        let before = &said[..at];
+        let name = before
+            .rfind(|letter: char| !letter.is_ascii_alphanumeric() && !"_-".contains(letter))
+            .map_or(0, |at| at + before[at..].chars().next().map_or(0, char::len_utf8));
+        let is_asked = before[..name].ends_with(['?', '&', '#']) || before[..name].ends_with("&amp;");
+        let value = &said[at + 1..];
+        let value = &value[..value.find(ends).unwrap_or(value.len())];
+        // In the code of a test it can be a variable.
+        if is_asked && !value.is_empty() && !value.starts_with("${") && asks_with_a_secret(&before[name..]) {
+            clean += &said[from..=at];
+            clean += HIDDEN;
+            from = at + 1 + value.len();
+        }
+    }
+    if from > 0 {
+        clean += &said[from..];
+        *said = clean;
+    }
 }
 
 fn replace(said: &mut String, text: &str, instead: &str) {
@@ -239,6 +292,28 @@ mod tests {
     }
 
     #[test]
+    fn hides_what_an_address_says_by_the_name_of_a_secret() {
+        for (said, shown) in [
+            ("GET http://a.test/b?token=abc&page=2#top", "GET http://a.test/b?token=•••&page=2#top"),
+            ("fetch('/b?page=2&password=a%20b') failed", "fetch('/b?page=2&password=•••') failed"),
+            ("/b?apiKey=1 /b?x-api-key=2 /b?key=3", "/b?apiKey=••• /b?x-api-key=••• /b?key=•••"),
+            ("/b#access_token=ü.1&client_secret=2", "/b#access_token=•••&client_secret=•••"),
+            ("<a href=\"/b?a=1&amp;token=abc\">", "<a href=\"/b?a=1&amp;token=•••\">"),
+            (r#"{"url":"\"/b?token=abc\""}"#, r#"{"url":"\"/b?token=•••\""}"#),
+        ] {
+            assert_eq!(cleaned(&[], said), shown);
+        }
+        for said in
+            ["/b?monkey=1&keys=2&tokens=3", "token=abc", "/b?token=&page=2", "`/b?token=${token}`", "a ? token = 1 : 2", "é=1"]
+        {
+            assert_eq!(cleaned(&[], said), said);
+        }
+        let mut listed = serde_json::json!([{ "name": "token", "value": "abc" }, { "name": "page", "value": "2" }]);
+        Mask::default().clean_json(&mut listed);
+        assert_eq!(listed, serde_json::json!([{ "name": "token", "value": HIDDEN }, { "name": "page", "value": "2" }]));
+    }
+
+    #[test]
     fn hides_a_title_until_it_is_known_to_be_none() {
         let mut mask = Mask::default();
         let clean = |mask: &Mask| {
@@ -284,15 +359,16 @@ mod tests {
             ("SHOP_PASSWORD", "correct horse"),
             ("STRIPE_API_KEY", "sk_live_1234"),
             ("token", "abcdefgh"),
+            ("EVERYTEST_KEY", "everytest_key_1234"),
             ("TOKEN_LIMIT", "100000000"),
             ("USE_TOKEN", "true"),
         ];
         let env = env.map(|(name, value)| (name.to_owned(), value.to_owned()));
         let mut mask = Mask::default();
         mask.read_env(env.iter().map(|(name, value)| (name, value)));
-        let mut said = "correct horse, sk_live_1234, abcdefgh, 100000000, true".to_owned();
+        let mut said = "correct horse, sk_live_1234, abcdefgh, everytest_key_1234, 100000000, true".to_owned();
         mask.clean(&mut said);
-        assert_eq!(said, "•••, •••, •••, 100000000, true");
+        assert_eq!(said, "•••, •••, •••, •••, 100000000, true");
     }
 
     #[test]

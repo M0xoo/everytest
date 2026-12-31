@@ -4,6 +4,7 @@
 //! its own task, so a slow call never blocks another session.
 
 mod pattern;
+pub mod phases;
 
 use std::{
     collections::HashMap,
@@ -17,7 +18,8 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, Destination, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected,
-    SessionId, Setup, Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
+    SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, ci, connection, event, files, from_json, machines, report,
+    sign_in, storage, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, TYPING_INTO, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -36,6 +38,11 @@ pub trait Plugin: Send + Sync + 'static {
     /// What it is besides something to test, such as [`connection::KIND`].
     fn kinds(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What can be set where it is named. EveryTest refuses everything else, unless this is `None`.
+    fn options(&self) -> Option<Vec<Setting>> {
+        None
     }
 
     /// Gets slow work for coming sessions out of the way. Each forecast replaces the one before.
@@ -65,6 +72,11 @@ pub struct Events {
 }
 
 impl Events {
+    /// Reports to nobody, for tests of a plugin.
+    pub fn unheard() -> Self {
+        Self { session: 0, out: mpsc::unbounded_channel().0 }
+    }
+
     pub fn emit(&self, event: &str, data: Json) {
         // The engine is gone when this fails, and the plugin is about to stop.
         let _ = self.out.send(Message {
@@ -98,6 +110,21 @@ struct Server<P: Plugin> {
 }
 
 /// Serves `plugin` over stdin and stdout until the engine disconnects or shuts it down.
+/// Answers a call that panicked, as whoever asked would wait for ever.
+struct Panic {
+    id: u64,
+    out: mpsc::UnboundedSender<Message>,
+}
+
+impl Drop for Panic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let error = Some(PluginError::internal("the plugin panicked"));
+            let _ = self.out.send(Message { id: Some(self.id), error, ..Message::default() });
+        }
+    }
+}
+
 pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     let writer = tokio::spawn(async move {
@@ -121,11 +148,13 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
         let server = Arc::clone(&server);
         calls.spawn(async move {
             let id = request.id;
-            let (result, error) = match server.handle(request).await {
+            let _guard = Panic { id, out: server.out.clone() };
+            let (outcome, phases) = phases::of(request.method.phase(), server.handle(request)).await;
+            let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),
                 Err(error) => (None, Some(error)),
             };
-            let _ = server.out.send(Message { id: Some(id), result, error, ..Message::default() });
+            let _ = server.out.send(Message { id: Some(id), result, error, phases, ..Message::default() });
         });
     }
 
@@ -145,6 +174,7 @@ impl<P: Plugin> Server<P> {
                 version: self.plugin.version().to_owned(),
                 protocol: PROTOCOL_VERSION,
                 kinds: self.plugin.kinds(),
+                options: self.plugin.options(),
                 actions: self.plugin.actions(),
             }),
             Method::Prepare => {

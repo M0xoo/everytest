@@ -35,6 +35,10 @@ static class Program {
         };
         var all = new StackPanel { Margin = new Thickness(12) };
         foreach (UIElement control in new UIElement[] { customer, express, wood, amount, order, ask, stock, status, parts }) all.Children.Add(control);
+        parts.SelectionChanged += delegate { Effects.Tell("chose " + parts.SelectedItem); };
+        parts.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate(object sender, ScrollChangedEventArgs e) {
+            if (e.VerticalChange != 0) Effects.Tell("place of parts=" + e.VerticalOffset);
+        }));
         new Application().Run(new Window { Title = "Order", Width = 360, Height = 410, Content = all });
     }
 }

@@ -9,8 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result};
-use everytest_remote::settings;
+use everytest_engine::{Error, Result, trust::settings};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -22,7 +21,7 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{ABOUT, About, Claim, Refusal, SIGN_IN, TOKENS, Token},
+    api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
 };
@@ -33,7 +32,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Where this user is signed in, by the address of the server.
 #[derive(Default, Serialize, Deserialize)]
-struct Known(BTreeMap<String, Entry>);
+pub struct Known(BTreeMap<String, Entry>);
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -41,13 +40,13 @@ struct Entry {
     token: String,
 }
 
-struct Server {
-    http: Client,
-    address: String,
+pub struct Server {
+    pub http: Client,
+    pub address: String,
 }
 
 impl Server {
-    fn at(address: &str) -> Result<Self> {
+    pub fn at(address: &str) -> Result<Self> {
         let wrong = |problem: &str| Error::Setup(format!("{address} {problem}"));
         let url = Url::parse(address).map_err(|_| wrong("is not the address of a server, such as https://tests.acme.com"))?;
         if !is_safe(&url) {
@@ -59,7 +58,7 @@ impl Server {
         Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http.request(method, format!("{}{path}", self.address))
     }
 
@@ -85,11 +84,13 @@ impl Server {
 }
 
 /// The server that is meant when only one is known.
-fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
+pub fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
     match (server, known.0.keys().collect::<Vec<_>>().as_slice()) {
         (Some(server), _) => Ok(server.to_owned()),
         (None, [only]) => Ok((*only).clone()),
-        (None, []) => Err(Error::Setup("say which server with --server, such as --server https://tests.acme.com".into())),
+        (None, []) => Err(Error::Setup(
+            "say which server with --server or EVERYTEST_SERVER, such as --server https://tests.acme.com".into(),
+        )),
         (None, several) => {
             let several: Vec<_> = several.iter().map(|server| server.as_str()).collect();
             Err(Error::Setup(format!("say which server with --server: {}", several.join(", "))))
@@ -106,6 +107,10 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let ways = offered.join(", ");
     let way = match (with, offered.as_slice()) {
         (Some(with), ways) if ways.iter().any(|way| way == with) => with,
+        (_, []) => {
+            let link = "`everytest server link` there makes one, for `everytest login --link`";
+            return Err(Error::Setup(format!("{} has no way to sign in yet but a link for its owner: {link}", server.address)));
+        }
         (Some(with), _) => return Err(Error::Setup(format!("{} has no {with} to sign in with, only {ways}", server.address))),
         (None, [only]) => only,
         (None, _) => return Err(Error::Setup(format!("say how to sign in: --with and one of {ways}"))),
@@ -117,13 +122,27 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let secret = random()?;
     let page = format!("{}{SIGN_IN}{way}?port={port}&challenge={}", server.address, hash(&secret));
     println!("  Sign in here, if your browser does not open by itself:\n\n    {page}\n");
-    show(&page);
+    browse(&page);
     let late = |_| Error::Setup("nobody signed in within 10 minutes".into());
     let code = timeout(SIGNING_IN, wait(&listener)).await.map_err(late)??;
 
-    let claim = serde_json::to_vec(&Claim { code, secret }).map_err(|error| Error::Setup(error.to_string()))?;
-    let request = server.request(Method::POST, TOKENS).header("content-type", "application/json").body(claim);
+    sign_in(&server, TOKENS, &Claim { code, secret }).await
+}
+
+/// Signs in with the link that whoever runs the server got, and keeps the token for this user.
+pub async fn login_by_link(link: &str) -> Result<()> {
+    let wrong = || Error::Setup("this is not a link of `everytest server link`".into());
+    let (address, secret) = link.trim().split_once(OWNER).ok_or_else(wrong)?;
+    let secret = secret.strip_prefix('/').ok_or_else(wrong)?.to_owned();
+    sign_in(&Server::at(address)?, OWNER, &Linked { secret }).await
+}
+
+/// Gives the server what proves who somebody is, and keeps the token that it answers.
+async fn sign_in(server: &Server, path: &str, proof: &impl Serialize) -> Result<()> {
+    let proof = serde_json::to_vec(proof).map_err(|error| Error::Setup(error.to_string()))?;
+    let request = server.request(Method::POST, path).header("content-type", "application/json").body(proof);
     let Token { token, name } = server.ask(request).await?;
+    let file = file()?;
     let mut known = read(&file)?;
     known.0.insert(server.address.clone(), Entry { name: name.clone(), token });
     write(&file, &known)?;
@@ -147,8 +166,74 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Prints what became of the run whose page has this address.
+pub async fn show(address: &str) -> Result<()> {
+    let no_page = || Error::Setup(format!("{address} is not the address of a run, such as https://tests.acme.com/runs/r_…"));
+    let (place, id) = address.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
+        return Err(no_page());
+    }
+    let server = Server::at(place)?;
+    // A key only goes to the server that it is for, whoever wrote the address.
+    let variable = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
+    let named = variable("EVERYTEST_SERVER").and_then(|named| Server::at(&named).ok());
+    let key = variable("EVERYTEST_KEY").filter(|_| named.is_some_and(|named| named.address == server.address));
+    let token = || read(&file().ok()?).ok()?.0.remove(&server.address).map(|entry| entry.token);
+    let proof = key.or_else(token).ok_or_else(|| {
+        let how = "`everytest login --server`, or EVERYTEST_SERVER and EVERYTEST_KEY with a key of its project";
+        Error::Setup(format!("nothing here opens {}: use {how}", server.address))
+    })?;
+    let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
+    let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
+    let answer = request.send().await.map_err(failed)?;
+    if !answer.status().is_success() {
+        let status = answer.status();
+        let said = answer.bytes().await.unwrap_or_default();
+        let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
+        return Err(Error::Setup(format!("{}: {refusal}", server.address)));
+    }
+    print!("{}", answer.text().await.map_err(failed)?);
+    Ok(())
+}
+
+/// Lets the CI jobs of a repository send runs to the account `to`, or to the only one that this user has.
+pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Me {
+        accounts: Vec<One>,
+    }
+    #[derive(Deserialize)]
+    struct One {
+        id: String,
+    }
+    let known = read(&file()?)?;
+    let server = Server::at(&chosen(server, &known)?)?;
+    let entry = known.0.get(&server.address);
+    let token =
+        &entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?.token;
+    let to = match to {
+        Some(to) => to,
+        None => {
+            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(token)).await?;
+            match me.accounts.as_slice() {
+                [only] => only.id.clone(),
+                several => {
+                    let several: Vec<_> = several.iter().map(|account| account.id.as_str()).collect();
+                    return Err(Error::Setup(format!("say for which account with --to: {}", several.join(", "))));
+                }
+            }
+        }
+    };
+    let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
+    let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
+    let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
+    let Repository { name, way, .. } = server.ask(request).await?;
+    println!("  CI jobs of {name} on {way} can send runs to {to}");
+    Ok(())
+}
+
 /// Opens a page in the browser. If that fails, the address is on the screen.
-fn show(page: &str) {
+fn browse(page: &str) {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {
@@ -195,12 +280,12 @@ async fn hear(mut stream: TcpStream) -> Option<std::result::Result<String, Strin
     brought
 }
 
-fn file() -> Result<PathBuf> {
+pub fn file() -> Result<PathBuf> {
     let settings = settings().ok_or_else(|| Error::Setup("there is no home directory to keep your sign-in in".into()))?;
     Ok(settings.join("servers.json"))
 }
 
-fn read(file: &Path) -> Result<Known> {
+pub fn read(file: &Path) -> Result<Known> {
     let text = match fs::read(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Known::default()),
@@ -210,7 +295,7 @@ fn read(file: &Path) -> Result<Known> {
 }
 
 /// Writes a file that only this user can read, and never half of it.
-fn write(file: &Path, known: &Known) -> Result<()> {
+pub fn write(file: &Path, known: &impl Serialize) -> Result<()> {
     let draft = file.with_extension(std::process::id().to_string());
     let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| {
         let mut options = fs::OpenOptions::new();

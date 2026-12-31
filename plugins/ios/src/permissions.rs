@@ -30,10 +30,20 @@ const SERVICES: &[&str] = &[
 pub async fn grant_all(udid: &str, bundle: &str) -> Result<()> {
     // On newer versions of iOS it gives nothing but the place.
     simctl::run(&["privacy", udid, "grant", "all", bundle]).await?;
+    write(udid, &granting(bundle)).await
+}
+
+/// Takes all from an app that an earlier installation of it was given. The system may not have done so yet.
+pub async fn take_all(udid: &str, bundle: &str) -> Result<()> {
+    simctl::run(&["privacy", udid, "reset", "location", bundle]).await?;
+    write(udid, &taking(bundle)).await
+}
+
+async fn write(udid: &str, statement: &str) -> Result<()> {
     let home = env::var_os("HOME").map(PathBuf::from).ok_or_else(|| PluginError::internal("HOME is not set"))?;
     let known = home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data/Library/TCC/TCC.db");
     let mut command = Command::new("/usr/bin/sqlite3");
-    command.args(["-bail", "-cmd", ".timeout 10000"]).arg(known).arg(granting(bundle));
+    command.args(["-bail", "-cmd", ".timeout 10000"]).arg(known).arg(statement);
     command.stdin(Stdio::null()).kill_on_drop(true);
     let output = timeout(WRITTEN_WITHIN, command.output()).await;
     let output = output.map_err(|_| PluginError::timeout("the permissions were not written"))?.map_err(PluginError::internal)?;
@@ -42,6 +52,10 @@ pub async fn grant_all(udid: &str, bundle: &str) -> Result<()> {
         return Err(PluginError::internal(format!("the permissions cannot be written: {}", reason.trim())));
     }
     Ok(())
+}
+
+fn taking(bundle: &str) -> String {
+    format!("DELETE FROM access WHERE client = '{}'", bundle.replace('\'', "''"))
 }
 
 fn granting(bundle: &str) -> String {

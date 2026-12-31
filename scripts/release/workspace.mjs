@@ -17,12 +17,14 @@ export const systems = {
   // Static, so that one program runs with glibc and with musl.
   'linux-arm64': { triple: 'aarch64-unknown-linux-musl', os: 'linux', cpu: 'arm64', builder: 'ubuntu-latest', runner: 'ubuntu-24.04-arm' },
   'linux-x86_64': { triple: 'x86_64-unknown-linux-musl', os: 'linux', cpu: 'x64', builder: 'ubuntu-latest', runner: 'ubuntu-latest' },
+  'windows-arm64': { triple: 'aarch64-pc-windows-msvc', os: 'win32', cpu: 'arm64', builder: 'windows-2025', runner: 'windows-11-arm' },
+  'windows-x86_64': { triple: 'x86_64-pc-windows-msvc', os: 'win32', cpu: 'x64', builder: 'windows-2025', runner: 'windows-2025' },
 };
 
-/** The jobs of release.yml, one for each system, or only for those of one kind such as `linux`. */
-export function matrix(kind = '') {
+/** The jobs of release.yml, one for each system, or only for those that are not of one kind such as `macos`. */
+export function matrix(without) {
   const include = Object.entries(systems).map(([system, { builder, runner }]) => ({ system, builder, runner }));
-  return JSON.stringify({ include: include.filter(({ system }) => system.startsWith(kind)) });
+  return JSON.stringify({ include: include.filter(({ system }) => system.split('-')[0] !== without) });
 }
 
 function metadata(...options) {
@@ -66,6 +68,12 @@ const INSTALL = `## Install or update
 
 \`\`\`sh
 curl -fsSL https://everytest.dev/install.sh | sh
+\`\`\`
+
+On Windows, in PowerShell:
+
+\`\`\`powershell
+irm https://everytest.dev/install.ps1 | iex
 \`\`\`
 
 or, in a project with a \`package.json\`, \`npm i -D everytest\`.`;

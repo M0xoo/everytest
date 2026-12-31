@@ -42,18 +42,60 @@
       "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"], ["shown", "Opens the windows on the screen, which double clicks and drag and drop need"], ["display", "On Linux: <code>x11</code>, or <code>wayland</code>"]] }
     },
     {
-      "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "sql", "db", "storage"],
-      "summary": "What is in an SQLite database, and what your app writes to it.",
-      "about": "Fills an SQLite database, runs statements, and waits until your app has written a row.",
+      "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "postgres", "postgresql", "mysql", "mariadb", "sql", "db", "s3"],
+      "summary": "What is in an SQLite, Postgres or MySQL database, and what your app writes to it.",
+      "about": "Fills an SQLite, Postgres or MySQL database, runs statements, and waits until your app has written a row. Every test gets a database of its own.",
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('adds a customer', async ({ database }) => {", "  await database.run('CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)');", "  await database.insert('customers', { name: 'Ada' });", "  await expect(database.table('customers')).toContainRow({ name: 'Ada' });", "});"],
-      "options": { "under": "databaseOptions", "list": [["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
+      "options": { "under": "databaseOptions", "list": [["server", "Where every test gets a database of its own: a server that runs already, an image to start one from, or <code>postgres</code>, <code>mysql</code> or <code>mariadb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
+    },
+    {
+      "id": "redis", "picture": "database", "name": "Redis", "program": "everytest-redis", "fixture": "redis", "guide": "redis", "actions": true, "tags": ["redis", "valkey", "cache", "queue", "keys", "s3"],
+      "summary": "What your app keeps in Redis or Valkey.",
+      "about": "Puts keys into Redis or Valkey, runs commands, and waits until your app has written a value. Every test gets an empty database.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('counts what is in the cart', async ({ redis }) => {", "  await redis.set('cart:1', { items: 2 });", "  await redis.run('HINCRBY', 'cart:1', 'items', 1);", "  await expect(redis.key('cart:1')).toHaveValue({ items: 3 });", "});"],
+      "options": { "under": "redisOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>redis</code> or <code>valkey</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all that is at the url before each test"]] }
+    },
+    {
+      "id": "mongodb", "picture": "database", "name": "MongoDB", "program": "everytest-mongodb", "fixture": "mongodb", "guide": "mongodb", "actions": true, "tags": ["mongodb", "mongo", "documents", "nosql", "db", "s3"],
+      "summary": "What is in MongoDB, and what your app writes to it.",
+      "about": "Adds documents to MongoDB, runs commands, and waits until your app has written a document. Every test gets a database of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('finds the orders of Ada', async ({ mongodb }) => {", "  await mongodb.insert('orders', [{ customer: 'Ada', total: 12.5 }, { customer: 'Bob', total: 3 }]);", "  await expect(mongodb.find('orders', { customer: 'Ada' })).toHaveDocuments([{ total: 12.5 }]);", "});"],
+      "options": { "under": "mongodbOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>mongodb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all documents at the url before each test"]] }
+    },
+    {
+      "id": "rabbitmq", "picture": "database", "name": "RabbitMQ", "program": "everytest-rabbitmq", "fixture": "rabbitmq", "guide": "rabbitmq", "actions": true, "tags": ["rabbitmq", "amqp", "queue", "messages", "events"],
+      "summary": "What your app sends through RabbitMQ.",
+      "about": "Sends messages through RabbitMQ, and waits until your app has sent or got one, without taking it from the queue. Every test gets a virtual host of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('sends a mail to Ada', async ({ rabbitmq }) => {", "  await rabbitmq.declare('mails');", "  await rabbitmq.publish('mails', { to: 'ada@example.com', tries: 0 });", "  await expect(rabbitmq.published('mails')).toContainMessage({ to: 'ada@example.com' });", "});"],
+      "options": { "under": "rabbitmqOptions", "list": [["server", "A server that runs already, or an image to start one from"], ["management", "Where the management plugin of that server is, if not at port 15672"]] }
+    },
+    {
+      "id": "kafka", "picture": "database", "name": "Kafka", "program": "everytest-kafka", "fixture": "kafka", "guide": "kafka", "actions": true, "tags": ["kafka", "topic", "queue", "messages", "events"],
+      "summary": "What your app sends through Kafka.",
+      "about": "Sends messages through Kafka, and waits until your app has sent one. Every test gets a broker without topics.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('says that order 1 is paid', async ({ kafka }) => {", "  await kafka.send('orders', { id: 1, state: 'paid' }, { key: 'ada' });", "  await expect(kafka.topic('orders', 'ada')).toContainMessage({ state: 'paid' });", "});"],
+      "options": { "under": "kafkaOptions", "list": [["server", "An image to start brokers from"], ["url", "The address of a broker that runs already, which one test at a time uses"]] }
+    },
+    {
+      "id": "mail", "picture": "page", "name": "E-mail", "program": "everytest-mail", "fixture": "mail", "guide": "mail", "actions": true, "tags": ["mail", "email", "smtp", "sign-up", "link"],
+      "summary": "The mails your app sends.",
+      "about": "Catches the mails your app sends, so that a test can read them and follow their links. Every test gets a mail server of its own, and nothing is delivered.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('signs up', async ({ page, mail }) => {", "  await page.goto('/sign-up');", "  await page.getByLabel('E-mail').fill('ada@example.com');", "  await page.getByRole('button', { name: 'Sign up' }).click();", "  await page.goto(await mail.to('ada@example.com').link());", "  await expect(page.getByText('Welcome, Ada')).toBeVisible();", "});"],
+      "options": { "under": "mailOptions", "list": [["port", "Where to listen, for an app that was started before the test"]] }
+    },
+    {
+      "id": "s3", "picture": "database", "name": "Object storage", "program": "everytest-s3", "fixture": "s3", "guide": "s3", "actions": true, "tags": ["s3", "s3", "files", "bucket", "upload"],
+      "summary": "The files your app keeps in S3, or in what speaks like it.",
+      "about": "Puts files into object storage, reads them, and waits until your app has written one. Every test gets a bucket of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('keeps the bill of order 1', async ({ s3 }) => {", "  await s3.put('bills/1.json', { total: 12.5 });", "  await expect(s3.object('bills/1.json')).toHaveValue({ total: 12.5 });", "});"],
+      "options": { "under": "s3Options", "list": [["server", "A server that runs already, or an image to start one from"], ["url", "The one bucket that all tests use"], ["fresh", "Deletes all that is in the bucket at the url before each test"]] }
     }
-  ],
-  "ideas": [
-    { "name": "Postgres", "summary": "Check what your app wrote to its database.", "sample": "await expect(postgres).toHaveRow(\n  'orders', { id: 1042, state: 'placed' });" },
-    { "name": "Redis", "summary": "Fill a cache, then look for keys.", "sample": "await redis.seed({ 'cart:42': '2 mugs' });\nawait expect(redis).toHaveKey('order:1042');" },
-    { "name": "Email", "summary": "Catch the mail your app sends and read it.", "sample": "const mail = inbox.getBySubject('Your order');\nawait expect(mail).toContainText('1042');" },
-    { "name": "Message queues", "summary": "Publish an event and see who reacts.", "sample": "await queue.publish('order.placed',\n  { id: 1042 });\nawait expect(queue).toBeEmpty();" }
   ]
 }

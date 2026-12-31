@@ -125,6 +125,22 @@ test('who is taken out is out at once, and a team always has an owner', async ({
   }
 });
 
+test('a team with more keys than one write can remove goes as a whole', async ({ server, person, request }) => {
+  const ivy = await enter(server, person, request, 'ivy');
+  await ivy.ask('POST', '/accounts', { id: 'foundry' });
+  await ivy.ask('POST', '/accounts/foundry/projects', { id: 'shop' });
+  const made = [];
+  for (let number = 0; number < 60; number += 1) made.push(await ivy.ask('POST', '/accounts/foundry/keys', { name: `key ${number}`, project: 'shop' }));
+  expect(made.every(({ status }) => status === 200)).toBe(true);
+  expect((await ivy.ask('DELETE', '/accounts/foundry')).body).toEqual(null);
+  for (const { body } of [made[0], made[59]]) {
+    const answer = await request.get(`${server.address}/v1/key`, { headers: { authorization: `Bearer ${body.key}` } });
+    expect(answer.status()).toBe(401);
+  }
+  expect((await ivy.ask('POST', '/accounts', { id: 'foundry' })).status).toBe(200);
+  expect((await ivy.ask('GET', '/accounts/foundry/keys')).body).toEqual([]);
+});
+
 test('nothing of a deleted team opens the next one with its name', async ({ server, person, request }) => {
   const old = await enter(server, person, request, 'otto');
   const pia = await enter(server, person, request, 'pia');

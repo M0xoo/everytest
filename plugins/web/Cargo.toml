@@ -1,8 +1,17 @@
 [package]
-name = "everytest-web"
+name = "everytest-web-plugin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Flows of Maestro on web pages, for EveryTest"
+
+[package.metadata.everytest]
+systems = ["linux", "macos"]
+
+[[bin]]
+name = "everytest-web"
+path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true

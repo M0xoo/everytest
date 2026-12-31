@@ -1,0 +1,10 @@
+exit code 0
+chromium › a.spec.ts › one: passed, 1 tries
+chromium › a.spec.ts › together › four: passed, 1 tries
+chromium › a.spec.ts › together › three: passed, 1 tries
+chromium › a.spec.ts › two: passed, 1 tries
+order: a one
+a two
+a three
+a four
+

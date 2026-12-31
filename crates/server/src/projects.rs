@@ -3,7 +3,7 @@
 //! Making a key also writes the entries of its account and its project. So a key cannot outlive a member who is taken out, or a
 //! project that is deleted, at the same moment.
 
-use everytest_protocol::{PluginError, store::Change};
+use everytest_protocol::{PluginError, storage::Change};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     api::{Key, KeyFor, MadeKey, NewKey, NewProject, Project, Role},
     http::Refused,
     secret::{hash, random},
-    store::{Found, changed, new, removed},
+    store::{Found, Store, changed, new, removed},
     teams::{LONGEST, account_key, is_short, milliseconds},
 };
 
@@ -65,8 +65,14 @@ fn used_key(id: &str) -> String {
     format!("used/{id}")
 }
 
-fn no_project(account: &str, project: &str) -> Refused {
+pub fn no_project(account: &str, project: &str) -> Refused {
     Refused::not_found(format!("there is no project {project} in {account}"))
+}
+
+/// What writes a project again as it is, so that whatever is written with it fails if the project is deleted by then.
+pub async fn touched_project(store: &Store, account: &str, project: &str) -> Result<Option<Change>, PluginError> {
+    let kept = store.read::<Kept>(project_key(account, project)).await?;
+    Ok(kept.map(|kept| changed(project_key(account, project), kept.version, &kept.value)))
 }
 
 impl Accounts {
@@ -74,6 +80,19 @@ impl Accounts {
         self.enter(me, account, Role::Viewer).await?;
         let projects = self.store.list::<Kept>(&project_key(account, "")).await?;
         Ok(projects.into_iter().map(|(id, project)| Project { id, minutes: project.value.minutes }).collect())
+    }
+
+    pub async fn has_project(&self, account: &str, id: &str) -> Result<bool, PluginError> {
+        Ok(self.store.read::<Kept>(project_key(account, id)).await?.is_some())
+    }
+
+    /// How many minutes a month a project may use, if that was said.
+    pub async fn project_limit(&self, account: &str, id: &str) -> Result<Option<u32>, PluginError> {
+        Ok(self.store.read::<Kept>(project_key(account, id)).await?.and_then(|project| project.value.minutes))
+    }
+
+    pub async fn key_limit(&self, account: &str, id: &str) -> Result<Option<u32>, PluginError> {
+        Ok(self.store.read::<KeptKey>(key_key(account, id)).await?.and_then(|key| key.value.minutes))
     }
 
     pub async fn make_project(&self, me: &str, account: &str, project: NewProject) -> Result<Project, Refused> {
@@ -108,15 +127,18 @@ impl Accounts {
         }
     }
 
-    /// Removes a project and its keys.
+    /// Removes a project, its keys and its runs.
     pub async fn end_project(&self, me: &str, account: &str, id: &str) -> Result<(), Refused> {
         loop {
-            self.enter(me, account, Role::Owner).await?;
+            let found = self.enter(me, account, Role::Owner).await?;
+            let held = changed(account_key(account), found.version, &found.value);
             let key = project_key(account, id);
             let project = self.store.read::<Kept>(key.clone()).await?.ok_or_else(|| no_project(account, id))?;
-            let mut changes = vec![removed(key, project.version)];
-            changes.extend(self.without_keys(account, |key| key.project == id).await?);
-            if self.store.write(changes).await? {
+            let last = vec![removed(key, project.version)];
+            let keys = self.without_keys(account, |key| key.project == id).await?;
+            // Before the project, as one with the same name may come after it. A run that begins now makes the write fail.
+            self.forget_runs(account, Some(id)).await?;
+            if self.store.remove(keys, last, held).await? {
                 return Ok(());
             }
         }
@@ -160,12 +182,14 @@ impl Accounts {
 
     /// The keys of an account, oldest first, each with the id of who made it.
     pub async fn keys_of(&self, account: &str) -> Result<Vec<(String, Key)>, PluginError> {
+        let used = self.minutes_of_keys(account).await?;
         let mut keys = Vec::new();
         for (id, Found { value: key, .. }) in self.store.list::<KeptKey>(&key_key(account, "")).await? {
             let somebody = self.store.read::<Somebody>(format!("person/{}", key.by)).await?;
+            let minutes = used.get(&id).copied().unwrap_or_default();
             let last = self.store.read::<Used>(used_key(&id)).await?.map(|used| milliseconds(used.value.last));
             let name = somebody.map(|somebody| somebody.value.name).unwrap_or_default();
-            keys.push((key.by.clone(), shown(id, key, name, last)));
+            keys.push((key.by.clone(), shown(id, key, name, last, minutes)));
         }
         keys.sort_by(|(_, a), (_, b)| (a.made, &a.name).cmp(&(b.made, &b.name)));
         Ok(keys)
@@ -198,7 +222,7 @@ impl Accounts {
             if self.store.write(changes).await? {
                 let somebody = self.store.read::<Somebody>(format!("person/{me}")).await?;
                 let by = somebody.map(|somebody| somebody.value.name).unwrap_or_default();
-                return Ok(MadeKey { key: secret, about: shown(id, key, by, None) });
+                return Ok(MadeKey { key: secret, about: shown(id, key, by, None, 0) });
             }
         }
     }
@@ -216,6 +240,11 @@ impl Accounts {
                 return Ok(());
             }
         }
+    }
+
+    /// Whether nobody withdrew the key with this id, and it has not ended.
+    pub async fn is_key(&self, account: &str, id: &str) -> Result<bool, PluginError> {
+        Ok(self.store.read::<KeptKey>(key_key(account, id)).await?.is_some())
     }
 
     /// What a key is for, if it is still good.
@@ -237,11 +266,11 @@ impl Accounts {
             }
             Some(_) => {}
         }
-        Ok(KeyFor { name: key.name, account, project: key.project, ends: milliseconds(key.ends) })
+        Ok(KeyFor { id: Some(id), job: None, name: key.name, account, project: key.project, ends: milliseconds(key.ends) })
     }
 }
 
-fn shown(id: String, key: KeptKey, by: String, last: Option<u64>) -> Key {
+fn shown(id: String, key: KeptKey, by: String, last: Option<u64>, used: u32) -> Key {
     let KeptKey { name, project, made, ends, minutes, .. } = key;
-    Key { id, name, project, minutes, by, made: milliseconds(made), ends: milliseconds(ends), last }
+    Key { id, name, project, minutes, used, by, made: milliseconds(made), ends: milliseconds(ends), last }
 }

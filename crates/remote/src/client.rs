@@ -2,7 +2,9 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    env, fmt, fs, io,
+    env, fmt, fs,
+    fs::{File, TryLockError},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
     process,
@@ -11,11 +13,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Output, Result, cache, changed_since, session::Reply};
-use everytest_protocol::connection::KIND;
+use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply};
+use everytest_protocol::connection::{KIND, Target};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     signal,
     sync::mpsc,
     task::JoinHandle,
@@ -24,15 +27,17 @@ use tokio::{
 
 use crate::{
     agent::Act,
-    files::{self, entry, ignored, list, pack, place, stays, unpack},
-    hash,
+    files::{
+        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
+    },
+    hash, keeper,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
     paths::Folders,
-    plugin::{Plugin, is_ours, locate},
-    stream::{Ends, Way, target},
+    plugin::{Held, Plugin, content, is_ours, locate},
+    stream::{self, Ends, SANDBOX, Stream, Way, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
+    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -42,16 +47,60 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const PIECE: usize = 64 * 1024;
 /// How long it tries to connect again.
 const PERSISTENCE: Duration = Duration::from_secs(600);
+/// What says which tests failed last.
+const LAST_RUN: &str = ".everytest/last-run.json";
 /// How many files are worth a word.
 const MANY: usize = 200;
 /// How many files left out are named.
 const NAMED: usize = 10;
+/// How long the config may take to be read here once a run is over there.
+const READING: Duration = Duration::from_secs(10);
+/// How long the next piece of a file may take that a run left.
+const ARRIVING: Duration = Duration::from_secs(120);
+/// How much a run may leave: a machine could fill the disk.
+const ALL: u64 = 32 << 30;
 /// How much of what a run prints is searched for hints.
 const HEARD: usize = 1 << 20;
 
 /// What tests see of the environment here. All else, and with it every secret, stays.
 const TOLD: &[&str] = &["CI", "EVERYTEST_MAESTRO", "EVERYTEST_RUNTIME", "FORCE_COLOR", "NO_COLOR", "TZ"];
 const TOLD_FAMILIES: &[&str] = &["PLAYWRIGHT_JSON_OUTPUT_", "PLAYWRIGHT_JUNIT_"];
+
+/// What programs of this computer need to work at all, besides what [`TOLD`] has.
+const NEEDED: &[&str] = &[
+    "APPDATA",
+    "COMSPEC",
+    "DEVELOPER_DIR",
+    "DISPLAY",
+    "EVERYTEST_NODE",
+    "HOME",
+    "LANG",
+    "LOCALAPPDATA",
+    "LOGNAME",
+    "NUMBER_OF_PROCESSORS",
+    "PATH",
+    "PATHEXT",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "SHELL",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USER",
+    "USERNAME",
+    "USERPROFILE",
+    "WAYLAND_DISPLAY",
+    "WINDIR",
+    "XAUTHORITY",
+];
+const NEEDED_FAMILIES: &[&str] = &["LC_", "XDG_"];
+
+/// Variables of an environment.
+pub type Variables = HashMap<String, String>;
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +109,8 @@ pub enum Ending {
     Failed,
     /// By Ctrl-C.
     Stopped,
+    /// The connection is lost for good, and it may go on there.
+    Lost,
 }
 
 /// What `attach` has to know.
@@ -70,6 +121,12 @@ struct Begun {
     /// Which of the machines it is.
     machine: String,
     run: String,
+    #[serde(default)]
+    config: Option<PathBuf>,
+    #[serde(default)]
+    overrides: Value,
+    #[serde(default)]
+    sent: HashMap<String, String>,
 }
 
 pub enum Trouble {
@@ -98,20 +155,39 @@ impl From<Error> for Trouble {
 
 pub type Attempt<T> = std::result::Result<T, Trouble>;
 
+/// Takes what a run prints.
+pub type Show<'a> = dyn Fn(Output) + Sync + 'a;
+
+fn tell(show: &Show<'_>, text: String) {
+    show(Output::Err(text + "\n"));
+}
+
 /// Runs tests on the machine that `address` means, and hands what they print to `show`. `on` is what the user calls it, for the
-/// commands that a report proposes.
-pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &dyn Fn(Output)) -> Result<Ending> {
+/// commands that a report proposes. `given` are variables that go there too.
+pub async fn check(
+    on: &str,
+    address: &str,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    tells: Option<Tells>,
+    show: &Show<'_>,
+) -> Result<Ending> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
+    run.tells = tells;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
+    if let Some(file) = &run.file {
+        agree_to_commands(&place.machines, file)?;
+    }
     let mut problems = Vec::new();
     let has_choice = place.machines.len() > 1;
     for machine in place.machines {
         match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
             Ok(link) => {
                 if has_choice {
-                    problems.iter().for_each(|problem| eprintln!("  ! {problem}"));
-                    eprintln!("  Running on {}", machine.name);
+                    problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
+                    tell(show, format!("  Running on {}", machine.name));
                 }
                 run.machine = Some(machine);
                 run.link = Some(link);
@@ -123,12 +199,236 @@ pub async fn check(on: &str, address: &str, directory: &Path, options: Options, 
     if run.link.is_none() {
         return Err(Error::Setup(problems.join("\n  ")));
     }
+    (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
+    run.given = given;
     run.finish().await
 }
 
+/// Runs tests on this computer in a folder of their own, which no other run uses at that time. They see the variables in
+/// `given`, and of all others only those that programs cannot do without.
+pub async fn check_here(directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
+    const NAME: &str = "this computer";
+    show(Output::Err("  Sandbox: a folder of its own on this computer. Tests can still read your other files.\n".to_owned()));
+    let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
+    let _place = take_place(&mut run.project)?;
+    run.is_apart = true;
+    run.project.is_bound = true;
+    // Windows does not care how the name of a variable is written.
+    let is_needed = |name: &str| {
+        NEEDED.contains(&if cfg!(windows) { name.to_uppercase() } else { name.to_owned() }.as_str())
+            || is_told(name)
+            || NEEDED_FAMILIES.iter().any(|family| name.starts_with(family))
+    };
+    let variables = options.env.iter().filter(|(name, _)| is_needed(name)).map(|(name, value)| (name.clone(), value.clone()));
+    run.machine =
+        Some(Machine { name: NAME.to_owned(), connection: Connection::Here(variables.collect()), is_windows: cfg!(windows) });
+    run.options = Some(options);
+    run.given = given;
+    run.finish().await
+}
+
+/// Why this computer cannot start the sandbox, if its plugin says so. Starts none.
+pub async fn why_no_sandbox(plugin: String, options: Map<String, Value>, file: &Path) -> Result<Option<String>> {
+    let connection = Connection::Plugin { plugin, options };
+    let machine = Machine { name: String::new(), connection, is_windows: false };
+    let Way::Plugin { plugin, target } = way(&machine, Some(file)).await? else { return Ok(None) };
+    Ok(match stream::open(&plugin, &target).await {
+        Ok((ends, ..)) => {
+            let why = ends.check().await;
+            ends.close().await;
+            why
+        }
+        Err(error) => Some(error.message),
+    })
+}
+
+/// The machines that `on` means, for a sandbox on one of them.
+pub struct Afar {
+    on: String,
+    place: machines::Place,
+}
+
+impl Afar {
+    pub fn find(on: &str, directory: &Path) -> Result<Self> {
+        Ok(Self { on: on.to_owned(), place: machines::find(on, directory)? })
+    }
+
+    /// The first one that can be reached.
+    async fn first(self) -> Result<Machine> {
+        let machines::Place { machines, file } = self.place;
+        let say = |text: String| eprintln!("  {text}");
+        let mut problems = Vec::new();
+        let has_choice = machines.len() > 1;
+        for machine in machines {
+            if !has_choice {
+                return Ok(machine);
+            }
+            let reached = async {
+                let way = way(&machine, file.as_deref()).await?;
+                launch::launch(&way, &machine.name, machine.is_windows, Act::Echo, &say).await
+            };
+            match reached.await {
+                Ok(_) => {
+                    problems.iter().for_each(|problem| eprintln!("  ! {problem}"));
+                    eprintln!("  Running on {}", machine.name);
+                    return Ok(machine);
+                }
+                Err(trouble) => problems.push(trouble.to_string()),
+            }
+        }
+        Err(Error::Setup(problems.join("\n  ")))
+    }
+}
+
+/// The sandbox that `file` asks for.
+pub struct Asked<'a> {
+    pub plugin: String,
+    pub options: Map<String, Value>,
+    pub file: &'a Path,
+}
+
+/// Runs tests in a sandbox that a plugin starts for them alone, here or on another machine. How it is after the setup is kept
+/// there, so that the next run goes on from it.
+pub async fn check_in(
+    asked: Asked<'_>,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    afar: Option<Afar>,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
+    const NAME: &str = "the sandbox";
+    let Asked { plugin, options: sandbox, file } = asked;
+    let on = afar.as_ref().map(|afar| afar.on.clone());
+    let place = on.as_ref().map(|on| format!(" on {on}")).unwrap_or_default();
+    show(Output::Err(format!("  Sandbox: {plugin}, started for this run alone{place}\n")));
+    let mut run = Run::new(on.as_deref().unwrap_or(NAME), NAME, directory, new_name(), show)?;
+    if let Some(on) = on.as_ref().filter(|_| plugin.contains(['/', '\\'])) {
+        return Err(Error::Setup(format!(
+            "{} asks for the sandbox `{plugin}`, which is a file on this computer. Only a plugin that comes with EveryTest, such \
+             as `vm`, can start one on {on}",
+            file.display()
+        )));
+    }
+    let machines_file = afar.as_ref().and_then(|afar| afar.place.file.clone());
+    let host = match afar {
+        Some(afar) => Some(afar.first().await?),
+        None => None,
+    };
+    run.is_afar = host.is_some();
+    let kept = name_of_setup(&plugin, &sandbox, &run.project, &options.ground)?;
+    let machine = |from: Option<&str>| {
+        let from = from.map(|name| ("from".to_owned(), name.into()));
+        let options = sandbox.clone().into_iter().chain(from).collect();
+        let plugin = plugin.clone();
+        let connection = match &host {
+            Some(host) => Connection::Afar { plugin, options, on: Box::new(host.clone()), file: machines_file.clone() },
+            None => Connection::Plugin { plugin, options },
+        };
+        Machine { name: NAME.to_owned(), connection, is_windows: false }
+    };
+    run.is_apart = true;
+    run.file = Some(file.to_owned());
+    // It ends with the run, so there is nothing to carry on with.
+    run.options = Some(Options { keep_after: None, ..options });
+    run.given = given;
+    let ready = async {
+        let unusable = match run.connect(machine(Some(&kept))).await {
+            Ok(()) => return Ok(()),
+            // Nothing was kept yet.
+            Err(Trouble::Refused(_)) => None,
+            Err(trouble) => Some(trouble),
+        };
+        let failed = |trouble: Trouble| {
+            let instead = on.as_ref().map_or_else(
+                || "in a folder of their own on this computer, and can read your other files".to_owned(),
+                |on| format!("on {on} itself, and can read its other files"),
+            );
+            Error::Setup(format!(
+                "cannot run tests in the sandbox `{plugin}` that {} asks for{place}: {trouble}\n  Without `machine` there, they run \
+                 {instead}",
+                file.display()
+            ))
+        };
+        run.connect(machine(None)).await.map_err(failed)?;
+        if let Some(trouble) = unusable {
+            eprintln!("  ! What was kept of the last setup cannot be used, so it is done again: {trouble}");
+        }
+        if !run.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+            return Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")));
+        }
+        let gone = |trouble: Trouble| match trouble {
+            Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
+            Trouble::Final(error) | Trouble::Refused(error) => error,
+        };
+        run.set_up().await.map_err(gone)?;
+        let is_kept = run.link().map_err(gone)?.ends.keep(&kept).await;
+        if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
+            run.let_go().await;
+            run.connect(machine(Some(&kept))).await.map_err(failed)?;
+        }
+        Ok(())
+    };
+    let ready = tokio::select! {
+        ready = ready => ready,
+        _ = signal::ctrl_c() => {
+            run.let_go().await;
+            return Ok(Ending::Stopped);
+        }
+    };
+    if ready.is_err() {
+        run.let_go().await;
+    }
+    ready?;
+    run.finish().await
+}
+
+/// Without the steps at the end that every run does anyway.
+fn steps_to_keep(ground: &Ground) -> &[Step] {
+    let count = ground.steps.iter().rposition(|step| step.when.is_some()).map_or(0, |last| last + 1);
+    &ground.steps[..count]
+}
+
+/// Names what the setup of a project makes from the files it has now. A wrong one would only cost time, as each step looks at its
+/// files again.
+fn name_of_setup(plugin: &str, sandbox: &Map<String, Value>, project: &Project, ground: &Ground) -> Result<String> {
+    let steps = steps_to_keep(ground).iter().map(|step| {
+        let files = step.when.iter().flatten().map(|file| hash(&fs::read(ground.folder.join(file)).unwrap_or_default()));
+        json!([step.run, step.when, files.collect::<Vec<_>>()])
+    });
+    let all = json!([launch::build()?, plugin, sandbox, project.key, ground.folder, steps.collect::<Vec<_>>()]);
+    Ok(hash(all.to_string().as_bytes())[..32].to_owned())
+}
+
+/// Gives the project a number that no other run on this computer has, the lowest one, so that a test that waits is found again.
+/// The number is free again when the file is closed, however this process ends.
+fn take_place(project: &mut Project) -> Result<File> {
+    let places = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("sandboxes");
+    let failed = |source| Error::Io { context: format!("cannot use {}", places.display()), source };
+    fs::create_dir_all(&places).map_err(failed)?;
+    for number in 1_u32.. {
+        let key = format!("{}-{number}", project.key);
+        let file = File::options().create(true).append(true).open(places.join(&key)).map_err(failed)?;
+        match file.try_lock() {
+            Ok(()) => {
+                project.key = key;
+                return Ok(file);
+            }
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(source)) => return Err(failed(source)),
+        }
+    }
+    Err(Error::Setup("too many runs at once".into()))
+}
+
+/// Whether a variable of this name goes to any machine.
+fn is_told(name: &str) -> bool {
+    TOLD.contains(&name) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family))
+}
+
 /// Shows the last run of `directory` on another machine from its beginning, and goes on with it if it is not over.
-pub async fn attach(directory: &Path, show: &dyn Fn(Output)) -> Result<Ending> {
+pub async fn attach(directory: &Path, show: &Show<'_>) -> Result<Ending> {
     let none = || Error::Setup("no run on another machine was started in this folder".into());
     let begun = begun_file(directory).and_then(|file| fs::read(file).ok()).ok_or_else(none)?;
     let begun: Begun = serde_json::from_slice(&begun).map_err(|_| none())?;
@@ -139,6 +439,7 @@ pub async fn attach(directory: &Path, show: &dyn Fn(Output)) -> Result<Ending> {
     if run.machine.is_none() {
         return Err(Error::Setup(format!("the run is on {}, which \"{}\" no longer names", begun.machine, begun.on)));
     }
+    (run.config, run.overrides, run.sent) = (begun.config, begun.overrides, begun.sent);
     run.is_ordered = true;
     run.finish().await
 }
@@ -148,11 +449,12 @@ pub async fn check_breaking(
     machine: Machine,
     directory: &Path,
     options: Options,
-    show: &dyn Fn(Output),
+    show: &Show<'_>,
     breaks: &'static [usize],
 ) -> Result<Ending> {
     let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
     run.machine = Some(machine);
+    (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.breaks = breaks;
     run.finish().await
@@ -168,16 +470,29 @@ fn begun_file(directory: &Path) -> Option<PathBuf> {
     Some(cache()?.join("remote").join(&hash(directory.to_string_lossy().as_bytes())[..16]).with_extension("json"))
 }
 
+/// Tells a project from others. In CI every job may have a new computer, so there it is the address of the repository.
+fn origin(root: &Path) -> Result<String> {
+    let address = env::var_os("CI").and_then(|_| files::address(root));
+    address.map_or_else(|| Ok(format!("{} {}", computer()?, root.display())), Ok)
+}
+
 /// Tells this computer from others, for machines that several use.
 fn computer() -> Result<String> {
-    let file = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
-    if let Ok(name) = fs::read_to_string(&file) {
-        return Ok(name);
-    }
-    let name = new_name();
-    let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, &name));
-    written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
-    Ok(name)
+    let path = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
+    let named = || -> io::Result<String> {
+        path.parent().map_or(Ok(()), fs::create_dir_all)?;
+        let mut file = File::options().read(true).append(true).create(true).open(&path)?;
+        // Two first runs at once have to agree on one name.
+        file.lock()?;
+        let mut name = String::new();
+        file.read_to_string(&mut name)?;
+        if name.is_empty() {
+            name = new_name();
+            file.write_all(name.as_bytes())?;
+        }
+        Ok(name)
+    };
+    named().map_err(|source| Error::Io { context: format!("cannot use {}", path.display()), source })
 }
 
 struct Run<'s> {
@@ -188,33 +503,50 @@ struct Run<'s> {
     root: PathBuf,
     directory: PathBuf,
     project: Project,
+    /// Whether `everytest.yml` says where it is, and no `--on`.
+    is_apart: bool,
+    /// Whether that is on the machine that `--on` names.
+    is_afar: bool,
     /// The file that names the machine.
     file: Option<PathBuf>,
     machine: Option<Machine>,
     link: Option<Link>,
     /// `None` for a run that someone started before.
     options: Option<Options>,
+    config: Option<PathBuf>,
+    overrides: Value,
+    /// The hashes of the files as they are here by all that this run did, to know whether someone else changed one.
+    sent: HashMap<String, String>,
+    /// Where the config here says that a run leaves something.
+    leaves: Vec<PathBuf>,
+    reading: Option<JoinHandle<Result<Vec<PathBuf>>>>,
+    /// Variables that tests see besides those that always travel.
+    given: Variables,
+    tells: Option<Tells>,
     /// Whether it may have begun.
     is_ordered: bool,
     /// How many replies were shown.
     seen: usize,
+    /// Whether nobody was told yet that a lost connection is back.
+    is_lost: bool,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
-    show: &'s dyn Fn(Output),
+    show: &'s Show<'s>,
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
 }
 
 impl<'s> Run<'s> {
-    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s dyn Fn(Output)) -> Result<Self> {
+    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s Show<'s>) -> Result<Self> {
         let failed = |source| Error::Io { context: format!("cannot open {}", directory.display()), source };
         let directory = directory.canonicalize().map_err(failed)?;
         let root = files::root(&directory);
         let inside = directory.strip_prefix(&root).unwrap_or(Path::new(""));
         let project = Project {
-            key: hash(format!("{} {}", computer()?, root.display()).as_bytes())[..12].to_owned(),
+            key: hash(origin(&root)?.as_bytes())[..12].to_owned(),
             name: root.file_name().map_or_else(|| "project".to_owned(), |name| name.to_string_lossy().into_owned()),
             directory: inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
+            is_bound: false,
         };
         Ok(Self {
             on: on.to_owned(),
@@ -223,12 +555,22 @@ impl<'s> Run<'s> {
             root,
             directory,
             project,
+            is_apart: false,
+            is_afar: false,
             file: None,
             machine: None,
             link: None,
             options: None,
+            config: None,
+            overrides: Value::Null,
+            sent: HashMap::new(),
+            leaves: Vec::new(),
+            reading: None,
+            given: Variables::new(),
+            tells: None,
             is_ordered: false,
             seen: 0,
+            is_lost: false,
             finished: None,
             heard: String::new(),
             show,
@@ -236,24 +578,69 @@ impl<'s> Run<'s> {
         })
     }
 
+    async fn connect(&mut self, machine: Machine) -> Attempt<()> {
+        self.link = Some(Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await?);
+        self.machine = Some(machine);
+        Ok(())
+    }
+
+    /// Does only the setup, as a run of its own.
+    async fn set_up(&mut self) -> Attempt<()> {
+        let options = self.options.clone();
+        if let Some(options) = &mut self.options {
+            options.ground.steps = steps_to_keep(&options.ground).to_vec();
+            options.only_set_up = true;
+        }
+        self.send_files().await?;
+        self.order().await?;
+        self.listen().await?;
+        self.options = options;
+        (self.name, self.is_ordered, self.seen) = (new_name(), false, 0);
+        match self.finished.take() {
+            Some(Err(problem)) => Err(Error::Setup(self.link()?.folders.home(&problem)).into()),
+            _ => Ok(()),
+        }
+    }
+
     fn machine_name(&self) -> &str {
         self.machine.as_ref().map_or(&self.on, |machine| &machine.name)
     }
 
     async fn finish(mut self) -> Result<Ending> {
+        let ending = self.end().await;
+        self.let_go().await;
+        ending
+    }
+
+    /// Hangs up. A sandbox ends with that.
+    async fn let_go(&mut self) {
+        if let Some(link) = self.link.take()
+            && link.ends.is_sandbox()
+        {
+            link.ends.close().await;
+        }
+    }
+
+    async fn end(&mut self) -> Result<Ending> {
+        let show = self.show;
+        self.read_leaves();
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
         };
-        if interrupted && self.is_ordered && self.finished.is_none() {
+        let is_sandbox = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox());
+        if interrupted && !is_sandbox && self.is_ordered && self.finished.is_none() {
             let stopped = tokio::select! {
                 stopped = timeout(Duration::from_secs(15), self.stop()) => matches!(stopped, Ok(Ok(()))),
                 _ = signal::ctrl_c() => false,
             };
             if !stopped {
-                eprintln!(
-                    "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
-                    self.machine_name()
+                tell(
+                    show,
+                    format!(
+                        "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
+                        self.machine_name()
+                    ),
                 );
             }
         }
@@ -262,6 +649,7 @@ impl<'s> Run<'s> {
 
     /// Goes on with it, however often the connection is lost.
     async fn persist(&mut self) -> Result<Ending> {
+        let show = self.show;
         let mut lost_at: Option<Instant> = None;
         let mut told = 0;
         loop {
@@ -270,27 +658,35 @@ impl<'s> Run<'s> {
                 Err(Trouble::Final(error) | Trouble::Refused(error)) => return Err(error),
                 Err(Trouble::Lost(why)) => why,
             };
+            if self.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+                return Err(Error::Setup(format!("the run did not end, as its sandbox is gone: {why}")));
+            }
             let was_connected = self.link.take().is_some();
+            self.is_lost |= was_connected;
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
-                eprintln!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…");
+                tell(show, format!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…"));
                 (lost_at, told) = (None, 0);
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
             if since.elapsed() > PERSISTENCE {
-                let hint = if self.is_ordered { ". The run may go on there: `everytest attach` picks it up" } else { "" };
-                return Err(Error::Setup(format!(
-                    "no connection to {name} for {} minutes: {why}{hint}",
-                    PERSISTENCE.as_secs() / 60
-                )));
+                let problem = format!("no connection to {name} for {} minutes: {why}", PERSISTENCE.as_secs() / 60);
+                if !self.is_ordered {
+                    return Err(Error::Setup(problem));
+                }
+                tell(show, format!("  ! {problem}. The run may go on there: `everytest attach` picks it up"));
+                return Ok(Ending::Lost);
             }
             let minutes = since.elapsed().as_secs() / 60;
             if minutes > told {
                 told = minutes;
-                eprintln!(
-                    "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
-                    PERSISTENCE.as_secs() / 60
+                tell(
+                    show,
+                    format!(
+                        "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
+                        PERSISTENCE.as_secs() / 60
+                    ),
                 );
             }
             if !was_connected {
@@ -300,6 +696,7 @@ impl<'s> Run<'s> {
     }
 
     async fn go_on(&mut self) -> Attempt<Ending> {
+        let show = self.show;
         if self.link.is_none() {
             let machine = self.machine.as_ref().ok_or_else(|| Error::Setup("there is no machine".into()))?;
             let link = Link::open(machine, self.file.as_deref(), &self.project, &self.root).await;
@@ -308,8 +705,8 @@ impl<'s> Run<'s> {
                 Trouble::Final(error) if self.seen > 0 || self.options.is_some() => Trouble::Lost(error.to_string()),
                 trouble => trouble,
             })?;
-            if self.seen > 0 {
-                eprintln!("  Connected again");
+            if std::mem::take(&mut self.is_lost) {
+                tell(show, "  Connected again".to_owned());
             }
             self.link = Some(link);
         }
@@ -346,12 +743,16 @@ impl<'s> Run<'s> {
     }
 
     async fn send_files(&mut self) -> Attempt<()> {
+        let show = self.show;
         let root = self.root.clone();
-        let listing = tokio::task::spawn_blocking(move || list(&root));
-        let mut listing = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
+        let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));
+        let (mut listing, scripts) = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
+        if let Some(options) = &mut self.options {
+            options.kept_back = scripts;
+        }
         let secrets = listing.secrets;
         for path in &listing.unnamed {
-            eprintln!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it");
+            tell(show, format!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it"));
         }
         if self.options.as_ref().is_some_and(|options| options.last_failed) {
             listing.entries.extend(self.last_runs());
@@ -359,14 +760,18 @@ impl<'s> Run<'s> {
         let name = self.machine_name().to_owned();
         let root = self.root.clone();
         let entries = listing.entries;
+        self.sent = entries.iter().map(|entry| (entry.path.clone(), entry.hash.clone())).collect();
         let link = self.link()?;
         link.send(&Order::Files(entries.clone()), &[]).await?;
         let wants = loop {
             match link.next().await? {
                 (Answer::Wants(wants), _) => break wants,
                 (Answer::Waits {}, _) => {
-                    eprintln!(
-                        "  Waiting for another run of this project on {name}; `everytest attach` shows it, and Ctrl-C only ends the waiting"
+                    tell(
+                        show,
+                        format!(
+                            "  Waiting for another run of this project on {name}; `everytest attach` shows it, and ending this only ends the waiting"
+                        ),
                     );
                 }
                 _ => {}
@@ -374,21 +779,28 @@ impl<'s> Run<'s> {
         };
         let there = link.folders.away(&root);
         if !secrets.is_empty() {
-            let more = secrets.len().saturating_sub(NAMED);
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            eprintln!(
-                "  ! Not sent, as they look like secrets and are not in Git: {}{more}. If tests need one, copy it to {there} on {name}",
-                secrets[..secrets.len().min(NAMED)].join(", ")
+            tell(
+                show,
+                format!(
+                    "  ! Not sent, as they look like secrets and are not in Git: {}. If tests need one, copy it to {there} on {name}",
+                    some(&secrets)
+                ),
             );
         }
         if wants.len() >= MANY {
-            eprintln!("  Sending {} files to {name}", wants.len());
+            tell(show, format!("  Sending {} files to {name}", wants.len()));
         }
         for index in wants {
             let Some(entry) = entries.get(index) else { continue };
-            let packed = pack(&root, &entry.path);
-            let packed = packed.map_err(|source| Error::Io { context: format!("cannot read {}", entry.path), source })?;
-            link.send(&Order::Content { index, bytes: packed.len() }, &packed).await?;
+            let failed = |source| Error::Io { context: format!("cannot read {}", entry.path), source };
+            let mut pieces = Pieces::of(&root, &entry.path).map_err(failed)?;
+            loop {
+                let (packed, is_more) = pieces.next().map_err(failed)?;
+                link.send(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
+                if !is_more {
+                    break;
+                }
+            }
         }
         Ok(())
     }
@@ -398,7 +810,7 @@ impl<'s> Run<'s> {
         let config = self.options.as_ref().and_then(|options| options.config.as_ref()?.parent());
         let folders = [Some(self.directory.clone()), config.map(|config| self.directory.join(config))];
         let files = folders.iter().flatten().filter_map(|folder| {
-            let file = folder.join(".everytest/last-run.json").canonicalize().ok()?;
+            let file = folder.join(LAST_RUN).canonicalize().ok()?;
             let parts =
                 file.strip_prefix(&self.root).ok()?.components().map(|part| part.as_os_str().to_string_lossy().into_owned());
             entry(&self.root, parts.collect::<Vec<_>>().join("/")).ok()?
@@ -410,10 +822,11 @@ impl<'s> Run<'s> {
 
     async fn order(&mut self) -> Attempt<()> {
         let mut options = self.options.clone().unwrap_or_default();
-        options
-            .env
-            .retain(|name, _| TOLD.contains(&name.as_str()) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family)));
-        options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
+        options.env.retain(|name, _| is_told(name));
+        options.env.extend(self.given.clone());
+        if !self.is_apart || self.is_afar {
+            options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
+        }
         if let Some(reference) = &options.only_changed {
             options.changed = Some(changed_since(reference, &self.directory)?);
         }
@@ -422,15 +835,78 @@ impl<'s> Run<'s> {
         let link = self.link()?;
         link.folders.value_away(&mut value);
         let options = Box::new(serde_json::from_value(value).map_err(bad)?);
-        let begun = Begun { on: self.address.clone(), machine: self.machine_name().to_owned(), run: self.name.clone() };
-        if let Some(file) = begun_file(&self.directory) {
+        self.remember();
+        // From here on it may run, even if the connection breaks right now.
+        self.is_ordered = true;
+        let order = Order::Run { run: self.name.clone(), from: self.seen, options, tells: self.tells.clone() };
+        self.link()?.send(&order, &[]).await
+    }
+
+    /// Leaves for `attach` what it has to know.
+    fn remember(&self) {
+        let begun = Begun {
+            on: self.address.clone(),
+            machine: self.machine_name().to_owned(),
+            run: self.name.clone(),
+            config: self.config.clone(),
+            overrides: self.overrides.clone(),
+            sent: self.sent.clone(),
+        };
+        if let Some(file) = begun_file(&self.directory).filter(|_| !self.is_apart) {
             let _ = file.parent().map(fs::create_dir_all);
             let _ = serde_json::to_vec(&begun).map(|text| fs::write(file, text));
         }
-        // From here on it may run, even if the connection breaks right now.
-        self.is_ordered = true;
-        let order = Order::Run { run: self.name.clone(), from: self.seen, options };
-        self.link()?.send(&order, &[]).await
+    }
+
+    /// Reads the config here while the tests run there, as the word of the machine is not enough to write files.
+    fn read_leaves(&mut self) {
+        let directory = unprefixed(&self.directory);
+        let mut options = self.options.clone().unwrap_or_else(|| Options {
+            config: self.config.clone(),
+            overrides: self.overrides.clone(),
+            env: env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect(),
+            ..Options::default()
+        });
+        options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
+        self.reading = Some(tokio::spawn(async move { Engine::new(directory)?.would_leave(options).await }));
+    }
+
+    /// Where a run may leave something, whatever Git says. The usual folders if the config cannot be read here.
+    async fn leaves(&mut self) -> Vec<PathBuf> {
+        let Some(reading) = self.reading.take() else { return self.leaves.clone() };
+        let read = timeout(READING, reading).await.ok().and_then(|read| read.ok()?.ok());
+        let directory = unprefixed(&self.directory);
+        let mut leaves = read.unwrap_or_else(|| {
+            let config = self.config.as_ref().and_then(|config| directory.join(config).parent().map(Path::to_owned));
+            let folders = [Some(directory.clone()), config];
+            let usual = ["test-results", "playwright-report", LAST_RUN];
+            let mut usual: Vec<_> = folders.iter().flatten().flat_map(|folder| usual.map(|name| folder.join(name))).collect();
+            usual.extend(self.overrides["outputDir"].as_str().map(|folder| directory.join(folder)));
+            usual
+        });
+        // A folder with the whole project in it says nothing.
+        leaves.retain(|leaf| !directory.starts_with(leaf));
+        self.leaves.clone_from(&leaves);
+        leaves
+    }
+
+    /// The hash of a file here.
+    fn here(&self, path: &str) -> Option<String> {
+        place(&self.root, path).ok().and_then(|_| entry(&self.root, path.to_owned()).ok()?).map(|here| here.hash)
+    }
+
+    /// Whether a file from there may be written: it is new, as it was sent, or from an earlier run.
+    fn is_free(&self, path: &str, left: Left) -> bool {
+        if !is_as_named(&self.root.join(path)) {
+            tell(self.show, format!("  ! Not brought back from {}: {path} has another name here", self.machine_name()));
+            return false;
+        }
+        let was = self.sent.get(path);
+        let is_free = (left != Left::Changed && was.is_none()) || self.here(path).as_ref() == was;
+        if !is_free {
+            tell(self.show, format!("  ! {path} was changed here and by the tests; yours was kept"));
+        }
+        is_free
     }
 
     /// Picks up a run that may have begun, and starts it if it never did.
@@ -490,6 +966,7 @@ impl<'s> Run<'s> {
 
     /// Fetches what the run left: reports, traces and pictures, and files that tests changed.
     async fn bring_home(&mut self) -> Attempt<()> {
+        let show = self.show;
         let order = Order::Results { run: self.name.clone() };
         self.link()?.send(&order, &[]).await?;
         let results = loop {
@@ -497,40 +974,119 @@ impl<'s> Run<'s> {
                 break results;
             }
         };
-        let changed: Vec<_> =
-            results.iter().filter(|result| result.left == Left::Changed).map(|result| result.path.as_str()).collect();
-        let ignored = if changed.is_empty() { HashSet::new() } else { ignored(&self.root, &changed) };
-        let mut wanted = HashMap::new();
+        let leaves = if results.is_empty() { Vec::new() } else { self.leaves().await };
+        let root = unprefixed(&self.root);
+        let (mut changed, mut others) = (Vec::new(), Vec::new());
         for result in &results {
-            if result.left == Left::Changed {
-                if ignored.contains(&result.path) {
-                    continue;
-                }
-                let here = place(&self.root, &result.path).ok().and_then(|_| entry(&self.root, result.path.clone()).ok()?);
-                let here = here.map(|here| here.hash);
-                if here.as_ref() == Some(&result.hash) {
-                    continue;
-                }
-                if here != result.was {
-                    eprintln!("  ! {} was changed here and by the tests; yours was kept", result.path);
-                    continue;
-                }
+            if let Err(error) = place(&self.root, &result.path) {
+                tell(show, format!("  ! Not brought back from {}: {error}", self.machine_name()));
+                continue;
             }
-            wanted.insert(result.path.clone(), result.left);
+            match kind_of(&root.join(&result.path), &leaves) {
+                Left::Changed => changed.push(result),
+                left => others.push((result, left)),
+            }
         }
-        self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
-        while !wanted.is_empty() {
-            let (Answer::Content { path, .. }, bytes) = self.link()?.next().await? else { continue };
-            let Some(left) = wanted.remove(&path) else { continue };
-            let Ok(mut content) = unpack(&bytes) else { continue };
-            if left == Left::Report
-                && let Ok(text) = std::str::from_utf8(&content)
-            {
-                content = self.link()?.folders.file_home(text).into_bytes();
+        let ignored = ignored(&self.root, &changed.iter().map(|result| result.path.as_str()).collect::<Vec<_>>());
+        let (stay, changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(|result| {
+            ignored.contains(&result.path) || is_private(&result.path) && !self.sent.contains_key(&result.path)
+        });
+        let stay: Vec<_> = stay.iter().filter(|result| result.left != Left::Changed).map(|result| result.path.clone()).collect();
+        if !stay.is_empty() {
+            tell(
+                show,
+                format!(
+                    "  ! Not brought back, as Git ignores them and the config here names no such place for results: {}",
+                    some(&stay)
+                ),
+            );
+        }
+        let mut wanted = HashMap::new();
+        for (result, left) in others.into_iter().chain(changed.into_iter().map(|result| (result, Left::Changed))) {
+            if self.here(&result.path).as_ref() != Some(&result.hash) && self.is_free(&result.path, left) {
+                wanted.insert(result.path.clone(), left);
             }
-            let kind = entry(&self.root, path.clone()).ok().flatten().map_or(crate::wire::Kind::File, |entry| entry.kind);
-            if let Err(error) = files::write(&self.root, &path, kind, &content) {
-                eprintln!("  ! cannot write {path}: {error}");
+        }
+        let (mut brought, mut is_known) = (Vec::new(), true);
+        self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
+        let mut arriving: Option<(String, Draft)> = None;
+        let (mut came, mut size) = (Instant::now(), 0);
+        while !wanted.is_empty() {
+            let answer = timeout_at(came + ARRIVING, self.link()?.next()).await;
+            let Ok(answer) = answer else {
+                let name = self.machine_name();
+                return Err(Error::Setup(format!(
+                    "{name} said what the run left, and does not send it: {}",
+                    some(&wanted.into_keys().collect::<Vec<_>>())
+                ))
+                .into());
+            };
+            let (Answer::Content { path, bytes: length, is_more }, bytes) = answer? else { continue };
+            let Some(left) = wanted.get(&path).copied() else { continue };
+            came = Instant::now();
+            if !is_more || length == 0 {
+                wanted.remove(&path);
+            }
+            let begun = arriving.take().filter(|(of, _)| *of == path).map(|(_, draft)| draft);
+            if length == 0 {
+                continue;
+            }
+            let before = begun.as_ref().map_or(0, Draft::size);
+            let draft =
+                begun.map_or_else(|| Draft::new(&self.root, &path), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
+            let mut draft = match draft {
+                Ok(draft) => draft,
+                Err(error) => {
+                    tell(show, format!("  ! cannot write {path}: {error}"));
+                    wanted.remove(&path);
+                    continue;
+                }
+            };
+            size += draft.size() - before;
+            if size > ALL {
+                let name = self.machine_name();
+                return Err(
+                    Error::Setup(format!("{name} sends more than {} GB of results, so the rest stays there", ALL >> 30)).into()
+                );
+            }
+            if is_more {
+                arriving = Some((path, draft));
+                continue;
+            }
+            let folders = &self.link()?.folders;
+            let ready = if left == Left::Report { draft.rewrite(|text| folders.file_home(text)) } else { Ok(()) };
+            let hash = ready.and_then(|()| draft.hash());
+            // It may have taken a while, so this is the last thing before.
+            if !self.is_free(&path, left) {
+                continue;
+            }
+            let written = hash.and_then(|hash| draft.put(kind_here(&self.root.join(&path))).map(|()| hash));
+            let hash = match written {
+                Ok(hash) => hash,
+                Err(error) => {
+                    tell(show, format!("  ! cannot write {path}: {error}"));
+                    continue;
+                }
+            };
+            if left == Left::Changed || self.sent.contains_key(&path) {
+                self.sent.insert(path.clone(), hash);
+                is_known = false;
+            }
+            if left == Left::Changed {
+                brought.push(path);
+            }
+        }
+        if !brought.is_empty() {
+            brought.sort();
+            tell(
+                show,
+                format!("  Tests on {} changed files, and so they are changed here: {}", self.machine_name(), some(&brought)),
+            );
+        }
+        if !is_known {
+            let begun = begun_file(&self.directory).and_then(|file| serde_json::from_slice::<Begun>(&fs::read(file).ok()?).ok());
+            if begun.is_some_and(|begun| begun.run == self.name) {
+                self.remember();
             }
         }
         Ok(())
@@ -538,6 +1094,7 @@ impl<'s> Run<'s> {
 
     /// Says what tests may have missed there, if it looks as if they did.
     fn give_hints(&mut self) -> Attempt<()> {
+        let show = self.show;
         if self.options.is_none() {
             return Ok(());
         }
@@ -548,25 +1105,59 @@ impl<'s> Run<'s> {
         let is_named = |path: &str| names(&self.heard, path);
         let stays = stays(&self.root);
         for path in stays.iter().filter(|path| !path.ends_with('/') && is_named(path)) {
-            eprintln!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}");
+            tell(
+                show,
+                format!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}"),
+            );
         }
         if let Some(packages) = stays.iter().find(|path| path.ends_with("node_modules/"))
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
-            eprintln!(
-                "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+            if self.is_apart {
+                tell(
+                    show,
+                    "  ! Packages are not copied into the sandbox; `setup` in everytest.yml can install them, like `run: npm ci`"
+                        .to_owned(),
+                );
+                return Ok(());
+            }
+            tell(
+                show,
+                format!(
+                    "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+                ),
             );
         }
         if self.heard.contains("cannot start Node") {
-            eprintln!("  ! Node is not on {name}, or the login shell there does not find it");
+            tell(show, format!("  ! Node is not on {name}, or the login shell there does not find it"));
+        }
+        if self.heard.contains("this needs Node.js") {
+            tell(
+                show,
+                format!(
+                    "  ! That is Node on {name}. EVERYTEST_NODE is not sent: set it there, in the profile of the login shell, or install a newer one"
+                ),
+            );
         }
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
-            eprintln!(
-                "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
-            );
+            if self.is_apart {
+                tell(
+                    show,
+                    format!(
+                        "  ! The project reads {missing}, which the sandbox does not have. `secrets` in everytest.yml lets it in"
+                    ),
+                );
+            } else {
+                tell(
+                    show,
+                    format!(
+                        "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -574,7 +1165,6 @@ impl<'s> Run<'s> {
     /// The variables that are set here, do not travel, and are read by the project's own code.
     fn variables_used(&self) -> HashSet<String> {
         let given = self.options.as_ref().map(|options| &options.env);
-        let is_told = |name: &str| TOLD.contains(&name) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family));
         let entries = list(&self.root).map(|listing| listing.entries).unwrap_or_default();
         let is_code = |path: &str| [".ts", ".js", ".mjs", ".cjs", ".tsx", ".mts", ".cts"].iter().any(|end| path.ends_with(end));
         let mut used = HashSet::new();
@@ -583,11 +1173,38 @@ impl<'s> Run<'s> {
             // It may be read as `process.env.NAME`, `process.env['NAME']` or `const { NAME } = process.env`.
             if text.contains("process.env") {
                 let names = given.into_iter().flat_map(|given| given.keys());
-                used.extend(names.filter(|name| !is_told(name) && names_word(&text, name)).cloned());
+                let is_new = |name: &&String| !is_told(name) && !self.given.contains_key(*name) && names_word(&text, name);
+                used.extend(names.filter(is_new).cloned());
             }
         }
         used
     }
+}
+
+/// Asks for the commands of all machines at once: another one may answer the next time, and in CI nobody can be asked.
+fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
+    if env::var_os("CI").is_some() {
+        return Ok(());
+    }
+    let commands = machines.iter().filter_map(|machine| match &machine.connection {
+        Connection::Command(command) => Some(Named { name: command, content: command.as_bytes(), by }),
+        Connection::Plugin { .. } | Connection::Afar { .. } | Connection::Here(_) => None,
+    });
+    let commands: Vec<_> = commands.collect();
+    trust::agree_to_all(&commands)?;
+    commands.iter().try_for_each(|command| trust::lock(command, None))
+}
+
+/// The first of these names, and how many more there are.
+fn some(names: &[String]) -> String {
+    let more = names.len().saturating_sub(NAMED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    names[..names.len().min(NAMED)].join(", ") + &more
+}
+
+/// A path the way configs have it, without what Windows puts before a canonical one.
+fn unprefixed(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"))
 }
 
 /// Whether a text names a file, and not something that ends like it, as `process.env` does with `.env`.
@@ -605,6 +1222,7 @@ fn names_word(text: &str, word: &str) -> bool {
 async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
     let folder = file.and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| env::current_dir().unwrap_or_default());
     match &machine.connection {
+        Connection::Here(variables) => Ok(Way::Here(variables.clone())),
         Connection::Command(command) => {
             if let Some(by) = file {
                 let named = Named { name: command, content: command.as_bytes(), by };
@@ -613,12 +1231,21 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             }
             Ok(Way::Command(command.clone()))
         }
+        Connection::Afar { plugin: name, on, file, .. } => {
+            let way = Box::pin(way(on, file.as_deref())).await?;
+            let plugin = start_afar(&way, on, name).await.map_err(|trouble| match trouble {
+                Trouble::Lost(why) => Error::Setup(why),
+                Trouble::Final(error) | Trouble::Refused(error) => error,
+            })?;
+            let target = accepted(&plugin, name, target(machine, Path::new("."))).await?;
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
+        }
         Connection::Plugin { plugin: name, .. } => {
             let program =
                 locate(name, &folder).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" to connect with")))?;
             // An address on the command line was typed by the user.
             let by = file.filter(|_| !is_ours(&program));
-            let content = if by.is_some() { fs::read(&program) } else { Ok(Vec::new()) };
+            let content = if by.is_some() { content(name, &folder, &program) } else { Ok(Vec::new()) };
             let content =
                 content.map_err(|source| Error::Io { context: format!("cannot read {}", program.display()), source })?;
             let named = by.map(|by| Named { name, content: &content, by });
@@ -627,18 +1254,51 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
+            let target = accepted(&plugin, name, target(machine, &folder)).await?;
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
-            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target(machine, &folder)) })
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
     }
+}
+
+/// The target as the plugin gets it, if it knows all its options.
+async fn accepted(plugin: &Plugin, name: &str, mut target: Target) -> Result<Target> {
+    plugin.manifest.accepts(target.options.keys()).map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
+    // No run has begun yet, so nothing that is printed has a value in it.
+    let filled = keeper::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
+    filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
+    Ok(target)
+}
+
+/// Starts the plugin `name` on the machine `on`. It ends with the connection.
+async fn start_afar(way: &Way, on: &Machine, name: &str) -> Attempt<Plugin> {
+    let say = |text: String| eprintln!("  {text}");
+    let Agent { mut reader, stream: Stream { mut writer, told, ends, .. }, .. } =
+        launch::launch(way, &on.name, on.is_windows, Act::Plugin, &say).await?;
+    let lost = |said: String| {
+        let said = if said.is_empty() { told.text() } else { said };
+        Trouble::Lost(format!("the connection to {} is gone: {said}", on.name))
+    };
+    let mut answer = String::new();
+    let asked = async {
+        writer.write_all(format!("{name}\n").as_bytes()).await?;
+        writer.flush().await?;
+        reader.read_line(&mut answer).await
+    };
+    timeout(PATIENCE, asked).await.map_err(|_| lost("it says nothing".into()))?.map_err(|error| lost(error.to_string()))?;
+    let problem = serde_json::from_str::<Option<String>>(&answer).map_err(|_| lost(String::new()))?;
+    if let Some(problem) = problem {
+        return Err(Error::Setup(format!("{} says: {problem}", on.name)).into());
+    }
+    Ok(Plugin::over(reader, writer, Held::Connection(Box::new(ends)), name).await?)
 }
 
 /// A connection to an agent.
 struct Link {
     writer: Box<dyn AsyncWrite + Send + Unpin>,
-    arrives: mpsc::UnboundedReceiver<(Answer, Vec<u8>)>,
+    arrives: mpsc::Receiver<(Answer, Vec<u8>)>,
     /// When anything came last.
     heard: Arc<Mutex<Instant>>,
     reading: JoinHandle<()>,
@@ -668,14 +1328,17 @@ impl Link {
         let say = |text: String| eprintln!("  {text}");
         let Agent { reader, stream, hello } = launch::launch(way, name, is_windows, Act::Serve, &say).await?;
         let heard = Arc::new(Mutex::new(Instant::now()));
-        let (sender, arrives) = mpsc::unbounded_channel();
+        let (sender, arrives) = mpsc::channel(16);
         let mut reader = BufReader::with_capacity(PIECE, Heard { reader, at: Arc::clone(&heard) });
+        let still_heard = Arc::clone(&heard);
         let reading = tokio::spawn(async move {
             let mut line = String::new();
             while let Ok(Some(answer)) = receive::<Answer>(&mut reader, &mut line).await {
-                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).is_err() {
+                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).await.is_err() {
                     break;
                 }
+                // While there was no room, nobody listened.
+                *still_heard.lock().unwrap() = Instant::now();
             }
         });
         let mut link = Self {

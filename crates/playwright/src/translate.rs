@@ -8,7 +8,7 @@ use oxc_ast::ast;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
-use crate::{GLOBAL, Obstacle, Translation, jsx, plain};
+use crate::{GLOBAL, OF_PROCESS, Obstacle, Translation, jsx, plain};
 
 /// Where the lines of a text begin.
 pub struct Lines<'s> {
@@ -50,6 +50,7 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
         |name: &Name| module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name));
     let mut out = translator.out;
     out.globals.retain(|(name, _)| !out.declared.contains(name) && !exported(name));
+    out.methods.retain(|(name, _)| !name.starts_with(OF_PROCESS) || !out.declared.contains("process"));
     Translation { module, ..out }
 }
 
@@ -447,6 +448,11 @@ impl Translator<'_> {
                         (None, None) => Expr { at, kind: self.obstacle(item.span, "an enum member without a value") },
                     };
                     next = if let ExprKind::Number(value) = value.kind { Some(value + 1.0) } else { None };
+                    if let ExprKind::Number(number) = value.kind {
+                        // The number leads back to the name.
+                        let number = Expr { at, kind: ExprKind::Text(number.to_string().into()) };
+                        entries.push(Entry::Field { key: number, value: key.clone() });
+                    }
                     entries.push(Entry::Field { key, value });
                 }
                 let value = Some(Expr { at, kind: ExprKind::Object(entries) });
@@ -854,6 +860,11 @@ impl Translator<'_> {
         let at = callee.at;
         let method = method_of(&callee).cloned();
         if let Some(method) = method {
+            if let ExprKind::Member { object, .. } = &callee.kind
+                && matches!(&object.kind, ExprKind::Name(name) if &**name == "process")
+            {
+                self.out.methods.push((format!("{OF_PROCESS}{method}").into(), at));
+            }
             if PROMISE_METHODS.contains(&&*method)
                 && let ExprKind::Member { object, .. } = &mut callee.kind
                 && let ExprKind::Call { .. } | ExprKind::Chain(_) = object.kind

@@ -8,7 +8,11 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{Events, PluginError, Result, from_json};
+use everytest_plugin_sdk::{Events, PluginError, Result, from_json, phases};
+use everytest_web::{
+    BINDING,
+    params::{LoadState, Viewport},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
@@ -16,8 +20,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
     input::Held,
-    settings::Viewport,
-    tab::{BINDING, LoadState, Reporter, State, Tab},
+    tab::{Frame, Reporter, State, Tab},
 };
 
 /// How long a page may stay busy once it is loaded.
@@ -167,17 +170,6 @@ impl Page {
         self.tab.cdp.send(None, method, params).await.map(drop)
     }
 
-    /// How the browser introduces itself.
-    pub async fn user_agent(&self) -> Result<String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Version {
-            user_agent: String,
-        }
-        let version: Version = self.tab.cdp.request(None, "Browser.getVersion", json!({})).await?;
-        Ok(version.user_agent)
-    }
-
     /// Opens another connection to the tab, or to the whole browser, for a test that speaks the browser's own protocol.
     pub async fn attach(&self, to_browser: bool) -> Result<String> {
         let cdp = &self.tab.cdp;
@@ -243,6 +235,9 @@ impl Page {
             r#type: String,
             browser_context_id: Option<String>,
         }
+        if self.tab.cdp.keeps_cache.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         *self.tab.reporter.lock().unwrap() = None;
         let targets: Targets = self.tab.cdp.request(None, "Target.getTargets", json!({})).await?;
         let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id == context.0;
@@ -267,9 +262,9 @@ impl Page {
             state.origins.clone()
         };
 
+        let cache = self.send("Network.clearBrowserCache", json!({}));
         let mut cleanup = vec![
             self.tab.cdp.send(None, "Storage.clearCookies", context.of(json!({}))),
-            self.send("Network.clearBrowserCache", json!({})),
             self.send("Page.resetNavigationHistory", json!({})),
             self.send("Emulation.clearDeviceMetricsOverride", json!({})),
         ];
@@ -280,6 +275,11 @@ impl Page {
                 .iter()
                 .map(|origin| self.send("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" }))),
         );
+        let Ok(emptied) = timeout_at(deadline, cache).await else {
+            self.tab.cdp.keeps_cache.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        emptied?;
         for reply in cleanup {
             timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
         }
@@ -299,6 +299,11 @@ impl Page {
         if self.is_opened.swap(false, Ordering::Relaxed) {
             self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
         }
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
+            self.tab.follow_requests().await?;
+        }
+        let is_bare = ["localhost", "127.0.0.1"].iter().any(|host| url.starts_with(host));
+        let url = &if is_bare { format!("http://{url}") } else { url.to_owned() };
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let mut wanted = json!({ "url": url, "frameId": frame });
         if let Some(referrer) = referrer {
@@ -343,9 +348,17 @@ impl Page {
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
     async fn start_up(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
-            let deadline = Instant::now() + START_UP_TIMEOUT;
+            let began = Instant::now();
             // One that stays busy is taken as it is.
-            let _: Result<Option<()>> = self.inject_in(frame, "idle", RawValue::NULL, deadline).await;
+            let idle = || self.inject_in::<()>(frame, "idle", RawValue::NULL, Instant::now() + START_UP_TIMEOUT);
+            let _ = idle().await;
+            // Often what brings it to life is asked for only once it has loaded.
+            let is_waiting = |state: &State| state.frames.get(frame).is_some_and(Frame::waits_for_scripts);
+            if is_waiting(&self.tab.state.borrow()) {
+                let _ = self.wait(Instant::now() + START_UP_TIMEOUT, String::new, |state| !is_waiting(state)).await;
+                let _ = idle().await;
+            }
+            phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
         }
     }
 
@@ -390,6 +403,9 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
+        if until == LoadState::NetworkIdle {
+            self.tab.follow_requests().await?;
+        }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));
         self.wait(deadline, || format!("the page did not reach {until:?}"), is_there).await
     }
@@ -398,16 +414,34 @@ impl Page {
     pub async fn settle(&self, frame: &str, deadline: Instant) -> Result<()> {
         let is_settled =
             |state: &State| !state.main().navigating && state.frames.get(frame).is_none_or(|frame| !frame.navigating);
-        self.wait(deadline, || "the navigation this started did not commit".into(), is_settled).await
+        let settled = self.wait(deadline, || "the navigation this started did not commit".into(), is_settled);
+        phases::spend(phases::LOAD, settled).await
     }
 
     pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {
         let mut state = self.tab.state.subscribe();
-        match timeout_at(deadline, state.wait_for(|s| s.closed || done(s))).await {
-            Err(_) => Err(PluginError::timeout(what())),
-            Ok(Ok(state)) if state.crashed => Err(PluginError::closed("the page crashed")),
-            Ok(Ok(state)) if !state.closed => Ok(()),
-            Ok(_) => Err(PluginError::closed("the page is closed")),
+        loop {
+            // Nothing tells that a time without requests is over.
+            let quiet_at = {
+                let state = state.borrow_and_update();
+                if state.crashed {
+                    return Err(PluginError::closed("the page crashed"));
+                }
+                if state.closed {
+                    return Err(PluginError::closed("the page is closed"));
+                }
+                if done(&state) {
+                    return Ok(());
+                }
+                state.quiet_at()
+            };
+            let until = quiet_at.map_or(deadline, |at| at.min(deadline));
+            match timeout_at(until, state.changed()).await {
+                Err(_) if until == deadline => return Err(PluginError::timeout(what())),
+                Err(_) => self.tab.state.send_modify(State::pass_time),
+                Ok(Err(_)) => return Err(PluginError::closed("the page is closed")),
+                Ok(Ok(())) => {}
+            }
         }
     }
 

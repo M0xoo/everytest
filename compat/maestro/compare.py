@@ -11,6 +11,7 @@ With several rounds the tools take turns for every flow, so that whatever else t
 import argparse
 import os
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT = 8791
+LONGEST = 3600
 FLOWS = {"android": "flows", "ios": "ios", "web": "web"}
 VARIABLES = ["-e", "GIVEN=given", "-e", f"PORT={PORT}"]
 
@@ -38,8 +40,17 @@ def cases(report):
 
 def run(command, folder, env):
     began = time.monotonic()
-    done = subprocess.run(command, cwd=folder, env={**os.environ, **env}, capture_output=True, text=True, timeout=1200)
-    return done, time.monotonic() - began
+    process = subprocess.Popen(
+        command, cwd=folder, env={**os.environ, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=LONGEST)
+    except subprocess.TimeoutExpired:
+        # With what it started, or that holds the phone while the next one runs.
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+        stderr += f"\nstopped after {LONGEST} s"
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr), time.monotonic() - began
 
 
 def with_maestro(options, flows, folder):

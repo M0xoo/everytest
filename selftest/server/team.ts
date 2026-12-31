@@ -1,34 +1,62 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { freePort } from '../project';
+import { place } from './aws';
 
 export { expect };
 
-const everytest = process.env.EVERYTEST_UNDER_TEST!;
+export const everytest = process.env.EVERYTEST_UNDER_TEST!;
 if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
 
 export const SECRET = 'the-secret-of-the-stand-in';
 
+/** One server that goes on, a new one for each request, as where only a function runs, or one that keeps all in DynamoDB and S3. */
+export type Shape = 'server' | 'calls' | 'aws';
+
 export interface Server {
   folder: string;
+  /** What it finds in its environment. */
+  env: Record<string, string>;
   address: string;
+  /** Where people sign in, and CI jobs get their tokens. */
+  service: string;
   stop(): Promise<void>;
   start(): Promise<void>;
+  /** Starts another one with the same store. */
+  twin(): Promise<{ address: string; process: ChildProcess }>;
+}
+
+/** What looks into the file of the storage has nothing to look at where that is DynamoDB. */
+export function onlyWithFile(folder: string) {
+  base.skip(!existsSync(join(folder, 'everytest.db')), 'what it knows is in no file here');
+}
+
+/** All that the store has on disk. A server that ends takes some of the files away, and what was in them is in the others then. */
+export function onDisk({ folder }: Server): string {
+  onlyWithFile(folder);
+  for (let tries = 0; ; tries++) {
+    const files = readdirSync(folder).filter(name => name.startsWith('everytest.db'));
+    try {
+      return files.map(name => readFileSync(join(folder, name), 'latin1')).join('\n');
+    } catch (error) {
+      if (tries === 100) throw error;
+    }
+  }
 }
 
 export interface Person {
   home: string;
   env: Record<string, string>;
   run(given: string[], more?: Record<string, string>): Promise<{ stdout: string; stderr: string; exitCode: number }>;
-  /** The token that the command keeps, or nothing. */
-  token(): string | undefined;
+  /** The token that the command keeps for a server, or nothing. */
+  token(address?: string): string | undefined;
 }
 
 /** Starts a program and waits for the address that it says it listens on. */
-async function started(command: string[], cwd: string, env: Record<string, string>): Promise<{ process: ChildProcess; address: string }> {
+export async function started(command: string[], cwd: string, env: Record<string, string>): Promise<{ process: ChildProcess; address: string }> {
   const child = spawn(command[0], command.slice(1), { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let said = '';
   const address = await new Promise<string>((resolve, reject) => {
@@ -45,50 +73,77 @@ async function started(command: string[], cwd: string, env: Record<string, strin
   return { process: child, address };
 }
 
-async function ended(child: ChildProcess) {
+export async function ended(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exit = new Promise(resolve => child.once('exit', resolve));
   child.kill();
   await exit;
 }
 
-export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({
-  server: [
-    async ({}, use) => {
-      const results = join(__dirname, '.everytest/servers');
-      mkdirSync(results, { recursive: true });
-      const folder = mkdtempSync(join(results, 'server-'));
-      const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
-      writeFileSync(
-        join(folder, 'server.yml'),
-        `listen: 127.0.0.1:${await freePort()}
-store: { plugin: store, file: everytest.db }
+/** A server with a folder and a service of its own. `more` is what its server.yml has besides. */
+export async function serve(shape: Shape, more = ''): Promise<Server & { end(): Promise<void> }> {
+  const results = join(__dirname, '.everytest/servers');
+  mkdirSync(results, { recursive: true });
+  const folder = mkdtempSync(join(results, 'server-'));
+  const kept = shape === 'aws' ? await place() : undefined;
+  const env = { STAND_IN_SECRET: SECRET, ...kept?.env };
+  const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
+  writeFileSync(
+    join(folder, 'server.yml'),
+    `listen: 127.0.0.1:${await freePort()}
+${kept?.storage ?? 'storage: { plugin: storage, file: everytest.db }'}
 sign-in:
   stand-in:
     plugin: oauth
     title: The stand-in
     client-id: everytest
-    client-secret-env: STAND_IN_SECRET
+    client-secret: { secret: STAND_IN_SECRET }
     authorize-url: ${service.address}/authorize
     token-url: ${service.address}/token
     person-url: ${service.address}/person
     scope: ""
     id: id
     name: login
-`,
-      );
-      const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });
-      let running = await start();
-      await use({
-        folder,
-        address: running.address,
-        stop: () => ended(running.process),
-        async start() {
-          running = await start();
-        },
-      });
+    since: created_at
+ci:
+  stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
+${kept && !more.includes('files:') ? `${kept.files}\n` : ''}${more}`,
+  );
+  const command = shape === 'calls' ? ['node', join(__dirname, 'calls.mjs'), everytest] : [everytest, 'server'];
+  const start = () => started(command, folder, env);
+  let running = await start().catch(async error => {
+    await ended(service.process);
+    throw error;
+  });
+  return {
+    folder,
+    env,
+    address: running.address,
+    service: service.address,
+    stop: () => ended(running.process),
+    async start() {
+      running = await start();
+    },
+    pid: () => running.process.pid!,
+    twin() {
+      const config = readFileSync(join(folder, 'server.yml'), 'utf8');
+      writeFileSync(join(folder, 'twin.yml'), config.replace(/listen: .*/, 'listen: 127.0.0.1:0'));
+      return started([everytest, 'server', 'twin.yml'], folder, env);
+    },
+    async end() {
       await ended(running.process);
       await ended(service.process);
+    },
+  };
+}
+
+export const test = base.extend<{ person: (name: string) => Person }, { shape: Shape; server: Server }>({
+  shape: ['server', { option: true, scope: 'worker' }],
+  server: [
+    async ({ shape }, use) => {
+      const server = await serve(shape);
+      await use(server);
+      await server.end();
     },
     { scope: 'worker' },
   ],
@@ -112,8 +167,8 @@ sign-in:
         home,
         env,
         run: (given, more = {}) => terminal.exec([everytest, ...given], { cwd: home, env: { ...env, ...more } }),
-        token() {
-          return JSON.parse(readFileSync(join(home, '.config/everytest/servers.json'), 'utf8'))[server.address]?.token;
+        token(address = server.address) {
+          return JSON.parse(readFileSync(join(home, '.config/everytest/servers.json'), 'utf8'))[address]?.token;
         },
       };
     });
@@ -129,6 +184,9 @@ export async function next(request: any, url: string, person?: string): Promise<
 
 export interface Somebody {
   id: string;
+  /** The account of their own. */
+  account: string;
+  token: string;
   /** Asks the server as this person, and answers the status and what it said. */
   ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
 }
@@ -136,14 +194,16 @@ export interface Somebody {
 /** Signs somebody in with the command, and goes on with their token. */
 export async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
   const somebody = person(name);
-  const { exitCode, stderr } = await somebody.run(['login']);
+  const { exitCode, stderr } = await somebody.run(['login'], { EVERYTEST_SERVER: server.address });
   expect(exitCode, stderr).toBe(0);
-  const authorization = `Bearer ${somebody.token()}`;
+  const token = somebody.token(server.address)!;
+  const authorization = `Bearer ${token}`;
   const ask = async (method: string, path: string, data?: object) => {
     const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });
     return { status: answer.status(), body: await answer.json() };
   };
-  return { id: (await ask('GET', '/me')).body.id, ask };
+  const { id, accounts } = (await ask('GET', '/me')).body;
+  return { id, account: accounts.find((account: { own: boolean }) => account.own).id, token, ask };
 }
 
 /** Brings somebody into a team, as its owner and they would. */

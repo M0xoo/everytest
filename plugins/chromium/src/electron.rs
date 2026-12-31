@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    process::{Child, Command},
+    process::Command,
     sync::watch,
     time::timeout,
 };
@@ -23,13 +23,14 @@ use crate::{
     browser::{Launch, PLATFORM_FLAGS},
     cdp::{Cdp, LET_GO},
     page::Page,
+    process::{self, Process},
     socket::Remote,
     tab::World,
 };
 
 const PRELUDE: &str = include_str!("electron.js");
 /// Node speaks to whoever connects, without sessions.
-const NODE: &str = "";
+pub const NODE: &str = "";
 /// How many of its last lines an app is quoted with when it does not start.
 const QUOTED: usize = 8;
 /// How long Node may take to pause before it is let go once more.
@@ -69,7 +70,7 @@ impl Electron {
     }
 
     /// Starts an app and stops it before its first line, to get ready for what it does.
-    pub async fn start(&self, launch: &Launch) -> Result<(Arc<Cdp>, Main, Child)> {
+    pub async fn start(&self, launch: &Launch) -> Result<(Arc<Cdp>, Main, Process)> {
         let executable = launch.executable.clone().map_or_else(|| self.executable(), Ok)?;
         let mut command = Command::new(&executable);
         command
@@ -87,8 +88,8 @@ impl Electron {
         // Editors made with Electron leave this to the programs they start.
         command.env_remove("ELECTRON_RUN_AS_NODE");
         let failed = |error: io::Error| PluginError::internal(format!("{}: {error}", executable.display()));
-        let mut child = command.spawn().map_err(failed)?;
-        let errors = child.stderr.take().ok_or_else(|| PluginError::internal("the app has no stderr"))?;
+        let (process, errors) = process::spawn(&mut command).map_err(failed)?;
+        let errors = errors.ok_or_else(|| PluginError::internal("the app has no stderr"))?;
         let node = Arc::default();
         let (say, mut said) = watch::channel(Said::default());
         tokio::spawn(listen(errors, say, Arc::clone(&node)));
@@ -105,7 +106,7 @@ impl Electron {
             let heard = quote(&said.borrow().last);
             PluginError::timeout(format!("the app did not say within {} ms where it can be reached{heard}", self.timeout))
         })??;
-        Ok((cdp, main, child))
+        Ok((cdp, main, process))
     }
 }
 
@@ -202,9 +203,11 @@ impl Main {
         self.run("globalThis[Symbol.for('everytest')].start()").await
     }
 
+    /// Asks the app to end, and waits until no code of its own runs any more.
     pub async fn quit(&self) {
-        // It may be gone before it has answered.
-        let _ = self.run("setImmediate(() => globalThis[Symbol.for('everytest')].electron.app.quit()), undefined").await;
+        // The answer never comes: Node takes the connection with it. It would come if nobody kept the promise.
+        let quit = "(ours => ours.ending = new Promise(() => setImmediate(() => ours.electron.app.quit())))(globalThis[Symbol.for('everytest')])";
+        let _ = self.0.send(Some(NODE), "Runtime.evaluate", json!({ "expression": quit, "awaitPromise": true })).await;
     }
 
     async fn run(&self, expression: &str) -> Result<()> {
@@ -224,5 +227,15 @@ mod tests {
         listen(&b"Waiting for the debugger to disconnect...\n"[..], say, Arc::new(Mutex::new(Some(Arc::clone(&node))))).await;
         node.hear(br#"{"id":1,"result":7}"#);
         assert_eq!(answer.await.unwrap().get(), "7");
+    }
+
+    #[tokio::test]
+    async fn an_app_has_ended_when_its_node_is_gone() {
+        let (node, _outgoing) = Cdp::new();
+        let main = Main(Arc::clone(&node));
+        let mut quit = std::pin::pin!(main.quit());
+        assert!(timeout(PAUSE_TIMEOUT, &mut quit).await.is_err());
+        node.end();
+        assert!(timeout(PAUSE_TIMEOUT, quit).await.is_ok());
     }
 }

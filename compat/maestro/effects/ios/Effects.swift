@@ -161,8 +161,12 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: Page, _) in
-            if page.traitCollection.userInterfaceStyle == .dark { Told.tell("was dark", true) }
+        // A change that comes while the app starts is none for the page.
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] timer in
+            guard traitCollection.userInterfaceStyle == .dark else { return }
+            Told.tell("was dark", true)
+            late.text = "It is dark"
+            timer.invalidate()
         }
 
         let twice = Twice()

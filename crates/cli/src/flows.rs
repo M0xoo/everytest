@@ -1,11 +1,11 @@
 //! Runs the flows of Maestro that the command line names, wherever they are.
 
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
 
-use everytest_engine::{Filter, Options};
+use everytest_engine::{Filter, Options, paths};
 use everytest_maestro::{Workspace, is_flow, workspace};
 use serde_json::{Map, Value, json};
 
@@ -40,7 +40,7 @@ pub fn variable(text: &str) -> Result<(String, String), String> {
 
 /// The flows a filter stands for, if it is the path of a flow or of a folder with some.
 fn found(filter: &Filter, directory: &Path) -> Option<Workspace> {
-    let path = fs::canonicalize(directory.join(&filter.file)).ok()?;
+    let path = paths::canonical(&directory.join(&filter.file)).ok()?;
     if path.is_dir() {
         return Some(workspace(&path)).filter(|found| !found.flows.is_empty());
     }
@@ -88,5 +88,7 @@ impl FlowArgs {
             told["device"] = device.into();
         }
         options.env.insert("EVERYTEST_MAESTRO".to_owned(), told.to_string());
+        // The place of a flow does not say which others make up its workspace.
+        options.again.others = None;
     }
 }

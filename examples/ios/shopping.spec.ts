@@ -67,8 +67,31 @@ test('has all permissions', async ({ ios }) => {
   await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
 });
 
+test.describe('not started', () => {
+  test.use({ iosOptions: { app: 'app/build/Shopping.app', waits: true } });
+
+  test('leaves its permissions unused', async ({ ios }) => {
+    expect(await ios.colorScheme()).toBe('light');
+  });
+
+  test('loses its permissions unused', async ({ ios }) => {
+    await ios.allow('org.everytest.shopping', { camera: 'deny', photos: 'deny' });
+  });
+
+  test('has what another test took from it', async ({ ios }) => {
+    await ios.launch();
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
+  });
+});
+
 test.describe('asked for permissions', () => {
   test.use({ iosOptions: { app: 'app/build/Shopping.app', askPermissions: true } });
+
+  test('has none of what it did not use', async ({ ios }) => {
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByRole('dialog')).toContainText('To take a picture of a receipt.');
+  });
 
   test('answers the system', async ({ ios }) => {
     await ios.getByRole('button', { name: 'Shops nearby' }).tap();

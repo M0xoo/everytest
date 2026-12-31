@@ -67,8 +67,8 @@ impl Bytes {
 }
 
 impl Bytes {
-    /// Reads a number of a kind such as `UInt32BE`.
-    fn number(&self, kind: &str, at: &Value) -> Flow<Value> {
+    /// Reads a number of a kind such as `UInt32BE`, or of `length` bytes if the kind does not say.
+    fn number(&self, kind: &str, at: &Value, length: &Value) -> Flow<Value> {
         let missing = || Stop::gap(format_args!("read{kind}() of a buffer"));
         let is_big = !kind.ends_with("LE");
         let (is_signed, bits) = match kind.trim_end_matches("BE").trim_end_matches("LE") {
@@ -78,6 +78,10 @@ impl Bytes {
             "Int8" => (true, 8),
             "Int16" => (true, 16),
             "Int32" => (true, 32),
+            "UInt" | "Uint" | "Int" => match builtins::index(length) {
+                Some(length @ 1..=6) => (!kind.starts_with('U'), length * 8),
+                _ => return Err(Stop::named("RangeError", "a number has 1 to 6 bytes".to_owned())),
+            },
             _ => return Err(missing()),
         };
         let at = builtins::index(at).unwrap_or(0);
@@ -87,7 +91,7 @@ impl Bytes {
         let push = |number: i64, byte: &u8| number << 8 | i64::from(*byte);
         let number = if is_big { bytes.iter().fold(0, push) } else { bytes.iter().rev().fold(0, push) };
         let is_negative = is_signed && number >> (bits - 1) == 1;
-        #[expect(clippy::cast_precision_loss, reason = "at most 32 bits")]
+        #[expect(clippy::cast_precision_loss, reason = "at most 48 bits")]
         Ok((if is_negative { number - (1 << bits) } else { number } as f64).into())
     }
 }
@@ -168,6 +172,7 @@ impl Host for Bytes {
         let outcome = match &*method {
             "toString" => encode(&self.0, first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),
             "equals" => Ok(first.as_host::<Self>().is_some_and(|other| other.0 == self.0).into()),
+            "includes" if arguments.len() > 1 => Err(Stop::gap("includes() of a buffer with a second argument")),
             "includes" => Self::from(&first, &Value::Undefined)
                 .map(|part| (part.is_empty() || self.0.windows(part.len()).any(|here| here == part)).into()),
             "slice" | "subarray" => {
@@ -176,7 +181,7 @@ impl Host for Bytes {
                 let to = builtins::position(&argument(&arguments, 1), length, length);
                 Ok(Self::value(self.0.get(from..to).unwrap_or_default().to_vec()))
             }
-            name if let Some(number) = name.strip_prefix("read") => self.number(number, &first),
+            name if let Some(number) = name.strip_prefix("read") => self.number(number, &first, &argument(&arguments, 1)),
             _ => Err(Stop::gap(format_args!("{method}() of a buffer"))),
         };
         Box::pin(std::future::ready(outcome))

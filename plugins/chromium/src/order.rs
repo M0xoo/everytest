@@ -70,6 +70,12 @@ impl Order {
         next
     }
 
+    /// Whether everything that happened until `then` is told. Headers alone keep nobody waiting.
+    pub fn is_told(&self, then: Instant) -> bool {
+        let mut behind = self.exchanges.values().filter(|exchange| exchange.since.is_some_and(|since| since <= then));
+        !behind.any(|exchange| exchange.held.iter().any(|event| !event.method.ends_with("ExtraInfo")))
+    }
+
     /// When to stop waiting, if anything waits.
     pub fn deadline(&self) -> Option<Instant> {
         self.exchanges.values().filter_map(|exchange| exchange.since).min().map(|since| since + PATIENCE)
@@ -184,10 +190,13 @@ mod tests {
 
         order.hear(event("requestWillBeSent", json!({})));
         order.hear(event("responseReceived", json!({ "hasExtraInfo": true })));
+        let before = Instant::now();
         order.hear(event("loadingFinished", json!({})));
+        assert!(order.is_told(before) && !order.is_told(Instant::now()));
         let deadline = order.deadline().unwrap();
         assert!(order.overdue(deadline - PATIENCE).is_empty());
         assert_eq!(names(order.overdue(deadline)), ["loadingFinished"]);
+        assert!(order.is_told(Instant::now()));
         assert_eq!(order.deadline(), None);
     }
 }

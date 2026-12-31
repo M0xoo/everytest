@@ -140,6 +140,8 @@ pub enum Answer {
 struct App {
     bundle: String,
     built: SystemTime,
+    /// Whether it was given all, so that it asks for nothing.
+    grants: bool,
     /// Whether it did not run since it was installed.
     is_untouched: bool,
 }
@@ -321,7 +323,7 @@ impl Device {
             newest(path).map_err(|error| PluginError::invalid(format!("cannot read the app {}: {error}", path.display())))?;
         let mut installed = self.installed.lock().await;
         let known = installed.get(path).filter(|app| app.built == built);
-        if let Some(app) = known.filter(|app| app.is_untouched || !clean) {
+        if let Some(app) = known.filter(|app| app.is_untouched && app.grants == grants || !clean) {
             return Ok(app.bundle.clone());
         }
         let bundle = match known {
@@ -331,12 +333,17 @@ impl Device {
         if clean {
             // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
             simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+            if known.is_some_and(|app| !app.grants) {
+                permissions::end_questions(&self.udid).await?;
+            }
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
             permissions::grant_all(&self.udid, &bundle).await?;
+        } else if clean {
+            permissions::take_all(&self.udid, &bundle).await?;
         }
-        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
+        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });
         Ok(bundle)
     }
 
@@ -409,11 +416,24 @@ impl Device {
         self.remark.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// Starts the app, and answers its process once it is in front.
-    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+    /// Notes that an app is no longer as it was installed.
+    async fn differs(&self, bundle: &str) {
         if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
             app.is_untouched = false;
         }
+    }
+
+    pub async fn allow(&self, bundle: &str, wanted: &Value) -> Result<()> {
+        if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
+            app.is_untouched = false;
+            app.grants = false;
+        }
+        permissions::set(&self.udid, bundle, wanted).await
+    }
+
+    /// Starts the app, and answers its process once it is in front.
+    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+        self.differs(bundle).await;
         self.touched();
         let mut command = vec!["launch"];
         command.extend(anew.then_some("--terminate-running-process"));

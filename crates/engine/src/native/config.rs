@@ -16,6 +16,7 @@ use super::{
     value::{Fields, Flow, Regex, Stop, Value},
 };
 use crate::{
+    run::in_either_spelling,
     web_server::WebServer,
     worker::{self, Shard, Snapshots},
 };
@@ -50,6 +51,8 @@ pub struct Config {
     pub global_timeout: Duration,
     pub fails_on_flaky: bool,
     pub is_quiet: bool,
+    /// Programs that are plugins by these names.
+    plugins: std::collections::BTreeMap<String, String>,
     pub web_servers: Vec<WebServer>,
     pub projects: Vec<Rc<Project>>,
     pub global_setup: Vec<PathBuf>,
@@ -126,6 +129,10 @@ impl Patterns {
     pub fn match_any(&self, text: &str) -> bool {
         self.0.iter().any(|pattern| pattern.matches(text))
     }
+
+    pub fn match_path(&self, path: &str) -> bool {
+        in_either_spelling(path, |path| self.match_any(path))
+    }
 }
 
 fn first_of(values: [Value; 2]) -> Value {
@@ -147,9 +154,26 @@ fn merged(below: &Value, above: &Value) -> Fields {
     fields
 }
 
+/// The tsconfig that a config names for all files.
+pub fn tsconfig(config: &Value, root: &Path) -> Flow<Option<PathBuf>> {
+    match config.field("tsconfig") {
+        Value::Undefined => Ok(None),
+        Value::Text(name) => {
+            let file = root.join(name.to_string());
+            if file.exists() { Ok(Some(file)) } else { Err(Stop::error("config.tsconfig does not exist")) }
+        }
+        _ => Err(Stop::error("config.tsconfig must be a string")),
+    }
+}
+
 /// The config with what the command line replaces in it, for every project.
-pub fn replaced(config: &Value, overrides: &Json) -> Value {
+pub fn replaced(config: &Value, overrides: &Json) -> Flow<Value> {
     let overrides = Value::from_json(overrides);
+    if let (Value::List(_), Value::List(_)) = (overrides.field("projects"), config.field("projects")) {
+        return Err(Stop::error(
+            "Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.",
+        ));
+    }
     let replace = |below: &Value| {
         let mut fields = merged(below, &overrides);
         fields.insert("use".into(), Value::object(merged(&below.field("use"), &overrides.field("use"))));
@@ -160,7 +184,7 @@ pub fn replaced(config: &Value, overrides: &Json) -> Value {
         let projects: Vec<_> = projects.borrow().iter().map(|project| Value::object(replace(project))).collect();
         fields.insert("projects".into(), Value::list(projects));
     }
-    Value::object(fields)
+    Ok(Value::object(fields))
 }
 
 /// The address tests start from when the config names none: the one server that is known by its port. The server and the
@@ -212,6 +236,9 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
         Value::Undefined => Vec::new(),
         server => vec![server],
     };
+    let plugins = config.field("plugins").to_json().unwrap_or_else(|| serde_json::json!({}));
+    let plugins = serde_json::from_value(plugins)
+        .map_err(|_| Stop::error("`plugins` in the config has a program for each name: { notes: './tools/notes.mjs' }"))?;
     let test_dir = config.field("testDir");
     let usual = Value::object(usual_address(config, environment));
     let shared = Value::object(merged(&usual, &config.field("use")));
@@ -303,6 +330,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
         projects: projects.collect::<Flow<_>>()?,
         global_setup: paths(&config.field("globalSetup")),
         global_teardown: paths(&config.field("globalTeardown")),
+        plugins,
         value: config.clone(),
         described: OnceCell::new(),
     })
@@ -331,6 +359,9 @@ impl Config {
             quiet: self.is_quiet,
             test_root: self.test_root(),
             reporter: self.value.field("reporter").to_json().unwrap_or_default(),
+            plugins: self.plugins.clone(),
+            formats: self.value.field("formats").to_json().unwrap_or_default(),
+            secrets: self.value.field("secrets").to_json().unwrap_or_default(),
             described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),
@@ -348,7 +379,7 @@ pub fn devices() -> Value {
 }
 
 impl Config {
-    fn test_root(&self) -> PathBuf {
+    pub fn test_root(&self) -> PathBuf {
         let folder = self.value.field("testDir");
         super::snapshots::normal(&folder.as_text().map_or_else(|| self.root.clone(), |folder| self.root.join(&**folder)))
     }
@@ -396,14 +427,29 @@ impl Config {
 
 /// The project as tests see it.
 pub fn describe(project: &Project) -> Value {
-    let fields: [(&str, Value); 7] = [
+    let fields: [(&str, Value); 9] = [
         ("repeatEach", f64::from(project.rounds).into()),
         ("name", project.name.as_str().into()),
         ("testDir", project.test_dir.display().to_string().into()),
+        ("outputDir", project.output_dir.display().to_string().into()),
+        ("snapshotDir", project.snapshot_dir.display().to_string().into()),
         ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),
         ("retries", f64::from(project.retries).into()),
         ("metadata", project.metadata.clone()),
         ("use", project.options.clone()),
     ];
     Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_files_by_patterns() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        let matches = |glob: &str| Patterns::read(&glob.into()).ok().unwrap().match_path(&file.to_string_lossy());
+        assert!(["tests/**", "**/tests/*.spec.ts", "a.spec.ts"].into_iter().all(matches));
+        assert!(!["test/**", "tests/b.spec.ts"].into_iter().any(matches));
+    }
 }

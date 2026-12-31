@@ -86,12 +86,13 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// From one end to the other.
+    /// From one end to the other. A list goes on where nobody sees it, but the screen does not.
     pub fn whole(&self) -> Option<Area> {
         if let Some(Point { x: right, y: bottom }) = self.size {
             return Some(Area { left: 0.0, top: 0.0, right, bottom });
         }
-        let areas = || self.elements.iter().filter(|element| !element.area.is_empty()).map(|element| element.area);
+        let seen = |element: &&Element| element.is_visible && !element.area.is_empty();
+        let areas = || self.elements.iter().filter(seen).map(|element| element.area);
         let far = |side: fn(&Area) -> f64| areas().map(|area| side(&area)).max_by(f64::total_cmp);
         Some(Area { left: 0.0, top: 0.0, right: far(|area| area.right)?, bottom: far(|area| area.bottom)? })
     }
@@ -346,6 +347,26 @@ mod tests {
             args: args.as_array().cloned().unwrap_or_default(),
         };
         find(&screen(), &target.iter().map(selected).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn a_screen_ends_where_nothing_can_be_seen_any_more() {
+        let element = |window, top, bottom, is_visible| Element {
+            window,
+            area: Area { left: 0.0, top, right: 540.0, bottom },
+            is_visible,
+            ..Element::default()
+        };
+        // The bars of the system are in front of the app, and rows of its list are further down.
+        let elements = vec![
+            element(0, 1137.0, 1200.0, true),
+            element(1, 0.0, 128.0, true),
+            element(2, 0.0, 1200.0, true),
+            element(2, 2900.0, 3000.0, false),
+        ];
+        let whole = Area { left: 0.0, top: 0.0, right: 540.0, bottom: 1200.0 };
+        assert_eq!(Screen { elements, ..Screen::default() }.whole(), Some(whole));
+        assert_eq!(Screen::default().whole(), None);
     }
 
     #[test]

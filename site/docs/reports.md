@@ -42,6 +42,7 @@ As in Playwright, the page opens by itself when a test fails and you are at the 
 | `outputFolder` | `PLAYWRIGHT_HTML_OUTPUT_DIR` | Another folder |
 | `open` | `PLAYWRIGHT_HTML_OPEN` | `always`, `never` or `on-failure` |
 | `title` | `PLAYWRIGHT_HTML_TITLE` | A title for the page |
+| `attachmentsBaseURL` | `PLAYWRIGHT_HTML_ATTACHMENTS_BASE_URL` | Where the page looks for pictures, videos and other files, if you upload `data` elsewhere. Ends with `/` |
 
 ## In a config
 
@@ -54,5 +55,15 @@ export default defineConfig({
 ```
 
 The files are written in the form of Playwright's `json` and `junit` reports.
+
+## A report of your own
+
+A report can be a program in any language, which hears what happens while the tests run:
+
+```sh
+everytest plugin new report tools/our-report.mjs
+```
+
+[Write a report](/docs/write-a-report/) has all of it.
 
 > Tests that still run in Node leave out their annotations and ids.

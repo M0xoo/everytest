@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     fmt::Write,
@@ -108,12 +109,30 @@ impl Regex {
     }
 
     pub fn matches(&self, text: &str) -> bool {
-        self.compiled.find(text).is_some()
+        let is_halved = !self.flags.contains(['u', 'v']) && self.source.is_ascii() && !self.source.contains("\\u");
+        self.compiled.find(&if is_halved { halved(text) } else { text.into() }).is_some()
     }
 
-    /// Without a flag for it JavaScript takes some characters, such as most emoji, for two.
-    pub fn is_split(&self, text: &str) -> bool {
-        !self.flags.contains(['u', 'v']) && text.chars().any(|character| character.len_utf16() > 1)
+    /// Whether JavaScript finds something else from the byte `from` on, as without a flag for it some characters, such as
+    /// most emoji, are two there.
+    pub fn is_split(&self, text: &str, from: usize) -> bool {
+        if self.flags.contains(['u', 'v']) || matches!(halved(text), Cow::Borrowed(_)) {
+            return false;
+        }
+        if self.flags.contains('y') || !self.source.is_ascii() || self.source.contains("\\u") {
+            return true;
+        }
+        let halves = halved(text);
+        let place = |at: usize| halved(&text[..at]).len();
+        let mut others = self.compiled.find_from(&halves, place(from));
+        for found in self.compiled.find_from(text, from) {
+            let Some(other) = others.next() else { return true };
+            let ranges = found.groups().map(|group| group.map(|range| place(range.start)..place(range.end)));
+            if found.range().is_empty() || !ranges.eq(other.groups()) {
+                return true;
+            }
+        }
+        others.next().is_some()
     }
 
     pub fn is_global(&self) -> bool {
@@ -123,6 +142,12 @@ impl Regex {
     pub fn compiled(&self) -> &regress::Regex {
         &self.compiled
     }
+}
+
+/// `text` with two characters that no pattern knows by name for every one that JavaScript takes for two.
+fn halved(text: &str) -> Cow<'_, str> {
+    let is_two = |character: char| character.len_utf16() > 1;
+    if text.contains(is_two) { text.replace(is_two, "\u{e000}\u{e001}").into() } else { text.into() }
 }
 
 /// The items of a list, which is what most of its uses are about.

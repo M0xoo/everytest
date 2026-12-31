@@ -381,48 +381,124 @@ pub fn argument(arguments: &[Value], at: usize) -> Value {
 
 /// Whether JavaScript itself may have the member `name` in such a value.
 fn is_of_javascript(object: &Value, name: &str) -> bool {
-    matches!(object, Value::Native(_))
-        || name.starts_with(SYMBOL)
-        || METHODS.contains(&name)
-        || matches!(
-            name,
-            "apply"
-                | "arguments"
-                | "bind"
-                | "call"
-                | "caller"
-                | "codePointAt"
-                | "constructor"
-                | "copyWithin"
-                | "description"
-                | "findLastIndex"
-                | "flags"
-                | "hasIndices"
-                | "isPrototypeOf"
-                | "isWellFormed"
-                | "length"
-                | "name"
-                | "normalize"
-                | "propertyIsEnumerable"
-                | "prototype"
-                | "reduceRight"
-                | "search"
-                | "source"
-                | "stack"
-                | "substr"
-                | "toExponential"
-                | "toPrecision"
-                | "toReversed"
-                | "toSorted"
-                | "toSpliced"
-                | "toWellFormed"
-                | "trimLeft"
-                | "trimRight"
-                | "unicodeSets"
-                | "with"
-                | "__proto__"
-        )
+    let known = match object {
+        Value::Native(_) => return true,
+        Value::Undefined | Value::Null | Value::Bool(_) => &[][..],
+        Value::Number(_) => OF_NUMBERS,
+        Value::Text(_) => OF_TEXTS,
+        Value::List(_) => OF_LISTS,
+        Value::Regex(_) => OF_PATTERNS,
+        Value::Function(_) => OF_FUNCTIONS,
+        _ => METHODS,
+    };
+    known.contains(&name) || name == "stack" || name.starts_with(SYMBOL) || super::interpret::is_of_objects(name)
 }
+
+const OF_NUMBERS: &[&str] = &["toExponential", "toFixed", "toPrecision"];
+const OF_TEXTS: &[&str] = &[
+    "anchor",
+    "at",
+    "big",
+    "blink",
+    "bold",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "concat",
+    "endsWith",
+    "fixed",
+    "fontcolor",
+    "fontsize",
+    "includes",
+    "indexOf",
+    "isWellFormed",
+    "italics",
+    "lastIndexOf",
+    "link",
+    "localeCompare",
+    "match",
+    "matchAll",
+    "normalize",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "search",
+    "slice",
+    "small",
+    "split",
+    "startsWith",
+    "strike",
+    "sub",
+    "substr",
+    "substring",
+    "sup",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "toLowerCase",
+    "toUpperCase",
+    "toWellFormed",
+    "trim",
+    "trimEnd",
+    "trimLeft",
+    "trimRight",
+    "trimStart",
+];
+const OF_LISTS: &[&str] = &[
+    "at",
+    "concat",
+    "copyWithin",
+    "entries",
+    "every",
+    "fill",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "map",
+    "pop",
+    "push",
+    "reduce",
+    "reduceRight",
+    "reverse",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "unshift",
+    "values",
+    "with",
+];
+const OF_PATTERNS: &[&str] = &[
+    "compile",
+    "dotAll",
+    "exec",
+    "flags",
+    "global",
+    "hasIndices",
+    "ignoreCase",
+    "multiline",
+    "source",
+    "sticky",
+    "test",
+    "unicode",
+    "unicodeSets",
+];
+const OF_FUNCTIONS: &[&str] = &["apply", "arguments", "bind", "call", "caller", "length", "name", "prototype"];
 
 /// A position counted from the start, or from the end if it is negative.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
@@ -497,7 +573,7 @@ fn look_from(text: &str, name: &str, part: &str, place: &Value) -> Value {
 /// `text.split(regex)`
 fn split_by(text: &str, regex: &Regex) -> Flow<Vec<Value>> {
     let part = |range: Option<Range<usize>>| range.and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from);
-    if regex.is_split(text) {
+    if regex.is_split(text, 0) {
         return Err(Stop::gap("a regular expression without the flag \"u\" for this text"));
     }
     let find = |from: usize| regex.compiled().find_from(text, from).next();
@@ -747,9 +823,6 @@ pub async fn call_method(world: &Rc<World>, object: &Value, name: &str, argument
 
 /// What `regex` finds in `text`, from `lastIndex` on if it has a flag for that.
 fn first_match(regex: &Regex, text: &str) -> Flow<Value> {
-    if regex.is_split(text) {
-        return Err(Stop::gap("a regular expression without the flag \"u\" for this text"));
-    }
     let is_sticky = regex.flags.contains('y');
     let goes_on = is_sticky || regex.is_global();
     let from = if goes_on { byte_at(text, regex.last.get())? } else { Some(0) };
@@ -945,7 +1018,7 @@ fn only_loose(regex: &Regex, text: &str) -> Flow<()> {
     if regex.flags.contains('y') {
         return Err(Stop::gap("the flag \"y\" here"));
     }
-    if regex.is_split(text) { Err(Stop::gap("a regular expression without the flag \"u\" for this text")) } else { Ok(()) }
+    if regex.is_split(text, 0) { Err(Stop::gap("a regular expression without the flag \"u\" for this text")) } else { Ok(()) }
 }
 
 async fn replace(world: &Rc<World>, text: &str, what: &Value, with: &Value, all: bool) -> Flow<String> {
@@ -1633,7 +1706,13 @@ fn math(name: &'static str, compute: fn(f64) -> f64) -> (&'static str, Value) {
 }
 
 fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'static str, Value) {
-    let pick = move |a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else { pick(a, b) };
+    // -0 is less than 0.
+    let of_zeros = move |a: f64, b: f64| if (pick(1.0, -1.0) > 0.0) == a.is_sign_negative() { b } else { a };
+    let pick = move |a: f64, b: f64| match (a, b) {
+        _ if a.is_nan() || b.is_nan() => f64::NAN,
+        (0.0, 0.0) => of_zeros(a, b),
+        _ => pick(a, b),
+    };
     (name, Value::pure(name, move |arguments| Ok(arguments.iter().map(to_number).fold(start, pick).into())))
 }
 

@@ -80,6 +80,8 @@ const PAGES: &[(&str, &str)] = pages![
     "ios",
     "desktop",
     "playwright",
+    "maestro",
+    "appium",
     "command-line",
     "failures",
     "prove",
@@ -229,6 +231,8 @@ struct ReadDocs {
     /// - ios
     /// - desktop
     /// - playwright
+    /// - maestro
+    /// - appium
     /// - command-line
     /// - failures
     /// - prove

@@ -42,7 +42,7 @@ everytest sandbox
 |---|---|
 | `setup` | A command, or a list of them. Each runs once, and again when a file under `when` changes. `when: always` runs it every time |
 | `app` | The command that starts your app, and the address that answers when it is ready. `within: 5m` waits longer than the usual minute |
-| `services` | What runs beside the app, by name, each with `run` and `ready` like the app |
+| `services` | What runs beside the app, by name: [a server from an image](#services), or a command with `run` and `ready` like the app |
 | `env` | Variables for all of it |
 | `secrets` | Names of variables that come from your own environment. Never write a value here |
 
@@ -51,6 +51,34 @@ everytest sandbox
 With a fixed port such as `http://localhost:3000`, two runs at once get in each other's way: the second one stops and says so.
 
 Files that Git ignores are not copied.
+
+## Services
+
+```yaml
+sandbox:
+  services:
+    db: { postgres: 17, setup: schema.sql }
+    cache: { redis: 8 }
+    files: s3
+  app:
+    run: npm start
+    ready: "http://localhost:{port}"
+  env:
+    DATABASE_URL: "{db.url}"
+    REDIS_URL: "{cache.url}"
+```
+
+EveryTest starts them with Docker or Podman before `setup`, and ends them after the run. There are `postgres`, `mysql`, `mariadb`, `redis`, `mongodb`, `rabbitmq` and `kafka`, each with its version, and `s3`. Instead of a version, you can name an image: `postgres: "pgvector/pgvector:pg17"`. For databases with SQL, `setup` names a file with statements that run first, or a list of files.
+
+`{db.url}` is the whole address, with the password. Its parts are `{db.host}`, `{db.port}`, `{db.user}`, `{db.password}` and `{db.name}`, the name of the database or bucket. EveryTest hides the password in what it prints. The address begins as that kind of server has it, such as `amqp://` for `rabbitmq`.
+
+They are new and empty in every run, and all tests of a run share them. So a command under `setup` that fills them needs `when: always`. If each test needs a clean database, use the fixture of [Postgres](/docs/postgres/) or another service instead.
+
+A service with `run` and `ready` is a program of the project. It starts after `setup`, together with the app.
+
+Any other service is a plugin: `db: { plugin: ./tools/db.mjs }`, with its options beside it. It needs [an action](/docs/write-a-plugin/) `address`, which answers where the server is. It ends its server when its session closes or its stdin ends.
+
+Together with `machine`, only services with `run` and `ready` start yet.
 
 ## What tests see
 
@@ -111,7 +139,7 @@ This works for a person and for a coding agent. Take every value from a file of 
 2. **`setup`** is all that comes before the start: install, build, fill the database. Give each command the files that it reads as `when`: the lock file for the install, the schema for the database. A build reads the sources, so it has `when: always`.
 3. **`app`** is the start command, which must stay in the foreground: no `&`, no `docker compose up -d`. Find out how the app takes its port. For a flag, write `npm start -- --port {port}`; for a variable of its own, `SHOP_PORT={port} npm start`; if it reads `PORT`, just `npm start`, with `{port}` in `ready`.
 4. **`ready`** is an address that only answers when the app can work. It is asked again and again until it does. Any status from 200 to 403 counts, so a page that asks for a login is fine.
-5. **`services`** are programs that the app talks to and that the project starts itself, such as a queue or a second server. Each has a `{port}` of its own. They start at the same moment as the app, so an app that ends when one of them is not there yet has to wait for it in `run`. Pass their addresses on under `env`, like `QUEUE_URL: "{queue.url}"`.
+5. **`services`** are the servers that the app talks to. For a database or a queue, write [its word and version](#services), the same version as in CI or `compose.yml`: `db: { postgres: 17 }`. It starts before `setup`, empty in every run, so the command that makes the tables has `when: always`. A program of the project's own gets `run` and `ready`, with a `{port}` of its own. It starts after `setup`, at the same moment as the app, so an app that ends when it is not there yet has to wait for it in `run`. Pass the addresses on under `env`, like `DATABASE_URL: "{db.url}"`.
 6. **`env`** has what the setup and the app need. `.env.example` often lists it. A file `.env` that Git ignores is not copied, so what the app needs from it goes here. The tests need `{app.url}` under the name that they read: look for `baseURL` in the Playwright config.
 7. **`secrets`** has the names of those that are keys or passwords. Never copy a value into the file, not even one that you found in `.env`. EveryTest does not read `.env`: whoever starts the run sets them, in the terminal or in CI. In a terminal, `set -a; . ./.env; set +a` sets all that `.env` has.
 

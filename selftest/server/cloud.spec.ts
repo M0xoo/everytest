@@ -1,7 +1,7 @@
 // `everytest check --on everytest`: the tests of a project run on a machine that the server gives, and what comes of it is here and there.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Server, type Somebody, enter, expect, serve, test as base } from './team';
+import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
 const PLUGIN = JSON.stringify(join(__dirname, 'machines.mjs'));
@@ -17,8 +17,16 @@ interface Shop {
 
 const test = base.extend<{ cloud: Server & { stop(): Promise<void>; start(): Promise<void> }; shop: Shop }>({
   cloud: async ({ shape }, use) => {
-    const server = await serve(shape, `machines: { plugin: ${PLUGIN} }\nlimits: { minutes: 20, longest: 5 }\n`);
+    const others: Awaited<ReturnType<typeof started>>[] = [];
+    const server = await serve(shape, async (folder, table) => {
+      // Nothing goes through a server that is only there for one request.
+      if (shape !== 'server') others.push(await started(['node', join(__dirname, 'door.mjs'), folder], folder, {}));
+      if (shape === 'aws') others.push(await lambda(folder));
+      const aws = () => `plugin: aws, image: "arn:aws:lambda:us-east-1:none:microvm-image:tests", table: ${table}, processor: arm64, memory: 4, start: 0, minute: 0, endpoint: "${others[1].address}"`;
+      return `machines: { ${shape === 'aws' ? aws() : `plugin: ${PLUGIN}`} }\nlimits: { minutes: 20, longest: 5 }\n`;
+    });
     await use(server as any);
+    for (const other of others) await ended(other.process);
     await server.end();
   },
   shop: async ({ terminal, cloud }, use) => {
@@ -175,7 +183,7 @@ test('a run that is stopped loses its machine at once, and the command says why 
   expect(log(cloud)).toEqual([`start ${id}-1 5`, `stop ${id}-1`]);
 });
 
-test('a run goes on when the server is started again', async ({ cloud, shop, person, request, terminal }) => {
+test('a run goes on when the server is started again', async ({ shape, cloud, shop, person, request, terminal }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
   shop.write({ 'a.spec.ts': WAITS });
   const checking = shop.check(await keyFor(rosa, 'shop'));
@@ -187,12 +195,14 @@ test('a run goes on when the server is started again', async ({ cloud, shop, per
   writeFileSync(join(folder, 'go'), '');
   const { exitCode, stdout, stderr } = await checking;
   expect(exitCode, stdout + stderr).toBe(0);
-  expect(stderr).toContain('Connected again');
+  // Whoever is with the machine alone does not notice.
+  if (shape === 'server') expect(stderr).toContain('Connected again');
   expect(stdout.match(/1 passed/g)).toHaveLength(1);
   expect(await theRun(rosa)).toMatchObject({ state: 'passed', tests: 1 });
 });
 
-test('a connection that breaks before the first word from there is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
+test('a connection that breaks before the first word from there is told of when it is back', async ({ shape, cloud, shop, person, request, terminal }) => {
+  test.skip(shape !== 'server', 'whoever is with the machine alone does not notice');
   const rosa = await enter(cloud, person, request, 'rosa');
   shop.write({ 'a.spec.ts': WAITS });
   writeFileSync(join(cloud.folder, 'mute'), '');
@@ -244,16 +254,19 @@ test('only the key of its project gets onto the machine of a run', async ({ clou
   const { id } = (await ask(key, '/runs', { id: 'a', machines: 1 })).body;
   await expect.poll(async () => (await ask(key, `/runs/${id}/events?from=0`)).body.state).toBe('running');
   const command = { command: 'echo no > "$HOME/hello"' };
-  expect((await ask(other, `/runs/${id}/shells`, command)).status).toBe(404);
-  expect((await ask(rosa.token, `/runs/${id}/shells`, command)).status).toBe(404);
-  expect((await ask('everytest_key_made up', `/runs/${id}/shells`, command)).status).toBe(401);
+  for (const way of ['reach', 'shells']) {
+    expect((await ask(other, `/runs/${id}/${way}`, command)).status).toBe(404);
+    expect((await ask(rosa.token, `/runs/${id}/${way}`, command)).status).toBe(404);
+    expect((await ask('everytest_key_made up', `/runs/${id}/${way}`, command)).status).toBe(401);
+  }
   expect((await ask(key, `/runs/${id}/shells/guessed`)).status).toBe(404);
   expect((await ask(other, `/runs/${id}/stop`)).status).toBe(404);
   // One that has no machine, and one that is over.
   const plain = (await ask(key, '/runs', { id: 'b' })).body.id;
   expect(await ask(key, `/runs/${plain}/shells`, command)).toMatchObject({ status: 409, body: { error: 'this run has no machine' } });
   expect((await ask(key, `/runs/${id}/stop`)).status).toBe(200);
-  expect(await ask(key, `/runs/${id}/shells`, command)).toMatchObject({ status: 409, body: { error: 'somebody stopped it' } });
+  for (const way of ['reach', 'shells'])
+    expect(await ask(key, `/runs/${id}/${way}`, command)).toMatchObject({ status: 409, body: { error: 'somebody stopped it' } });
   expect(existsSync(join(cloud.folder, `${id}-1.home`)) && existsSync(join(readFileSync(join(cloud.folder, `${id}-1.home`), 'utf8'), 'hello'))).toBe(false);
 });
 
@@ -294,6 +307,7 @@ test('what a machine tells the server with can do nothing else', async ({ cloud,
     ['POST', `/runs/${id}/token`],
     ['POST', `/runs/${id}/stop`],
     ['POST', `/runs/${id}/shells`],
+    ['POST', `/runs/${id}/reach`],
     ['GET', '/key'],
     ['GET', '/me'],
   ])

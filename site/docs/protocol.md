@@ -136,7 +136,7 @@ An answer can have `phases`, which say why an action took as long as it did. Lea
 | | `covered` | Something else is in front of it. `detail` says what |
 | | `condition` | What the test expects is not so yet |
 | | `request` | A server has not answered yet |
-| | `handle` | The app reacts to input, or runs something for the test |
+| | `handle` | The app reacts to input, or runs something for the test. If `detail` is `the app did not answer in time`, the action may have had no effect: the step says so in the report of a failure and in the trace |
 | The test's | `sleep` | A pause of a fixed length |
 | Yours | `start`, `close` | Starting something and ending it |
 | | `input` | Touching, clicking, typing |
@@ -154,6 +154,14 @@ An action named `view` is called when a test fails, with a `timeout` of 0. Tests
 ## Keep passwords out of reports
 
 Actions named `type`, `fill`, `paste` and `submit` type their first argument. Answer `{"is_secret": true}` when it went where a password goes, and EveryTest leaves it out of the title of the step, reports, traces and everything else it writes.
+
+Say it earlier as well, as soon as you found the field, with the event `typing_into`:
+
+```json
+{"session": 1, "event": "typing_into", "data": {"text": "Ada", "is_secret": false}}
+```
+
+A step that hangs or fails after that shows an ordinary text in its report. Without the event EveryTest hides it, and says that the field was not found. `text` is all that the action was given. In Rust, call `types_into(text, is_secret)`.
 
 If your plugin makes a password or a key itself, say so with an event before the answer that has it. EveryTest hides it from then on:
 

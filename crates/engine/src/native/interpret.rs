@@ -16,6 +16,7 @@ use super::{
     events::Blame,
     iterators::{Generator, Meeting, Steps},
     plugin::Subject,
+    promises,
     proxies::Proxy,
     value::{ClassValue, Closure, Decorated, Fields, Flow, Host, Local, Native, Object, Promise, Scope, Stop, Thrown, Value},
     web::Address,
@@ -95,8 +96,25 @@ pub async fn call_and_wait(world: &Rc<World>, callee: &Value, arguments: Vec<Val
 }
 
 /// Waits for a value, wherever it is to come from.
-async fn finish(world: &Rc<World>, value: Value) -> Flow<Value> {
+pub async fn finish(world: &Rc<World>, value: Value) -> Flow<Value> {
+    let mut value = arrived(world, value).await?;
+    while let Some(then) = own_then(world, &value).await? {
+        value = arrived(world, promises::adopt(world, value, &then).await?).await?;
+    }
+    Ok(value)
+}
+
+/// Waits for a promise, here or in Node.
+async fn arrived(world: &Rc<World>, value: Value) -> Flow<Value> {
     bridge::settled(world, wait(value).await?).await
+}
+
+/// The `then` of an object of the project that stands for a value to come, such as a query that starts once it is awaited.
+async fn own_then(world: &Rc<World>, value: &Value) -> Flow<Option<Value>> {
+    if !matches!(value, Value::Object(_)) {
+        return Ok(None);
+    }
+    Ok(Some(member(world, value, "then").await?).filter(Value::is_function))
 }
 
 pub async fn wait(value: Value) -> Flow<Value> {
@@ -310,7 +328,7 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             while let Some(item) = steps.next(world).await? {
                 let inner = Scope::inside(scope);
                 let outcome = async {
-                    bind(world, &inner, pattern, finish(world, item).await?).await?;
+                    bind(world, &inner, pattern, arrived(world, item).await?).await?;
                     turn(world, body, &inner).await
                 };
                 let outcome = outcome.await;
@@ -948,7 +966,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Texts { texts, raw } => builtins::texts(texts, raw),
         ExprKind::Yield(value) => {
             let value = evaluate(world, value, scope).await?;
-            meeting(scope)?.hand_over(finish(world, value).await?).await?
+            meeting(scope)?.hand_over(arrived(world, value).await?).await?
         }
         ExprKind::YieldAll(value) => {
             let mut steps = Steps::over(world, evaluate(world, value, scope).await?).await?;

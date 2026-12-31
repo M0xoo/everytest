@@ -39,6 +39,15 @@ test('sets up once, and later runs go on from there', async ({ shop, project, as
   await expect.poll(() => shop.left()).toEqual([]);
 });
 
+test('a sandbox may take long to start, and what it says until then is shown', async ({ shop }) => {
+  test.setTimeout(120_000);
+  without(shop, 'speed');
+  const { said, exitCode } = await shop.check();
+  for (const part of [1, 7]) expect(said.split(`Downloading part ${part}\n`)).toHaveLength(2);
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+});
+
 test('does the setup again in a fresh one when its files have changed', async ({ shop, asked }) => {
   await shop.check();
   shop.write({ lock: '2' });

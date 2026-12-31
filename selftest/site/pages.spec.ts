@@ -106,9 +106,10 @@ for (const width of [390, 1440]) {
       await page.goto('http://site.test/');
       const height = () => page.evaluate(() => document.documentElement.scrollHeight);
       const before = await height();
-      for (const name of ['Profiler', 'Teams', 'Studio']) {
+      for (const [name, head] of [['Profiler', 'It was slow. Here is why.'], ['Teams', 'It failed. Here is why.'], ['Studio', 'It failed. Here is why.']]) {
         await page.locator('#look').getByRole('button', { name }).press('Enter');
         await expect(page.locator('#look .view:visible')).toHaveCount(1);
+        await expect(page.locator('#look').getByRole('heading', { level: 2 })).toHaveText(head);
         await expect(page.locator('#look').getByRole('link', { name: `${name} guide` })).toBeVisible();
         expect(await height()).toBe(before);
       }

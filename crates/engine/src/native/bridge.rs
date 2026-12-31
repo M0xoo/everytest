@@ -93,9 +93,11 @@ struct Helper {
 pub struct Remote {
     helper: Weak<Helper>,
     id: u64,
-    kind: String,
+    /// The name of its class.
+    pub kind: String,
     text: String,
     pub is_callable: bool,
+    pub is_error: bool,
     /// Whether it still has to be waited for, such as a query that has not begun.
     pub is_pending: bool,
     /// How often the helper told of it. It is kept there until all of them are taken back.
@@ -400,6 +402,7 @@ impl Helper {
             kind: text("kind"),
             text: text("text"),
             is_callable: holds("callable"),
+            is_error: holds("error"),
             is_pending: holds("thenable"),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));

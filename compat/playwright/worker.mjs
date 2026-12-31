@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
-import { current, doing, now, record, trimStack, within } from './current.mjs';
+import { current, doing, now, record, told, trimStack, within } from './current.mjs';
 import { KEPT_BACK, walk, wouldTake } from './files.mjs';
 import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
@@ -27,6 +27,7 @@ async function loadFile(path) {
     const root = new Suite('', null);
     const chance = current.keepAfter === null ? undefined : new Chance();
     doing(`Loading ${relative(process.cwd(), path)}`);
+    await told();
     await collect(root, () => withChance(chance, () => import(pathToFileURL(path).href)));
     files.set(path, { root, chance });
   }
@@ -377,6 +378,7 @@ class TestRun {
 
   async #attempt(run) {
     const problems = [];
+    await told();
     try {
       await Promise.race([run(), this.running.expired]);
     } catch (error) {

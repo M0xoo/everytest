@@ -5,6 +5,8 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 
 static class Program {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -44,23 +46,18 @@ static class Program {
             if (e.VerticalChange != 0) Effects.Tell("place of parts=" + e.VerticalOffset);
         }));
         if (Array.IndexOf(options, "--restless") >= 0) {
-            // The next message is always there before the last one is done, but for a short rest now and then.
-            // WPF lets clicks from outside wait for that rest.
+            // For a second after the key End, the next message is always there before the last one is done.
+            // WPF lets clicks from outside wait until there is none.
             var own = GetCurrentThreadId();
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            System.Windows.Interop.ComponentDispatcher.ThreadFilterMessage += delegate(ref System.Windows.Interop.MSG message, ref bool handled) {
-                if (message.message != 0 || message.hwnd != IntPtr.Zero || clock.ElapsedMilliseconds >= 400) return;
-                PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
-                // Leaves the processor to the other tests.
-                Thread.Sleep(1);
+            var clock = new System.Diagnostics.Stopwatch();
+            ComponentDispatcher.ThreadFilterMessage += delegate(ref MSG message, ref bool handled) {
+                if (message.message == 0 && message.hwnd == IntPtr.Zero && clock.ElapsedMilliseconds < 1000) PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
             };
-            new Thread(() => {
-                while (true) {
-                    clock.Restart();
-                    PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
-                    Thread.Sleep(450);
-                }
-            }) { IsBackground = true }.Start();
+            customer.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Key != Key.End) return;
+                clock.Restart();
+                PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
+            };
         }
         new Application().Run(new Window { Title = "Order", Width = 360, Height = 410, Content = all });
     }

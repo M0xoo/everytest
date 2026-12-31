@@ -1,7 +1,7 @@
 // A project of its own for every test, in which the EveryTest under test runs.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,16 @@ if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error(
 
 /** On a Mac the usual folder is too deep for the name of a socket. */
 const temporary = process.platform === 'win32' ? tmpdir() : '/tmp';
+
+/** Windows starts no scripts, so it gets a program that has `sh` run this one. */
+function startWithShell(script: string) {
+  const code = `using System.Diagnostics; class Start { static int Main() {
+    var shell = Process.Start(new ProcessStartInfo("sh", "\\"${script.replaceAll('\\', '/')}\\"") { UseShellExecute = false });
+    shell.WaitForExit(); return shell.ExitCode; } }`;
+  const build = `Add-Type -OutputType ConsoleApplication -OutputAssembly '${script}.exe' -TypeDefinition '${code}'`;
+  writeFileSync(`${script}.ps1`, build);
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', `${script}.ps1`]);
+}
 
 type Environment = Record<string, string | null>;
 
@@ -33,6 +43,13 @@ export class Project {
       mkdirSync(dirname(this.at(name)), { recursive: true });
       writeFileSync(this.at(name), text);
     }
+  }
+
+  /** Writes a program that runs `script` in a shell. */
+  program(name: string, script: string) {
+    this.write({ [name]: `#!/bin/sh\n${script}\n` });
+    chmodSync(this.at(name), 0o755);
+    if (process.platform === 'win32' && !this.has(`${name}.exe`)) startWithShell(this.at(name));
   }
 
   copy(folder: string) {

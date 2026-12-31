@@ -72,10 +72,10 @@ test('knows a test that is set aside, after those that fail the run', async ({ w
 });
 
 test('tells what fails at random from what always fails', async ({ work, project }) => {
-  const folder = project.at('state');
+  const state = JSON.stringify(project.at('state'));
   await work.commit('random', {
     'price.ts': `import { appendFileSync, readFileSync } from 'node:fs';
-export const price = () => { appendFileSync('${folder}', 'x'); return readFileSync('${folder}', 'utf8').length % 2 ? 6 : 5; };\n`,
+export const price = () => { appendFileSync(${state}, 'x'); return readFileSync(${state}, 'utf8').length % 2 ? 6 : 5; };\n`,
     'a.spec.ts': `import { test, expect } from '@playwright/test';
 import { price } from './price';
 test('costs five', () => { expect(price()).toBe(5); });\n`,

@@ -1,6 +1,6 @@
 // The config can put any program in the place of a name, also of a plugin that comes with EveryTest.
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { everytest, expect, Project, test } from '../project';
 
@@ -151,8 +151,8 @@ test('plugin check says which checks it could not see waiting', async ({ project
 
 test('the one from the path is found by its name', async ({ project }) => {
   await set(project);
-  project.write({ 'bin/everytest-notes': `#!/usr/bin/env node\n${project.read('tools/notes.mjs')}`, 'everytest.config.ts': 'export default {};\n' });
-  chmodSync(project.at('bin/everytest-notes'), 0o755);
+  project.program('bin/everytest-notes', `exec node '${project.at('tools/notes.mjs')}'`);
+  project.write({ 'everytest.config.ts': 'export default {};\n' });
   project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
   expect((await project.check()).exitCode).toBe(0);
 });

@@ -125,10 +125,11 @@ test.describe('what Playwright has to write', () => {
     });
 
   test('is there when the cache is behind a link', async ({ project }) => {
-    install(project, `import(process.argv[process.argv.indexOf('--config') + 1]).then(async config => {
+    install(project, `const { pathToFileURL } = require('node:url');
+    import(pathToFileURL(process.argv[process.argv.indexOf('--config') + 1])).then(async config => {
       require('node:fs').writeFileSync('written', process.argv[2]);
       const [last] = config.default.reporter.at(-1);
-      new (await import(last)).default().onEnd();
+      new (await import(pathToFileURL(last))).default().onEnd();
     });`);
     mkdirSync(project.at('real'));
     symlinkSync(project.at('real'), project.at('linked'));

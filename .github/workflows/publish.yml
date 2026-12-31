@@ -1,7 +1,8 @@
 name: Publish
 # Publishes the release that release.yml drafted, once its Mac programs are signed: started by hand on the tag, with
-# `gh workflow run publish.yml --ref v0.1.0`. It stops if they are not signed by us and notarized, or if any program is not
-# the one that release.yml built. npm trusts this file in the environment `npm`. See scripts/release/README.md.
+# `gh workflow run publish.yml --ref v0.1.0`. It stops if a newest nightly run on main is not green, if they are not signed by
+# us and notarized, or if any program is not the one that release.yml built. npm trusts this file in the environment `npm`.
+# See scripts/release/README.md.
 #
 # On a branch it is a rehearsal with the files of a run of release.yml, which starts it: every step but those that others
 # would see. It has no draft, no token and no secret.
@@ -29,6 +30,10 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN: ${{ inputs.run }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/release/nightly.sh
       - name: What is in the draft, and what was built
         run: |
           [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$GITHUB_REF_NAME is not a draft"; exit 1; }
@@ -71,6 +76,7 @@ jobs:
           export EVERYTEST_DIST=$PWD/files/draft
           scripts/release/checksums.sh
           node scripts/release/formula.mjs
+      - run: scripts/release/nightly.sh || echo '::warning::a release would stop here'
       - name: This machine can tell whether a program is notarized
         run: |
           spctl --status || true
@@ -132,6 +138,7 @@ jobs:
           name: release
           path: |
             target/dist/*.tar.gz
+            target/dist/SHA256SUMS
             target/dist/npm
           if-no-files-found: error
 

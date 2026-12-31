@@ -469,7 +469,7 @@ mod tests {
         let request = r#"{"event":"request","test":"a","start":1,"duration":1,"method":"GET","url":"/?q=correct-horse","kind":"fetch","status":200,"error":null}"#;
         let ended = r#"{"event":"step_ended","test":"a","step":1,"duration":1,"error":null,"kept":false}"#;
 
-        console.mask().hide("fill('correct-horse')", "fill('•••')");
+        console.mask().hide("fill('correct-horse')", "fill('•••')", None);
         console.happened(|| event(request));
         assert_eq!(heard(), "");
         console.mask().add("correct-horse");
@@ -481,7 +481,7 @@ mod tests {
         assert!(heard().contains("/?q=•••"));
 
         // Nobody says what became of this one.
-        console.mask().hide("fill('something')", "fill('•••')");
+        console.mask().hide("fill('something')", "fill('•••')", None);
         console.happened(|| event(request));
         console.happened(|| {
             event(r#"{"event":"ended","test":"a","status":"failed","duration":1,"kept":false,"errors":[],"page_errors":[]}"#)

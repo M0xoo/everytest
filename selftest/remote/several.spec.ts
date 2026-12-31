@@ -1,4 +1,5 @@
 // One run on several machines at once: the same as on one, also when one of them is lost.
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { machines } from './machines.mjs';
@@ -192,4 +193,26 @@ test('no more tests begin after as many failures as are allowed', async ({ offic
   expect(exitCode).toBe(1);
   expect(did().some(({ what }) => what === 'pays')).toBe(true);
   expect(did().filter(({ what }) => what === 'slow').length).toBeLessThan(40);
+});
+
+test('a service starts on every machine, and not here', async ({ office }) => {
+  const did = shop(office);
+  const store = `import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const results = { hello: { name: 'store', version: '1.0.0', protocol: 1, kinds: [], options: [], actions: [{ name: 'address', description: 'Where it is', kind: 'read' }] }, open: 1, call: 'store://127.0.0.1:1' };
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line);
+  if (method === 'open') appendFileSync('${join(office.folder, 'did')}', process.cwd().split('/everytest/')[0].split('/').pop() + ' store\\n');
+  process.stdout.write(JSON.stringify({ id, result: results[method] ?? null }) + '\\n');
+}
+`;
+  const lock = JSON.parse(await office.here('cat everytest.lock'));
+  lock.programs['./store.mjs'] = { sha256: createHash('sha256').update(store).digest('hex') };
+  office.write({
+    'store.mjs': store,
+    'everytest.yml': 'sandbox:\n  services:\n    store: { plugin: ./store.mjs }\n',
+    'everytest.lock': JSON.stringify(lock),
+  });
+  const { stderr } = await office.run(SEVERAL, { CI: '1' });
+  expect(did().filter(({ what }) => what === 'store').map(({ machine }) => machine).sort(), stderr).toEqual(['one', 'three', 'two']);
 });

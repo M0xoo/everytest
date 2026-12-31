@@ -58,6 +58,16 @@ export class Connection {
     this.#socket.write(`${JSON.stringify(message)}\n`);
   }
 
+  /** Whether something sent has not left yet. On Windows, Node keeps it back until its loop turns, which code that never waits prevents. */
+  get isBehind() {
+    return this.#socket.writableLength > 0;
+  }
+
+  /** Waits until everything sent has left. */
+  caughtUp() {
+    return new Promise((done) => this.#socket.write('', done));
+  }
+
   request(plugin, method, { session, action, params } = {}) {
     const id = this.#next++;
     return new Promise((resolve, reject) => {

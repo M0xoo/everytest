@@ -76,6 +76,10 @@ impl Aws {
         })
     }
 
+    pub fn region(&self) -> &str {
+        &self.region
+    }
+
     /// Sends a request that does the same when it arrives twice.
     pub async fn send(&self, request: &Request<'_>, is_busy: impl Fn(&Answer) -> bool) -> Result<Answer> {
         let (origin, host) = match &self.endpoint {

@@ -1,5 +1,6 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod browser;
 mod ci;
 mod fixture;
 mod format;
@@ -280,6 +281,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return ci::examine(&program, name, &Target { directory, options }).await;
     } else if is(MACHINES) {
         return machines::examine(&program, name, &Target { directory, options }).await;
+    } else if is(browser::KIND) {
+        return browser::examine(&program, name, &options).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {

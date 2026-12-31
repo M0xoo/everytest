@@ -197,7 +197,9 @@ impl Main {
             reply.await?;
         }
         let call = json!({ "callFrameId": frame.call_frame_id, "expression": format!("({PRELUDE})({is_hidden})") });
+        log("paused");
         let ran: Value = node.request(Some(NODE), "Debugger.evaluateOnCallFrame", call).await?;
+        log("prelude answered");
         if let Some(problem) = ran.get("exceptionDetails") {
             let problem = problem["exception"]["description"].as_str().unwrap_or("it threw something");
             return Err(PluginError::internal(format!("cannot prepare the app: {problem}")));

@@ -125,7 +125,9 @@ const electron = `${directory}/node_modules/electron/dist/${readFileSync(`${dire
 const alone = () => {
   let seconds = 0;
   for (let start = 0; start < 8; start++) {
+    appendFileSync('/tmp/alonelog.txt', `${Date.now()}.0 spawn\n`);
     seconds += run(electron, [...(process.platform === 'linux' ? ['--no-sandbox'] : []), `${example}/app`], { ALONE: '1' }).seconds;
+    appendFileSync('/tmp/alonelog.txt', `${Date.now()}.0 gone\n`);
   }
   return seconds;
 };

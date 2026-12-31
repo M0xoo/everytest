@@ -1,11 +1,11 @@
 # The median time of each moment after the start of the app.
-import statistics, collections
+import statistics, collections, sys
 starts, now = [], None
-for line in open("/tmp/startlog.txt"):
+for line in open(sys.argv[1]):
     at, what = line.rstrip().split(" ", 1)
     if what == "spawn": now = {"spawn": float(at)}; starts.append(now)
     elif now is not None: now.setdefault(what, float(at))
-if len(starts) < 40: raise SystemExit("only %d starts" % len(starts))
+if len(starts) < 20: raise SystemExit("only %d starts" % len(starts))
 after = collections.defaultdict(list)
 for start in starts:
     for what, at in start.items(): after[what].append(at - start["spawn"])

@@ -1,10 +1,12 @@
 (isHidden) => {
+  const early = Date.now();
   const { createRequire } = process.getBuiltinModule?.('module') ?? process.mainModule.require('module');
   const electron = createRequire(process.execPath)('electron');
   const { app } = electron;
   const log = (line) =>
     (process.getBuiltinModule?.('fs') ?? process.mainModule.require('fs')).appendFileSync('/tmp/startlog.txt', `${Date.now()}.0   app: ${line}\n`);
-  log('first line');
+  (process.getBuiltinModule?.('fs') ?? process.mainModule.require('fs')).appendFileSync('/tmp/startlog.txt', `${early}.0   app: prelude\n`);
+  log('electron loaded');
   app.on('browser-window-created', () => log('window created'));
   app.on('web-contents-created', (_, contents) => contents.on('did-finish-load', () => log('page loaded')));
   process.on('exit', () => log('exit'));
@@ -36,6 +38,7 @@
   };
   globalThis[Symbol.for('everytest')] = { electron, start };
   if (!isHidden) return;
+  log('ready is held');
 
   // Until when a window comes back when macOS takes it away.
   const settling = new Map();
@@ -53,6 +56,7 @@
       hide();
     };
   }
+  log('flags');
   app.focus = () => {};
   electron.Menu.prototype.popup = () => {};
   electron.Notification.prototype.show = function () {
@@ -66,6 +70,7 @@
     electron.dialog[name] = name.endsWith('Sync') ? refuse : async () => refuse();
   }
 
+  log('dialogs, menu, notification');
   // Windows are open but cannot be seen, except on Linux, and the last one to come to the front passes for the focused one.
   const { BrowserWindow } = electron;
   let front = [];
@@ -132,4 +137,5 @@
       keep();
     });
   });
+  log('prelude over');
 }

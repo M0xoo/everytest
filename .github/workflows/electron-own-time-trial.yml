@@ -32,4 +32,5 @@ jobs:
             ../../../target/release/everytest profile --trace "$RUNNER_TEMP/$turn.json"
           done
           python3 ../../../trial/timeline.py "$RUNNER_TEMP"/?.json
-          python3 ../../../trial/starts.py
+          echo THE APP ALONE; python3 ../../../trial/starts.py /tmp/alonelog.txt
+          echo WITH US; python3 ../../../trial/starts.py /tmp/startlog.txt

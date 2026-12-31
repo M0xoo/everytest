@@ -26,23 +26,19 @@ const must = (command, args, cwd) => {
 
 const theirs = ['node_modules/.bin/playwright', 'test'];
 const WAYS = {
-  'EveryTest': { command: [binary, 'check'] },
   'EveryTest, shared': { command: [binary, 'check', '--isolate', 'false'] },
   'EveryTest, spare': { command: [realpathSync(process.env.SPARE), 'check', '--isolate', 'false'] },
   'Flashwright': { command: theirs, package: `flashwright-test@${FLASHWRIGHT}` },
-  'Flashwright, strict': { command: theirs, package: `flashwright-test@${FLASHWRIGHT}`, env: { FLASHWRIGHT_ISOLATION: 'strict' } },
   'Playwright': { command: theirs, package: `@playwright/test@${PLAYWRIGHT}` },
 };
 /** Ours, theirs, and what is the same about them. */
 const PAIRS = [
-  ['EveryTest', 'Flashwright', 'each as it comes'],
-  ['EveryTest', 'Flashwright, strict', 'a new context for each test'],
   ['EveryTest, shared', 'Flashwright', 'one context for all tests of a worker'],
   ['EveryTest, spare', 'Flashwright', 'the same with a spare tab'],
   ['EveryTest, spare', 'EveryTest, shared', 'the spare tab against main'],
 ];
 const TIMED = Object.keys(WAYS).filter((way) => way !== 'Playwright');
-const CASES = { '24 tests, 1 worker': ['-j', '1'], '24 tests, 4 workers': ['-j', '4'], '96 tests, 4 workers': ['-j', '4', '--repeat-each', '4'] };
+const CASES = { '24 tests, 4 workers': ['-j', '4'], '96 tests, 4 workers': ['-j', '4', '--repeat-each', '4'] };
 const expectedOf = (args) => TESTS * (args.includes('--repeat-each') ? 4 : 1);
 
 mkdirSync(root, { recursive: true });

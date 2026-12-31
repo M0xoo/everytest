@@ -122,7 +122,7 @@ function processes() {
 
 for (const [how, end] of [
   ['is stopped', (project) => project.stop()],
-  ['is killed', async (_, session) => process.kill(session, 'SIGKILL')],
+  ['is killed', (project, session) => project.run([...(process.platform === 'win32' ? ['taskkill', '/F', '/PID'] : ['kill', '-9']), String(session)])],
 ] as [string, (project: Project, session: number) => Promise<unknown>][]) {
   test(`the browser of a session outlives the command, and ends when the session ${how}`, async ({ project }) => {
     project.write({

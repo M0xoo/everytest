@@ -123,13 +123,17 @@ impl Pty {
     pub async fn write(&self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
             let mut ready = self.0.writable().await?;
+            let is_over = ready.ready().is_write_closed();
             let written = ready.try_io(|end| {
                 // SAFETY: the slice is valid for its length.
                 let count = unsafe { libc::write(end.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
                 usize::try_from(count).map_err(|_| io::Error::last_os_error())
             });
-            if let Ok(count) = written {
-                bytes = &bytes[count?..];
+            match written {
+                Ok(count) => bytes = &bytes[count?..],
+                // Linux goes on calling it writable, though nobody is left to make room.
+                Err(_) if is_over => return Err(io::ErrorKind::BrokenPipe.into()),
+                Err(_) => {}
             }
         }
         Ok(())

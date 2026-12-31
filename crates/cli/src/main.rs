@@ -284,6 +284,9 @@ struct CheckArgs {
     /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
+    /// Share the tests between this many of the machines that `--on` names
+    #[arg(long, value_name = "NUMBER", requires = "on", value_parser = clap::value_parser!(u16).range(1..))]
+    machines: Option<u16>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -588,7 +591,7 @@ fn prove(args: ProveArgs) -> Result<u8> {
 async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
-    let on = args.on.clone();
+    let (on, machines) = (args.on.clone(), args.machines);
     let proof = server::Proof::from_env();
     let mut options = options(args, again, &directory)?;
     let given = prepare(&directory, &mut options)?;
@@ -615,7 +618,12 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         let given = given.unwrap_or_default();
         let run = || async {
             let show = |output: Output| output.print();
-            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await)
+            shown_afar(match machines {
+                Some(count) if !options.list => {
+                    remote::check_several(&on, count.into(), &directory, options.clone(), given.clone(), &show).await
+                }
+                _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
+            })
         };
         return until_agreed(run).await;
     }

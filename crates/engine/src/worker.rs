@@ -394,7 +394,7 @@ pub struct CarriedOn {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TestResult {
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub index: TestIndex,
     pub status: Status,
     pub duration: f64,

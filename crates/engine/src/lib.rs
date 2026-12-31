@@ -23,6 +23,7 @@ mod schedule;
 mod secrets;
 mod selection;
 pub mod session;
+pub mod share;
 mod socket;
 pub mod trust;
 mod web_server;

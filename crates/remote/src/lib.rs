@@ -14,7 +14,7 @@ mod wire;
 use std::fmt::Write;
 
 pub use agent::act;
-pub use client::{Ending, Variables, attach, check, check_here};
+pub use client::{Ending, Variables, attach, check, check_here, several::check_several};
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};

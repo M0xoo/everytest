@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     Error, Result,
-    worker::{Project, Test, Turn, WorkerId},
+    worker::{Project, Test, TestIndex, Turn, WorkerId},
 };
 
 /// Tests that run in order in one worker.
@@ -19,6 +19,7 @@ pub struct Group {
 }
 
 /// The groups of one file that nobody took yet.
+#[derive(Clone)]
 struct Batch {
     groups: VecDeque<Group>,
     /// Who took the first of them, and so has read the file.
@@ -39,6 +40,14 @@ pub struct Schedule {
     /// The projects that clean up after others.
     teardowns: BTreeSet<usize>,
     running: usize,
+    held: Option<Held>,
+}
+
+/// What waits until somebody says what of it runs here. The last phase before it takes in what does.
+struct Held {
+    groups: Vec<Group>,
+    /// The phases after it.
+    then: Vec<VecDeque<Batch>>,
 }
 
 impl Schedule {
@@ -69,12 +78,54 @@ impl Schedule {
             phases[phase][position].tests.push(Turn { index: test.index, attempt: 0 });
         }
         let phases = phases.into_iter().filter(|phase| !phase.is_empty()).map(batches).collect();
-        Ok(Self { phases, dependents, teardowns, running: 0 })
+        Ok(Self { phases, dependents, teardowns, running: 0, held: None })
     }
 
     /// The most groups that could ever run at once.
     pub fn width(&self) -> usize {
-        self.phases.iter().map(|phase| phase.iter().map(|batch| batch.groups.len()).sum()).max().unwrap_or(0)
+        let held = self.held.as_ref().map_or(0, |held| held.groups.iter().map(|group| group.tests.len()).sum());
+        self.phases.iter().map(|phase| phase.iter().map(|batch| batch.groups.len()).sum()).max().unwrap_or(0).max(held)
+    }
+
+    /// Holds back all but the projects that are `needed`, until [`Self::give`] says what of it runs here.
+    pub fn hold(&mut self, needed: &BTreeSet<usize>) {
+        let mut held = Held { groups: Vec::new(), then: Vec::new() };
+        for mut phase in std::mem::take(&mut self.phases) {
+            held.groups.extend(phase.iter().flat_map(|batch| &batch.groups).filter(|g| !needed.contains(&g.project)).cloned());
+            let mut last = phase.clone();
+            retain(&mut phase, |group| needed.contains(&group.project) && !self.teardowns.contains(&group.project));
+            retain(&mut last, |group| needed.contains(&group.project) && self.teardowns.contains(&group.project));
+            self.phases.extend([phase].into_iter().filter(|phase| !phase.is_empty()));
+            held.then.extend([last].into_iter().filter(|phase| !phase.is_empty()));
+        }
+        self.phases.push_back(VecDeque::new());
+        self.held = Some(held);
+    }
+
+    /// Lets tests that were held back run, in one worker. Those that were given up are left out.
+    pub fn give(&mut self, project: usize, file: &Path, tests: &[TestIndex]) {
+        let (Some(held), Some(phase)) = (&mut self.held, self.phases.back_mut()) else { return };
+        let mut given = Vec::new();
+        for group in held.groups.iter_mut().filter(|group| group.project == project && group.file == file) {
+            given.extend(group.tests.extract_if(.., |turn| tests.contains(&turn.index)));
+        }
+        held.groups.retain(|group| !group.tests.is_empty());
+        if given.is_empty() {
+            return;
+        }
+        let group = Group { project, file: file.to_owned(), tests: given };
+        match phase.iter_mut().find(|batch| batch.groups[0].project == project && batch.file() == file) {
+            Some(batch) => batch.groups.push_back(group),
+            None => phase.push_back(Batch { groups: [group].into(), reader: None }),
+        }
+    }
+
+    /// Drops what is still held back, as nothing more is given.
+    pub fn give_no_more(&mut self) {
+        if let Some(held) = self.held.take() {
+            self.phases.extend(held.then);
+            self.advance();
+        }
     }
 
     /// Takes a group for a worker from a file that `fits`; `None` when none can start now. Reading a file takes time, so a
@@ -112,7 +163,8 @@ impl Schedule {
 
     /// Goes on to the next phase that has something to do once the current one is over.
     fn advance(&mut self) {
-        while self.running == 0 && self.phases.front().is_some_and(VecDeque::is_empty) {
+        let last = usize::from(self.held.is_some());
+        while self.running == 0 && self.phases.len() > last && self.phases.front().is_some_and(VecDeque::is_empty) {
             self.phases.pop_front();
         }
     }
@@ -122,6 +174,9 @@ impl Schedule {
         for phase in &mut self.phases {
             retain(phase, |group| !self.dependents[failed].contains(&group.project));
         }
+        if let Some(held) = &mut self.held {
+            held.groups.retain(|group| !self.dependents[failed].contains(&group.project));
+        }
         self.advance();
     }
 
@@ -130,12 +185,18 @@ impl Schedule {
         for phase in &mut self.phases {
             retain(phase, |group| self.teardowns.contains(&group.project));
         }
+        self.give_no_more();
         self.advance();
+    }
+
+    /// Whether everything that was given is over, and more may come.
+    pub fn is_idle(&self) -> bool {
+        self.held.is_some() && self.running == 0 && self.phases.iter().all(VecDeque::is_empty)
     }
 
     /// Whether nothing is left to hand out.
     pub fn is_last(&self) -> bool {
-        self.phases.iter().all(VecDeque::is_empty)
+        self.held.is_none() && self.phases.iter().all(VecDeque::is_empty)
     }
 
     pub fn is_done(&self) -> bool {
@@ -159,7 +220,8 @@ fn retain(phase: &mut VecDeque<Batch>, is_kept: impl Fn(&Group) -> bool) {
     phase.retain(|batch| !batch.groups.is_empty());
 }
 
-fn dependents(index: usize, projects: &[Project]) -> BTreeSet<usize> {
+/// The projects that wait for one, however indirectly.
+pub fn dependents(index: usize, projects: &[Project]) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
     let mut waiting = vec![index];
     while let Some(index) = waiting.pop() {
@@ -263,6 +325,49 @@ mod tests {
         assert_eq!(schedule.next(0, |_| true).unwrap().project, 1);
         schedule.finish(None);
         assert!(schedule.next(0, |_| true).is_none() && schedule.is_done());
+    }
+
+    #[test]
+    fn runs_what_it_is_given_between_what_all_need() {
+        let setup = Project { teardown: Some("cleanup".into()), ..project("setup", &[]) };
+        let projects = [setup, project("cleanup", &[]), project("app", &["setup"]), project("other", &[])];
+        let mut tests = vec![test(0, "setup", 0, "setup"), test(1, "cleanup", 0, "cleanup"), test(3, "other", 0, "other")];
+        tests.extend([0, 1, 2].map(|index| test(2, "app", index, "app")));
+        let schedule = || {
+            let mut schedule = Schedule::new(&tests, &projects).unwrap();
+            schedule.hold(&[0, 1].into());
+            schedule
+        };
+        let mut next = schedule();
+        assert_eq!(next.width(), 4);
+        // Given before its turn.
+        next.give(2, Path::new("app"), &[0, 2]);
+        assert_eq!(next.next(0, |_| true).unwrap().project, 0);
+        assert!(next.next(0, |_| true).is_none());
+        next.finish(None);
+        assert_eq!(next.next(0, |_| true).unwrap().tests, [0, 2].map(|index| Turn { index, attempt: 0 }));
+        next.finish(None);
+        assert!(next.next(0, |_| true).is_none() && next.is_idle() && !next.is_done() && !next.is_last());
+        next.give(3, Path::new("other"), &[0]);
+        next.give(3, Path::new("other"), &[0]);
+        assert_eq!(next.next(0, |_| true).unwrap().project, 3);
+        next.give_no_more();
+        assert!(next.next(0, |_| true).is_none());
+        next.finish(None);
+        assert_eq!(next.next(0, |_| true).unwrap().project, 1);
+        next.finish(None);
+        assert!(next.is_done());
+
+        let mut failed = schedule();
+        failed.next(0, |_| true).unwrap();
+        failed.abandon_dependents(0);
+        failed.finish(None);
+        failed.give(2, Path::new("app"), &[0]);
+        failed.give(3, Path::new("other"), &[0]);
+        assert_eq!(failed.next(0, |_| true).unwrap().project, 3);
+        failed.abandon_all();
+        failed.finish(None);
+        assert_eq!(failed.next(0, |_| true).unwrap().project, 1);
     }
 
     #[test]

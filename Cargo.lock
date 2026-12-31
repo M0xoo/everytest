@@ -1293,6 +1293,7 @@ dependencies = [
  "everytest-maestro",
  "everytest-protocol",
  "flate2",
+ "futures-util",
  "serde",
  "serde_json",
  "sha2 0.11.3",

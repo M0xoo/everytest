@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
-import { basename, join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loaded, toJavaScript } from './loader.mjs';
@@ -94,6 +94,24 @@ function mark(id = '') {
 }
 
 const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
+
+/** Text with a dash for whatever is awkward in a path. */
+const forPath = (text) => text.replace(/[\x00-\x2c\x2e\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]+/g, '-');
+
+/** The folder for what a test makes, as Playwright and `run.rs` in crates/engine/src/native name it. */
+function folderOf(file, title) {
+  const LONGEST = 60;
+  let shown = withoutSecrets(title);
+  // Without what is hidden, it could be the title of another test.
+  if (shown !== title) shown += ` ${hash(title).slice(0, 5)}`;
+  const name = `${file.replace(/(\.(spec|test))\.[^.]+$/, '').replaceAll(sep, '-')}-${forPath(shown)}`;
+  const characters = [...name];
+  if (characters.length <= LONGEST) return name;
+  const middle = `-${hash(name).slice(0, 5)}-`;
+  const left = LONGEST - middle.length;
+  const start = Math.floor(left / 2);
+  return characters.slice(0, start).join('') + middle + characters.slice(start - left).join('');
+}
 
 /** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
 function idOf(project, path, titles, round) {
@@ -229,12 +247,12 @@ class RunningTest {
     this.#expect();
     this.setTimeout(this.limit);
     const running = this;
-    const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
-      + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
+    const folder = folderOf(relative(project.testDir, file), titlesOf(test).join(' '))
+      + [project.name && `-${forPath(project.name)}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
       title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
       retry: attempt, repeatEachIndex: round, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
-      annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, slug), snapshotSuffix: '',
+      annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, folder), snapshotSuffix: '',
       outputPath: (...parts) => {
         mkdirSync(this.info.outputDir, { recursive: true });
         return join(this.info.outputDir, ...parts);

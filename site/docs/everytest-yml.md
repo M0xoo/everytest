@@ -42,7 +42,7 @@ everytest sandbox
 |---|---|
 | `setup` | A command, or a list of them. Each runs once, and again when a file under `when` changes. `when: always` runs it every time |
 | `app` | The command that starts your app, and the address that answers when it is ready. `within: 5m` waits longer than the usual minute |
-| `services` | What runs beside the app, by name, each with `run` and `ready` like the app |
+| `services` | What runs beside the app, by name: [a server from an image](#services), or a command with `run` and `ready` like the app |
 | `env` | Variables for all of it |
 | `secrets` | Names of variables that come from your own environment. Never write a value here |
 
@@ -51,6 +51,32 @@ everytest sandbox
 With a fixed port such as `http://localhost:3000`, two runs at once get in each other's way: the second one stops and says so.
 
 Files that Git ignores are not copied.
+
+## Services
+
+```yaml
+sandbox:
+  services:
+    db: { postgres: 17, setup: schema.sql }
+    cache: { redis: 8 }
+    files: s3
+  app:
+    run: npm start
+    ready: "http://localhost:{port}"
+  env:
+    DATABASE_URL: "{db.url}"
+    REDIS_URL: "{cache.url}"
+```
+
+EveryTest starts them with Docker or Podman before `setup`, and ends them after the run. There are `postgres`, `mysql`, `mariadb`, `redis`, `mongodb`, `rabbitmq` and `kafka`, each with its version, and `s3`. Instead of a version, you can name an image: `postgres: "pgvector/pgvector:pg17"`. For databases with SQL, `setup` names files with statements that run first.
+
+`{db.url}` is the whole address, with the password. Its parts are `{db.host}`, `{db.port}`, `{db.user}`, `{db.password}` and `{db.name}`, the name of the database or bucket. EveryTest hides the password in what it prints.
+
+They are new and empty in every run, and all tests of a run share them. So a command under `setup` that fills them needs `when: always`. If each test needs a clean database, use the fixture of [Postgres](/docs/postgres/) or another service instead.
+
+Another service is a plugin: `db: { plugin: ./tools/db.mjs }`, with its options beside it. It needs [an action](/docs/write-a-plugin/) `address`, which answers where the server is. It ends its server when its session closes or its stdin ends.
+
+Together with `machine`, only services with `run` and `ready` start yet.
 
 ## What tests see
 

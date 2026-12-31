@@ -17,7 +17,7 @@ use everytest_engine::{
     Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
     plugin::farewell,
     profile::{Profile, Run, compare, trace},
-    session,
+    services, session,
 };
 use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
@@ -583,6 +583,7 @@ fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
     let Some(recipe) = recipe else { return Ok(None) };
     options.ground = recipe.ground()?;
+    services::agree(&options.ground, &recipe.folder.join(sandbox::FILE))?;
     let given = recipe.secrets(&options.env)?;
     Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
 }

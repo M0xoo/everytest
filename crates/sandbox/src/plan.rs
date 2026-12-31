@@ -2,15 +2,15 @@
 
 use std::fmt::Write;
 
+use serde_json::{Map, Value};
+
 use crate::recipe::{Recipe, Service, When};
 
 /// What `recipe` says, one line for each thing, and whether nothing is missing. `is_set` tells whether a variable has a value.
 pub fn plan(recipe: &Recipe, is_set: impl Fn(&str) -> bool) -> (String, bool) {
     let mut lines: Vec<(&str, String)> = Vec::new();
     if let Some(machine) = &recipe.machine {
-        let options: Vec<_> = machine.options.iter().map(|(name, value)| format!("{name}: {value}")).collect();
-        let with = if options.is_empty() { String::new() } else { format!(", with {}", options.join(", ")) };
-        lines.push(("machine", format!("{}{with}", machine.plugin)));
+        lines.push(("machine", with(&machine.plugin, &machine.options)));
     }
     for setup in &recipe.setup {
         let when = match &setup.when {
@@ -23,10 +23,7 @@ pub fn plan(recipe: &Recipe, is_set: impl Fn(&str) -> bool) -> (String, bool) {
         lines.push((
             "service",
             match service {
-                Service::Plugin { name, kind, version, setup } if setup.is_empty() => format!("{name}: {kind} {version}"),
-                Service::Plugin { name, kind, version, setup } => {
-                    format!("{name}: {kind} {version}, with {}", setup.join(", "))
-                }
+                Service::Plugin { name, plugin, options } => format!("{name}: {}", with(plugin, options)),
                 Service::Command { name, app } => format!("{name}: {}  (until {} answers)", app.run, app.ready),
             },
         ));
@@ -52,6 +49,12 @@ pub fn plan(recipe: &Recipe, is_set: impl Fn(&str) -> bool) -> (String, bool) {
         let _ = writeln!(text, "  {what:<8} {line}");
     }
     (text, is_complete)
+}
+
+/// A plugin and what it is told.
+fn with(plugin: &str, options: &Map<String, Value>) -> String {
+    let options: Vec<_> = options.iter().map(|(name, value)| format!("{name}: {value}")).collect();
+    if options.is_empty() { plugin.to_owned() } else { format!("{plugin}, with {}", options.join(", ")) }
 }
 
 #[cfg(test)]

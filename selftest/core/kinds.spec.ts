@@ -61,7 +61,7 @@ const WRONG = {
   ],
   terminal: [
     ["await terminal.run('echo one'); await expect(terminal.getByText('two')).toBeVisible();", "getByText('two')"],
-    ["await terminal.run('exit 3'); await expect(terminal).toHaveExitCode(0);", 'Expected: 0\n    Received: 3'],
+    ["await terminal.run('exit 3'); await terminal.waitForExit(); await expect(terminal).toHaveExitCode(0);", 'Expected: 0\n    Received: 3'],
     ["await terminal.run('no-such-program'); expect(await terminal.waitForExit()).toBe(0);", `Received: ${process.platform === 'win32' ? 1 : 127}`],
   ],
 };
@@ -78,9 +78,11 @@ test.beforeAll(async () => {
   url = \`http://127.0.0.1:\${(server.address() as any).port}\`;
 });\n`;
     const tests = cases.map(([code], index) => `test('wrong ${index}', async ({ ${fixture} }) => { ${code} });\n`);
+    // On a busy machine a shell alone takes seconds to end.
+    const actionTimeout = fixture === 'terminal' ? 15_000 : 1000;
     project.write({
       'a.spec.ts': `import { test, expect } from 'everytest';\n${fixture === 'request' ? server : ''}${tests.join('')}`,
-      'everytest.config.ts': 'export default { timeout: 20_000, expect: { timeout: 1000 }, use: { actionTimeout: 1000 } };',
+      'everytest.config.ts': `export default { timeout: 20_000, expect: { timeout: 1000 }, use: { actionTimeout: ${actionTimeout} } };`,
     });
     const { stdout } = await project.check();
     expect(stdout).toContain(`\n  ${cases.length} failed (`);

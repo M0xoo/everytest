@@ -230,6 +230,7 @@ struct ReadDocs {
     /// - ios
     /// - desktop
     /// - playwright
+    /// - maestro
     /// - command-line
     /// - failures
     /// - prove

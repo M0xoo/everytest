@@ -152,9 +152,11 @@ pub fn start(mut command: Command, size: Size) -> io::Result<(Pty, Child)> {
     let (printed, output) = pipe(OpenOptions::new().write(true))?;
     // SAFETY: both files are open. Windows makes handles of its own from them.
     let console = Console(Mutex::new(Some(unsafe { CreatePseudoConsole(coord(size)?, handle(&input), handle(&output), 0)? })));
+    note(0, "console", now());
     let group = Group::new()?;
     group.end_with_us()?;
     let child = Child::start(&command, &console, &group)?;
+    note(child.1, "started", now());
     Ok((Pty { printed, typed, console, group, ended: OnceLock::new() }, child))
 }
 
@@ -327,7 +329,7 @@ impl Group {
 }
 
 /// A program in a terminal, which the standard library cannot start.
-pub struct Child(oneshot::Receiver<ExitStatus>);
+pub struct Child(oneshot::Receiver<ExitStatus>, pub u32);
 
 impl Child {
     fn start(command: &Command, console: &Console, group: &Group) -> io::Result<Self> {
@@ -381,6 +383,7 @@ impl Child {
             OwnedHandle::from_raw_handle(started.hProcess.0)
         };
         let (tell, ended) = oneshot::channel();
+        let pid = started.dwProcessId;
         thread::spawn(move || {
             let mut code = 0;
             // SAFETY: the handle is open, and only the code is written.
@@ -388,11 +391,19 @@ impl Child {
                 WaitForSingleObject(handle(&process), INFINITE);
                 GetExitCodeProcess(handle(&process), &raw mut code)
             };
+            let mut times = [windows::Win32::Foundation::FILETIME::default(); 4];
+            let [born, died, kernel, user] = &mut times;
+            // SAFETY: the handle is open, and only the times are written.
+            unsafe { windows::Win32::System::Threading::GetProcessTimes(handle(&process), born, died, kernel, user) }.unwrap();
+            let since = |time: windows::Win32::Foundation::FILETIME| ((u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) - 116_444_736_000_000_000) / 10_000;
+            note(pid, "born", since(times[0]));
+            note(pid, "died", since(times[1]));
+            note(pid, "woken", now());
             if known.is_ok() {
                 let _ = tell.send(ExitStatus::from_raw(code));
             }
         });
-        Ok(Self(ended))
+        Ok(Self(ended, pid))
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
@@ -464,5 +475,16 @@ mod tests {
         assert_eq!(quoted(""), r#""""#);
         assert_eq!(quoted(r"C:\my files\"), r#""C:\my files\\""#);
         assert_eq!(quoted(r#"a\"b c"#), r#""a\\\"b c""#);
+    }
+}
+
+pub fn now() -> u64 {
+    u64::try_from(std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap()
+}
+
+pub fn note(pid: u32, what: &str, time: u64) {
+    if let Some(file) = std::env::var_os("ET_TIMES") {
+        let line = format!("{} {pid} {what} {time}\n", process::id());
+        let _ = OpenOptions::new().append(true).create(true).open(file).and_then(|mut file| io::Write::write_all(&mut file, line.as_bytes()));
     }
 }

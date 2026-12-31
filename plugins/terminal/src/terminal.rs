@@ -433,7 +433,9 @@ fn checked(size: Size) -> Result<()> {
 /// Draws what the program prints until it ends.
 async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Child) {
     let mut buffer = vec![0; 64 * 1024];
+    let pid = child.1;
     let draw = async |bytes: &[u8]| {
+        pty::note(pid, "output", pty::now());
         let replies = {
             let mut state = shared.state();
             state.print(bytes);
@@ -452,6 +454,7 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
                 _ => break child.wait().await,
             },
             status = child.wait() => {
+                pty::note(pid, "heard", pty::now());
                 // Its last words may still be on the way.
                 while let Ok(count) = program.pty.read_last(&mut buffer).await && count > 0 {
                     draw(&buffer[..count]).await;
@@ -460,6 +463,7 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
             }
         }
     };
+    pty::note(pid, "told", pty::now());
     shared.state().program = Program::Ended(status.map_or(-1, pty::code));
     shared.changed.send_replace(());
     // Programs it started in the background may go on printing.

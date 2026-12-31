@@ -1,4 +1,4 @@
-name: Empty document trial
+name: End of a program trial
 on:
   push:
     branches: [windows-terminals-trial]
@@ -8,9 +8,16 @@ concurrency:
   group: windows-terminals-trial
   cancel-in-progress: true
 jobs:
-  text:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  late:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        number: [1, 2]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,13 +27,37 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: test
           save-if: false
-      - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium)
-      - run: |
-          T="cargo test --locked -p everytest-chromium --test drives_a_page"
-          cp crates/web/src/injected.js /tmp/after.js; cp injected.before.js crates/web/src/injected.js
-          echo "== before"; $T waits_for_a_text_while 2>&1 | tail -20
-          cp /tmp/after.js crates/web/src/injected.js; touch crates/web/src/injected.js
-          echo "== after"; $T waits_for_a_text_while 2>&1 | tail -6
-          echo "== all"; $T 2>&1 | tail -20
+      - run: cargo build --locked -p everytest-terminal
+      - run: cargo build --locked -p everytest -p everytest-chromium -p everytest-terminal
+      - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
+      - name: Alone, then beside the self-tests
+        run: |
+          mkdir judge late out; cp target/debug/everytest*.exe judge/; printf x >> judge/everytest.exe
+          export PATH="$PATH:/c/Program Files/Git/usr/bin"
+          here=$(cygpath -m "$PWD")
+          echo '{ "name": "late", "private": true }' > late/package.json
+          echo "export default { timeout: 120_000, workers: 4, fullyParallel: true, reporter: 'line' };" > late/everytest.config.ts
+          cat > late/a.spec.ts <<'T'
+          import { test, expect } from 'everytest';
+          for (let i = 0; i < 120; i++) test(`none ${i}`, async ({ terminal }) => {
+            await terminal.run('no-such-program');
+            expect(await terminal.waitForExit({ timeout: 60_000 })).toBe(1);
+          });
+          for (let i = 0; i < 40; i++) test(`sh ${i}`, async ({ terminal }) => {
+            await terminal.run('sh');
+            await terminal.submit('echo $((40 + 2))');
+            await expect(terminal.getByText('42')).toBeVisible({ timeout: 60_000 });
+            await terminal.submit('exit');
+            await terminal.waitForExit({ timeout: 60_000 });
+          });
+          T
+          (cd late && ET_TIMES="$here/out/alone.txt" "$here/target/debug/everytest.exe" check --no-session 2>&1 | tail -30)
+          node late.mjs out/alone.txt alone
+          (ET_TIMES="$here/out/core.txt" EVERYTEST_UNDER_TEST="$here/target/debug/everytest.exe" EVERYTEST_RUNNER="$here/judge/everytest.exe" timeout 1200 node selftest/run.mjs core > out/core.log 2>&1; touch out/over) &
+          sleep 15
+          for _ in 1 2 3 4 5 6; do [ -e out/over ] && break; (cd late && ET_TIMES="$here/out/beside.txt" "$here/target/debug/everytest.exe" check --no-session 2>&1 | tail -12); done
+          node late.mjs out/beside.txt beside
+          wait
+          grep -aE '^  ✗|failed|passed \(' out/core.log | tail -30
+          node late.mjs out/core.txt core

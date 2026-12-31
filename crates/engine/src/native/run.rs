@@ -771,6 +771,7 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         timeout: None,
         expected: "passed".to_owned(),
         is_final: false,
+        tries_again: false,
         kept: false,
     }
 }

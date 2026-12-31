@@ -1,10 +1,11 @@
 // Whoever runs a server can put a program of their own in the place of ours, and is told what is wrong with it.
 import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as ask } from 'node:http';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { freePort } from '../project';
+import { place } from './aws';
 import { ended, expect, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -43,6 +44,28 @@ test('ours pass the same checks', async ({ run }) => {
     expect(said).not.toContain('✗');
     expect(exitCode).toBe(0);
   }
+});
+
+test('so does aws, with a table and a bucket', async ({ shape, terminal, folder }) => {
+  test.skip(shape !== 'aws', 'needs servers that talk like DynamoDB and S3');
+  const { name, env } = await place();
+  // AWS has one name for all its services, and here each has an address of its own.
+  const both = createServer((asked, answer) => {
+    const { hostname, port } = new URL(asked.headers['x-amz-target'] ? process.env.SELFTEST_DYNAMODB! : process.env.SELFTEST_S3!);
+    const passed = ask({ hostname, port, method: asked.method, path: asked.url, headers: asked.headers }, got => {
+      answer.writeHead(got.statusCode!, got.headers);
+      got.pipe(answer);
+    });
+    asked.pipe(passed);
+  });
+  await new Promise<void>(resolve => both.listen(0, '127.0.0.1', resolve));
+  const endpoint = `endpoint=http://127.0.0.1:${(both.address() as AddressInfo).port}`;
+  const { stdout, stderr, exitCode } = await terminal.exec([everytest, 'plugin', 'check', 'aws', `table=${name}`, `bucket=${name}`, endpoint], { cwd: folder, env });
+  both.closeAllConnections();
+  both.close();
+  expect(stdout + stderr).toContain('✓ says which options it has');
+  expect(stdout + stderr).not.toContain('✗');
+  expect(exitCode).toBe(0);
 });
 
 const FAULTS: [kind: string, what: string, from: string, to: string, says: string][] = [

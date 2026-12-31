@@ -2,9 +2,13 @@
 
 use std::{
     env, fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process,
     sync::atomic::{AtomicU32, Ordering},
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +21,9 @@ use crate::{
     keys,
     model::Status,
     past::{Folder, Past, Runs},
+    server::{Account, signed_in},
     state::{Goal, Panel, State},
+    team::Place,
     view::view,
 };
 
@@ -643,4 +649,155 @@ fn a_test_with_thousands_of_steps_builds_only_those_in_view() {
     click(&mut window, "button", "Open “/2”");
     assert_eq!(window.state.at, Some(25.0));
     fs::remove_dir_all(root).unwrap();
+}
+
+/// A server of a team that answers what `answers` has for the beginning of a path, and who is signed in there.
+fn team(answers: Vec<(&'static str, Value)>) -> Place {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines().map(Result::unwrap);
+            let asked: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+            let path = asked[0].split(' ').nth(1).unwrap();
+            let answer = answers.iter().find(|(begins, _)| path.starts_with(begins)).map(|(_, answer)| match answer {
+                Value::String(lines) => lines.clone(),
+                answer => answer.to_string(),
+            });
+            let status = if answer.is_some() { "200 OK" } else { "404 Not Found" };
+            let body = answer.unwrap_or_else(|| "{}".into());
+            write!(stream, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let folder = env::temp_dir().join(format!("everytest-studio-team-{}-{}", process::id(), address.rsplit(':').next().unwrap()));
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("servers.json");
+    fs::write(&file, json!({ address: { "name": "Ada", "token": "t" } }).to_string()).unwrap();
+    let server = signed_in(&file).remove(0);
+    fs::remove_dir_all(folder).unwrap();
+    Place { server, account: Account { id: "tinmug".into(), name: "Tinmug".into() } }
+}
+
+fn team_run(id: &str, number: u32, ago: u64, more: &Value) -> Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let mut run = json!({ "id": id, "number": number, "project": "shop", "branch": "main", "by": { "name": "Ada", "kind": "person" },
+        "started": now - ago * 1000, "duration": 6100.0, "state": "passed", "tests": 2, "done": 2, "failed": 0 });
+    for (name, value) in more.as_object().unwrap() {
+        run[name] = value.clone();
+    }
+    run
+}
+
+fn team_window(answers: Vec<(&'static str, Value)>) -> Runtime<State> {
+    let mut state = State::default();
+    state.team.places = Some(vec![team(answers)]);
+    state.show_team();
+    let mut window = Runtime::new(state, view, (1440.0, 900.0), Env::new(true, 1.0));
+    window.frame(0.0);
+    window
+}
+
+fn team_answers() -> (Vec<(&'static str, Value)>, PathBuf) {
+    let root = folder();
+    let events = lines(
+        &fails(&root)
+            .lines()
+            .map(|line| {
+                let mut event: Value = serde_json::from_str(line).unwrap();
+                if event["event"] == "screen" {
+                    event["shows"] = json!({ "file": "1.png" });
+                }
+                event
+            })
+            .chain([finished(false)])
+            .collect::<Vec<_>>(),
+    );
+    let runs = json!({ "more": true, "runs": [
+        team_run("r_3", 3, 5, &json!({ "state": "running", "done": 1, "tests": 4, "branch": "gifts", "by": { "name": "Claude Code", "kind": "agent" } })),
+        team_run("r_2", 2, 60, &json!({ "state": "failed", "failed": 1 })),
+        team_run("r_1", 1, 120, &json!({})),
+    ] });
+    let fix = json!({ "project": "shop", "branch": "main", "run": "r_2", "titles": ["saves for later"], "file": "a.spec.ts", "line": 5,
+        "step": 2, "title": "page.getByRole('button', { name: 'Watch' }).click()", "error": "TimeoutError: x: no element matches",
+        "similar": ["button \"Share\""], "tests": 1, "since": 5 });
+    let fixes = json!({ "tests": 2, "failing": 1, "fixes": [fix], "projects": [{ "id": "shop", "tests": 2, "failing": 1 }] });
+    let answers = vec![
+        ("/v1/accounts/tinmug/runs?before=", json!({ "more": false, "runs": [team_run("r_0", 0, 200_000, &json!({}))] })),
+        ("/v1/accounts/tinmug/runs", runs),
+        ("/v1/accounts/tinmug/fixes", fixes),
+        ("/v1/runs/r_2/events", events.into()),
+        ("/v1/runs/r_3/events", lines(&[finished(true)]).into()),
+        ("/v1/runs/r_2", team_run("r_2", 2, 60, &json!({ "state": "failed", "failed": 1 }))),
+    ];
+    (answers, root)
+}
+
+#[test]
+fn a_run_of_the_team_says_what_went_wrong_and_opens_there() {
+    let (answers, root) = team_answers();
+    let mut window = team_window(answers);
+    for said in ["Going on", "Claude Code", "gifts", "1 fails", "2 pass", "Nothing failed so far."] {
+        assert!(reads(&window, said), "{said}");
+    }
+    let story = |window: &Runtime<State>| window.state.team.story.as_ref().unwrap().run.clone();
+    assert_eq!(story(&window), "r_3");
+    window.update(|state, _| state.step_through_team(true));
+    window.frame(1.0);
+    assert_eq!(story(&window), "r_2");
+    assert!(reads(&window, "No button is called “Watch”. The closest is the button “Share”."));
+    assert!(shows(&window, "button", "saves for later, failed"));
+    window.click_by_role("button", "Open run");
+    window.update(|state, _| state.wait_for_opened());
+    window.frame(2.0);
+    assert_eq!(window.state.selected.as_deref(), Some("saves"));
+    assert!(reads(&window, "No button is called “Watch”. The closest is the button “Share”."));
+    window.click_by_role("button", "Back to the team");
+    window.frame(3.0);
+    assert!(window.state.team.is_shown && window.state.opened.is_none());
+    assert_eq!(story(&window), "r_2");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_runs_of_a_team_can_be_limited_and_go_back_in_time() {
+    let (answers, root) = team_answers();
+    let mut window = team_window(answers);
+    let numbers = |window: &Runtime<State>| window.state.team.found().map(|run| run.number).collect::<Vec<_>>();
+    window.click_by_role("button", "Older runs");
+    window.frame(1.0);
+    assert_eq!(numbers(&window), [3, 2, 1, 0]);
+    assert!(!shows(&window, "button", "Older runs"));
+    // The first page comes again and again, and leaves the older ones there.
+    window.update(|state, _| state.show_team());
+    assert_eq!(numbers(&window), [3, 2, 1, 0]);
+    // An older server knows only some of the limits.
+    window.click_by_role("button", "Agents");
+    window.frame(2.0);
+    assert_eq!(numbers(&window), [3]);
+    window.click_by_role("button", "Agents");
+    window.frame(3.0);
+    window.click_by_role("button", "All results");
+    window.frame(4.0);
+    window.click_by_role("option", "Failed");
+    window.frame(5.0);
+    assert_eq!(numbers(&window), [2]);
+    window.click_by_role("button", "To fix, 1");
+    window.frame(6.0);
+    assert!(reads(&window, "No button is called “Watch”. The closest is the button “Share”."));
+    assert_eq!(window.state.team.story.as_ref().unwrap().title.as_deref(), Some("saves for later"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn says_what_to_do_when_nobody_is_signed_in() {
+    let mut state = State::default();
+    state.team.places = Some(Vec::new());
+    state.team.is_shown = true;
+    let mut window = Runtime::new(state, view, (900.0, 560.0), Env::new(true, 1.0));
+    window.frame(0.0);
+    assert!(reads(&window, "You are not signed in"));
+    window.click_by_role("button", "Mine");
+    window.frame(1.0);
+    assert!(shows(&window, "button", "Open a folder"));
 }

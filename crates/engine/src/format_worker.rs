@@ -356,6 +356,7 @@ impl Desk {
             Box::new(PageView {
                 url: String::new(),
                 title: String::new(),
+                unloaded: None,
                 missing: false,
                 similar: Vec::new(),
                 outline: page.lines().map(ToOwned::to_owned).collect(),
@@ -382,6 +383,7 @@ impl Desk {
             timeout: None,
             expected: if status == Status::Skipped { "skipped" } else { "passed" }.to_owned(),
             is_final: false,
+            tries_again: false,
             kept,
         }
     }

@@ -11,9 +11,10 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    thread::available_parallelism,
+    process::{self, Child, Command, Stdio},
+    thread::{JoinHandle, available_parallelism, sleep, spawn},
     time::{Duration, SystemTime},
 };
 
@@ -28,9 +29,9 @@ use crate::{
     aside::Aside,
     event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
-    run::Again,
+    run::{Again, Busy, Late},
     runtime,
-    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
+    worker::{Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestResult, Unloaded},
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -65,10 +66,24 @@ pub struct Report<'a> {
     pub workers: usize,
     /// The options of the command that a failure names.
     pub again: Again,
+    /// The config that was asked for.
+    pub config_file: Option<PathBuf>,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
     /// Another file for what failed, as Playwright writes it.
     pub last_run: Option<PathBuf>,
+    /// How long a report of Playwright may take.
+    pub longest: Option<Duration>,
+}
+
+/// Reads all of it, so that whoever writes it never has to wait.
+fn read(mut source: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    spawn(move || {
+        let mut text = Vec::new();
+        // What came before it broke is still worth showing.
+        let _ = source.as_mut().map(|source| source.read_to_end(&mut text));
+        text
+    })
 }
 
 struct Entry<'a> {
@@ -259,8 +274,10 @@ impl<'a> Report<'a> {
             done: 0,
             workers: 1,
             again: Again::default(),
+            config_file: None,
             stopped: None,
             last_run: None,
+            longest: None,
         }
     }
 
@@ -415,7 +432,8 @@ impl<'a> Report<'a> {
             .and_then(|()| fs::write(folder.join("reporters.json"), known.to_string()))
             .and_then(|()| fs::write(folder.join("report.zip"), blob::write(self, elapsed, passed)))
             .map_err(Error::io(format!("cannot write to {}", folder.display())))?;
-        let done = Command::new("node")
+        let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
+        let started = Command::new("node")
             .arg("--disable-warning=ExperimentalWarning")
             .arg(runtime::script("reports.mjs")?)
             .current_dir(&self.config.root)
@@ -424,10 +442,14 @@ impl<'a> Report<'a> {
             .env("EVERYTEST_REPORTS", &folder)
             .env("PLAYWRIGHT_HTML_OPEN", "never")
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let done = self.wait(started, &format!("The {} report", names.join(", ")))?;
         let has_finished = folder.join("finished").exists();
         let _ = fs::remove_dir_all(&folder);
+        let Some(done) = done else { return Ok(false) };
         for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
             let text = String::from_utf8_lossy(&text);
             match text.trim_end() {
@@ -437,10 +459,33 @@ impl<'a> Report<'a> {
             }
         }
         if !has_finished && done.status.success() {
-            let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
             self.console.error_line(format_args!("  ! no {} report: Playwright ended before it was written", names.join(", ")));
         }
         Ok(has_finished && done.status.success())
+    }
+
+    /// Waits for `process` to end, and answers with nothing if it took longer than it may.
+    fn wait(&self, mut process: Child, what: &str) -> Result<Option<process::Output>> {
+        const LOOKS_EVERY: Duration = Duration::from_millis(5);
+        let (stdout, stderr) = (read(process.stdout.take()), read(process.stderr.take()));
+        let mut busy = Busy::without_limit(what);
+        loop {
+            if let Some(status) = process.try_wait().map_err(Error::io("cannot wait for Node"))? {
+                let [stdout, stderr] = [stdout, stderr].map(|text| text.join().unwrap_or_default());
+                return Ok(Some(process::Output { status, stdout, stderr }));
+            }
+            match busy.late(self.longest) {
+                Some(Late::Long(why)) => self.console.error_line(format_args!("  ! {why}")),
+                Some(Late::Stuck(why)) => {
+                    self.console.error_line(format_args!("  ! {why}"));
+                    // It may have ended by itself just now.
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    return Ok(None);
+                }
+                None => sleep(LOOKS_EVERY),
+            }
+        }
     }
 
     /// Messages for GitHub to show next to the code.
@@ -536,7 +581,7 @@ impl<'a> Report<'a> {
             }
         }
         if let Some(page) = &result.page {
-            text += &outline(page);
+            text += &outline(page, &self.config.root);
         }
         text.extend(result.views.iter().map(sight));
         let _ = write!(text, "\n    Run it again: {}", self.command(test));
@@ -624,6 +669,9 @@ impl<'a> Report<'a> {
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
+            /// Its config, from the folder that this is kept for.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            config: Option<&'a Path>,
             totals: &'a Totals,
             duration_ms: u128,
             workers: usize,
@@ -691,9 +739,9 @@ impl<'a> Report<'a> {
         let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
-        let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
-                .map_err(std::io::Error::other);
+        let config = self.config_file.as_deref().and_then(Path::file_name).map(Path::new);
+        let file = File { config, totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests };
+        let content = serde_json::to_vec(&file).map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))
@@ -775,7 +823,8 @@ pub fn live(result: &TestResult, root: &Path) -> String {
         }
     }
     if let Some(page) = &result.page {
-        let _ = writeln!(text, "\n    The page now: {} {:?}", page.url, page.title);
+        let shown = unloaded(page, root).unwrap_or_else(|| format!("{} {:?}", page.url, page.title));
+        let _ = writeln!(text, "\n    The page now: {shown}");
         for line in page.outline.iter().take(LIVE_LINES) {
             let _ = writeln!(text, "      {line}");
         }
@@ -797,10 +846,26 @@ fn sight(subject: &SubjectView) -> String {
     text
 }
 
+/// What did not load, why, and which step asked for it.
+fn unloaded(page: &PageView, root: &Path) -> Option<String> {
+    let Unloaded { url, error, step, location, .. } = page.unloaded.as_ref()?;
+    let mut text = format!("{url} did not load");
+    if let Some(error) = error {
+        let _ = write!(text, ": {error}");
+    }
+    if let Some(step) = step {
+        let _ = write!(text, "\n      {step} asked for it");
+    }
+    if let Some(Location { file, line, .. }) = location {
+        let _ = write!(text, ", at {}:{line}", file.strip_prefix(root).unwrap_or(file).display());
+    }
+    Some(text)
+}
+
 /// The part of the page around the line that matters most.
-fn outline(page: &PageView) -> String {
+fn outline(page: &PageView, root: &Path) -> String {
     let title = if page.title.is_empty() { String::new() } else { format!(" {:?}", page.title) };
-    let mut text = format!("\n    The page then: {}{title}\n", page.url);
+    let mut text = format!("\n    The page then: {}\n", unloaded(page, root).unwrap_or_else(|| page.url.clone() + &title));
     let total = page.outline.len();
     let start = page.focus.unwrap_or(0).saturating_sub(SHOWN_LINES / 2).min(total.saturating_sub(SHOWN_LINES));
     let end = (start + SHOWN_LINES).min(total);

@@ -23,11 +23,14 @@ pub const LIST: &str = "list";
 pub const WRITE: &str = "write";
 
 /// Gets [`Copy`], answers `null` once all that the session has is in that file, as it was at one moment. Others may go on writing.
-/// Can be left out, and so can [`RESTORE`]: then backups are up to whoever runs the service behind the plugin. A plugin for
-/// [`files`](crate::files) has both too; one that is of both kinds copies all of it at once.
+/// Can be left out, and so can [`RESTORE`]: then backups are up to whoever runs the service behind the plugin. A plugin that has
+/// them says so in its manifest's actions. One for [`files`](crate::files) has both too; one of both kinds copies all at once.
 pub const COPY: &str = "copy";
 /// Gets [`Restore`], answers `null`. Everything comes back or nothing does.
 pub const RESTORE: &str = "restore";
+/// Gets nothing, answers for how many more bytes there is room, or `null` if nobody has to care. Can be left out, which says the
+/// same. With little room the server takes no new runs, so that there is enough left to delete some.
+pub const ROOM: &str = "room";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Copy {

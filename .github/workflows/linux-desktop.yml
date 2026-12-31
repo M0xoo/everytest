@@ -3,6 +3,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/linux/**, selftest/linux-desktop/**, .github/workflows/linux-desktop.yml]
+  schedule:
+    # main itself, every night: it is tested, and it saves the caches that pull requests read
+    - cron: '7 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +22,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install what the apps are made with, and the displays
         run: |
           sudo apt-get update -q > /dev/null
@@ -26,6 +31,9 @@ jobs:
       - run: cargo test --locked -p everytest-desktop
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - run: ../../../target/release/everytest check
+        working-directory: examples/desktop/linux
+      - run: ../../../target/release/everytest plugin check desktop app=notes.py
+        if: ${{ !cancelled() }}
         working-directory: examples/desktop/linux
       - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
         if: ${{ !cancelled() }}
@@ -45,6 +53,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install what the apps are made with, and the displays
         run: |
           sudo apt-get update -q > /dev/null
@@ -81,6 +91,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             examples/desktop/linux/board
@@ -109,6 +120,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the app's toolkit, the display, and dogtail
         run: |
           sudo apt-get update -q > /dev/null

@@ -30,6 +30,8 @@ use crate::{
 
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
+/// What stays free on the disk, in bytes: deleting takes room too, before it gives some back.
+const SPARE: u64 = 64 << 20;
 /// How often one run may end or find its tests again, as all of it is read each time.
 const ROUNDS: usize = 100;
 /// How many fixes are told at once. More come once some of them are fixed.
@@ -336,6 +338,13 @@ impl Accounts {
         Ok(known)
     }
 
+    async fn has_room(&self, needed: u64) -> Result<(), Refused> {
+        if self.store.room().await?.is_none_or(|room| room >= needed) {
+            return Ok(());
+        }
+        Err(Refused::conflict("the disk of this server is almost full. Delete runs, or tell whoever runs it to make room"))
+    }
+
     /// Begins a run, or says how far it is.
     pub async fn begin_run(&self, key: &KeyFor, run: NewRun) -> Result<Begun, Refused> {
         let NewRun { id, branch, commit, message, person, agent, ci, machines, wants } = run;
@@ -362,6 +371,7 @@ impl Accounts {
             if self.store.read::<Leaving>(leaving_key(&id)).await?.is_some() {
                 self.clear(&id).await?;
             }
+            self.has_room(MOST + SPARE).await?;
             // Writing it too, a run cannot begin in a project that is deleted at the same moment.
             let project = touched_project(&self.store, &key.account, &key.project).await?;
             let project = project.ok_or_else(|| no_project(&key.account, &key.project))?;
@@ -429,6 +439,9 @@ impl Accounts {
         if let Some(at) = text.lines().position(|line| !is_event(line)) {
             return Err(Refused::invalid(format!("line {} is no event", from + at)));
         }
+        if !text.is_empty() {
+            self.has_room(SPARE).await?;
+        }
         // Put away once, however often it is tried.
         let mut kept = None;
         loop {
@@ -442,7 +455,9 @@ impl Accounts {
                 // From the command or from the machine, which do not know how far the other one is.
                 return self.stays(id).await;
             }
-            if from != run.lines {
+            // What a stopped run still tells changes nothing, and its command ends when it hears this.
+            let is_stopped = run.wanted == 0 && run.state == State::Stopped;
+            if from != run.lines || is_stopped {
                 return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
             let is_waiting = run.wanted > 0 && run.state == State::Waiting;
@@ -613,6 +628,7 @@ impl Accounts {
         if !is_picture(name) || !bytes.starts_with(begins) {
             return Err(Refused::invalid("a picture is a PNG or a JPEG, and called by its number"));
         }
+        self.has_room(SPARE).await?;
         loop {
             let Known { key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
             if !run.takes_more() {
@@ -652,6 +668,8 @@ impl Accounts {
 
     /// What became of a run and why, for a coding agent or a terminal.
     pub async fn text(&self, reader: &Reader, id: &str) -> Result<String, Refused> {
+        /// How many lines of a screen are printed. A long page has thousands.
+        const SCREEN: usize = 100;
         let run = self.read_by(reader, id).await?.run.value;
         let story = self.story(id, "").await?;
         let state = serde_json::to_value(run.state()).map_err(PluginError::internal)?;
@@ -672,6 +690,23 @@ impl Accounts {
             }
             for line in reason.error.lines() {
                 let _ = writeln!(text, "    {line}");
+            }
+            if !reason.similar.is_empty() {
+                let _ = writeln!(text, "  the closest: {}", reason.similar.join(", "));
+            }
+            if let Some(seen) = &reason.seen {
+                let _ = writeln!(text, "  on the screen then: {} {}", seen.title, seen.url.as_deref().unwrap_or_default());
+                for line in seen.lines.iter().take(SCREEN) {
+                    let _ = writeln!(text, "    {line}");
+                }
+                if seen.lines.len() > SCREEN {
+                    let _ = writeln!(text, "    … {} more, on the page of the run", seen.lines.len() - SCREEN);
+                }
+            } else if let Some(screen) = &reason.text {
+                let _ = writeln!(text, "  on the screen then:");
+                for line in screen.lines() {
+                    let _ = writeln!(text, "    {line}");
+                }
             }
             if reason.tests > 1 {
                 let _ = writeln!(text, "  {} more failed for the same reason", reason.tests - 1);

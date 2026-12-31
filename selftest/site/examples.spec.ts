@@ -41,7 +41,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron/.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron|'powershell'/.test(code);
       const [, key, plugin] = (isConfig && /^ {2}(\w+): .*'(\.\/tools\/[\w-]+\.mjs)'/m.exec(code)) || [];
       if (plugin) {
         expect((await shop.run(['everytest', 'plugin', 'new', KINDS[key], plugin])).exitCode).toBe(0);
@@ -140,7 +140,7 @@ test('the options are there, and those said to be missing are not', async ({ sho
   for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile'], ['prove'], ['case'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];
+  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--strip-components', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

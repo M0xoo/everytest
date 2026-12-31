@@ -1,0 +1,25 @@
+appId: com.android.settings
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- setAirplaneMode: disabled
+- launchApp
+- assertVisible:
+    text: "Network & internet"
+    selected: false
+- tapOn: "Network & internet"
+- assertVisible:
+    text: "Airplane mode"
+    leftOf:
+      id: ".*/switch_?[wW]idget"
+- assertVisible:
+    id: ".*/switch_?[wW]idget"
+    checked: false
+- tapOn: "Airplane mode"
+- assertVisible:
+    id: ".*/switch_?[wW]idget"
+    checked: true
+- setAirplaneMode: disabled
+- assertNotVisible:
+    id: ".*/switch_?[wW]idget"
+    checked: true

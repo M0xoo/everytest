@@ -33,6 +33,12 @@ Runs are kept in `.everytest/runs` of the project, which git ignores. All togeth
 
 > What a test types into password fields or expects there, and what an address says after names such as `?token=`, is left out of the steps, messages and addresses. The code is kept as it is, so read secrets from the environment instead of writing them into a test.
 
+## See the runs of your team
+
+After `everytest login`, `Team` shows the runs on your [server](/docs/server/): those that go on now, and those that are over. Choose one, and Studio says what went wrong in it, with the screen where the test failed. `Open run` opens it as it was, without the code, as the server is not sent any.
+
+`To fix` lists what the newest run of each branch failed for, one line for each reason. At the left and at the top you limit the runs to a project, a branch, a result, or to people, agents or CI.
+
 ## Fix a failure
 
 1. Studio says what the failed step looked for, and what is closest to it on the screen.

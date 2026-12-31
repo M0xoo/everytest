@@ -34,7 +34,7 @@ jobs:
                 echo "$focus focus, beside $beside: $(grep -E '[✓✗] ' said | head -1)"; if grep -q passed said; then ran=1; fi
               done
               touch "$temp/stop"; if [ "$beside" != nothing ]; then wait $other || true; fi; rm -f "$temp/stop"
-              grep -E '4[0-9][0-9] elements' "$temp/looklog.txt" | awk '{print $4}' | sort -n | awk '{a[NR]=$1} END {print "   looks", NR, "median", a[int((NR+1)/2)], "largest", a[NR]}'
+              { grep -E ' [0-9]{3,} elements' "$temp/looklog.txt" || true; } | awk '{print $4}' | sort -n | awk '{a[NR]=$1} END {print "   looks", NR, "median", a[int((NR+1)/2)], "largest", a[NR]}' || true; tail -3 "$temp/looklog.txt"
               if [ "$beside" = 'busy app' ] || [ "$beside" = scrolls ]; then tail -60 "$temp/looklog.txt"; fi
               rm -f "$temp/looklog.txt"
             done

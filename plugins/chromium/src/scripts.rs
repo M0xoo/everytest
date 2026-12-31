@@ -1,12 +1,12 @@
 //! Runs scripts in the documents of a tab, and finds the frame that a target names.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{pin::pin, sync::atomic::Ordering, time::Duration};
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
 use everytest_web::params::{Call, Elements, Outcome, Point};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, interval, sleep, timeout_at};
 
 use crate::{
     cdp::SESSION_GONE,
@@ -20,6 +20,8 @@ const GROUP: &str = "elements";
 const GRACE: Duration = Duration::from_millis(500);
 /// How long to wait before looking again for something in more than one document.
 const PAUSE: Duration = Duration::from_millis(20);
+/// How often our script goes on in a page without scripts, where it has no timer: about once per picture.
+const TICK: Duration = Duration::from_millis(16);
 /// How long to wait in a frame before looking again which one matches: at first, and at most.
 const STAYS: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(1)];
 /// Finds nothing in any document.
@@ -72,6 +74,15 @@ struct Remote {
     value: Option<Json>,
     unserializable_value: Option<String>,
     description: Option<String>,
+}
+
+/// What a function of the injected script mostly waits for.
+fn waited_for(function: &str) -> &'static str {
+    match function {
+        "expect" | "wait_for" => phases::CONDITION,
+        "rest" => phases::SLEEP,
+        _ => phases::FIND,
+    }
 }
 
 impl Page {
@@ -174,7 +185,12 @@ impl Page {
         let left = milliseconds(patience);
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
-        let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
+        let began = Instant::now();
+        let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else {
+            // What the page had noted went away with it.
+            phases::note(waited_for(function), None, began, began.elapsed());
+            return Ok(None);
+        };
         match from_json::<Outcome>(Some(&*result))?.noted() {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {
@@ -382,7 +398,18 @@ impl Page {
             "awaitPromise": true,
             "returnByValue": true,
         });
-        self.tab.send_to(parent, "Runtime.callFunctionOn", call).await
+        self.ticking(parent, self.tab.send_to(parent, "Runtime.callFunctionOn", call)).await
+    }
+
+    /// What `function` answers for the element of `parent` that shows `frame`.
+    pub async fn ask_owner<T: DeserializeOwned>(&self, parent: &str, frame: &str, function: &str) -> Result<T> {
+        #[derive(Deserialize)]
+        struct Returned {
+            result: Remote,
+        }
+        let world = self.context(parent, World::Injected).ok_or_else(navigated_away)?;
+        let Returned { result } = from_json(Some(&*self.tell_owner(parent, world, frame, function, json!([])).await?))?;
+        from_json(result.value.as_deref())
     }
 
     /// Where `target` leads right now, if anywhere: a frame, and what is left of the target there.
@@ -537,6 +564,27 @@ impl Page {
         self.tab.state.borrow().place(frame)?.context(world)
     }
 
+    /// Waits for `reply`. In a page without scripts it moves our own script along meanwhile.
+    async fn ticking<T>(&self, frame: &str, reply: impl Future<Output = T>) -> T {
+        if !self.tab.is_scriptless() {
+            return reply.await;
+        }
+        let mut reply = pin!(reply);
+        let mut ticks = interval(TICK);
+        loop {
+            tokio::select! {
+                biased;
+                reply = &mut reply => return reply,
+                _ = ticks.tick() => {
+                    if let Some(context) = self.context(frame, World::Injected) {
+                        let tick = json!({ "functionDeclaration": "() => __everytest.tick()", "executionContextId": context });
+                        drop(self.tab.send_to(frame, "Runtime.callFunctionOn", tick));
+                    }
+                }
+            }
+        }
+    }
+
     /// `None` when the document went away before the function answered.
     pub async fn run(
         &self,
@@ -622,7 +670,9 @@ impl Page {
                 "userGesture": true,
             }),
         );
-        let reply = timeout_at(deadline + GRACE, reply).await.map_err(|_| PluginError::timeout("the page stopped responding"))?;
+        let reply = timeout_at(deadline + GRACE, self.ticking(frame, reply))
+            .await
+            .map_err(|_| PluginError::timeout("the page stopped responding"))?;
         match reply {
             Ok(reply) => {
                 let returned: Returned = from_json(Some(&*reply))?;

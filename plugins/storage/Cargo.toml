@@ -13,5 +13,8 @@ rusqlite = { workspace = true, features = ["fallible_uint"] }
 serde_json.workspace = true
 tokio.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [lints]
 workspace = true

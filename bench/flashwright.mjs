@@ -89,6 +89,7 @@ async function run(name, args, { warm = false, env = {}, expected = TESTS, mayFa
 
 async function serve(file, env = {}) {
   const server = spawn('node', [file], { env: { ...process.env, ...env }, stdio: 'inherit' });
+  process.on('exit', () => server.kill());
   for (let tries = 0; ; tries++) {
     if (await fetch('http://127.0.0.1:4199/').then(({ ok }) => ok, () => false)) return server;
     if (tries > 100) throw new Error('the app does not answer');

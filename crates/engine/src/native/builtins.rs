@@ -51,6 +51,7 @@ pub const METHODS: &[&str] = &[
     "clear",
     "clz32",
     "concat",
+    "cos",
     "delete",
     "endsWith",
     "entries",
@@ -58,6 +59,7 @@ pub const METHODS: &[&str] = &[
     "error",
     "every",
     "exec",
+    "exp",
     "fill",
     "filter",
     "finally",
@@ -98,6 +100,7 @@ pub const METHODS: &[&str] = &[
     "isArray",
     "isBuffer",
     "isFinite",
+    "hypot",
     "isInteger",
     "isNaN",
     "join",
@@ -159,6 +162,8 @@ pub const METHODS: &[&str] = &[
     "setUTCMonth",
     "setUTCSeconds",
     "shift",
+    "sign",
+    "sin",
     "slice",
     "some",
     "sort",
@@ -169,6 +174,7 @@ pub const METHODS: &[&str] = &[
     "stringify",
     "subarray",
     "substring",
+    "tan",
     "test",
     "then",
     "toArray",
@@ -326,6 +332,35 @@ pub fn position(value: &Value, length: usize, missing: usize) -> usize {
     let number = to_number(value).trunc();
     let from_start = if number < 0.0 { number + length as f64 } else { number };
     if from_start.is_nan() { 0 } else { from_start.clamp(0.0, length as f64) as usize }
+}
+
+/// How many items `lastIndexOf` looks at when it starts at `value`.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
+fn count_up_to(value: &Value, length: usize) -> usize {
+    let at = to_number(value).trunc();
+    let at = if at.is_nan() { 0.0 } else { at };
+    let from_start = if at < 0.0 { at + length as f64 } else { at };
+    (from_start + 1.0).clamp(0.0, length as f64) as usize
+}
+
+/// Looks for `part` with a method of texts that is told where to start, or where to end. Places count UTF-16, as in JavaScript.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
+fn look_from(text: &str, name: &str, part: &str, place: &Value) -> Value {
+    let (units, part): (Vec<u16>, Vec<u16>) = (text.encode_utf16().collect(), part.encode_utf16().collect());
+    let number = to_number(place);
+    let at = match name {
+        "endsWith" if matches!(place, Value::Undefined) => units.len(),
+        "lastIndexOf" if number.is_nan() => units.len(),
+        _ => number.clamp(0.0, units.len() as f64) as usize,
+    };
+    let is_at = |from: &usize| units[*from..].starts_with(&part);
+    let found = match name {
+        "startsWith" => return is_at(&at).into(),
+        "endsWith" => return units[..at].ends_with(&part).into(),
+        "lastIndexOf" => (0..=at).rev().find(is_at),
+        _ => (at..=units.len()).find(is_at),
+    };
+    if name == "includes" { found.is_some().into() } else { found.map_or(Value::Number(-1.0), Value::from) }
 }
 
 /// A number with commas, as English writes it.
@@ -491,6 +526,9 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
     let place =
         |found: Option<usize>| -> Value { found.map_or(Value::Number(-1.0), |at| text[..at].encode_utf16().count().into()) };
     Ok(Some(match name {
+        "includes" | "startsWith" | "endsWith" | "indexOf" | "lastIndexOf" if arguments.len() > 1 => {
+            look_from(text, name, &to_text(&first), &arguments[1])
+        }
         "includes" => text.contains(&to_text(&first)).into(),
         "startsWith" => text.starts_with(&to_text(&first)).into(),
         "endsWith" => text.ends_with(&to_text(&first)).into(),
@@ -653,15 +691,26 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
             let texts = given.iter().map(|item| if item.is_nothing() { String::new() } else { item.to_text() });
             texts.collect::<Vec<_>>().join(&separator).into()
         }
-        "includes" => given.iter().any(|item| item.is_identical(&first) || item.is_same(&first)).into(),
-        "indexOf" => given.iter().position(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from),
-        "lastIndexOf" => given.iter().rposition(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from),
+        "includes" => {
+            let from = position(&argument(arguments, 1), length, 0);
+            given[from..].iter().any(|item| item.is_identical(&first) || item.is_same(&first)).into()
+        }
+        "indexOf" => {
+            let from = position(&argument(arguments, 1), length, 0);
+            let found = given[from..].iter().position(|item| item.is_same(&first));
+            found.map_or(Value::Number(-1.0), |at| (from + at).into())
+        }
+        "lastIndexOf" => {
+            let count = arguments.get(1).map_or(length, |last| count_up_to(last, length));
+            given[..count].iter().rposition(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from)
+        }
         "reverse" => {
             list.borrow_mut().reverse();
             object.clone()
         }
         "fill" => {
-            list.borrow_mut().fill(first);
+            let (from, to) = (position(&argument(arguments, 1), length, 0), position(&argument(arguments, 2), length, length));
+            list.borrow_mut()[from.min(to)..to].fill(first);
             object.clone()
         }
         "keys" => Cursor::over((0..length).map(Value::from)),
@@ -893,6 +942,15 @@ impl Host for Collection {
 pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) -> Flow<Value> {
     let first = argument(&arguments, 0);
     Ok(match class {
+        "AggregateError" => {
+            let message = argument(&arguments, 1);
+            let error = error(class, &if message.is_nothing() { String::new() } else { message.to_text().to_string() });
+            let Value::List(errors) = first else { return Err(Stop::gap("an AggregateError of something that is no list")) };
+            if let Value::Error(error) = &error {
+                error.members.borrow_mut().insert("errors".into(), Value::list(errors.borrow().iter().cloned()));
+            }
+            error
+        }
         name if ERRORS.contains(&name) => {
             let message = if first.is_nothing() { String::new() } else { first.to_text() };
             let error = error(class, &message);
@@ -1289,10 +1347,17 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         math("abs", f64::abs),
         math("ceil", f64::ceil),
         ("clz32", Value::pure("clz32", |arguments| Ok(f64::from(bits(&argument(arguments, 0)).leading_zeros()).into()))),
+        math("cos", f64::cos),
+        math("exp", f64::exp),
         math("floor", f64::floor),
+        math("log", f64::ln),
         math("round", round),
+        math("sign", |number| if number == 0.0 || number.is_nan() { number } else { number.signum() }),
+        math("sin", f64::sin),
         math("sqrt", f64::sqrt),
+        math("tan", f64::tan),
         math("trunc", f64::trunc),
+        extreme("hypot", 0.0, f64::hypot),
         extreme("max", f64::NEG_INFINITY, f64::max),
         extreme("min", f64::INFINITY, f64::min),
         (
@@ -1376,6 +1441,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         error("ReferenceError"),
         error("SyntaxError"),
         error("URIError"),
+        error("AggregateError"),
         ("Buffer", namespace("Buffer", None, super::web::buffer())),
         empty("URL"),
         empty("URLSearchParams"),

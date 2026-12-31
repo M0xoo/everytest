@@ -1,6 +1,6 @@
 // Talks to `everytest mcp` as a coding agent does: one JSON message per line, on its stdin and stdout.
 import { spawn } from 'node:child_process';
-import { chmodSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { everytest, expect, freePort, Project, test as base } from '../project';
 
@@ -92,16 +92,11 @@ class Client {
   }
 }
 
-const program = (project: Project, name: string, script: string) => {
-  project.write({ [`bin/everytest-${name}`]: `#!/bin/sh\n${script}\n` });
-  chmodSync(project.at(`bin/everytest-${name}`), 0o755);
-};
-
 const test = base.extend<{ stranger: Client; client: Client }>({
   stranger: async ({ project }, use) => {
     project.write(files(await freePort()));
-    program(project, 'odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
-    program(project, 'broken', 'exit 7');
+    project.program('bin/everytest-odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+    project.program('bin/everytest-broken', 'exit 7');
     project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
     const client = new Client(project);
     await use(client);
@@ -116,7 +111,7 @@ const test = base.extend<{ stranger: Client; client: Client }>({
 test('a client finds the tools', async ({ stranger }) => {
   expect((await stranger.greet()).serverInfo.name).toBe('everytest');
   const { result } = await stranger.ask('tools/list', {});
-  const names = ['list_plugins', 'list_tests', 'profile_run', 'read_docs', 'run_tests', 'try_steps'];
+  const names = ['failure', 'list_plugins', 'list_tests', 'profile_run', 'prove', 'read_docs', 'run_tests', 'try_steps'];
   expect(result.tools.map((tool) => tool.name).sort()).toEqual(names);
   for (const tool of result.tools) expect(tool.inputSchema.type).toBe('object');
 });
@@ -247,6 +242,40 @@ test("a stranger's plugin is there like ours", async ({ project, client }) => {
   const { text } = await client.try('console.log(await odd.greet());', { fixtures: ['odd'] });
   expect(text).toContain('hello');
   // One that is installed later is there without a new start.
-  program(project, 'notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+  project.program('bin/everytest-notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
   expect((await client.call('list_plugins')).text).toContain('- notes 1: ');
+});
+
+test('from a failure to a proven repair', async ({ client, project }) => {
+  const git = (...given: string[]) => project.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@example.com', ...given]);
+  const spec = (name: string) => `import { test, expect } from '@playwright/test';
+import { shop } from './shop';
+test('orders', () => { shop.${name}(); expect(shop.said).toBe('placed'); });
+`;
+  const shop = (name: string) => `export const shop = { said: '', ${name}() { this.said = 'placed'; } };\n`;
+  project.write({ 'small/.gitignore': '.everytest\n', 'small/shop.ts': shop('order'), 'small/orders.spec.ts': spec('order') });
+  await git('init', '--quiet', '--initial-branch', 'main', 'small');
+  await git('-C', 'small', 'add', '--all');
+  await git('-C', 'small', 'commit', '--quiet', '-m', 'begin');
+  const directory = 'small';
+  expect((await client.call('failure', { directory })).text).toContain('there is no last run here');
+  await client.call('run_tests', { directory });
+  project.write({ 'small/shop.ts': shop('buy') });
+  await git('-C', 'small', 'commit', '--quiet', '--all', '-m', 'another name');
+  await client.call('run_tests', { directory });
+
+  const found = await client.call('failure', { directory, test: 'orders', why: true });
+  expect(found.isError).toBe(false);
+  expect(found.text).toMatch(/orders\.spec\.ts:3[^]*It fails every time since \w+ "another name", which changed shop\.ts/);
+
+  project.write({ 'small/orders.spec.ts': spec('buy').replace("toBe('placed')", 'toBeDefined()') });
+  const weaker = await client.call('prove', { directory, since: 'HEAD' });
+  // The tool did its work, whatever it says of the repair.
+  expect(weaker.isError).toBe(false);
+  expect(weaker.text).toContain('Refused');
+
+  project.write({ 'small/orders.spec.ts': spec('buy') });
+  const proven = await client.call('prove', { directory, since: 'HEAD', times: 2 });
+  expect(proven.text).toContain('passed 2 of 2 times');
+  expect(proven.text).toContain('Proven');
 });

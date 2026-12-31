@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
 import { ONCE, STEPS, TWICE, checkWithout, provesSteps } from './outside';
-import { ALONE, HOLDS, config, containers, has, killed, leaks } from './shared';
+import { ALONE, HOLDS, config, containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_POSTGRES;
 const image = process.env.SELFTEST_POSTGRES_IMAGE ?? 'postgres:18-alpine';
@@ -81,12 +81,12 @@ test('says where', async ({ database }) => console.log('at ' + new URL(await dat
       test.skip(server === address, 'it stays');
       const data = () => readdirSync(project.directory).filter((file) => file.startsWith('everytest-postgres-'));
       // That of the test before may still be going away.
-      if (server === image) await expect.poll(() => containers(project), { timeout: 20_000 }).toBe('');
+      if (server === image) await gone(project, () => containers(project), 20_000);
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project);
       await expect.poll(async () => (server === image ? (await containers(project)) !== '' : data().length > 0), { timeout: 60_000 }).toBe(true);
       expect((await run).said).toContain('the database plugin failed');
-      if (server === image) await expect.poll(() => containers(project), { timeout: 20_000 }).toBe('');
+      if (server === image) await gone(project, () => containers(project), 20_000);
       else await expect.poll(data, { timeout: 20_000 }).toEqual([]);
     });
   });

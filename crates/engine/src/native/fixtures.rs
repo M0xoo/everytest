@@ -11,7 +11,7 @@ use std::{
 use everytest_language::Name;
 use everytest_protocol::phase;
 use indexmap::IndexMap;
-use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+use tokio::{sync::oneshot, task::JoinHandle};
 
 use super::{
     World, artifacts,
@@ -101,7 +101,7 @@ pub struct Definition {
     scope: Scope,
     is_auto: bool,
     is_option: bool,
-    /// How long it may take to set up, if that is not the test's time. Zero is no limit.
+    /// How long it may take to set up, and to tear down, if that is not the test's time. Zero is no limit.
     timeout: Option<Duration>,
     needs: Vec<Name>,
 }
@@ -164,6 +164,7 @@ fn built_in() -> Table {
         let value = match *name {
             "isolate" => true.into(),
             "browserName" | "defaultBrowserType" => "chromium".into(),
+            "locale" => "en-US".into(),
             "viewport" => Value::from_json(&serde_json::json!({ "width": 1280, "height": 720 })),
             _ => Value::Undefined,
         };
@@ -505,22 +506,26 @@ impl Pool {
             let ended = match live.ending {
                 Ending::Function { release, finished } => {
                     let _ = release.send(());
-                    // A test has a limit of its own for this.
-                    let limit = world.project.borrow().as_ref().map(|project| project.timeout);
-                    let shown = of_fixture(&live.definition.name);
-                    match limit.filter(|limit| self.life == Life::Worker && !limit.is_zero()) {
-                        None => steps::spend(world, phase::CODE, Some(&shown), finished).await.unwrap_or(Ok(())),
-                        Some(limit) => timeout(limit, finished).await.map_or_else(
-                            |_| {
-                                let name = &live.definition.name;
-                                Err(Stop::error(format!("the \"{name}\" fixture was not done after {}ms", limit.as_millis())))
-                            },
-                            |ended| ended.unwrap_or(Ok(())),
-                        ),
-                    }
+                    let test = world.test().filter(|_| self.life == Life::Test);
+                    let general = || test.map_or_else(|| world.general_limit(), |test| test.limit());
+                    let time = live.definition.timeout.unwrap_or_else(general);
+                    let name = Name::clone(&live.definition.name);
+                    let shown = of_fixture(&name);
+                    let exceeded = move |time: Duration| {
+                        format!("Fixture \"{name}\" timeout of {}ms exceeded during teardown", time.as_millis())
+                    };
+                    let ended = async { finished.await.unwrap_or(Ok(())) };
+                    let ended = steps::spend(world, phase::CODE, Some(&shown), ended);
+                    steps::within(world, time, exceeded, ended).await
                 }
-                Ending::Context(context) => artifacts::close(world, &context).await,
-                Ending::Connection(connection) => connection.close(world).await,
+                Ending::Context(context) => {
+                    world.line.doing("Closing the pages".to_owned(), None);
+                    artifacts::close(world, &context).await
+                }
+                Ending::Connection(connection) => {
+                    world.line.doing("Closing what the test used".to_owned(), None);
+                    connection.close(world).await
+                }
                 Ending::None => Ok(()),
             };
             errors.extend(ended.err());

@@ -1,6 +1,6 @@
 // A report can be a program of a team. It hears what happens, and cannot change it.
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { delimiter } from 'node:path';
 import { everytest, expect, Project, test } from '../project';
 
@@ -172,8 +172,8 @@ for (const session of [true, false]) {
 
 test('an installed report goes by its name, and one of Playwright is left alone', async ({ project }) => {
   await set(project);
-  project.write({ 'bin/everytest-ours': `#!/bin/sh\nexec node '${project.at('tools/ours.mjs')}'\n`, 'everytest.config.ts': 'export default {};\n' });
-  chmodSync(project.at('bin/everytest-ours'), 0o755);
+  project.program('bin/everytest-ours', `exec node '${project.at('tools/ours.mjs')}'`);
+  project.write({ 'everytest.config.ts': 'export default {};\n' });
   project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
   expect((await project.check('--reporter=dot,ours')).exitCode).toBe(1);
   expect(project.read('results.md')).toContain('- passed: good');

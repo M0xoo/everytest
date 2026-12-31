@@ -11,6 +11,7 @@ pub mod keeper;
 mod native;
 mod node;
 mod output;
+pub mod paths;
 pub mod plugin;
 mod plugins;
 pub mod profile;
@@ -36,10 +37,11 @@ pub use event::{Event, run as describe};
 pub use ground::{Ground, Server, Step, made};
 pub use native::is_script;
 pub use output::Output;
-pub use run::{Engine, Filter, KEEP_AFTER, Options};
+pub use run::{Again, Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::cache;
-pub use selection::changed_since;
+pub use selection::{Listed, changed_since};
 use sha2::{Digest, Sha256};
+pub use web_server::Tied;
 pub use worker::Shard;
 
 /// A release such as `0.1.0`, or a preview of a commit such as `0.1.0-preview.4f4c2670`.

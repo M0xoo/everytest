@@ -1,0 +1,19 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- tapOn:
+    text: "Search"
+    index: 1
+- inputText: "camera"
+- assertVisible:
+    text: "camera"
+- eraseText: 3
+- assertVisible: "cam"
+- eraseText
+- inputText: ${1 + 1}
+- assertVisible: "2"
+- pressKey: Backspace
+- assertNotVisible: "2"
+- inputRandomNumber:
+    length: 4
+- assertVisible: "[0-9]{4}"

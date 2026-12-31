@@ -16,7 +16,7 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{GLOBAL, Obstacle, Translation, translate, translate_from};
+use everytest_playwright::{GLOBAL, OF_PROCESS, Obstacle, Translation, translate, translate_from};
 
 use super::{
     STACK, World,
@@ -35,7 +35,7 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
-use crate::formats;
+use crate::{formats, paths};
 
 /// The name under which a file that is no ES module, or JSON, exports all it is.
 const REQUIRED: &str = "module.exports";
@@ -174,16 +174,19 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The path of a file, whether it is a script, and the tsconfig for all files.
+type Reading = (PathBuf, bool, Option<PathBuf>);
+
 /// The files of a run, translated once for all its workers.
 #[derive(Default)]
 pub struct Translated {
-    files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+    files: Mutex<HashMap<Reading, Arc<File>>>,
     /// Those that were just read because a worker is about to ask for them.
     ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
 }
 
 impl Translated {
-    fn read_ahead(&self, paths: &[&PathBuf], threads: usize) {
+    fn read_ahead(&self, paths: &[&PathBuf], threads: usize, tsconfig: &Option<PathBuf>) {
         /// Fewer are read sooner than a thread starts.
         const EACH: usize = 16;
         let threads = threads.min(paths.len() / EACH);
@@ -192,7 +195,7 @@ impl Translated {
         }
         let next = AtomicUsize::new(0);
         let work = || {
-            let aliases = Aliases::default();
+            let aliases = Aliases::with(tsconfig.clone());
             while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if let Ok(file) = self.read(path, false, &aliases) {
                     self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
@@ -218,7 +221,7 @@ impl Translated {
             return Ok(file);
         }
         let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
-        let key = (path.to_owned(), is_script);
+        let key = (path.to_owned(), is_script, aliases.only());
         let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
         // A test may have written it anew.
         // What a plugin makes of it can change without it.
@@ -392,7 +395,7 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
-const MAESTRO: &str = include_str!("maestro.ts");
+const MAESTRO: &str = concat!(include_str!("maestro.ts"), include_str!("faker.ts"));
 const MAESTRO_FILE: &str = "/everytest/maestro.ts";
 
 /// Whether a file is a part of this program, which nobody wants to hear about.
@@ -433,7 +436,7 @@ pub fn complete(path: PathBuf) -> Option<PathBuf> {
     let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
-    fs::canonicalize(found).ok()
+    paths::canonical(&found).ok()
 }
 
 impl Modules {
@@ -444,7 +447,12 @@ impl Modules {
     /// Reads the files that will be asked for next, on this many threads. What is wrong with one is told when it is asked for.
     pub fn read_ahead(&self, paths: &[PathBuf], threads: usize) {
         let unread: Vec<_> = paths.iter().filter(|path| !self.files.borrow().contains_key(*path)).collect();
-        self.translated.read_ahead(&unread, threads);
+        self.translated.read_ahead(&unread, threads, &self.aliases.only());
+    }
+
+    /// Takes names from this tsconfig, in all files that are read from now on.
+    pub fn use_tsconfig(&self, file: PathBuf) {
+        self.aliases.set_only(file);
     }
 
     /// From now on files are read when they are asked for.
@@ -497,18 +505,32 @@ impl Modules {
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
+        let is_ours = self.is_ours(path);
         let gaps = reached.iter().flat_map(|(path, file)| {
             // Plugins have methods of their own, which only show when a test runs.
-            let unknown = file.methods.iter().filter(|(name, _)| !file.is_ours() && !is_known(name));
+            let unknown = file.methods.iter().filter(|(name, _)| !is_ours && !is_known(name));
             let unknown = unknown.map(|(name, at)| Obstacle { at: *at, what: format!("{name}()") });
             file.obstacles.iter().cloned().chain(unknown).map(|obstacle| Gap { file: path.clone(), obstacle })
         });
         Ok(gaps.collect())
     }
 
-    /// Whether a file was written for EveryTest, so that Node cannot run it.
+    /// Whether a file, or one that it imports, was written for EveryTest, so that Node cannot run it.
     pub fn is_ours(&self, path: &Path) -> bool {
-        formats::translated(path).is_some() || self.files.borrow().get(path).is_some_and(|file| file.is_ours())
+        if formats::translated(path).is_some() {
+            return true;
+        }
+        let files = self.files.borrow();
+        let mut reached = HashSet::from([path]);
+        let mut pending = vec![path];
+        while let Some(path) = pending.pop() {
+            let Some((_, file)) = files.get_key_value(path) else { continue };
+            if file.is_ours() {
+                return true;
+            }
+            pending.extend(file.files().filter(|path| reached.insert(path)));
+        }
+        false
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
@@ -717,8 +739,16 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
     };
     let translated = translated
         .map_err(|error| Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at }))?;
-    let Translation { module, mut obstacles, globals, methods, declared } = translated;
+    let Translation { module, mut obstacles, globals, mut methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
+    // Known before anything runs: Node starts the test anew, and what it did to files until then would still be there.
+    methods.retain(|(name, at)| {
+        let of_process = name.strip_prefix(OF_PROCESS);
+        if of_process.is_some_and(|method| !process::METHODS.contains(&method)) {
+            gap(*at, format!("{name}()"));
+        }
+        of_process.is_none()
+    });
     let mut borrowed = HashSet::new();
     let is_common = module.exports.is_empty() && globals.iter().any(|(name, _)| matches!(&**name, "module" | "exports"));
     for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {

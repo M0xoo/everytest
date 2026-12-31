@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/**, selftest/desktop/**, .github/workflows/desktop.yml]
+  schedule:
+    # main itself, every night: it is tested, and it saves the caches that pull requests read
+    - cron: '7 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,12 +23,17 @@ jobs:
         with:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
       - run: cargo test --locked -p everytest-desktop -p everytest-app-sdk
       - run: cargo build --release --locked
       - run: app/build.sh
         working-directory: examples/desktop
       - run: ../../target/release/everytest check
+        working-directory: examples/desktop
+      - run: NOTES_AWAY=1 ../../target/release/everytest plugin check desktop app=app/build/Notes.app
+        if: ${{ !cancelled() }}
         working-directory: examples/desktop
       # main judges this build, which cannot judge itself
       - name: Build main

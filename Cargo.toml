@@ -10,6 +10,7 @@ repository = "https://github.com/M0xoo/everytest"
 
 [workspace.dependencies]
 everytest-app-sdk = { path = "crates/app-sdk" }
+everytest-chromium = { path = "plugins/chromium" }
 everytest-cypress = { path = "crates/cypress" }
 everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }
@@ -76,12 +77,16 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_System_Variant",
@@ -92,6 +97,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 x11rb = { version = "0.13", features = ["xtest"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

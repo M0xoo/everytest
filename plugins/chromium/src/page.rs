@@ -173,17 +173,6 @@ impl Page {
         self.tab.cdp.send(None, method, params).await.map(drop)
     }
 
-    /// How the browser introduces itself.
-    pub async fn user_agent(&self) -> Result<String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Version {
-            user_agent: String,
-        }
-        let version: Version = self.tab.cdp.request(None, "Browser.getVersion", json!({})).await?;
-        Ok(version.user_agent)
-    }
-
     /// Opens another connection to the tab, or to the whole browser, for a test that speaks the browser's own protocol.
     pub async fn attach(&self, to_browser: bool) -> Result<String> {
         let cdp = &self.tab.cdp;
@@ -216,6 +205,20 @@ impl Page {
         self.tab.state.borrow().main().url.clone()
     }
 
+    /// Whether it stands for a service worker.
+    pub fn is_service(&self) -> bool {
+        self.tab.state.borrow().is_service
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tab.state.borrow().closed
+    }
+
+    /// The frames in it right now with those they are in, the main one without any.
+    pub fn frames(&self) -> Vec<(String, Option<String>)> {
+        self.tab.state.borrow().frames.iter().map(|(id, frame)| (id.clone(), frame.parent.clone())).collect()
+    }
+
     pub async fn close(&self) -> Result<()> {
         self.tab.state.send_modify(|state| state.closed = true);
         self.tab.cdp.unsubscribe(&self.tab.session);
@@ -234,6 +237,9 @@ impl Page {
         struct Target {
             r#type: String,
             browser_context_id: Option<String>,
+        }
+        if self.tab.cdp.keeps_cache.load(Ordering::Relaxed) {
+            return Ok(false);
         }
         *self.tab.reporter.lock().unwrap() = None;
         let targets: Targets = self.tab.cdp.request(None, "Target.getTargets", json!({})).await?;
@@ -259,9 +265,9 @@ impl Page {
             state.origins.clone()
         };
 
+        let cache = self.send("Network.clearBrowserCache", json!({}));
         let mut cleanup = vec![
             self.tab.cdp.send(None, "Storage.clearCookies", context.of(json!({}))),
-            self.send("Network.clearBrowserCache", json!({})),
             self.send("Page.resetNavigationHistory", json!({})),
             self.send("Emulation.clearDeviceMetricsOverride", json!({})),
         ];
@@ -272,6 +278,11 @@ impl Page {
                 .iter()
                 .map(|origin| self.send("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" }))),
         );
+        let Ok(emptied) = timeout_at(deadline, cache).await else {
+            self.tab.cdp.keeps_cache.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        emptied?;
         for reply in cleanup {
             timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
         }
@@ -294,6 +305,8 @@ impl Page {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
+        let is_bare = ["localhost", "127.0.0.1"].iter().any(|host| url.starts_with(host));
+        let url = &if is_bare { format!("http://{url}") } else { url.to_owned() };
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let mut wanted = json!({ "url": url, "frameId": frame });
         if let Some(referrer) = referrer {

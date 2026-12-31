@@ -141,13 +141,33 @@ You need not connect again. Send `ended` with `lost`, and EveryTest opens a new 
 
 A cable that was pulled out says nothing. You need not notice that: the program over there sends a sign of life every 2 seconds, and EveryTest closes a session in which no `data` came for 15 seconds. If your tunnel can check its own connection, let it, as it can say better what is wrong.
 
+## A machine for each run
+
+A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/):
+
+```yaml everytest.yml
+sandbox:
+  machine: { plugin: ./tools/our-machines.mjs, memory: 4096 }
+```
+
+- Every session is a new machine, of which nothing is left once `close` is answered.
+- Refuse an option that you do not know, and a limit that you cannot hold, with the code `invalid`. EveryTest shows your message and runs nothing.
+- Two more actions, both optional. Answer `unsupported` to those you do not have:
+
+| | |
+|---|---|
+| `check` | Whether this computer can start your machines. If not, fail with the reason. `everytest sandbox` asks this |
+| `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
+
+- When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
+
 ## Check it
 
 ```sh
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
 - says which options it has
 - refuses an action it does not know

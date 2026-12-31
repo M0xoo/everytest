@@ -38,6 +38,7 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
+pub const NO_SCRIPTS: &str = "Emulation.setScriptExecutionDisabled";
 /// How long a document has to be without requests until its network counts as quiet, as in Playwright.
 const QUIET: Duration = Duration::from_millis(500);
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
@@ -501,6 +502,11 @@ impl Tab {
         self.add_to_all(method, params)
     }
 
+    /// Whether the scripts of its pages are switched off.
+    pub fn is_scriptless(&self) -> bool {
+        self.shared.lock().unwrap().commands.iter().any(|(method, _)| *method == NO_SCRIPTS)
+    }
+
     /// Like [`Self::send_to_all`], next to earlier ones with the same method.
     pub fn add_to_all(&self, method: &'static str, params: Value) -> Pending {
         let mut shared = self.shared.lock().unwrap();
@@ -518,6 +524,10 @@ impl Tab {
     }
 
     /// Tells the test about `data` of this tab.
+    pub fn is_pictured(&self) -> bool {
+        self.is_pictured.load(Ordering::Relaxed)
+    }
+
     pub fn set_pictured(&self, is_pictured: bool) {
         self.is_pictured.store(is_pictured, Ordering::Relaxed);
     }
@@ -653,7 +663,7 @@ impl Tab {
     fn take_picture(&self, event: &Event, reporter: Option<&Reporter>) -> Option<(&'static str, Value)> {
         let film = self.film.lock().unwrap().clone();
         let mut next = film.as_ref().and_then(|film| film.take(event));
-        if self.is_pictured.load(Ordering::Relaxed)
+        if self.is_pictured()
             && let Some(reporter) = reporter
             && let Some((data, received)) = trace::picture(event)
         {

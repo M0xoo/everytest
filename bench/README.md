@@ -57,6 +57,10 @@ On the web both tools have to start the same browser: another one, or another ve
 server look up, in runs that do not count for time, which program opened its page. Cypress cannot drive the headless shell of `web`, so
 `web-chrome` runs the same tests with a whole Chrome in both.
 
+Web suites also run EveryTest with `--isolate false`: all tests of a worker share one browser context, as tests of tools without contexts do. The
+table shows it as "shared browser" beside the default, never instead of it, and a row has it as `shared`. It counts only if every test ends
+as in the other tool in all rounds, and in three more runs in a random order (`--shuffle`) that are not timed. If not, the table names the tests that need a clean browser and shows no time.
+
 On a phone a long suite takes minutes a run, so it is only measured from the start, without a session.
 
 An app that keeps something between runs has a `reset`, which is called before each.

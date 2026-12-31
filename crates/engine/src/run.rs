@@ -20,7 +20,7 @@ use crate::{
     keeper, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
+    report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
     runtime,
     schedule::{Group, Schedule},
     secrets::Secrets,
@@ -99,6 +99,8 @@ pub struct Options {
     /// The seed of a random order.
     #[serde(default)]
     pub shuffle: Option<String>,
+    /// Reporters beside those of the config.
+    pub add_reporters: Vec<String>,
     /// Only what changed since this commit.
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
@@ -639,7 +641,10 @@ async fn read_config(crew: &mut Crew, options: &Options) -> Result<Read> {
             explain("Node runs the tests, as EveryTest cannot read their config yet:", &reasons, &directory, &console);
         }
     }
-    let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    let mut config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    if !options.add_reporters.is_empty() {
+        config.reporter = with_added(config.reporter, &options.add_reporters);
+    }
     Ok(Read { config, idle, first })
 }
 

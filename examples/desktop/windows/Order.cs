@@ -44,9 +44,20 @@ static class Program {
             if (e.VerticalChange != 0) Effects.Tell("place of parts=" + e.VerticalOffset);
         }));
         if (Array.IndexOf(options, "--restless") >= 0) {
-            // Messages come all the time, as from a mouse that never rests. WPF lets clicks from outside wait for them.
+            // The next message is always there before the last one is done, but for a short rest now and then.
+            // WPF lets clicks from outside wait for that rest.
             var own = GetCurrentThreadId();
-            new Thread(() => { while (true) { PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero); Thread.SpinWait(8000); } }) { IsBackground = true }.Start();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            System.Windows.Interop.ComponentDispatcher.ThreadFilterMessage += delegate(ref System.Windows.Interop.MSG message, ref bool handled) {
+                if (message.message == 0 && message.hwnd == IntPtr.Zero && clock.ElapsedMilliseconds < 400) PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
+            };
+            new Thread(() => {
+                while (true) {
+                    clock.Restart();
+                    PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
+                    Thread.Sleep(450);
+                }
+            }) { IsBackground = true }.Start();
         }
         new Application().Run(new Window { Title = "Order", Width = 360, Height = 410, Content = all });
     }

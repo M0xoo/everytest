@@ -412,3 +412,21 @@ test('says', async ({ request${runtime ? '' : ', terminal'} }) => {
     }
   });
 }
+
+for (const runtime of ['native', 'node']) {
+  test(`a forced click waits for a menu that is not in its place yet: ${runtime}`, async ({ project }) => {
+    project.write({
+      'a.spec.ts': `import { expect, test } from 'everytest';
+test('opens', async ({ page }) => {
+  await page.setContent('<div id="menu" style="position: fixed; top: 0; transform: translate(0, -200%)" onclick="this.dataset.pressed = 1">Hide</div>');
+  await page.evaluate(() => { setTimeout(() => { document.querySelector<HTMLElement>('#menu')!.style.transform = ''; }, 300); });
+  await page.locator('#menu').click({ force: true });
+  await expect(page.locator('#menu')).toHaveAttribute('data-pressed', '1');
+});
+`,
+    });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { said, exitCode } = await project.check();
+    expect(exitCode, said).toBe(0);
+  });
+}

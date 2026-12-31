@@ -976,6 +976,8 @@
     return holder;
   }
 
+  const isOutside = ({ x, y }) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+
   function reachablePoint(element, position) {
     const drawn = drawnOf(element);
     const center = () => {
@@ -987,7 +989,7 @@
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
-    const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
+    const outside = isOutside(point);
     if (!outside && accepts(element, hitTest(point))) return point;
     // What covers it may stay where it is on the screen, so each place on the screen is tried, as Playwright does.
     for (const place of [...(outside ? ['center'] : []), 'end', 'center', 'start', 'center']) {
@@ -1004,12 +1006,25 @@
     return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
   }
 
+  /** Since when a forced action finds its element outside of the window. A menu that opens may be there for a moment, until its place is known. */
+  const strayed = new WeakMap();
+  const STRAYS_FOR = 1000;
+
   function aimAt({ target, position, force, enabled }, isFirstLook) {
     const element = one(target);
     if (!element) return 'no element matches';
     if (force) {
       if (!isVisible(element)) throw new Invalid(`${describe(element)} is not visible`);
-      return { element, point: reachablePoint(element, position) };
+      const point = reachablePoint(element, position);
+      if (!isOutside(point)) {
+        strayed.delete(element);
+        return { element, point };
+      }
+      if (!strayed.has(element)) strayed.set(element, performance.now());
+      const said = `${describe(element)} is outside of the window`;
+      if (performance.now() - strayed.get(element) < STRAYS_FOR) return said;
+      strayed.delete(element);
+      throw new Invalid(said);
     }
     hindrance = ['visible'];
     if (!isVisible(element)) return `${describe(element)} is not visible`;

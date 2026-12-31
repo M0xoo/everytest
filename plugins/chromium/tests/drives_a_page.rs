@@ -222,18 +222,34 @@ fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
     );
 }
 
-/// Moves the button a little in each frame, and keeps the page busy for longer than it waits for a picture.
-const SLOWLY: &str = "let moves = 0; \
-     const step = () => { \
-       button.style.marginLeft = ++moves * 50 + 'px'; \
-       for (const end = performance.now() + 1100; performance.now() < end; ); \
-       if (moves < 4) requestAnimationFrame(step); else isMoving = false; \
-     }; \
-     requestAnimationFrame(step)";
-
+/// Moves on in every picture, which come late as the process that draws them is stopped for a while.
+#[cfg(unix)]
 #[test]
 fn a_click_waits_for_what_moves_in_a_page_that_is_slow_to_draw() {
-    click_while("", SLOWLY);
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>")).unwrap();
+    let begin = "async () => { globalThis.isMoving = true; let moves = 0; const button = document.querySelector('button'); \
+        const step = () => { button.style.marginLeft = ++moves * 5 + 'px'; \
+          if (moves < 40) requestAnimationFrame(step); else isMoving = false; }; step(); }";
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    let browser = processes_with(&own).into_iter().find(|line| !line.contains("--type=")).unwrap();
+    let listed = Command::new("ps").args(["-A", "-ww", "-o", "ppid=,pid=,args="]).output().unwrap().stdout;
+    // Only on Linux it has the folder of the profile in its command line, but another parent there.
+    let is_ours = |line: &&str| line.contains(&own) || line.split_whitespace().next() == browser.split(' ').next();
+    let listed = String::from_utf8_lossy(&listed).into_owned();
+    let drawing = listed.lines().filter(|line| line.contains("--type=gpu-process")).find(is_ours).expect("nothing draws");
+    let drawing = drawing.split_whitespace().nth(1).unwrap().to_owned();
+    let signal = move |name: &str| assert!(Command::new("kill").args([name, &drawing]).status().unwrap().success());
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    signal("-STOP");
+    let later = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(2500));
+        signal("-CONT");
+    });
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    later.join().unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
 }
 
 #[test]

@@ -133,6 +133,30 @@ fn send(_: i32, _: i32) -> Flow<Value> {
     Err(Stop::gap("process.kill()"))
 }
 
+#[cfg(unix)]
+use std::os::unix::process::parent_id;
+
+#[cfg(windows)]
+fn parent_id() -> u32 {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        },
+    };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    // SAFETY: the list is open until the end, and `entry` says how large it is.
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return 0 };
+        let mut found = Process32FirstW(list, &raw mut entry);
+        while found.is_ok() && entry.th32ProcessID != std::process::id() {
+            found = Process32NextW(list, &raw mut entry);
+        }
+        let _ = CloseHandle(list);
+        if found.is_ok() { entry.th32ParentProcessID } else { 0 }
+    }
+}
+
 pub fn process(directory: &Path, environment: Value) -> Value {
     LazyLock::force(&START);
     let executable: Value = std::env::current_exe().unwrap_or_default().to_string_lossy().as_ref().into();
@@ -143,8 +167,7 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("platform", platform().into()),
         ("arch", architecture().into()),
         ("pid", f64::from(std::process::id()).into()),
-        #[cfg(unix)]
-        ("ppid", f64::from(std::os::unix::process::parent_id()).into()),
+        ("ppid", f64::from(parent_id()).into()),
         ("argv", Value::list([executable.clone(), executable.clone()])),
         ("execArgv", Value::list([])),
         ("execPath", executable),

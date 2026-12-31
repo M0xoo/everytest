@@ -4,6 +4,7 @@ mod mcp;
 use std::{
     collections::HashMap,
     env, fs,
+    hash::{BuildHasher, Hasher, RandomState},
     io::IsTerminal,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -13,11 +14,11 @@ use std::{
 
 use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
-    Again, Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
+    Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
     profile::{Profile, Run, compare, trace},
     session,
 };
-use everytest_proof::prove::{Answer, Asked};
+use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -42,7 +43,7 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 26 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 32 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
@@ -192,6 +193,16 @@ enum PluginCommand {
     },
 }
 
+const TRACES: [&str; 7] = [
+    "on",
+    "off",
+    "on-first-retry",
+    "on-all-retries",
+    "retain-on-failure",
+    "retain-on-first-failure",
+    "retain-on-failure-and-retries",
+];
+
 #[derive(Args)]
 struct ProfileArgs {
     /// The file of a run, a copy of `.everytest/last-run.json`; the last run in this folder if nothing is said
@@ -228,7 +239,7 @@ struct ProveArgs {
     #[arg(short, long)]
     config: Option<PathBuf>,
     /// How often the tests have to pass; more for one that failed at random
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, default_value_t = TIMES, value_parser = clap::value_parser!(u32).range(1..))]
     times: u32,
     /// Only compare the code of the tests, without running them
     #[arg(long)]
@@ -255,6 +266,15 @@ struct CheckArgs {
     /// Leave out tests whose title matches this regular expression
     #[arg(short = 'G', long)]
     grep_invert: Option<String>,
+    /// Only run the tests that a file names, one on each line, such as `[chromium] › login.spec.ts › signs in`
+    #[arg(long, value_name = "FILE")]
+    test_list: Option<PathBuf>,
+    /// Leave out the tests that a file names
+    #[arg(long, value_name = "FILE")]
+    test_list_invert: Option<PathBuf>,
+    /// Run in this browser, if the config has no projects
+    #[arg(long, value_parser = ["all", "chromium", "firefox", "webkit"], ignore_case = true)]
+    browser: Option<String>,
     /// Only run these projects and what they depend on; `*` stands for anything
     #[arg(long, num_args = 1..)]
     project: Vec<String>,
@@ -264,6 +284,15 @@ struct CheckArgs {
     /// Only run what failed last time
     #[arg(long, visible_alias = "lf")]
     last_failed: bool,
+    /// Where the last failures are kept, as Playwright writes them; also PLAYWRIGHT_LAST_RUN_OUTPUT_FILE
+    #[arg(long, value_name = "FILE")]
+    last_failed_file: Option<PathBuf>,
+    /// Run in a random order; the same one again with its seed
+    #[arg(long, value_name = "SEED", num_args = 0..=1, default_missing_value = "")]
+    shuffle: Option<String>,
+    /// When to keep a trace, whatever the config says
+    #[arg(long, value_name = "WHEN", value_parser = TRACES)]
+    trace: Option<String>,
     /// Only run test files that changed, or import something that did, since a commit; since the last one if nothing is said
     #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD")]
     only_changed: Option<String>,
@@ -527,9 +556,17 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
-    let mut options = options(args, again, &directory);
+    let mut options = options(args, again, &directory)?;
     let given = prepare(&directory, &mut options)?;
+    if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
+        eprintln!(
+            "PWDEBUG does nothing here, as there is no inspector. --headed shows the browser, and at a terminal a failed test stays open to carry on."
+        );
+    }
     if let Some(on) = on {
+        if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
+            return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
+        }
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
         // A group of that name in `machines.yml` means what it says there.
@@ -654,10 +691,38 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
     let mut options = Map::new();
     options.extend(args.isolate.map(|isolate| ("isolate".to_owned(), isolate.into())));
     options.extend(args.headed.then(|| ("headless".to_owned(), false.into())));
+    options.extend(args.trace.as_deref().map(|when| ("trace".to_owned(), when.into())));
     if !options.is_empty() {
         all.insert("use".to_owned(), options.into());
     }
+    if let Some(browser) = &args.browser {
+        let name = browser.to_lowercase();
+        let names = if name == "all" { vec!["chromium", "firefox", "webkit"] } else { vec![name.as_str()] };
+        let projects = names.iter().map(|name| json!({ "name": name, "use": { "browserName": name } }));
+        all.insert("projects".to_owned(), projects.collect());
+    }
     all.into()
+}
+
+fn listed(file: &Path, directory: &Path) -> Result<Vec<Listed>> {
+    let failed = |source| Error::Io { context: format!("cannot read the list of tests {}", file.display()), source };
+    Listed::read(&std::fs::read_to_string(directory.join(file)).map_err(failed)?)
+}
+
+/// The seed that was given, or any.
+fn seed(given: String) -> String {
+    if given.is_empty() { (RandomState::new().build_hasher().finish() % 1_000_000_000).to_string() } else { given }
+}
+
+/// Whether to write in color, as Playwright decides it.
+fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
+    let is_no = |name| ["0", "false"].contains(&variable(name).as_str());
+    let is_set = |name| !variable(name).is_empty();
+    if is_set("NO_COLOR") || is_no("FORCE_COLOR") || is_no("DEBUG_COLORS") {
+        return false;
+    }
+    let is_terminal = if is_set("PLAYWRIGHT_FORCE_TTY") { !is_no("PLAYWRIGHT_FORCE_TTY") } else { is_terminal };
+    is_terminal || is_set("FORCE_COLOR") || is_set("DEBUG_COLORS")
 }
 
 /// The options that were given, for a command with the place of a test.
@@ -669,9 +734,10 @@ fn again(given: &ArgMatches) -> Again {
     let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
     for option in command.get_arguments().filter(|option| is_given(option, given)) {
         match option.get_id().as_str() {
-            // The place says which test, and the report which machine.
-            "filters" | "grep" | "grep_invert" | "last_failed" | "only_changed" | "on" => {}
-            "config" | "project" => again.finds.extend(typed(option, given).unwrap_or_default()),
+            // The place says which test, and the report which machine. One test has no order.
+            "filters" | "grep" | "grep_invert" | "test_list" | "test_list_invert" | "last_failed" | "only_changed" | "on"
+            | "shuffle" => {}
+            "config" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
             // One test is in another part than it was among all, and a variable may be a secret.
             "shard" | "env" => again.others = None,
             _ => {
@@ -707,16 +773,20 @@ fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
     Some(words)
 }
 
-fn options(args: CheckArgs, again: Again, directory: &Path) -> Options {
+fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,
         grep_invert: args.grep_invert,
+        only_listed: args.test_list.map(|file| listed(&file, directory)).transpose()?,
+        not_listed: args.test_list_invert.map(|file| listed(&file, directory)).transpose()?.unwrap_or_default(),
         projects: args.project,
         no_deps: args.no_deps,
         last_failed: args.last_failed,
+        last_run: args.last_failed_file.map(|file| directory.join(file)),
+        shuffle: args.shuffle.map(seed),
         only_changed: args.only_changed,
         changed: None,
         kept_back: Vec::new(),
@@ -726,7 +796,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Options {
         live: None,
         env: text_environment(),
         ground: Default::default(),
-        color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
         record: args
@@ -738,7 +808,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Options {
         again,
     };
     args.flows.apply(&mut options, directory);
-    options
+    Ok(options)
 }
 
 /// Variables that are not valid text cannot be sent to a worker, and Node could not show them either.

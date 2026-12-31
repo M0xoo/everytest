@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, is_separator},
     rc::Rc,
     time::Duration,
 };
@@ -34,9 +34,9 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Event, Filter, event, formats,
+    Event, Filter, Listed, event, formats,
     plugins::Need,
-    report,
+    report::{self, relative},
     run::worker_count,
     worker,
     worker::{
@@ -66,8 +66,14 @@ pub async fn work(
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(Box::new(config)))),
-            ToWorker::Collect { projects, filters, grep, grep_invert, kept_back } => worker
-                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref(), &kept_back)
+            ToWorker::Collect { projects, filters, grep, grep_invert, only_listed, not_listed, kept_back } => worker
+                .collect(
+                    &projects,
+                    &filters,
+                    [grep.as_deref(), grep_invert.as_deref()],
+                    (only_listed.as_deref(), &not_listed),
+                    &kept_back,
+                )
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
@@ -202,7 +208,7 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
-        let config = config::settle(&config::replaced(&value, &start.overrides), root, &self.world.environment)?;
+        let config = config::settle(&config::replaced(&value, &start.overrides)?, root, &self.world.environment)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
         Ok(announced)
@@ -255,8 +261,8 @@ impl Worker {
         &self,
         projects: &BTreeSet<usize>,
         filters: &[Filter],
-        grep: Option<&str>,
-        grep_invert: Option<&str>,
+        [grep, grep_invert]: [Option<&str>; 2],
+        (only_listed, not_listed): (Option<&[Listed]>, &[Listed]),
         kept_back: &[PathBuf],
     ) -> Result<Collected, Refusal> {
         let config = self.config();
@@ -265,13 +271,16 @@ impl Worker {
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
+        let test_root = config.test_root();
+        let from_tests = |path: &Path| relative(path, &test_root).replace('\\', "/");
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
             let is_missing = |path: &&PathBuf| {
                 let shown = path.to_string_lossy();
                 files::would_take(&project.test_dir, project.respects_git_ignore, path)
-                    && project.matches.match_any(&shown)
-                    && !project.ignores.match_any(&shown)
+                    && project.matches.match_path(&shown)
+                    && !project.ignores.match_path(&shown)
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+                    && only_listed.is_none_or(|listed| listed.iter().any(|listed| listed.file == from_tests(path)))
                     && !path.exists()
                     && !errors.iter().any(|error| error.file == **path)
             };
@@ -286,10 +295,11 @@ impl Worker {
             paths.retain(|path| {
                 let shown = path.to_string_lossy();
                 let claimed = formats::translated(path);
-                let is_test = claimed.is_some() || project.matches.match_any(&shown);
+                let is_test = claimed.is_some() || project.matches.match_path(&shown);
                 !claimed.is_some_and(|claimed| claimed.imported)
-                    && (live.is_some() || is_test && !project.ignores.match_any(&shown))
+                    && (live.is_some() || is_test && !project.ignores.match_path(&shown))
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+                    && only_listed.is_none_or(|listed| listed.iter().any(|listed| listed.file == from_tests(path)))
             });
             let threads = worker_count(config.workers.as_deref()).unwrap_or(1);
             self.world.modules.read_ahead(&paths, threads);
@@ -334,6 +344,7 @@ impl Worker {
                 let is_wanted =
                     |line| wanted.is_empty() || wanted.iter().any(|filter| filter.line.is_none_or(|only| only == line));
                 let count = tests.len();
+                let listed_as = from_tests(&path);
                 for (at, (test, plugins)) in tests.into_iter().enumerate() {
                     let (titles, tags) = (test.titles(), test.untold_tags());
                     let place = [project.name.as_ref(), &*local];
@@ -342,9 +353,12 @@ impl Worker {
                     let is_left_out = |only: &Patterns, never: &Patterns| {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };
+                    let is_in = |listed: &Listed| listed.includes(project.name.as_ref(), &listed_as, &titles);
                     if !is_wanted(test.place.position.line)
                         || live.is_none() && is_left_out(&project.grep, &project.grep_invert)
                         || is_left_out(&grep, &grep_invert)
+                        || only_listed.is_some_and(|listed| !listed.iter().any(is_in))
+                        || not_listed.iter().any(is_in)
                     {
                         continue;
                     }
@@ -599,7 +613,7 @@ impl Worker {
             // Without what is hidden, it could be the title of another test.
             shown += &format!(" {}", &hash(&title)[..5]);
         }
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&shown)), hash);
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace(is_separator, "-"), for_path(&shown)), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));

@@ -1,11 +1,11 @@
-//! A Chrome DevTools Protocol connection over the browser's debugging pipe.
+//! A Chrome DevTools Protocol connection.
 
 use std::{
     collections::HashMap,
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
 };
@@ -13,11 +13,7 @@ use std::{
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::unix::pipe,
-    sync::{mpsc, oneshot},
-};
+use tokio::sync::{mpsc, oneshot};
 
 /// How the error begins that a command to a target that is gone ends with.
 pub const SESSION_GONE: &str = "Session with given id not found";
@@ -274,6 +270,8 @@ pub struct Cdp {
     writer: mpsc::UnboundedSender<Vec<u8>>,
     routes: Mutex<Routes>,
     next_id: AtomicU64,
+    /// It once did not empty its cache in time. A busy Edge can take half a minute.
+    pub keeps_cache: AtomicBool,
 }
 
 impl Cdp {
@@ -281,38 +279,10 @@ impl Cdp {
     /// [`Self::hear`].
     pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (writer, outgoing) = mpsc::unbounded_channel();
-        (Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1) }), outgoing)
-    }
-
-    pub fn connect(sender: pipe::Sender, receiver: pipe::Receiver) -> Arc<Self> {
-        let (cdp, mut outgoing) = Self::new();
-        tokio::spawn(async move {
-            let mut sender = sender;
-            while let Some(mut bytes) = outgoing.recv().await {
-                bytes.push(0);
-                // Whatever queued up meanwhile goes out in the same write.
-                while let Ok(more) = outgoing.try_recv() {
-                    bytes.extend(more);
-                    bytes.push(0);
-                }
-                if sender.write_all(&bytes).await.is_err() {
-                    break;
-                }
-            }
-        });
-        tokio::spawn(Arc::clone(&cdp).read(receiver));
-        cdp
-    }
-
-    async fn read(self: Arc<Self>, receiver: pipe::Receiver) {
-        let mut reader = BufReader::with_capacity(256 * 1024, receiver);
-        let mut frame = Vec::new();
-        while matches!(reader.read_until(0, &mut frame).await, Ok(n) if n > 0) {
-            frame.pop();
-            self.hear(&frame);
-            frame.clear();
-        }
-        self.end();
+        (
+            Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1), keeps_cache: AtomicBool::default() }),
+            outgoing,
+        )
     }
 
     /// Takes in what the browser says.

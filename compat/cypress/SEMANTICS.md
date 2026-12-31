@@ -58,6 +58,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   behind it and to what follows those.
 - Such an element itself is enough for `find`, `parent`, `first`, `within`, `screenshot` and commands of the project. `click`, `type`, `clear`,
   `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
+- `cy.focus` waits for nothing. A field, a list or a button that is `disabled` itself and has no `tabindex` fails at once. All else that can
+  be focused hears `focus` and `focusin` right away, also if it cannot have the focus, as it is hidden or in a disabled `fieldset`.
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
 - `{enter}` presses a button that has the focus before `keyup`, a space after it, each once. This click does not bubble and cannot be
   prevented: a listener on the document hears it only when it captures. Enter makes no click on a link, a checkbox or a radio.

@@ -245,7 +245,7 @@ mod tests {
 
     fn ended(test: &str, status: &str, error: Option<&str>) -> Value {
         let errors: Vec<_> = error.into_iter().map(|message| json!({ "message": message })).collect();
-        json!({ "event": "ended", "test": test, "status": status, "is_failure": status == "failed", "duration": 1, "kept": false, "errors": errors, "page_errors": [] })
+        json!({ "event": "ended", "test": test, "status": status, "is_failure": status != "passed", "duration": 1, "kept": false, "errors": errors, "page_errors": [] })
     }
 
     #[test]

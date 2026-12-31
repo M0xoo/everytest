@@ -742,7 +742,7 @@ impl Session {
     /// Moves what is in a list without flinging it. Answers whether it moved and can go on.
     async fn scroll(&mut self, before: &Seen, list: usize, finger: &str) -> Result<bool> {
         let area = before.visible(list);
-        self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 500.0, 220.0), None).await?;
+        self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 150.0, 220.0), None).await?;
         let after = self.settled().await?;
         if let Some(list) = after.whole.by_key(&before.whole.nodes[list].key) {
             let goes = after.whole.nodes[list].goes;

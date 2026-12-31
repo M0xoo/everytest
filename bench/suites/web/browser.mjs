@@ -13,7 +13,9 @@ function onWindows(from, port) {
   if (!pid) return null;
   if (!versions.has(pid)) {
     const [program, version] = say('powershell', '-NoProfile', '-Command', `$p = (Get-Process -Id ${pid}).Path; $p; (Get-Item $p).VersionInfo.ProductVersion`).split(/\r?\n/);
-    versions.set(pid, program ? `${basename(program, '.exe')} ${version || 'of unknown version'}` : null);
+    // The headless shell has no version in its file, but says it.
+    const said = version || /\d+(\.\d+){3}/.exec(program ? say(program, '--version') : '')?.[0];
+    versions.set(pid, program ? `${basename(program, '.exe')} ${said ?? 'of unknown version'}` : null);
   }
   return versions.get(pid);
 }

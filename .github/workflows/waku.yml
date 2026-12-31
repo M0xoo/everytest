@@ -1,39 +1,58 @@
-name: Where waku's time goes
+name: waku before and after
 on:
   push:
-    branches: [waku-trial]
+    branches: [waku-after]
 permissions:
   contents: read
-  actions: read
 concurrency:
-  group: waku-trial
+  group: waku-after
   cancel-in-progress: true
 jobs:
-  waku:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 170
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          for one in before:d25708f6193b74fbeff3c66e195dd1f595e7badf after:886a913bbb9131faccdea7012b507ae759a3e74d; do
+            git checkout -qf "${one#*:}"
+            cargo build --release --locked -p everytest -p everytest-chromium
+            mkdir -p "built/${one%%:*}"
+            cp target/release/everytest target/release/everytest-chromium "built/${one%%:*}/"
+          done
+          if cmp built/before/everytest built/after/everytest; then exit 1; fi
+          tar -cf built.tar built
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: built.tar
+          retention-days: 3
+  waku:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: waku-1, project: waku, node: 26.15.1, shard: '1/4', rounds: 6 }
-          - { name: waku-2, project: waku, node: 26.15.1, shard: '2/4', rounds: 6 }
-          - { name: documenso-api, project: documenso-api, node: 24, shard: '', rounds: 5 }
+          - { name: waku-1, shard: '1/4' }
+          - { name: waku-2, shard: '2/4' }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
-          gh run download 52942369933 -R "$GITHUB_REPOSITORY" -n built-ours
-          tar -xf built-ours.tar
-          built/ours/everytest --version
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - run: tar -xf built.tar
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: ${{ matrix.node }}
-      - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/ours/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+          node-version: 26.15.1
+      - run: node trial/people.mjs trial/people/waku.json 6 built/after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}

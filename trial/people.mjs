@@ -35,7 +35,7 @@ const all = (suite, titles = []) => [
   ...(suite.suites ?? []).flatMap((child) => all(child, [...titles, child.title])),
 ];
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-const tools = { playwright: ['playwright', 'test'], everytest: [resolve(everytest), 'check', '--no-session'], shared: [resolve(everytest), 'check', '--no-session', '--isolate', 'false'] };
+const tools = { playwright: ['playwright', 'test'], before: [resolve('built/before/everytest'), 'check', '--no-session'], everytest: [resolve(everytest), 'check', '--no-session'], shared: [resolve(everytest), 'check', '--no-session', '--isolate', 'false'] };
 const names = Object.keys(tools);
 // The last round is only the shared browser, in another order: it must end the same, and its time does not count.
 const last = Number(rounds) + 1;
@@ -44,8 +44,8 @@ const turns = (round) => {
   const order = names.map((_, at) => names[(at + round) % names.length]);
   return round % 2 ? order.reverse() : order;
 };
-const seconds = { playwright: [], everytest: [], shared: [] };
-const inside = { playwright: [], everytest: [], shared: [] };
+const seconds = { playwright: [], before: [], everytest: [], shared: [] };
+const inside = { playwright: [], before: [], everytest: [], shared: [] };
 const verdicts = new Map();
 console.log(`MACHINE ${cpus().length} x ${cpus()[0].model}`);
 for (const tool of Object.keys(tools)) console.log(`VERSION ${spawnSync(tools[tool][0], ['--version'], { cwd: folder, env, encoding: 'utf8' }).stdout.trim()}`);
@@ -58,6 +58,7 @@ for (let round = 0; round <= last; round++) {
     const began = Date.now();
     const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 50 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;
+    for (const [said, times] of Object.entries(Object.groupBy([...stderr.matchAll(/Node goes on with.*\n((?: {4}.*\n)+)/g)].map(([, why]) => why.trim()), (why) => why))) console.log(`NODE ${round} ${tool} ${times.length} x ${said.replace(/\s+/g, ' ')}`);
     if (!existsSync(report)) {
       console.log(`ROUND ${round} ${tool}: no report, ended with ${status}\n${(stdout + stderr).slice(-3000)}`);
       continue;
@@ -73,7 +74,7 @@ for (let round = 0; round <= last; round++) {
       counts[verdict] = (counts[verdict] ?? 0) + 1;
       sum += last?.duration ?? 0;
       if (round) {
-        const seen = verdicts.get(name) ?? verdicts.set(name, { playwright: {}, everytest: {}, shared: {} }).get(name);
+        const seen = verdicts.get(name) ?? verdicts.set(name, { playwright: {}, before: {}, everytest: {}, shared: {} }).get(name);
         seen[tool][verdict] = (seen[tool][verdict] ?? 0) + 1;
       }
       if (test.status === 'expected' || test.status === 'skipped') continue;

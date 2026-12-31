@@ -27,6 +27,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Read, "messages", "The messages, in the order in which they were sent"),
     (ActionKind::Read, "count", "How many messages there are"),
     (ActionKind::Read, "address", "Where the virtual host is, for the app to connect to"),
+    (ActionKind::Read, "management", "Where the management plugin of the server is, with the user and the password"),
     (ActionKind::Read, VIEW, "The last messages that were sent"),
     (ActionKind::Expect, "toHaveCount", "There are so many messages"),
     (ActionKind::Expect, "toBeEmpty", "There is no message"),
@@ -108,6 +109,7 @@ impl Plugin for Rabbitmq {
             "messages" => to_json(&selected(space, &usage)?.into_iter().map(|message| message.body).collect::<Vec<_>>()),
             "count" => to_json(&selected(space, &usage)?.len()),
             "address" => to_json(space.address.as_str()),
+            "management" => to_json(space.management()),
             VIEW => {
                 let sent: Vec<_> = space.seen().into_iter().filter(|seen| seen.queue.is_none()).collect();
                 let last = &sent[sent.len().saturating_sub(SHOWN)..];

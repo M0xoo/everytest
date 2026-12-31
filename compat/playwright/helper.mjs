@@ -259,6 +259,7 @@ const operations = {
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
+  made: ({ id, by }) => ({ ok: pack(things.get(id) instanceof (by.name ? globalThis[by.name] : things.get(by.id))) }),
   async form({ id, name }) {
     const form = things.get(id);
     if (!(form instanceof FormData)) return { refused: 'sending of something that lives in Node' };

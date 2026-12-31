@@ -52,9 +52,15 @@ impl Limits {
     }
 }
 
-/// Whether an account at a service that was made at `since` is old enough.
-pub fn is_old(since: Option<u64>, now: u64) -> bool {
-    since.is_some_and(|since| since + OLD <= now)
+/// Whether an account that was made at `since` is old enough.
+pub fn is_old(since: u64, now: u64) -> bool {
+    since.saturating_add(OLD) <= now
+}
+
+/// The day that has this second since 1970, such as `2026-12-30`.
+pub fn day(seconds: u64) -> String {
+    let month = Month::at(seconds);
+    format!("{}-{:02}", month.key(), (seconds - month.begins()) / DAY + 1)
 }
 
 /// A calendar month, by the clock of UTC.
@@ -217,6 +223,13 @@ pub fn most(offer: &Offer, seconds: u32) -> u64 {
     millionths(offer.start) + (millionths(offer.minute) * u64::from(seconds)).div_ceil(60)
 }
 
+/// How many seconds a machine can be on for so much.
+#[allow(clippy::cast_possible_truncation)]
+pub fn lasts(offer: &Offer, cost: u64) -> u32 {
+    let rest = cost.saturating_sub(millionths(offer.start)).saturating_mul(60);
+    rest.checked_div(millionths(offer.minute)).unwrap_or(0).min(u32::MAX.into()) as u32
+}
+
 /// How many seconds something took. One that has begun counts.
 pub fn seconds(since: u64, until: u64) -> u32 {
     u32::try_from(until.saturating_sub(since).div_ceil(1000)).unwrap_or(u32::MAX).max(1)
@@ -302,6 +315,7 @@ mod tests {
         assert_eq!([20, 60, 90].map(length), ["20 s", "1 min", "1 min 30 s"]);
         let offer = Offer { processors: 2, memory: 4, start: 0.5, minute: 0.1, least: 0 };
         assert_eq!([0, 30, 60].map(|seconds| most(&offer, seconds)), [500_000, 550_000, 600_000]);
+        assert_eq!([0, 500_000, 550_000, 551_000].map(|cost| lasts(&offer, cost)), [0, 0, 30, 30]);
     }
 
     #[test]
@@ -326,5 +340,12 @@ mod tests {
         assert_eq!(news(9_000_000, 80, false), None);
         assert_eq!(news(9_000_000, 80, true), Some(100));
         assert_eq!(news(10_000_000, 100, true), None);
+    }
+
+    #[test]
+    fn names_a_day() {
+        assert_eq!(day(0), "1970-01-01");
+        assert_eq!(day(1_709_164_800), "2024-02-29");
+        assert_eq!(day(1_798_674_000), "2026-12-30");
     }
 }

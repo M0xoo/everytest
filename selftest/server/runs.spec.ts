@@ -24,7 +24,7 @@ const test = base.extend<{ project: Project }>({
 const SHOP = `import { test } from 'everytest';
 test('opens', async ({ page }) => { await page.setContent('<h1>Shop</h1>'); });
 for (const name of ['pays', 'pays again']) test(name, async ({ page }) => {
-  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Pay now</button>');
+  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Place your order</button>');
   await page.getByLabel('Password').fill(process.env.TYPED!);
   await page.evaluate(typed => { document.title = typed; }, process.env.TYPED!);
   await page.getByRole('button', { name: 'Place order' }).click({ timeout: 300 });
@@ -114,7 +114,7 @@ test('a run with a key is on the server as it is on disk, without passwords and 
   expect(fixes.fixes).toHaveLength(1);
   expect(fixes.fixes[0]).toMatchObject({ project: 'shop', run: id, titles: ['pays'], file: 'shop.spec.ts', line: 3, step: expect.any(Number), tests: 2, since: run.started });
   expect(fixes.fixes[0].title).toContain('Place order');
-  expect(fixes.fixes[0].similar[0]).toContain('Pay now');
+  expect(fixes.fixes[0].similar[0]).toContain('Place your order');
   expect(pictures).toContain(fixes.fixes[0].picture);
 });
 
@@ -239,6 +239,19 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
   const rest = await rosa.ask('GET', `/accounts/${rosa.account}/runs?limit=2&before=${body.runs[1].started}`);
   expect(rest.body).toMatchObject({ more: false, runs: [{ number: 2 }, { number: 1 }] });
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
+});
+
+test('a run has what its commit says, and how many tests were skipped', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-says');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1', { commit: 'a41c9e2', message: 'Say what the button does' });
+  const about = async () => (await rosa.ask('GET', `/runs/${run}`)).body;
+  const skipped = { ...ended('b'), status: 'skipped' };
+  await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a', 'b'), began('a'), ended('a', 'broken'), began('b'), skipped));
+  const said = { message: 'Say what the button does', tests: 2, done: 2, failed: 1, skipped: 1 };
+  expect(await about()).toMatchObject({ ...said, state: 'running' });
+  await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
+  expect(await about()).toMatchObject({ ...said, state: 'failed' });
 });
 
 test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {

@@ -24,7 +24,7 @@ const test = base.extend<{ project: Project }>({
 const SHOP = `import { test } from 'everytest';
 test('opens', async ({ page }) => { await page.setContent('<h1>Shop</h1>'); });
 for (const name of ['pays', 'pays again']) test(name, async ({ page }) => {
-  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Pay now</button>');
+  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Place your order</button>');
   await page.getByLabel('Password').fill(process.env.TYPED!);
   await page.evaluate(typed => { document.title = typed; }, process.env.TYPED!);
   await page.getByRole('button', { name: 'Place order' }).click({ timeout: 300 });
@@ -114,7 +114,7 @@ test('a run with a key is on the server as it is on disk, without passwords and 
   expect(fixes.fixes).toHaveLength(1);
   expect(fixes.fixes[0]).toMatchObject({ project: 'shop', run: id, titles: ['pays'], file: 'shop.spec.ts', line: 3, step: expect.any(Number), tests: 2, since: run.started });
   expect(fixes.fixes[0].title).toContain('Place order');
-  expect(fixes.fixes[0].similar[0]).toContain('Pay now');
+  expect(fixes.fixes[0].similar[0]).toContain('Place your order');
   expect(pictures).toContain(fixes.fixes[0].picture);
 });
 

@@ -355,7 +355,12 @@ impl Chromium {
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
         }
-        trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await
+        let answer = trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await?;
+        let unloaded = if action == "look" { page.tab.state.borrow().main().unloaded() } else { None };
+        let Some(unloaded) = unloaded else { return Ok(answer) };
+        let mut seen: serde_json::Map<String, serde_json::Value> = from_json(Some(&answer))?;
+        seen.insert("unloaded".to_owned(), unloaded);
+        to_json(&seen)
     }
 
     /// One of the calls that another is made of.

@@ -39,6 +39,7 @@ const PAIRS = [
 ];
 const TIMED = Object.keys(WAYS).filter((way) => way !== 'Playwright');
 const CASES = { '24 tests, 4 workers': ['-j', '4'], '96 tests, 4 workers': ['-j', '4', '--repeat-each', '4'] };
+const ONE_TEST = ['-j', '1', ONE];
 const expectedOf = (args) => TESTS * (args.includes('--repeat-each') ? 4 : 1);
 
 mkdirSync(root, { recursive: true });
@@ -89,6 +90,7 @@ async function run(name, args, { warm = false, env = {}, expected = TESTS, mayFa
 
 async function serve(file, env = {}) {
   const server = spawn('node', [file], { env: { ...process.env, ...env }, stdio: 'inherit' });
+  process.on('exit', () => server.kill()); // else it keeps a pipe open after an error
   for (let tries = 0; ; tries++) {
     if (await fetch('http://127.0.0.1:4199/').then(({ ok }) => ok, () => false)) return server;
     if (tries > 100) throw new Error('the app does not answer');
@@ -138,10 +140,10 @@ for (const name of TIMED) {
   const file = join(WAYS[name].at, ONE), right = readFileSync(file, 'utf8');
   seen();
   writeFileSync(file, right.replaceAll('Buy groceries', 'Buy a car'));
-  await run(name, CASES['one test'], { expected: 1 });
+  await run(name, ONE_TEST, { expected: 1 });
   const isSeen = JSON.stringify(seen().stored) !== reference;
   writeFileSync(file, right.replace("getByText('1 item left')).toBeVisible()", "getByText('2 items left')).toBeVisible({ timeout: 500 })"));
-  const { code } = await run(name, CASES['one test'], { mayFail: true });
+  const { code } = await run(name, ONE_TEST, { mayFail: true });
   writeFileSync(file, right);
   planted[name] = isSeen && code !== 0;
 }

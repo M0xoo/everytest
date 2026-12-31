@@ -445,13 +445,17 @@ impl TestResult {
             step.steps.iter_mut().for_each(|step| clean_step(step, mask));
         }
         self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        if let Some(unloaded) = self.page.as_mut().and_then(|page| page.unloaded.as_mut()) {
+            unloaded.find_step(&self.steps);
+        }
         clean_phases(&mut self.phases, mask);
         for Failure { message, snippet, .. } in &mut self.errors {
             [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
         }
         self.page_errors.iter_mut().for_each(|said| mask.clean(said));
-        if let Some(PageView { url, title, similar, outline, .. }) = self.page.as_deref_mut() {
+        if let Some(PageView { url, title, similar, outline, unloaded, .. }) = self.page.as_deref_mut() {
             [url, title].into_iter().chain(similar).chain(outline).for_each(|said| mask.clean(said));
+            unloaded.iter_mut().for_each(|unloaded| mask.clean(&mut unloaded.url));
         }
         for SubjectView { view: View { title, lines, .. }, .. } in &mut self.views {
             [title].into_iter().chain(lines).for_each(|said| mask.clean(said));
@@ -479,11 +483,39 @@ pub struct SubjectView {
     pub view: View,
 }
 
+/// An address that did not load.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Unloaded {
+    pub url: String,
+    /// The browser's name for the reason, such as `net::ERR_CONNECTION_REFUSED`.
+    pub error: Option<String>,
+    /// When it was asked for: how many milliseconds ago, and in a result since the test began.
+    pub asked: f64,
+    /// The step that asked for it.
+    #[serde(default)]
+    pub step: Option<String>,
+    #[serde(default)]
+    pub location: Option<Location>,
+}
+
+impl Unloaded {
+    fn find_step(&mut self, steps: &[Step]) {
+        let began = |step: &&Step| step.start <= self.asked && !step.title.starts_with("expect(");
+        if let Some(step) = steps.iter().rfind(began) {
+            (self.step, self.location) = (Some(step.title.clone()), step.location.clone());
+            self.find_step(&step.steps);
+        }
+    }
+}
+
 /// What a page showed.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PageView {
     pub url: String,
     pub title: String,
+    /// What should be there, if the browser shows an error instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unloaded: Option<Unloaded>,
     /// Nothing matched what the test was looking for.
     pub missing: bool,
     /// Elements that come close to it, best first.

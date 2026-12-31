@@ -387,7 +387,7 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));

@@ -430,6 +430,8 @@ class TestRun {
     if (!failed || this.skipped || !this.running.lastCall) return;
     const { page, target } = this.running.lastCall;
     this.page = await Promise.race([page._look(target), sleep(2000, null, { ref: false })]).catch(() => null);
+    const unloaded = this.page?.unloaded;
+    if (unloaded) unloaded.asked = now() - this.running.startedAt - unloaded.asked;
   }
 
   /** Milliseconds a new attempt would not have to spend again, or nothing when this one cannot be carried on. */

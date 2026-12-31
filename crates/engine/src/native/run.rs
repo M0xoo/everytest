@@ -985,6 +985,9 @@ impl Attempt<'_> {
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
         if let Some(page) = &mut self.page {
+            if let Some(unloaded) = &mut page.unloaded {
+                unloaded.asked = self.running.started.elapsed().as_secs_f64() * 1000.0 - unloaded.asked;
+            }
             let view = event::of_page(page);
             console.happened(|| Event::Seen { test: self.running.id.clone(), view });
         }

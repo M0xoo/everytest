@@ -55,12 +55,12 @@ for (let round = 0; round <= last; round++) {
   for (const tool of turns(round)) {
     rmSync(report, { force: true });
     const [command, ...before] = tools[tool];
-    const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(round === last ? ['--shuffle=7'] : []), ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
+    const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(round === last ? ['--shuffle=7'] : []), ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : []), ...(process.env.LIST ? ['--list'] : [])];
     const began = Date.now();
     const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 50 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;
     for (const [said, times] of Object.entries(Object.groupBy([...stderr.matchAll(/Node goes on with.*\n((?: {4}.*\n)+)/g)].map(([, why]) => why.trim()), (why) => why))) console.log(`NODE ${round} ${tool} ${times.length} x ${said.replace(/\s+/g, ' ')}`);
-    for (const [said] of stderr.matchAll(/^Node runs .*\n(?: +.*\n)*/gm)) console.log(`WHOLE ${round} ${tool} ${said}`);
+    for (const [said] of stderr.matchAll(/^ *Node runs .*\n(?: {4}.*\n)*/gm)) console.log(`WHOLE ${round} ${tool} ${said}`);
     if (!existsSync(report)) {
       console.log(`ROUND ${round} ${tool}: no report, ended with ${status}\n${(stdout + stderr).slice(-3000)}`);
       continue;

@@ -159,6 +159,7 @@ createServer((_, response) => response.end()).listen(${port});`,
 });
 
 test('interrupted, and run again at once', async ({ project }) => {
+  test.skip(process.platform === 'win32', 'its shells cannot interrupt a program, only end it');
   const port = await freePort();
   project.write({
     'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false } };`,

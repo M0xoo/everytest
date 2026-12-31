@@ -1,0 +1,15 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- tapOn: "Name here"
+- inputText: "Ada"
+- assertVisible: "Hello Ada"
+- assertNotVisible: "Name here"
+- eraseText: 2
+- assertVisible: "Hello A"
+- pressKey: Backspace
+- assertVisible: "Name here"
+- setClipboard: "Grace"
+- pasteText
+- assertVisible: "Hello Grace"
+- hideKeyboard

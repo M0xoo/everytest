@@ -551,6 +551,16 @@ impl Remote {
         self.helper()?.ask(world, "list", json!({ "id": self.id })).await
     }
 
+    /// `instanceof` with a class of the language or of Node; of any other nothing is known there.
+    pub async fn is_made_by(&self, world: &Rc<World>, maker: &Value) -> Flow<Option<Value>> {
+        let maker = match (maker, maker.as_host::<Self>()) {
+            (Value::Native(maker), _) => json!({ "name": maker.name }),
+            (_, Some(remote)) => json!({ "id": remote.id }),
+            _ => return Ok(None),
+        };
+        self.helper()?.ask(world, "made", json!({ "id": self.id, "by": maker })).await.map(Some)
+    }
+
     pub async fn wait(&self, world: &Rc<World>) -> Flow<Value> {
         self.helper()?.ask(world, "wait", json!({ "id": self.id })).await
     }

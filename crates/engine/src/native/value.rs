@@ -124,6 +124,26 @@ impl Deref for List {
 pub struct Object {
     pub class: Option<Rc<ClassValue>>,
     pub fields: RefCell<Fields>,
+    /// `Path` and `PATH` are the same field, as in the environment on Windows.
+    pub ignores_case: bool,
+}
+
+impl Object {
+    /// What the field `name` is called here.
+    pub fn key(&self, name: Name) -> Name {
+        if !self.ignores_case {
+            return name;
+        }
+        self.fields.borrow().keys().find(|known| known.eq_ignore_ascii_case(&name)).cloned().unwrap_or(name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<Value> {
+        let fields = self.fields.borrow();
+        if self.ignores_case {
+            return fields.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone());
+        }
+        fields.get(name).cloned()
+    }
 }
 
 pub struct Closure {
@@ -421,7 +441,7 @@ impl Value {
     }
 
     pub fn object(fields: Fields) -> Self {
-        Self::Object(Rc::new(Object { class: None, fields: RefCell::new(fields) }))
+        Self::Object(Rc::new(Object { fields: RefCell::new(fields), ..Object::default() }))
     }
 
     pub fn native<F>(name: &'static str, body: impl Fn(Rc<World>, Vec<Value>) -> F + 'static) -> Self
@@ -510,7 +530,7 @@ impl Value {
     /// A field of an object, or undefined.
     pub fn field(&self, name: &str) -> Value {
         match self {
-            Self::Object(object) => object.fields.borrow().get(name).cloned().unwrap_or_default(),
+            Self::Object(object) => object.get(name).unwrap_or_default(),
             _ => Self::Undefined,
         }
     }
@@ -872,6 +892,16 @@ mod tests {
         let shown = [1.0, 0.5, -0.0, 1e21, 1e-7, f64::NAN, f64::NEG_INFINITY].map(number_to_text);
         assert_eq!(shown, ["1", "0.5", "0", "1e+21", "1e-7", "NaN", "-Infinity"]);
         assert_eq!(Value::Number(3.0).to_json().unwrap().to_string(), "3");
+    }
+
+    #[test]
+    fn the_environment_on_windows_ignores_case() {
+        let environment = Object { ignores_case: true, ..Object::default() };
+        environment.fields.borrow_mut().insert("SYSTEMROOT".into(), "C:\\Windows".into());
+        assert_eq!(environment.get("SystemRoot").unwrap().show(), environment.get("SYSTEMROOT").unwrap().show());
+        assert_eq!(&*environment.key("SystemRoot".into()), "SYSTEMROOT");
+        assert_eq!(&*environment.key("Other".into()), "Other");
+        assert!(environment.get("Other").is_none());
     }
 
     #[test]

@@ -393,6 +393,7 @@ impl Look {
             is_editable,
             is_secret: known.subrole == "AXSecureTextField",
             is_scrollable: known.role == "AXScrollArea",
+            ..Element::default()
         });
         // Web pages say so as well as the field in them, once the app is in front.
         let mut around = parent.filter(|_| is_focused);

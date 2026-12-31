@@ -27,6 +27,9 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - run: ../../../target/release/everytest check
         working-directory: examples/desktop/linux
+      - run: ../../../target/release/everytest plugin check desktop app=notes.py
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop/linux
       - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

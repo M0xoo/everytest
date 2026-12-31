@@ -94,6 +94,7 @@ const page = {
     this.hasVisited = false;
     this.elsewhere = null;
     this.address = null;
+    journal.left();
     bridges.remove();
     const frame = document.createElement('iframe');
     frame.name = 'everytest-page';
@@ -111,6 +112,7 @@ const page = {
     if (win.location.href === 'about:blank') return;
     win.Cypress = Cypress;
     this.come();
+    journal.loaded(win);
     // Before the page listens, as its window has the focus all along.
     if (!isBridge) win.focus();
     watchErrors(win);
@@ -151,6 +153,7 @@ const page = {
   moved(win) {
     if (this.address === win.location.href) return;
     this.address = win.location.href;
+    if (!this.coming) journal.loaded(win);
     tell('url:changed', this.address);
   },
 
@@ -264,6 +267,7 @@ const loadErrors = [];
 
 /** What a test finds, before its first hook. */
 const isolate = async (test) => {
+  if (journal.beginTry()) return;
   chosenSize = null;
   sizePage();
   state.aliases = new Map();
@@ -284,9 +288,11 @@ const isolate = async (test) => {
 };
 
 const endOfTest = async (test, errors) => {
-  if (!errors.length) return;
-  const missing = String(errors[0].message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
-  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture: setting('screenshotOnRunFailure') !== false }).catch(() => {});
+  if (errors.length) await showPage(test, errors, setting('screenshotOnRunFailure') !== false);
+};
+const showPage = async (test, [error], hasPicture) => {
+  const missing = error && String(error.message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
+  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture }).catch(() => {});
 };
 
 // --- commands about the page ---

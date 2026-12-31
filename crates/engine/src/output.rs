@@ -21,6 +21,7 @@ use crate::{
     record::Record,
     report::{Known, Told},
     secrets::Secrets,
+    worker::Follow,
 };
 
 /// How long a run that is over waits until all of it is kept.
@@ -318,6 +319,11 @@ impl Console {
 
     fn is_watched(&self) -> bool {
         self.shared.is_watched.load(Ordering::Relaxed)
+    }
+
+    /// What a worker in Node has to tell at once.
+    pub fn follow(&self) -> Follow {
+        Follow { steps: self.is_followed(), pictures: self.is_pictured() }
     }
 
     /// Whether anyone wants to know what happens.

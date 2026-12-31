@@ -17,7 +17,7 @@ pub use agent::act;
 pub use client::{Afar, Asked, Ending, Variables, attach, check, check_here, check_in, why_no_sandbox};
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine};
-pub use machines::{names, read_yaml};
+pub use machines::{Pass, Place, find, is_from_server, of_server, read_yaml};
 pub use wire::{Telling, Tells};
 
 /// A SHA-256 as text.

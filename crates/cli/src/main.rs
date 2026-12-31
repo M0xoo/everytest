@@ -655,7 +655,7 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
-        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        let is_cloud = remote::is_from_server(&on, server::CLOUD, &directory)?;
         if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
             return Err(Error::Setup(format!(
                 "{} asks for the sandbox `{}`, which cannot start on {on}: each run has a machine of its own there. Without `machine`, \
@@ -683,11 +683,14 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
-            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await).await;
+            return shown_afar(server::check(&on, proof, &directory, options, given, &|output| output.print()).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
-            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await).await
+            shown_afar(
+                remote::check(&on, remote::find(&on, &directory)?, &directory, options.clone(), given.clone(), None, &show).await,
+            )
+            .await
         };
         return until_agreed(run).await;
     }

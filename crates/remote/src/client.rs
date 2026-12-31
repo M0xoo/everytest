@@ -166,16 +166,15 @@ fn tell(show: &Show<'_>, text: String) {
 /// commands that a report proposes. `given` are variables that go there too.
 pub async fn check(
     on: &str,
-    address: &str,
+    place: machines::Place,
     directory: &Path,
     options: Options,
     given: Variables,
     tells: Option<Tells>,
     show: &Show<'_>,
 ) -> Result<Ending> {
-    let mut run = Run::new(on, address, directory, new_name(), show)?;
+    let mut run = Run::new(on, &place.address, directory, new_name(), show)?;
     run.tells = tells;
-    let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     if let Some(file) = &run.file {
         agree_to_commands(&place.machines, file)?;
@@ -256,7 +255,7 @@ impl Afar {
 
     /// The first one that can be reached.
     async fn first(self) -> Result<Machine> {
-        let machines::Place { machines, file } = self.place;
+        let machines::Place { machines, file, .. } = self.place;
         let say = |text: String| eprintln!("  {text}");
         let mut problems = Vec::new();
         let has_choice = machines.len() > 1;

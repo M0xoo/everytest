@@ -16,7 +16,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
-- Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
+- Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test terminals yet.
 - Tests of Linux apps made with GTK, Qt or a web view, on X11 and on Wayland, on a display of their own that nobody sees.
 - Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
 - Tests of what an app keeps in Redis or Valkey, with an empty database for every test.
@@ -30,6 +30,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
 - `everytest server setup` writes `server.yml`, checks the computer, and gives its owner a link to sign in with. No other service is needed
   to begin.
+- The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
+  `everytest server setup --service`.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
@@ -56,14 +58,17 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest.aside.json` sets a flaky test aside, with a reason and an end date: it still runs and is reported, but does not fail the
   run.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
-- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
-  and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.
+- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field
+  or expects there, what an address says after names such as `?token=`, and environment variables with names such as
+  `SHOP_PASSWORD` or `API_TOKEN`.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. Reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - `everytest prove` says whether a repaired test still checks what it did before, whoever repaired it: it compares the code, and
   runs the tests before and after. `everytest case` says all that is known about a failure, and with `--why` which commit it is from.
+- Coding agents have both as the tools `failure` and `prove` of `everytest mcp`, and the skill says when to repair a test and when to
+  report a bug instead.
 - An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
   what happens in a run.

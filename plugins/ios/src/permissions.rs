@@ -8,6 +8,7 @@ use tokio::{process::Command, time::timeout};
 
 use crate::simctl;
 
+const SERVICE: &str = "com.apple.tccd";
 const WRITTEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// All that an app can ask for, but for the place, and how the system calls it.
@@ -55,6 +56,27 @@ pub async fn set(udid: &str, bundle: &str, wanted: &Value) -> Result<()> {
 pub async fn take_all(udid: &str, bundle: &str) -> Result<()> {
     simctl::run(&["privacy", udid, "reset", "location", bundle]).await?;
     write(udid, &taking(bundle)).await
+}
+
+/// Ends the service that asks, which starts again by itself. It may write down an answer long after it was given, and also
+/// after it dealt with the removal of the app. Then the answer would count for the next installation.
+pub async fn end_questions(udid: &str) -> Result<()> {
+    let running = simctl::run(&["spawn", udid, "launchctl", "list"]).await?;
+    if let Some(process) = process_of(&String::from_utf8_lossy(&running), SERVICE) {
+        // What runs in a simulator is a process of this computer. It fails if it ended meanwhile.
+        let _ = Command::new("/bin/kill").args(["-KILL", process]).stderr(Stdio::null()).status().await;
+    }
+    Ok(())
+}
+
+/// The process of a service in what `launchctl list` says: its process, how it ended last and its name.
+fn process_of<'a>(running: &'a str, service: &str) -> Option<&'a str> {
+    let of = |line: &'a str| {
+        let mut parts = line.split_whitespace();
+        let process = parts.next()?;
+        (parts.nth(1) == Some(service) && process.parse::<u32>().is_ok()).then_some(process)
+    };
+    running.lines().find_map(of)
 }
 
 async fn write(udid: &str, statement: &str) -> Result<()> {
@@ -113,6 +135,13 @@ const COLUMNS: &str = "service, client, client_type, auth_value, auth_reason, au
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_process_of_a_service() {
+        let running = "PID\tStatus\tLabel\n-\t0\tcom.apple.other\n812\t0\tcom.apple.tccd.more\n77\t-9\tcom.apple.tccd\n";
+        assert_eq!(process_of(running, SERVICE), Some("77"));
+        assert_eq!(process_of("-\t0\tcom.apple.tccd\n", SERVICE), None);
+    }
 
     #[test]
     fn one_that_is_named_goes_before_all() {

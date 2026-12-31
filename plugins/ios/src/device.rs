@@ -140,6 +140,7 @@ pub enum Answer {
 struct App {
     bundle: String,
     built: SystemTime,
+    /// Whether it was given all, so that it asks for nothing.
     grants: bool,
     /// Whether it did not run since it was installed.
     is_untouched: bool,
@@ -332,6 +333,9 @@ impl Device {
         if clean {
             // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
             simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+            if known.is_some_and(|app| !app.grants) {
+                permissions::end_questions(&self.udid).await?;
+            }
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
@@ -420,7 +424,10 @@ impl Device {
     }
 
     pub async fn allow(&self, bundle: &str, wanted: &Value) -> Result<()> {
-        self.differs(bundle).await;
+        if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
+            app.is_untouched = false;
+            app.grants = false;
+        }
         permissions::set(&self.udid, bundle, wanted).await
     }
 

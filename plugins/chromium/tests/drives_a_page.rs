@@ -193,6 +193,24 @@ fn a_click_waits_for_what_a_neighbor_pushes_away() {
 }
 
 #[test]
+fn a_click_waits_for_what_a_timer_moves_after_the_last_click() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button id=begin>Begin</button><div><button id=pay onclick=\"o.textContent=isMoving\">Pay</button></div><p id=o>-</p> \
+        <script>begin.onclick = () => { \
+          globalThis.isMoving = true; let moves = 0; \
+          const moving = setInterval(() => { \
+            pay.style.marginLeft = `${++moves}px`; \
+            if (moves === 60) { clearInterval(moving); isMoving = false; } \
+          }, 8); \
+        }</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Begin") })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+}
+
+#[test]
 fn a_click_waits_for_what_a_neighbor_with_a_shadow_root_pushes_away() {
     click_while(
         "<div></div>",

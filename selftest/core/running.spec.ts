@@ -361,6 +361,18 @@ test('many files are read ahead by several workers, and each stays itself', asyn
   expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
 });
 
+test('a session has a console, so that Windows makes none for each program it starts', async ({ project }) => {
+  test.skip(process.platform !== 'win32', 'only Windows makes consoles');
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('one', () => { console.log(`session ${process.pid}.`); });\n" });
+  const [, session] = /session (\d+)\./.exec((await project.checkAgain()).stdout)!;
+  // Only who has a console can share it.
+  const share = `$kernel = Add-Type -PassThru -Name Kernel -MemberDefinition '
+    [DllImport("kernel32")] public static extern bool FreeConsole();
+    [DllImport("kernel32")] public static extern bool AttachConsole(uint id);'
+    $kernel::FreeConsole() | Out-Null; $shared = $kernel::AttachConsole(${session}); [Console]::Out.Write("shared: $shared")`;
+  expect(execFileSync('powershell', ['-NoProfile', '-Command', share], { encoding: 'utf8' })).toBe('shared: True');
+});
+
 test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
   const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
   project.write({

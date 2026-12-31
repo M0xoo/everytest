@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { shelfOf, timesRead } from './support/archive';
+import { shelfOf, textIn, timesRead } from './support/archive';
 import * as store from './support/store';
 import { Account, createUser, digest, LIMITS, settings } from './support/store';
 
@@ -123,4 +123,9 @@ test('fails: a call nobody waits for', async ({ page }) => {
   await page.goto('/');
   page.locator('#nowhere').click({ timeout: 100 });
   await page.waitForTimeout(400);
+});
+
+test('gives a helper the memory behind a buffer', async () => {
+  const bytes = Buffer.alloc(5, 'hello');
+  expect(await textIn({ arrayBuffer: async () => bytes.buffer as ArrayBuffer })).toBe('ArrayBuffer hello');
 });

@@ -48,7 +48,7 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
     }
     let mut problem = String::new();
     for script in &scripts {
-        match attempt(way, script, name, say).await? {
+        match attempt(way, script, act, name, say).await? {
             Ok(agent) => return Ok(agent),
             Err(said) => {
                 let is_other_shell =
@@ -70,6 +70,7 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
 async fn attempt(
     way: &Way,
     script: &str,
+    act: Act,
     name: &str,
     say: &(dyn Fn(String) + Sync),
 ) -> Attempt<std::result::Result<Agent, String>> {
@@ -78,8 +79,8 @@ async fn attempt(
         Error::Setup(format!("{name} did not answer within {} s{said}", PATIENCE.as_secs()))
     };
     let told = Told::default();
-    let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE };
-    let started = patience.wait(way.start(script, told)).await;
+    let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
+    let started = patience.wait(way.start(script, act.name(), told)).await;
     let mut stream = started.ok_or_else(|| silent(patience.told.text()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
     let mut other = String::new();
@@ -136,6 +137,7 @@ struct Patience<'s> {
     say: &'s (dyn Fn(String) + Sync),
     told: Told,
     deadline: Instant,
+    has_said: bool,
 }
 
 impl Patience<'_> {
@@ -154,7 +156,11 @@ impl Patience<'_> {
                     // It may want something from the user, such as a visit to a page, or be busy with a download.
                     let news = self.told.news();
                     if !news.is_empty() {
-                        (self.say)(format!("Waiting for {}. Its connection says:\n    {news}", self.name));
+                        (self.say)(if std::mem::replace(&mut self.has_said, true) {
+                            format!("  {news}")
+                        } else {
+                            format!("Waiting for {}. Its connection says:\n    {news}", self.name)
+                        });
                         self.renew();
                     }
                 }
@@ -316,7 +322,8 @@ mod tests {
         let heard = std::sync::Mutex::new(Vec::new());
         let say = |text: String| heard.lock().unwrap().push(text);
         let told = Told::default();
-        let mut patience = Patience { name: "box", say: &say, told: told.clone(), deadline: Instant::now() + PATIENCE };
+        let mut patience =
+            Patience { name: "box", say: &say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
         let slow = async {
             for part in 1..=4 {
                 told.add(&format!("part {part}"));
@@ -324,7 +331,7 @@ mod tests {
             }
         };
         assert!(patience.wait(slow).await.is_some());
-        let parts: Vec<_> = (1..=4).map(|part| format!("Waiting for box. Its connection says:\n    part {part}")).collect();
+        let parts = ["Waiting for box. Its connection says:\n    part 1", "  part 2", "  part 3", "  part 4"];
         assert_eq!(*heard.lock().unwrap(), parts);
 
         patience.renew();

@@ -3,7 +3,9 @@
 mod ci;
 mod fixture;
 mod format;
+mod machines;
 mod report;
+mod sandbox;
 mod secrets;
 mod sign_in;
 mod storage;
@@ -18,8 +20,9 @@ use std::{
 use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
-    connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
+    connection::{ENDED, Ended, KIND, SAID, SANDBOX, START, STAYS, Said, Start, Target},
     from_json,
+    machines::KIND as MACHINES,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -34,7 +37,7 @@ use crate::{
     launch::{Agent, launch},
     machines::{Connection, Machine},
     plugin::{Plugin, locate},
-    stream::Way,
+    stream::{Way, is},
 };
 
 /// How long anything small may take.
@@ -44,8 +47,18 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 9] =
-    [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, storage::KIND, storage::FILES, sign_in::KIND, ci::KIND];
+const KINDS: [&str; 10] = [
+    fixture::KIND,
+    format::KIND,
+    report::KIND,
+    secrets::KIND,
+    KIND,
+    storage::KIND,
+    storage::FILES,
+    sign_in::KIND,
+    ci::KIND,
+    MACHINES,
+];
 
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
@@ -59,6 +72,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         storage::FILES => include_str!("files.mjs"),
         sign_in::KIND => include_str!("sign_in.mjs"),
         ci::KIND => include_str!("ci.mjs"),
+        MACHINES => include_str!("machines.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
@@ -135,6 +149,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} key=anything\n\n  Then name it in server.yml:\n");
         println!("    ci:\n      acme: {{ plugin: {shown}, key: {{ secret: CI_KEY }} }}");
+        return Ok(());
+    }
+    if kind == MACHINES {
+        println!(
+            "  {shown} pretends that folders of this computer are machines. Change `start`, `stop`, `list` and `connect` in it, \
+             and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
+        println!("    machines: {{ plugin: {shown}, folder: machines }}");
         return Ok(());
     }
     if kind == report::KIND {
@@ -256,6 +279,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return sign_in::examine(&program, name, &Target { directory, options }).await;
     } else if is(ci::KIND) {
         return ci::examine(&program, name, &Target { directory, options }).await;
+    } else if is(MACHINES) {
+        return machines::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
@@ -265,13 +290,22 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
             KINDS[1..].join(", ")
         )));
     }
-    let names = options_of(manifest);
-    let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
+    let mut checks = Checks { are_fine: true };
+    checks.tell("says which options it has", options_of(manifest));
+    Ok(ways(plugin, &program, name, Target { directory, options }).await? && checks.are_fine)
+}
+
+/// The checks of a plugin that is a way to a machine.
+async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Result<bool> {
+    let options = target.options.clone();
+    let target = Arc::new(target);
     let opened = plugin.open(&*target).await;
     let (session, _events) =
         opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
     plugin.tell(Method::Close, session);
-    let way = Way::Plugin { plugin: Arc::new(plugin), target };
+    let [is_sandbox, stays] = [SANDBOX, STAYS].map(|kind| is(&plugin, kind));
+    let can_keep = plugin.manifest.accepts([&client::FROM.to_owned()].into_iter()).is_ok();
+    let way = Way::Plugin { plugin: Arc::new(plugin), target: Arc::clone(&target), is_here: true };
     let machine = Machine {
         name: name.to_owned(),
         connection: Connection::Plugin { plugin: program.display().to_string(), options },
@@ -287,7 +321,9 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         passed &= checked.is_ok();
         checked.is_ok()
     };
-    tell("says which options it has", names);
+    if is_sandbox && !tell("can start on this computer", sandbox::can_start(&way).await) {
+        return Ok(false);
+    }
     tell("refuses an action it does not know", unknown_action(&way).await);
     tell("says what a program complained of, and how it ended", endings(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {
@@ -299,6 +335,11 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
     tell("loses nothing when one side is slow", slow(&way).await);
     tell("goes on while a program never answers, and lets go of it", silent(&way).await);
     tell("tells the end of a program, after its last byte", the_end(&way).await);
+    if is_sandbox {
+        let mut checks = Checks { are_fine: true };
+        sandbox::examine(&mut checks, &sandbox::Rooms { program, name, target: &target }, stays, can_keep).await;
+        return Ok(passed && checks.are_fine);
+    }
     tell("ends the program when its session is closed", closes(&way).await);
     tell("carries on a run after it was killed three times", broken_run(machine).await);
     Ok(passed)
@@ -309,7 +350,7 @@ async fn act(way: &Way, act: Act) -> std::result::Result<Agent, String> {
 }
 
 async fn unknown_action(way: &Way) -> Checked {
-    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let Way::Plugin { plugin, target, .. } = way else { return Ok(String::new()) };
     let (session, _events) = plugin.open(&**target).await.map_err(|error| format!("`open` failed: {error}"))?;
     let asked = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
     plugin.tell(Method::Close, session);
@@ -327,7 +368,8 @@ async fn unknown_action(way: &Way) -> Checked {
 async fn ending(plugin: &Plugin, target: &Target, command: &str) -> std::result::Result<(String, Ended), String> {
     let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
     let (session, mut events) = opened.map_err(|error| format!("`open` failed: {error}"))?;
-    let started = plugin.ask(Method::Call, Some(session), Some(START), &Start { command: command.to_owned() }).await;
+    let started =
+        plugin.ask(Method::Call, Some(session), Some(START), &Start { command: command.to_owned(), here: Vec::new() }).await;
     started.map_err(|error| format!("`start` failed: {error}"))?;
     let heard = timeout(SOON, async {
         let mut said = String::new();
@@ -346,7 +388,7 @@ async fn ending(plugin: &Plugin, target: &Target, command: &str) -> std::result:
 }
 
 async fn endings(way: &Way) -> Checked {
-    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let Way::Plugin { plugin, target, .. } = way else { return Ok(String::new()) };
     let (said, ended) = ending(plugin, target, "echo not today >&2; exit 7").await?;
     if ended.code != Some(7) {
         // The shell of Windows prints all of it.
@@ -469,8 +511,10 @@ async fn silent(way: &Way) -> Checked {
     if timeout(Duration::from_secs(1), agent.reader.read_u8()).await.is_ok() {
         return Err("something came from a program that says nothing".to_owned());
     }
-    let other = timeout(SOON, async { there_and_back(act(way, Act::Echo).await?, vec![1], Duration::ZERO).await });
-    other.await.map_err(|_| "no other program could be used meanwhile".to_owned())??;
+    // In a new sandbox it may take a while to start.
+    let other = act(way, Act::Echo).await?;
+    let other = timeout(SOON, there_and_back(other, vec![1], Duration::ZERO)).await;
+    other.map_err(|_| "no other program could be used meanwhile".to_owned())??;
     if let (Way::Plugin { plugin, .. }, crate::stream::Ends::Session { session, .. }) = (way, &agent.stream.ends) {
         let closed = timeout(SOON, plugin.ask(Method::Close, Some(*session), None, &())).await;
         closed.map_err(|_| "`close` was not answered".to_owned())?.map_err(|error| format!("`close` failed: {error}"))?;

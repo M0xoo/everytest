@@ -18,13 +18,13 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p out && cp -r trial out/ && mkdir -p out/compat/real && cp -r compat/real/projects out/compat/real/ && cp -r compat/time out/compat/ && mkdir out/bench && cp -r bench/todomvc out/bench/
-          for one in now:8ae0932186218a05755b8b97f3569085ef3e5c59 spare:a68324988f576cf16d233c0db0748b466a5fbef2; do
+          for one in now:81d948d5f3ddb82d8805cce1ce4b683c3d4209db before:7cbc49e1c2c26bccb42f1657ffc98932134a760b still:a099b1ce9db9d3622b0bba7d2e4021389c45632b; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked
             mkdir "out/${one%%:*}"
             find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "out/${one%%:*}/" \;
           done
-          for one in spare; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
+          for one in before still; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
           tar -C out -cf built.tar .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -41,9 +41,8 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - { name: epic-stack, node: 22, run: "epic-stack 14 playwright,light_now,light_spare" }
-          - { name: quill, node: 22, mark: test/e2e, run: "quill 14 playwright,light_now,light_spare" }
-          - { name: tiptap, node: 24, grep: React, run: "tiptap 24 playwright,light_now,light_spare src/Examples/Default/index src/Extensions/UndoRedo/index src/Nodes/BulletList/index src/Marks/Code/index" }
+          - { name: epic-stack, node: 22, run: "epic-stack 12 playwright,light_now,light_before,light_still" }
+          - { name: quill, node: 22, mark: test/e2e, run: "quill 12 playwright,light_now,light_before,light_still" }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -61,7 +60,6 @@ jobs:
         env:
           RUN: ${{ matrix.run }}
           GREP: ${{ matrix.grep }}
-          OURS: --isolate false
           MARK: ${{ matrix.mark }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

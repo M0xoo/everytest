@@ -107,6 +107,8 @@ struct Round<'r> {
     /// Whether every machine knows that nothing more comes.
     is_closed: bool,
     has_deadline: bool,
+    /// The tries that no plugin knows of yet, as those want the files that a try names.
+    untold: Vec<(usize, u32, Tried, bool)>,
     /// What went wrong that no test says.
     problems: Vec<String>,
 }
@@ -168,6 +170,7 @@ pub async fn run(
         is_full: false,
         is_closed: false,
         has_deadline: config.global_timeout > 0,
+        untold: Vec::new(),
         problems: Vec::new(),
     };
     while round.hands.iter().any(|hand| !hand.is_gone) {
@@ -281,7 +284,7 @@ impl Round<'_> {
     /// From now on the results from this machine are those of the test.
     fn count(&mut self, machine: usize, test: usize) {
         if self.states[test].machine.is_some() {
-            self.report.forget(&self.tests[test]);
+            self.forget(test);
         }
         self.states[test] = State { machine: Some(machine), ..State::default() };
         for tried in self.tries.remove(&(machine, test)).unwrap_or_default() {
@@ -289,20 +292,23 @@ impl Round<'_> {
         }
     }
 
+    fn forget(&mut self, test: usize) {
+        self.report.forget(&self.tests[test]);
+        self.untold.retain(|(index, ..)| *index != test);
+    }
+
     fn record(&mut self, index: usize, (run, is_over): Try) {
         let tests = self.tests;
         let test = &tests[index];
-        let Some(mut run) = run else {
+        let Some(run) = run else {
             self.states[index].is_left_out = true;
             self.report.leave_out(test);
             return self.settle(index);
         };
         let attempt = self.report.attempt(test);
-        self.console.began_afar(&test.id, attempt, run.place.1, run.began);
         if self.console.is_followed() {
-            event::afterwards(&test.id, &mut run.result).into_iter().for_each(|event| self.console.happened(|| event));
+            self.untold.push((index, attempt, run.clone(), is_over));
         }
-        self.console.happened(|| run.event(test, attempt, is_over));
         let has_failed = run.result.status == Status::Failed;
         let state = &mut self.states[index];
         state.is_left_out = false;
@@ -398,7 +404,7 @@ impl Round<'_> {
             // What does not run again keeps what is known of it.
             let runs_again = !self.is_full && !self.abandoned.contains(&self.tests[test].project);
             if self.states[test].machine == Some(machine) && runs_again {
-                self.report.forget(&self.tests[test]);
+                self.forget(test);
                 self.states[test] = State::default();
                 let is_over = |machine: &usize| self.tries.get(&(*machine, test)).is_some_and(|tries| tries.iter().any(|t| t.1));
                 if let Some(other) = (0..self.hands.len()).find(is_over) {
@@ -436,6 +442,12 @@ impl Round<'_> {
         }
         if !self.is_closed && self.states.iter().all(|state| state.machine.is_none()) && !self.problems.is_empty() {
             return Err(Error::Setup(self.problems.join("\n")));
+        }
+        for (index, attempt, mut run, is_over) in std::mem::take(&mut self.untold) {
+            let test = &self.tests[index];
+            self.console.began_afar(&test.id, attempt, run.place.1, run.began);
+            event::afterwards(&test.id, &mut run.result).into_iter().for_each(|event| self.console.happened(|| event));
+            self.console.happened(|| run.event(test, attempt, is_over));
         }
         let left = self
             .tests

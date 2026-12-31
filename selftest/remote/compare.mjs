@@ -229,7 +229,8 @@ for (const folder of folders) {
   // What is not even the same in two runs here says nothing about the machine.
   const isAny = Object.values(kinds).some(found => found.size);
   const again = isAny ? await checked(folder, all, 'again', ['--no-session']) : here;
-  const shaky = new Set([
+  // One that did not even begin says nothing.
+  const shaky = new Set(!again.found.size ? [] : [
     ...differing(here.found, again.found, results).keys(),
     ...(isAny ? differing(mine, files(again.project, again.project), contents).keys() : []),
   ]);
@@ -237,7 +238,7 @@ for (const folder of folders) {
     // What a test says may depend on those before it in its worker, of which other machines run some.
     const titles = [...kinds.run.keys()].map(name => name.split(' › ').at(-2).replace(/[^\w ]/g, '.'));
     const alone = await checked(folder, all, 'alone', ['--no-session', '--grep', titles.join('|')]);
-    for (const name of kinds.run.keys()) if (JSON.stringify(alone.found.get(name)) === JSON.stringify(there.found.get(name))) shaky.add(name);
+    for (const name of kinds.run.keys()) if (alone.found.has(name) && JSON.stringify(alone.found.get(name)) === JSON.stringify(there.found.get(name))) shaky.add(name);
   }
   let different = 0;
   for (const [kind, found] of Object.entries(kinds)) {
@@ -246,7 +247,7 @@ for (const folder of folders) {
       console.log(`${shaky.has(name) ? 'differs here as well, ' : ''}${kind}: ${name}\n${how}`);
     }
   }
-  if (!here.found.size || (here.code !== there.code && here.code === again.code)) different++;
+  if (!here.found.size || !again.found.size || (here.code !== there.code && here.code === again.code)) different++;
   const passed = [...here.found.values()].filter(({ status }) => status === 'passed').length;
   console.log(`${folder}: ${here.found.size} runs, ${mine.size} files, ${passed} passed here, ${different} differences, ${shaky.size} shaky, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
   differences += different;

@@ -165,6 +165,26 @@ for (let index = 0; index < 9; index++) test('writes ' + index, async () => {
   expect(stderr.match(/! Not brought back from \w+, as another machine changed them differently: all\.txt\n/g)).toHaveLength(2);
 });
 
+test('the page of the report has the pictures of every machine', async ({ office }) => {
+  office.write({
+    'tests/sums.spec.ts': `import { writeFileSync } from 'node:fs';
+import { test } from 'everytest';
+test.describe.configure({ mode: 'parallel' });
+for (let index = 0; index < 9; index++) test('draws ' + index, async ({}, testInfo) => {
+  const path = testInfo.outputPath('drawn.svg');
+  writeFileSync(path, '<svg xmlns="http://www.w3.org/2000/svg"><!-- ' + index + ' --></svg>');
+  testInfo.attachments.push({ name: 'drawn', path, contentType: 'image/svg+xml' });
+  await new Promise(done => setTimeout(done, 300));
+});
+`,
+    'everytest.config.ts': `import { defineConfig } from 'everytest';\nexport default defineConfig({ testDir: 'tests', workers: 1 });\n`,
+  });
+  const { stdout, exitCode } = await office.run([...SEVERAL.slice(0, -1), 'line,html'], { CI: '1' });
+  expect(exitCode, stdout).toBe(0);
+  const pictures = (await office.here('cat playwright-report/data/*.svg')).match(/<!-- \d/g)!.map(text => text.at(-1)).sort();
+  expect(pictures).toEqual([...'012345678']);
+});
+
 test('no more tests begin after as many failures as are allowed', async ({ office }) => {
   const did = shop(office, `for (let index = 0; index < 40; index++) test('slow ' + index, async () => { did('slow'); await pause(300); });
 `.replace('pause', '((time: number) => new Promise(done => setTimeout(done, time)))'));

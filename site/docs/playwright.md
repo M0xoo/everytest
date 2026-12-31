@@ -11,7 +11,7 @@ Where you ran `npx playwright test`, run this, in the folder of your `playwright
 everytest check
 ```
 
-32 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
+33 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
 
 | Before | Now |
 |---|---|
@@ -70,7 +70,7 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - **Reports:** `html` is a page of our own, which opens without a server, so `host` and `port` do nothing. For Playwright's, write a `blob` and give it to `playwright merge-reports`. See [what there is](/docs/reports/).
 - **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
-- **Options:** these are an error: `--add-reporter`, `--debug`, `--run-agents`, `--tsconfig`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`. `PWDEBUG` does nothing, and the run says so.
+- **Options:** these are an error: `--add-reporter`, `--debug`, `--run-agents`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`. `PWDEBUG` does nothing, and the run says so.
 
 - **`networkidle`:** it follows Playwright's rule if the word is in the test file or in a file of your project that the test imports. If only an installed package asks for it, after the page began to load, the browser says when the network is quiet. A stream of events then keeps it busy.
 

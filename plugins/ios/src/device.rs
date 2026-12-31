@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{Area, Driver, Finger, Lock, Point, Screen};
+use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout, timeout_at},
 };
 
-use crate::{keys, screen, simctl};
+use crate::{ahead, keys, permissions, screen, simctl};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
@@ -41,14 +41,18 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
-/// What every app says in the log when the system hands it a link.
+/// What the log calls a link that the system hands to an app.
 const TAKES_A_LINK: &str = "UIOpenURLAction";
+/// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
+const RECEIVED: &str = "Received action(s)";
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
 const SHOWS_WITHIN: Duration = Duration::from_millis(300);
+/// How long an app may take to erase a text.
+const ERASES_WITHIN: Duration = Duration::from_secs(1);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
-const STARTS_WITHIN: Duration = Duration::from_secs(20);
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
 
 pub struct Device {
@@ -66,6 +70,8 @@ pub struct Device {
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
+    /// What the test should know about its last start.
+    remark: std::sync::Mutex<Option<String>>,
     /// Where the switches were when it was last looked at.
     switches: std::sync::Mutex<Vec<Area>>,
     _lock: Option<Lock>,
@@ -96,7 +102,7 @@ impl Way {
         let said = line["eventMessage"].as_str().unwrap_or_default();
         if let Some(app) = said.strip_prefix(&format!("Opening URL ({url}) with ")) {
             *self = Self::Given(app.to_owned());
-        } else if said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
+        } else if said.contains(RECEIVED) && said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
             *self = Self::Arrived;
         }
     }
@@ -134,6 +140,8 @@ pub enum Answer {
 struct App {
     bundle: String,
     built: SystemTime,
+    /// Whether it was given all, so that it asks for nothing.
+    grants: bool,
     /// Whether it did not run since it was installed.
     is_untouched: bool,
 }
@@ -189,6 +197,12 @@ fn directory() -> Result<PathBuf> {
     let directory = env::temp_dir().join(format!("everytest-ios-{}", std::process::id()));
     fs::create_dir_all(&directory).map_err(PluginError::internal)?;
     Ok(directory)
+}
+
+/// What runs in a simulator is a process of this computer.
+pub async fn is_running(pid: u64) -> bool {
+    let said = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await;
+    said.map_or(true, |said| said.status.success())
 }
 
 /// The path without the points on the way from one to the next. The system adds those itself, and loses some that come
@@ -258,6 +272,7 @@ impl Device {
             approved: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
+            remark: std::sync::Mutex::default(),
             switches: std::sync::Mutex::default(),
             _lock: lock,
         };
@@ -308,7 +323,7 @@ impl Device {
             newest(path).map_err(|error| PluginError::invalid(format!("cannot read the app {}: {error}", path.display())))?;
         let mut installed = self.installed.lock().await;
         let known = installed.get(path).filter(|app| app.built == built);
-        if let Some(app) = known.filter(|app| app.is_untouched || !clean) {
+        if let Some(app) = known.filter(|app| app.is_untouched && app.grants == grants || !clean) {
             return Ok(app.bundle.clone());
         }
         let bundle = match known {
@@ -318,12 +333,17 @@ impl Device {
         if clean {
             // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
             simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+            if known.is_some_and(|app| !app.grants) {
+                permissions::end_questions(&self.udid).await?;
+            }
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
-            simctl::run(&["privacy", &self.udid, "grant", "all", &bundle]).await?;
+            permissions::grant_all(&self.udid, &bundle).await?;
+        } else if clean {
+            permissions::take_all(&self.udid, &bundle).await?;
         }
-        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
+        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });
         Ok(bundle)
     }
 
@@ -392,18 +412,46 @@ impl Device {
         *self.touched.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
-    /// Starts the app, and answers its process once it is in front.
-    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+    pub fn take_remark(&self) -> Option<String> {
+        self.remark.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Notes that an app is no longer as it was installed.
+    async fn differs(&self, bundle: &str) {
         if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
             app.is_untouched = false;
         }
+    }
+
+    pub async fn allow(&self, bundle: &str, wanted: &Value) -> Result<()> {
+        if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
+            app.is_untouched = false;
+            app.grants = false;
+        }
+        permissions::set(&self.udid, bundle, wanted).await
+    }
+
+    /// Starts the app, and answers its process once it is in front.
+    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+        self.differs(bundle).await;
         self.touched();
         let mut command = vec!["launch"];
         command.extend(anew.then_some("--terminate-running-process"));
         command.extend([&*self.udid, bundle]);
         command.extend(arguments.iter().map(String::as_str));
-        let said = simctl::run(&command).await?;
-        let said = String::from_utf8_lossy(&said).into_owned();
+        let began = Instant::now();
+        let start = simctl::run(&command);
+        // Nothing is changed about somebody's own simulator.
+        let (said, before) = if self.is_ours { ahead::make_way(&self.udid, start).await } else { (start.await, Vec::new()) };
+        if !before.is_empty() {
+            *self.remark.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!(
+                "The start of {bundle} took {:.1} s on this busy Mac. iOS was starting {} first, which got no processor time until \
+                 EveryTest gave it a higher priority.",
+                began.elapsed().as_secs_f64(),
+                before.join(", "),
+            ));
+        }
+        let said = String::from_utf8_lossy(&said?).into_owned();
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
         let end = Instant::now() + STARTS_WITHIN;
@@ -413,9 +461,27 @@ impl Device {
             if seen["pid"].as_u64() == Some(pid) || !screen::buttons_of_alert(&seen["root"]).is_empty() {
                 return Ok(pid);
             }
+            if !is_running(pid).await {
+                return Err(PluginError::closed(format!("{bundle} ended right after it started; it may have crashed")));
+            }
             sleep(Duration::from_millis(20)).await;
         }
-        Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
+        Err(PluginError::timeout(format!("{bundle} did not come to the front within {} s", STARTS_WITHIN.as_secs())))
+    }
+
+    /// Whether the screen is soon as `is_so` says.
+    async fn shows(&self, limit: Duration, is_so: impl Fn(&Screen) -> bool) -> Result<bool> {
+        let end = Instant::now() + limit;
+        loop {
+            let screen = self.look().await?;
+            if is_so(&screen) {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                return Ok(false);
+            }
+            self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
+        }
     }
 
     /// Whether the field shows `text` behind what was in it, instead of in its place.
@@ -427,8 +493,11 @@ impl Device {
             if is_behind(old, text, &now) {
                 return Ok(true);
             }
-            if now == text || Instant::now() >= end {
+            if now == text {
                 return Ok(false);
+            }
+            if Instant::now() >= end {
+                return Ok(text.is_empty() && now == old);
             }
             self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
         }
@@ -437,16 +506,27 @@ impl Device {
 
 /// What is in the field that has the focus.
 fn written(screen: &Screen) -> String {
-    screen.elements.iter().find(|element| element.is_focused).map(|element| element.text.clone()).unwrap_or_default()
+    focused(screen).map(|element| element.text.clone()).unwrap_or_default()
 }
 
-/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected. Passwords show as dots.
+fn focused(screen: &Screen) -> Option<&Element> {
+    screen.elements.iter().find(|element| element.is_focused)
+}
+
+/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected.
 fn is_behind(old: &str, text: &str, now: &str) -> bool {
-    let [old_length, length, new_length] = [old, text, now].map(|text| text.chars().count());
     if text.is_empty() {
-        return old_length > 1 && new_length + 1 == old_length && old.starts_with(now);
+        return now != text && old.chars().any(|gone| is_put_into(now, &gone.to_string(), old));
     }
-    old_length > 0 && new_length == old_length + length && now.starts_with(old)
+    !old.is_empty() && ["", "a"].iter().any(|letter| is_put_into(old, &format!("{letter}{text}"), now))
+}
+
+/// Whether `now` is `old` with `what` somewhere in it. Passwords show as dots.
+fn is_put_into(old: &str, what: &str, now: &str) -> bool {
+    let [old_length, length, new_length] = [old, what, now].map(|text| text.chars().count());
+    let is_hidden = now.chars().all(|letter| letter == '•');
+    let is_at = |(at, _)| now.starts_with(&old[..at]) && now[at..].starts_with(what) && now.ends_with(&old[at..]);
+    new_length == old_length + length && (is_hidden || old.char_indices().chain([(old.len(), ' ')]).any(is_at))
 }
 
 async fn bundle_of(app: &Path) -> Result<String> {
@@ -490,6 +570,21 @@ impl Driver for Device {
         Ok(false)
     }
 
+    async fn erase(&self, count: usize) -> Result<bool> {
+        let length = |screen: &Screen| written(screen).chars().count();
+        let left = length(&self.look().await?).saturating_sub(count);
+        let mut more = count;
+        for _ in 0..3 {
+            self.type_text(&"\u{8}".repeat(more)).await?;
+            if self.shows(ERASES_WITHIN, |screen| length(screen) <= left).await? {
+                return Ok(true);
+            }
+            // A busy app misses keys.
+            more = length(&self.look().await?).saturating_sub(left);
+        }
+        Err(PluginError::timeout("the field keeps what was in it"))
+    }
+
     fn idle(&self) -> Duration {
         self.touched.lock().unwrap_or_else(PoisonError::into_inner).map_or(Duration::MAX, |touched| touched.elapsed())
     }
@@ -501,14 +596,20 @@ impl Driver for Device {
 
     async fn set_text(&self, text: &str) -> Result<()> {
         for _ in 0..3 {
-            let old = written(&self.look().await?);
-            self.press("Meta+a").await?;
+            let screen = self.look().await?;
+            let mut old = written(&screen);
+            // A busy app misses Meta and writes the letter.
+            if !old.is_empty() || text.is_empty() {
+                self.press("Meta+a").await?;
+            } else {
+                // A field with the words of its placeholder looks like an empty one.
+                old = focused(&screen).map(|field| field.placeholder.clone()).unwrap_or_default();
+            }
             if text.is_empty() {
                 self.press("Backspace").await?
             } else {
                 self.type_text(text).await?
             }
-            // A busy app misses that everything was selected.
             if !self.is_added(&old, text).await? {
                 return Ok(());
             }
@@ -518,8 +619,8 @@ impl Driver for Device {
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
-        // The key itself does nothing on newer versions of iOS, and the character does.
-        if key == "\u{8}" && modifiers == 0 {
+        // The keys themselves do nothing on newer versions of iOS, and the characters do.
+        if ["\r", "\u{8}"].contains(&key.as_str()) && modifiers == 0 {
             return self.type_text(&key).await;
         }
         self.touched();
@@ -589,7 +690,12 @@ mod tests {
         assert!(is_behind("camera", "cam", "cameracam"));
         assert!(is_behind("•••", "new", "••••••"));
         assert!(is_behind("cam", "", "ca"));
+        assert!(is_behind("camera", "cam", "cameraacam"));
+        assert!(is_behind("•••", "new", "•••••••"));
+        assert!(is_behind("ice cream", "cam", "ice camcream"));
+        assert!(is_behind("crème", "", "crèe"));
         assert!(!is_behind("camera", "cam", "cam"));
+        assert!(!is_behind("cam", "", ""));
         assert!(!is_behind("", "cam", "cam"));
         assert!(!is_behind("a", "", ""));
         assert!(!is_behind("+1 555", "555", "+1 555"));
@@ -606,7 +712,9 @@ mod tests {
     fn follows_a_link_to_the_app() {
         let line = |said: &str| json!({ "eventMessage": said }).to_string();
         let given = line("Opening URL (shopping://list) with org.everytest.shopping");
-        let taken = line("Received action(s) in scene-update: UIOpenURLAction");
+        let sent = line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Sending action(s) in update: UIOpenURLAction");
+        let taken =
+            line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Received action(s) in scene-create: UIOpenURLAction");
         let way = |url: &str, log: &[&str]| {
             let mut way = Way::Unknown;
             log.iter().for_each(|line| way.follow(line, url));
@@ -615,7 +723,8 @@ mod tests {
         let list = "shopping://list";
         assert_eq!(way(list, &["", "Filtering the log data"]), Way::Unknown);
         assert_eq!(way(list, &[&given]), Way::Given("org.everytest.shopping".to_owned()));
-        assert_eq!(way(list, &[&given, &taken]), Way::Arrived);
+        assert_eq!(way(list, &[&given, &sent]), Way::Given("org.everytest.shopping".to_owned()));
+        assert_eq!(way(list, &[&given, &sent, &taken]), Way::Arrived);
         // Those of another link.
         assert_eq!(way(list, &[&taken]), Way::Unknown);
         assert_eq!(way("shopping://other", &[&given, &taken]), Way::Unknown);

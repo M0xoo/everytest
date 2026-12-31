@@ -3,15 +3,15 @@
 # second archive, the one that was built, also that signing changed nothing else.
 # With --no-notarize it accepts programs that Apple has not seen.
 set -eu
+here=$(cd "$(dirname "$0")" && pwd)
 # The SHA-1 of our certificate, as `security find-identity -v -p codesigning` shows it. A new certificate changes it.
-ours=F99BD564CF4DD5ABB4D6F280DF18DB0893F8A328
+ours=9661224DD9AD49CC538E192E6023C6F5BE74F4DC
 notarized=1
 [ "${1:-}" != --no-notarize ] || { notarized=; shift; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/signed" "$work/built"
-tar -xzf "$1" -C "$work/signed"
-for program in "$work"/signed/*/everytest*; do
+tar -xzf "$1" -C "$work"
+for program in "$work"/*/everytest*; do
   xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$program"
   codesign --verify --strict -R="anchor apple generic and certificate leaf = H\"$ours\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$program"
   # Into a file: codesign would stop at a closed pipe.
@@ -27,13 +27,4 @@ for program in "$work"/signed/*/everytest*; do
   fi
   echo "$(basename "$program"): signed with our Developer ID, hardened${notarized:+, notarized}"
 done
-[ -n "${2:-}" ] || exit 0
-
-tar -xzf "$2" -C "$work/built"
-# The same plain signature for both: a program without one still shows how long the last one was.
-for program in "$work"/signed/*/everytest* "$work"/built/*/everytest*; do
-  codesign --remove-signature "$program"
-  codesign --force --sign - --identifier same "$program" 2>/dev/null
-done
-diff -r "$work/built" "$work/signed"
-echo "apart from the signatures, it is what was built"
+[ -z "${2:-}" ] || "$here/same-programs.sh" "$1" "$2"

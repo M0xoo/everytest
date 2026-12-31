@@ -3,7 +3,7 @@ import { defineConfig, devices, expect, test, type Locator } from 'everytest';
 
 declare module 'everytest' {
   interface Plugins {
-    mail: { inbox(address: string): Promise<{ subject: string }[]> };
+    post: { inbox(address: string): Promise<{ subject: string }[]> };
   }
 }
 
@@ -38,12 +38,15 @@ test('a terminal', async ({ terminal }) => {
 test('phones', async ({ android, ios }) => {
   await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');
   await expect(android.getByText('Saved')).toBeVisible();
+  await android.addMedia(['cat.png']);
+  expect(await android.likeness({ path: 'home.png' })).toBeGreaterThan(99);
   await ios.launch({ clear: true });
   await expect(ios.getByRole('switch')).toBeChecked();
 });
 
 test('an app of the desktop', async ({ desktop }) => {
   await desktop.menu('File', 'New');
+  await desktop.setClipboard(await desktop.clipboard());
   await desktop.getByRole('row').first().openMenu();
   await expect(desktop.getByText('Delete')).toBeVisible();
   // @ts-expect-error only the app has a menu bar
@@ -56,12 +59,36 @@ test('a database', async ({ database }) => {
   await expect(database.query('SELECT name FROM customers WHERE id = ?', 1)).toHaveValue(/ada/i);
   const count: number = await database.table('customers').count();
   expect(count).toBe(1);
+  const address: string = await database.address();
+  expect(address).toContain('postgres:');
   // @ts-expect-error rows are not to be seen
   await expect(database.table('customers')).toBeVisible();
 });
 
-test('a plugin of our own', async ({ mail }) => {
-  expect(await mail.inbox('ada@studio')).toEqual([{ subject: 'Welcome' }]);
+test('servers an app talks to', async ({ redis, mongodb, rabbitmq, kafka, mail, s3, page }) => {
+  await redis.set('cart:1', { items: 2 });
+  await expect(redis.key('cart:1')).toContain({ items: '2' });
+  await expect(redis.keys('cart:*')).toHaveCount(1, { timeout: 100 });
+  await mongodb.insert('customers', { name: 'Ada' });
+  await expect(mongodb.find('customers', { name: 'Ada' })).toContainDocument({ name: 'Ada' });
+  await rabbitmq.publish({ exchange: 'orders', key: 'paid' }, { id: 1 });
+  await expect(rabbitmq.published('orders', 'paid')).toHaveMessages([{ id: 1 }]);
+  await kafka.send('orders', 'paid', { key: 'ada' });
+  await expect(kafka.topic('orders', 'ada')).not.toBeEmpty();
+  await page.goto(await mail.to('ada@example.com').link(/confirm/));
+  const [{ subject }] = await mail.to().messages();
+  expect(subject).toBe('Welcome');
+  await s3.putFile('a.html', 'a.html', { type: 'text/html' });
+  await expect(s3.object('a.html')).toExist();
+  await expect(s3.objects()).toHaveCount(1);
+  // @ts-expect-error there is no message at a key
+  await expect(redis.key('cart:1')).toContainMessage('paid');
+  // @ts-expect-error a mail server has no image
+  test.use({ mailOptions: { server: 'mail:1' }, s3Options: { url: 'http://localhost' } });
+});
+
+test('a plugin of our own', async ({ post }) => {
+  expect(await post.inbox('ada@studio')).toEqual([{ subject: 'Welcome' }]);
 });
 
 const signedIn = test.extend<{ user: string }>({
@@ -73,6 +100,11 @@ signedIn('a fixture', async ({ user, page }) => {
 
 export default defineConfig({
   testDir: 'tests',
-  use: { baseURL: 'http://localhost', androidOptions: { app: 'app.apk', devices: 3 }, iosOptions: { device: 'iPad mini' } },
+  use: {
+    baseURL: 'http://localhost',
+    androidOptions: { app: 'app.apk', devices: 3 },
+    iosOptions: { device: 'iPad mini' },
+    databaseOptions: { server: 'postgres:18' },
+  },
   projects: [{ name: 'phone', use: { ...devices['iPhone 15'] } }],
 });

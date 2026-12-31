@@ -1,12 +1,13 @@
 //! `machines.yml`: where runs can go, and how to get there.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
 
 use everytest_engine::{Error, Result};
-use everytest_maestro::yaml::{self, Kind, Node};
+use everytest_maestro::yaml::{self, Node};
 use serde_json::{Map, Value};
 
 pub const FILE: &str = "machines.yml";
@@ -19,6 +20,15 @@ pub enum Connection {
     Plugin {
         plugin: String,
         options: Map<String, Value>,
+    },
+    /// This computer. Programs there see only these variables.
+    Here(HashMap<String, String>),
+    /// A sandbox that a plugin starts on another machine, which `file` names.
+    Afar {
+        plugin: String,
+        options: Map<String, Value>,
+        on: Box<Machine>,
+        file: Option<PathBuf>,
     },
 }
 
@@ -104,6 +114,9 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
     let Some((kind, places)) = kind else {
         return Err(at(machines, "`machines` has to be like `linux: { ssh: build-box }`".to_owned()));
     };
+    if let Some((other, _)) = kinds.iter().find(|(kind, _)| !matches!(kind.text(), Some("linux" | "mac" | "windows"))) {
+        return Err(at(other, "what `machines` has must be called `linux`, `mac` or `windows`".to_owned()));
+    }
     let is_windows = kind.text() == Some("windows");
     let places = if places.items().is_empty() { std::slice::from_ref(places) } else { places.items() };
     let read_place = |place: &Node| {
@@ -130,6 +143,12 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
     places.iter().map(read_place).collect()
 }
 
+/// The only document in `text`, as JSON has it. An error begins with its line.
+pub fn read_yaml(text: &str) -> std::result::Result<Value, String> {
+    let documents = yaml::read(text).map_err(|error| format!(":{}: {}", error.at.line, error.message))?;
+    Ok(documents.first().map_or(Value::Null, |document| document.value(&str::to_owned)))
+}
+
 /// Reads a `connection` for the machine called `name`.
 fn reach(connection: &Node, name: &str) -> std::result::Result<Connection, String> {
     let filled = |text: &str| text.replace("{name}", name);
@@ -140,27 +159,9 @@ fn reach(connection: &Node, name: &str) -> std::result::Result<Connection, Strin
         return Err(format!(":{}: a connection has to be like `{{ command: \"…\" }}` or `{{ plugin: … }}`", connection.at.line));
     };
     let options = connection.entries().iter().filter_map(|(key, value)| Some((key.text()?, value)));
-    let options = options.filter(|(key, _)| *key != "plugin").map(|(key, value)| (key.to_owned(), json(value, name))).collect();
+    let options =
+        options.filter(|(key, _)| *key != "plugin").map(|(key, value)| (key.to_owned(), value.value(&filled))).collect();
     Ok(Connection::Plugin { plugin: plugin.to_owned(), options })
-}
-
-fn json(node: &Node, name: &str) -> Value {
-    match &node.kind {
-        Kind::Scalar(text, is_plain) => match text.as_str() {
-            _ if node.is_nothing() => Value::Null,
-            "true" if *is_plain => true.into(),
-            "false" if *is_plain => false.into(),
-            number if *is_plain && number.parse::<serde_json::Number>().is_ok() => {
-                number.parse::<serde_json::Number>().map_or(Value::Null, Value::Number)
-            }
-            text => text.replace("{name}", name).into(),
-        },
-        Kind::List(items) => items.iter().map(|item| json(item, name)).collect(),
-        Kind::Map(entries) => {
-            let entries = entries.iter().filter_map(|(key, value)| Some((key.text()?.to_owned(), json(value, name))));
-            Value::Object(entries.collect())
-        }
-    }
 }
 
 #[cfg(test)]
@@ -218,6 +219,7 @@ team:
     fn says_what_is_wrong() {
         assert_eq!(read(TEXT, "ofice").unwrap_err(), " has no \"ofice\"; it has office, tunnel, mini, team");
         assert!(read(TEXT, "team").unwrap_err().starts_with(":12: "));
+        assert!(read("a:\n  machines:\n    ubuntu: { ssh: box }", "a").unwrap_err().starts_with(":3: "));
         assert!(read("a:\n  machines:\n    linux: { type: m8i.xlarge, up-to: 6 }", "a").unwrap_err().contains("rent"));
     }
 }

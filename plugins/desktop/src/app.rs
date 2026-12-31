@@ -18,6 +18,7 @@ use tokio::{
 
 use crate::{
     ax::{self, Known, Mouse, Node},
+    crash,
     keys::Key,
     process::Process,
     seen::{Seen, meet},
@@ -53,6 +54,18 @@ async fn act<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> Res
     match timeout(ACTS_WITHIN, spawn_blocking(act)).await {
         Ok(done) => done.map(Some).map_err(PluginError::internal),
         Err(_) => Ok(None),
+    }
+}
+
+fn name_of(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGILL => " (SIGILL)",
+        libc::SIGTRAP => " (SIGTRAP)",
+        libc::SIGABRT => " (SIGABRT)",
+        libc::SIGFPE => " (SIGFPE)",
+        libc::SIGBUS => " (SIGBUS)",
+        libc::SIGSEGV => " (SIGSEGV)",
+        _ => "",
     }
 }
 
@@ -95,9 +108,14 @@ impl App {
     pub fn farewell(&self) -> Option<String> {
         let status = self.process.ended()?;
         Some(match status.signal() {
-            Some(signal) => format!("The app crashed with signal {signal}"),
+            Some(signal) => format!("The app crashed with signal {signal}{}", name_of(signal)),
             None => format!("The app ended with exit code {}", status.code().unwrap_or_default()),
         })
+    }
+
+    /// What it was doing when it crashed.
+    pub async fn last_calls(&self) -> Vec<String> {
+        crash::told_of(self.pid).await
     }
 
     pub fn logs(&self) -> String {
@@ -377,8 +395,16 @@ impl Look {
             is_selected: known.is_selected,
             is_focused,
             is_editable,
+            is_secret: known.subrole == "AXSecureTextField",
             is_scrollable: known.role == "AXScrollArea",
+            ..Element::default()
         });
+        // Web pages say so as well as the field in them, once the app is in front.
+        let mut around = parent.filter(|_| is_focused);
+        while let Some(outer) = around {
+            self.screen.elements[outer].is_focused = false;
+            around = self.screen.elements[outer].parent;
+        }
         let narrows = matches!(&*known.role, "AXScrollArea" | "AXWindow" | "AXSheet") || is_menu;
         let clip = if narrows { area } else { clip };
         if known.children.len() >= ax::MOST_CHILDREN

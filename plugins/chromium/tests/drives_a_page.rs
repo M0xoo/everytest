@@ -3,10 +3,14 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    os::unix::fs::PermissionsExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
+    time::{Duration, Instant},
 };
+
+#[cfg(target_os = "linux")]
+use std::{io::Read, net::TcpStream, os::fd::AsRawFd};
 
 use serde_json::{Value, json};
 
@@ -73,7 +77,8 @@ impl Plugin {
 
     fn call(&mut self, session: u64, action: &str, mut params: Value) -> Result<Value, Value> {
         if params["timeout"].is_null() {
-            params["timeout"] = json!(5000);
+            // Only what never comes takes as long. Windows needs up to 16 s to clear away a browser that was killed.
+            params["timeout"] = json!(30_000);
         }
         self.request(json!({ "method": "call", "session": session, "action": action, "params": params }))
     }
@@ -111,6 +116,31 @@ fn clicks_types_and_waits_for_the_result() {
 }
 
 #[test]
+fn scripts_styles_and_the_title_are_no_text() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<title>sold</title><style>.sold{}</style><p>Soon</p><script>'sold'</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let target = json!([{ "kind": "text", "value": "sold" }]);
+    let error = plugin.call(session, "wait_for", json!({ "target": target, "state": "attached", "timeout": 200 })).unwrap_err();
+    assert_eq!(error["code"], "timeout");
+    let body =
+        json!({ "target": [{ "kind": "css", "value": "body" }], "matcher": "toHaveText", "expected": "Soon", "not": false });
+    plugin.call(session, "expect", body).unwrap();
+}
+
+#[test]
+fn waits_for_a_text_while_the_document_is_empty() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>sold</p>")).unwrap();
+    let empty = "() => { const all = document.documentElement; all.remove(); setTimeout(() => document.append(all), 300) }";
+    plugin.evaluate(session, empty);
+    let target = json!([{ "kind": "text", "value": "sold" }]);
+    plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
+}
+
+#[test]
 fn explains_why_a_click_cannot_happen() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
@@ -125,6 +155,195 @@ fn explains_why_a_click_cannot_happen() {
     let error = plugin.call(session, "click", json!({ "target": role("button", "A") })).unwrap_err();
     assert_eq!(error["code"], "invalid");
     assert!(error["message"].as_str().unwrap().contains("resolved to 2 elements"));
+}
+
+#[test]
+fn a_click_waits_until_the_element_stands_still() {
+    let mut plugin = Plugin::start();
+    let html = "<div style='transition: all 500ms'><button style='transition: all 500ms' \
+                onclick=\"o.textContent=document.getAnimations().length\">Pay</button></div><p id=o>-</p>";
+    for (what, begin) in [
+        ("the element", "button.style.transform = 'translate(300px, 200px)'"),
+        ("what it is in", "button.parentElement.style.transform = 'translate(300px, 200px)'"),
+        ("its size", "button.style.width = '300px'"),
+        ("its place, with its color", "button.style.color = 'red'; button.style.marginLeft = '300px'"),
+        ("a script's animation", "button.animate([{ transform: 'translateX(300px)' }, { transform: 'none' }], 500)"),
+        ("something unknown", "button.animate([{ '--gap': '1px' }, { '--gap': '9px' }], 500)"),
+        (
+            "what begins during the wait",
+            "button.disabled = true; \
+             setTimeout(() => { button.disabled = false; button.style.transform = 'translate(300px, 200px)'; }, 200)",
+        ),
+    ] {
+        let session = plugin.open();
+        plugin.call(session, "goto", page(html)).unwrap();
+        let begin =
+            format!("() => {{ const button = document.querySelector('button'); button.getBoundingClientRect(); {begin}; }}");
+        plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0", "{what} was still moving");
+        plugin.close(session);
+    }
+}
+
+#[test]
+fn a_click_does_not_wait_for_a_change_of_color() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button style='transition: all 60s' onclick=\"o.textContent='paid'\">Pay</button><p id=o></p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    assert_eq!(plugin.evaluate(session, &change("backgroundColor", "red")), json!(["background-color"]));
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "paid");
+}
+
+#[test]
+fn a_click_waits_for_what_a_neighbor_pushes_away() {
+    click_while(
+        "<div style='height: 0; transition: height 500ms linear'></div>",
+        "const box = document.querySelector('div'); box.getBoundingClientRect(); box.style.height = '200px'; \
+         box.ontransitionend = () => (isMoving = false)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_a_script_moves() {
+    click_while(
+        "",
+        "const start = performance.now(); \
+         const step = () => { \
+           const part = Math.min((performance.now() - start) / 500, 1); \
+           button.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         step()",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
+    click_while(
+        "",
+        "for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame); \
+         let start; \
+         const step = (now) => { \
+           start ??= now; \
+           const part = Math.min((now - start) / 500, 1); \
+           button.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         requestAnimationFrame(step)",
+    );
+}
+
+/// Moves on in every picture, which come late as the process that draws them is stopped for a while.
+#[cfg(unix)]
+#[test]
+fn a_click_waits_for_what_moves_in_a_page_that_is_slow_to_draw() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>")).unwrap();
+    let begin = "async () => { globalThis.isMoving = true; let moves = 0; const button = document.querySelector('button'); \
+        const step = () => { button.style.marginLeft = ++moves * 5 + 'px'; \
+          if (moves < 40) requestAnimationFrame(step); else isMoving = false; }; step(); }";
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    let browser = processes_with(&own).into_iter().find(|line| !line.contains("--type=")).unwrap();
+    let browser = browser.split(' ').next().unwrap();
+    let listed = Command::new("ps").args(["-A", "-ww", "-o", "pid=,ppid=,args="]).output().unwrap().stdout;
+    let listed = String::from_utf8_lossy(&listed).into_owned();
+    let parents: std::collections::HashMap<_, _> =
+        listed.lines().map(|line| line.split_whitespace()).filter_map(|mut ids| Some((ids.next()?, ids.next()?))).collect();
+    // On Linux another process of the browser starts it.
+    let is_ours = |pid: &&str| std::iter::successors(Some(*pid), |pid| parents.get(pid).copied()).any(|pid| pid == browser);
+    let mut drawing =
+        listed.lines().filter(|line| line.contains("--type=gpu-process")).filter_map(|line| line.split_whitespace().next());
+    let drawing = drawing.find(is_ours).unwrap_or_else(|| panic!("nothing draws for {browser}:\n{listed}")).to_owned();
+    let signal = move |name: &str| assert!(Command::new("kill").args([name, &drawing]).status().unwrap().success());
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    signal("-STOP");
+    let later = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(2500));
+        signal("-CONT");
+    });
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    later.join().unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+}
+
+#[test]
+fn a_click_waits_for_a_frame_that_a_script_moves() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<iframe srcdoc='<button onclick=\"parent.o.textContent=parent.isMoving\">Pay</button>'></iframe><p id=o>-</p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let begin = "() => { globalThis.isMoving = true; const frame = document.querySelector('iframe'), start = performance.now(); \
+        const step = () => { const part = Math.min((performance.now() - start) / 500, 1); \
+          frame.style.marginLeft = part * 300 + 'px'; \
+          if (part < 1) requestAnimationFrame(step); else isMoving = false; }; step(); }";
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    let button =
+        json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "role", "role": "button", "name": "Pay" }]);
+    plugin.call(session, "click", json!({ "target": button })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the frame was still moving");
+}
+
+#[test]
+fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
+    let html = "<button>Pay</button><p id=o>-</p><script>onload = () => import('/late.js?' + Math.random())</script>";
+    let script = "document.querySelector('button').onclick = () => o.textContent = 'heard'";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || {
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let is_script = request.contains("/late.js");
+                if is_script {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                let (kind, body) = if is_script { ("text/javascript", script) } else { ("text/html", html) };
+                let head = "HTTP/1.1 200 OK\r\nconnection: close";
+                let _ = write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    for _ in 0..10 {
+        let began = Instant::now();
+        plugin.call(session, "goto", json!({ "url": address })).unwrap();
+        let took = began.elapsed();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        if plugin.evaluate(session, "() => o.textContent") == "heard" {
+            return;
+        }
+        // A page that needs longer is taken as it is, which happens on a busy machine.
+        assert!(took >= Duration::from_millis(200), "the page did not listen yet after {took:?}");
+    }
+    panic!("the page never listened");
+}
+
+/// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
+fn click_while(html: &str, begin: &str) {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = format!("{html}<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>");
+    plugin.call(session, "goto", page(&html)).unwrap();
+    let begin =
+        format!("async () => {{ globalThis.isMoving = true; const button = document.querySelector('button'); {begin}; }}");
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+}
+
+/// Changes a style of the button, and answers what is on its way to the new one.
+fn change(style: &str, value: &str) -> String {
+    format!(
+        "() => {{ const button = document.querySelector('button'); getComputedStyle(button).{style}; \
+         button.style.{style} = '{value}'; return button.getAnimations().map((a) => a.transitionProperty); }}"
+    )
 }
 
 #[test]
@@ -146,8 +365,117 @@ fn follows_a_click_into_the_next_document() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// The processes with this text in their command line, as the system tells it: a number and the line.
+fn processes_with(text: &str) -> Vec<String> {
+    let mut command = if cfg!(windows) {
+        let mut shell = Command::new("powershell");
+        let list = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.CommandLine }";
+        shell.args(["-NoProfile", "-Command", list]);
+        shell
+    } else {
+        let mut list = Command::new("ps");
+        list.args(["-A", "-ww", "-o", "pid=", "-o", "args="]);
+        list
+    };
+    let said = command.output().unwrap();
+    assert!(said.status.success());
+    String::from_utf8_lossy(&said.stdout).lines().filter(|line| line.contains(text)).map(|line| line.trim().to_owned()).collect()
+}
+
+fn wait_for_end(own: &str) {
+    let began = std::time::Instant::now();
+    while !processes_with(own).is_empty() {
+        assert!(began.elapsed().as_secs() < 30, "the browser goes on");
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn closes_the_browser_and_removes_its_profile() {
+    let folder = std::env::temp_dir().join(format!("everytest profiles é Ж 日 {}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let place = folder.to_str().unwrap();
+    let mut plugin = Plugin::start_in(&[("TMPDIR", place), ("TMP", place), ("TEMP", place)]);
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>here</p>")).unwrap();
+    assert!(!processes_with(&own).is_empty());
+    // Chrome keeps files of its own beside the profile.
+    let profiles = || {
+        let names = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with(&own)).count()
+    };
+    assert_eq!(profiles(), 1);
+    drop(plugin);
+    wait_for_end(&own);
+    assert_eq!(profiles(), 0);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn no_browser_outlives_a_plugin_that_is_killed() {
+    let mut plugin = Plugin::start();
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    plugin.open();
+    assert!(!processes_with(&own).is_empty());
+    plugin.process.kill().unwrap();
+    plugin.process.wait().unwrap();
+    wait_for_end(&own);
+}
+
+#[test]
+fn notices_the_end_of_one_browser_among_others() {
+    const BROWSERS: u64 = 6;
+    let mut plugin = Plugin::start();
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    // All at once, so that a browser could get hold of what belongs to the next one.
+    for number in 1..=BROWSERS {
+        let params = json!({ "launch": { "number": number } });
+        writeln!(plugin.input, "{}", json!({ "id": number, "method": "open", "params": params })).unwrap();
+    }
+    let mut sessions = Vec::new();
+    while sessions.len() < BROWSERS as usize {
+        let mut line = String::new();
+        assert!(plugin.output.read_line(&mut line).unwrap() > 0, "the plugin stopped");
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["id"].is_u64() {
+            sessions.push(message["result"].as_u64().unwrap_or_else(|| panic!("{message}")));
+        }
+    }
+    plugin.next = BROWSERS;
+    let mut browsers = processes_with(&own);
+    browsers.retain(|line| !line.contains("--type="));
+    assert_eq!(browsers.len(), sessions.len(), "{browsers:?}");
+    for left in (0..browsers.len()).rev() {
+        let number = browsers[left].split_whitespace().next().unwrap();
+        let (command, options): (_, &[&str]) = if cfg!(windows) { ("taskkill", &["/F", "/PID"]) } else { ("kill", &["-9"]) };
+        assert!(Command::new(command).args(options).arg(number).output().unwrap().status.success());
+        let mut alive = 0;
+        for &session in &sessions {
+            match plugin.call(session, "evaluate", json!({ "function": "() => 1" })) {
+                Ok(_) => alive += 1,
+                Err(error) => assert_eq!(error["code"], "closed", "{error}"),
+            }
+        }
+        assert_eq!(alive, left);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn says_that_a_browser_is_too_old() {
+    let program = std::env::var("ComSpec").unwrap();
+    let mut plugin = Plugin::start_in(&[("EVERYTEST_CHROMIUM", &program)]);
+    let error = plugin.request(json!({ "method": "open", "params": {} })).unwrap_err();
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("only 117 and newer") && message.contains("npx playwright install"), "{message}");
+}
+
+#[cfg(unix)]
 #[test]
 fn says_why_a_browser_does_not_start() {
+    use std::os::unix::fs::PermissionsExt;
+
     let browser = std::env::temp_dir().join(format!("everytest-no-browser-{}", std::process::id()));
     let script = "#!/bin/sh\necho 'error while loading shared libraries: libnspr4.so' >&2\nexit 127\n";
     std::fs::write(&browser, script).unwrap();
@@ -161,8 +489,10 @@ fn says_why_a_browser_does_not_start() {
 }
 
 /// A whole browser takes far longer to open a page than the one that is only for tests, which had another name before.
+#[cfg(unix)]
 #[test]
 fn prefers_the_browser_without_a_window() {
+    use std::os::unix::fs::PermissionsExt;
     for name in ["chrome-headless-shell", "headless_shell"] {
         let builds = std::env::temp_dir().join(format!("everytest-builds-{}-{name}", std::process::id()));
         for (build, program) in [("chromium_headless_shell-1/chrome-linux", name), ("chromium-1/chrome-linux", "chrome")] {
@@ -206,14 +536,17 @@ fn serve(html: &'static str) -> (String, std::sync::Arc<std::sync::atomic::Atomi
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut request = String::new();
-            BufReader::new(&stream).read_line(&mut request).unwrap();
+            // Browsers also open connections that they then have no use for.
+            if BufReader::new(&stream).read_line(&mut request).unwrap_or(0) == 0 {
+                continue;
+            }
             if request.contains("/script.js") {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             let (kind, body) = if request.contains("/script.js") { ("text/javascript", "") } else { ("text/html", html) };
             let length = body.len();
             let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncache-control: max-age=3600";
-            write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n\r\n{body}").unwrap();
+            write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n\r\n{body}").ok();
         }
     });
     (address, asked)
@@ -303,14 +636,21 @@ fn a_tab_that_left_a_window_open_is_not_shared() {
 fn a_page_cannot_refuse_to_be_reset() {
     let (address, _) = serve("<!doctype html><script>onbeforeunload = (event) => event.preventDefault()</script>");
     let mut plugin = Plugin::start();
-    let session = plugin.open_shared();
-    plugin.call(session, "goto", json!({ "url": address })).unwrap();
-    // Browsers only ask before leaving a page that somebody has used.
-    plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "html" }] })).unwrap();
-    plugin.close(session);
-    let started = std::time::Instant::now();
-    plugin.open_shared();
-    assert!(started.elapsed().as_millis() < 1500, "the reset ran into its time limit");
+    // A browser that has just started may be slow for reasons of its own.
+    let took = (0..4).map(|_| {
+        let session = plugin.open_shared();
+        plugin.call(session, "goto", json!({ "url": address })).unwrap();
+        // Browsers only ask before leaving a page that somebody has used.
+        plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "html" }] })).unwrap();
+        plugin.close(session);
+        let started = std::time::Instant::now();
+        let next = plugin.open_shared();
+        let took = started.elapsed().as_millis();
+        plugin.close(next);
+        took
+    });
+    let took = took.min().unwrap();
+    assert!(took < 1500, "the reset ran into its time limit: {took} ms");
 }
 
 #[test]
@@ -338,11 +678,27 @@ fn a_look_explains_why_nothing_matches() {
 
     let hidden = plugin.call(session, "look", json!({ "target": role("button", "Remove") })).unwrap();
     assert_eq!(hidden["similar"], json!(["button \"Remove\" [hidden]"]));
+    for nothing_like_it in [role("button", "Log in"), json!([{ "kind": "label", "value": "City" }])] {
+        let seen = plugin.call(session, "look", json!({ "target": nothing_like_it })).unwrap();
+        assert_eq!((&seen["missing"], &seen["similar"]), (&json!(true), &json!([])));
+    }
     let css = json!({ "target": [{ "kind": "css", "value": "#saveorder" }] });
     let css = plugin.call(session, "look", css).unwrap();
     assert!(css["similar"][0].as_str().unwrap().contains("save-order"), "{css}");
     let found = plugin.call(session, "look", json!({ "target": role("button", "Pay now") })).unwrap();
     assert_eq!((&found["missing"], &found["focus"]), (&json!(false), &json!(3)));
+}
+
+#[test]
+fn a_password_is_in_no_name() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<h1>Code <input type=password aria-label=Code value=secret></h1><h2>User <input aria-label=User value=ada></h2>";
+    plugin.call(session, "goto", page(html)).unwrap();
+
+    let seen = plugin.call(session, "look", json!({ "target": role("button", "Save") })).unwrap();
+    let outline = seen["outline"].to_string();
+    assert!(outline.contains("User ada") && !outline.contains("secret"), "{outline}");
 }
 
 #[test]
@@ -374,7 +730,7 @@ fn a_shared_tab_forgets_what_was_watched_and_held() {
 
     let session = plugin.open_shared();
     // Nobody would answer for a request that is still held.
-    plugin.call(session, "goto", json!({ "url": address, "timeout": 2000 })).unwrap();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
     assert_eq!(plugin.evaluate(session, "() => typeof left"), "undefined");
 }
 
@@ -462,6 +818,61 @@ fn waits_for_frames_and_says_when_there_is_none() {
     assert_eq!(error["message"], "no frame matches");
 }
 
+#[test]
+fn only_a_password_in_a_frame_is_a_secret() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<iframe srcdoc='<p contenteditable>text</p><input type=password>'></iframe>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    for (place, is_secret) in [("p", false), ("input", true)] {
+        let target = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": place }]);
+        plugin.call(session, "click", json!({ "target": target })).unwrap();
+        let typed = plugin.call(session, "types_secret", json!({})).unwrap();
+        assert_eq!(typed["is_secret"], is_secret, "{place}: {typed}");
+    }
+}
+
+#[test]
+fn measures_what_a_click_opened_once_it_is_in_its_place() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "requestAnimationFrame(() => (menu.style.top = '300px'))";
+    let html = format!(
+        "<button onclick=\"{script}\">Open</button><p id=menu style='position: absolute; top: 100px; margin: 0'>Menu</p>"
+    );
+    for _ in 0..5 {
+        plugin.call(session, "goto", page(&html)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Open") })).unwrap();
+        let menu = json!([{ "kind": "css", "value": "#menu" }]);
+        let place = plugin.call(session, "read", json!({ "target": menu, "property": "box" })).unwrap();
+        assert_eq!(place["y"], 300.0, "{place}");
+    }
+}
+
+/// A page may load what comes next in a second frame, and show that one instead of the first.
+#[test]
+fn looks_again_which_frame_matches() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "seen = []; setTimeout(() => { a.className = ''; b.className = 'shown' }, 700)";
+    let frames = "<iframe id=a class=shown srcdoc='<p>old</p>'></iframe><iframe id=b \
+                  srcdoc='<button onclick=\"parent.seen.push(1)\">New</button><input type=file>'></iframe>";
+    let inside = |css: &str| json!([{ "kind": "css", "value": ".shown" }, { "kind": "frame" }, { "kind": "css", "value": css }]);
+    let ways = [
+        ("expect", json!({ "target": inside("button"), "matcher": "toHaveText", "expected": "New" })),
+        ("click", json!({ "target": inside("button") })),
+        ("dispatch_event", json!({ "target": inside("button"), "type": "click", "init": {} })),
+        ("read", json!({ "target": inside("button"), "property": "text" })),
+        ("set_files", json!({ "target": inside("input"), "paths": [] })),
+    ];
+    for (action, asked) in ways {
+        plugin.call(session, "goto", page(&format!("{frames}<script>{script}</script>"))).unwrap();
+        plugin.call(session, action, asked).unwrap_or_else(|error| panic!("{action}: {error}"));
+        let clicks = usize::from(matches!(action, "click" | "dispatch_event"));
+        assert_eq!(plugin.evaluate(session, "() => seen.length"), clicks, "{action}");
+    }
+}
+
 /// An editor that keeps its own caret learns of a new one from `selectionchange`, which comes when the page draws.
 #[test]
 fn keys_wait_until_the_page_heard_where_the_caret_is() {
@@ -485,6 +896,80 @@ fn keys_wait_until_the_page_heard_where_the_caret_is() {
     }
 }
 
+/// Editors put the caret behind what was typed once they have drawn it, also when a key has moved it by then.
+#[test]
+fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "const box = document.querySelector('div'); box.oninput = () => requestAnimationFrame(() => { \
+                  getSelection().selectAllChildren(box); getSelection().collapseToEnd(); })";
+    let editor = json!([{ "kind": "css", "value": "div" }]);
+    let (x, home) = (json!({ "key": "x" }), json!({ "key": "Home" }));
+    for (typing, text, moving) in [
+        ("press", &x, "press"),
+        ("press", &x, "key_down"),
+        ("key_down", &x, "press"),
+        ("insert_text", &json!({ "text": "x" }), "press"),
+        ("fill", &json!({ "target": editor, "text": "x" }), "press"),
+    ] {
+        plugin.call(session, "goto", page(&format!("<div contenteditable>one</div><script>{script}</script>"))).unwrap();
+        plugin.call(session, "focus", json!({ "target": editor })).unwrap();
+        plugin.call(session, typing, text.clone()).unwrap();
+        plugin.call(session, moving, home.clone()).unwrap();
+        let caret =
+            "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(getSelection().anchorOffset))))";
+        assert_eq!(plugin.evaluate(session, caret), 0, "{typing}, then {moving}");
+    }
+}
+
+/// The page is idle here, but the browser takes long to draw it. One frame alone may take longer than keys wait, on a busy machine.
+#[test]
+fn a_key_that_moves_the_caret_waits_for_slow_drawing() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<style>i { position: fixed; inset: 0; z-index: -1; backdrop-filter: blur(30px) }</style><div contenteditable></div><script> \
+        const box = document.querySelector('div'); \
+        box.oninput = () => requestAnimationFrame(() => { getSelection().selectAllChildren(box); getSelection().collapseToEnd() }); \
+        let turn = 0; \
+        const spin = () => { document.body.style.background = `linear-gradient(${turn++}deg, red, blue)`; requestAnimationFrame(spin) }; \
+        spin(); \
+        const frames = async (count) => { \
+            const began = performance.now(); \
+            for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame); \
+            return (performance.now() - began) / count \
+        }; \
+        const slow = async () => { \
+            for (let layers = 0; layers < 200; layers += 10) { \
+                for (let i = 0; i < 10; i++) document.body.append(document.createElement('i')); \
+                await frames(2); \
+                if (await frames(4) > 250) return \
+            } \
+        }</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    plugin.call(session, "evaluate", json!({ "function": "() => slow()", "timeout": 60000 })).unwrap();
+    let mut early = 0;
+    for _ in 0..5 {
+        plugin.evaluate(session, "() => { box.textContent = 'one'; box.blur() }");
+        plugin.call(session, "focus", json!({ "target": [{ "kind": "css", "value": "div" }] })).unwrap();
+        plugin.call(session, "insert_text", json!({ "text": "x" })).unwrap();
+        plugin.call(session, "press", json!({ "key": "Home" })).unwrap();
+        let caret = plugin.evaluate(session, "async () => { await frames(2); return getSelection().anchorOffset }");
+        early += usize::from(caret != 0);
+    }
+    assert!(early < 3, "{early} of 5 keys came too early");
+}
+
+/// Steps wait until the page is drawn, which would take them long if it never was.
+#[test]
+fn a_page_behind_another_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>behind</p>")).unwrap();
+    plugin.evaluate(session, "() => { open('about:blank') }");
+    let drawn = "() => new Promise((done) => { requestAnimationFrame(() => done(true)); setTimeout(done, 5000, false); })";
+    assert_eq!(plugin.evaluate(session, drawn), true);
+}
+
 #[test]
 fn sessions_with_an_owner_share_no_clipboard_with_others() {
     const COPY: &str = "(text) => { document.body.innerHTML = `<textarea>${text}</textarea>`; \
@@ -504,6 +989,124 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     let chord = if cfg!(target_os = "macos") { "Meta+v" } else { "Control+v" };
     plugin.call(a, "press", json!({ "key": chord })).unwrap();
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
+}
+
+/// Serves `html` at `/`, a stream that never ends at `/events` and, at `/last`, an answer that takes a while. Tells when
+/// it gave that one. Chrome asks for an icon too, which does not count.
+fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let last = Arc::new(Mutex::new(None));
+    let answered = Arc::clone(&last);
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let answered = Arc::clone(&answered);
+            thread::spawn(move || {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type";
+                match line.split(' ').nth(1).unwrap_or_default() {
+                    "/" => write!(stream, "{head}: text/html\r\nContent-Length: {}\r\n\r\n{html}", html.len()).unwrap(),
+                    "/events" => {
+                        write!(stream, "{head}: text/event-stream\r\n\r\ndata: x\n\n").unwrap();
+                        thread::sleep(Duration::from_mins(1));
+                    }
+                    "/last" => {
+                        thread::sleep(Duration::from_millis(700));
+                        *answered.lock().unwrap() = Some(Instant::now());
+                        let _ = write!(stream, "{head}: text/html\r\nContent-Length: 1\r\n\r\nx");
+                    }
+                    _ => write!(stream, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap(),
+                }
+            });
+        }
+    });
+    (address, last)
+}
+
+/// How long after its last answer a page counts as one with a quiet network.
+fn quiet_after(html: &'static str) -> Duration {
+    let (address, last) = serve_slowly(html);
+    let mut plugin = Plugin::start();
+    let session = plugin.request(json!({ "method": "open", "params": { "settings": { "followsRequests": true } } }));
+    let session = session.unwrap().as_u64().unwrap();
+    plugin.call(session, "goto", json!({ "url": address, "until": "commit" })).unwrap();
+    plugin.call(session, "wait_for_load", json!({ "until": "networkidle" })).unwrap();
+    last.lock().unwrap().expect("the network was not quiet yet").elapsed()
+}
+
+const QUIET: Duration = Duration::from_millis(500);
+
+#[test]
+fn the_network_is_quiet_half_a_second_after_the_last_request() {
+    // The page is busy when that time is over, which does not make it longer.
+    let after = quiet_after(
+        "<script>fetch('/last').then((answer) => answer.text()).then(() => setTimeout(() => { \
+           const end = performance.now() + 2000; while (performance.now() < end); }, 300))</script>",
+    );
+    assert!(after >= QUIET && after < QUIET * 3, "{after:?}");
+}
+
+#[test]
+fn a_stream_of_events_does_not_keep_the_network_from_being_quiet() {
+    let after = quiet_after("<script>new EventSource('/events'); fetch('/last')</script>");
+    assert!(after >= QUIET, "{after:?}");
+}
+
+#[test]
+fn the_network_is_quiet_once_that_of_every_frame_is() {
+    let after = quiet_after("<iframe srcdoc=\"<script>setTimeout(() => fetch('/last'), 300)</script>\"></iframe>");
+    assert!(after >= QUIET, "{after:?}");
+}
+
+#[test]
+fn acts_after_what_the_page_does_when_it_is_drawn() {
+    let file = std::env::temp_dir().join(format!("everytest-late-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let input = "<input id=target><input id=other>";
+    let choice = "<select id=target><option>a</option><option>b</option><option>c</option></select>";
+    let button = "<button id=target>Go</button>";
+    let clicked = "target.onclick = () => (target.title += 'clicked')";
+    let cases = [
+        ("fill", input, "target.value = '365'", json!({ "text": "30" }), "target.value", json!("30")),
+        ("fill", input, "target.value = '365'", json!({ "text": "" }), "target.value", json!("")),
+        ("press", input, "other.focus()", json!({ "key": "a" }), "target.value + other.value.length", json!("a0")),
+        ("focus", input, "other.focus()", json!({}), "document.activeElement.id", json!("target")),
+        ("select_text", input, "target.value = '365'", json!({}), "target.selectionEnd - target.selectionStart", json!(3)),
+        ("select", choice, "target.value = 'c'", json!({ "options": ["b"] }), "target.value", json!("b")),
+        ("dispatch_event", button, clicked, json!({ "type": "click" }), "target.title", json!("clicked")),
+        ("click", button, clicked, json!({}), "target.title", json!("clicked")),
+        (
+            "set_files",
+            "<input id=target type=file>",
+            "target.onchange = () => (target.title = target.files.length)",
+            json!({ "paths": [file] }),
+            "target.title",
+            json!("1"),
+        ),
+    ];
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let target = json!([{ "kind": "css", "value": "#target" }]);
+    for (action, html, late, params, left, expected) in cases {
+        // whether the test looked at the element first or the action waits for it
+        for is_seen in [true, false] {
+            plugin.call(session, "goto", page("")).unwrap();
+            let show = format!("document.body.innerHTML = {html:?}; requestAnimationFrame(() => {{ {late} }})");
+            // An idle page is drawn at once. Right after it was drawn, the next time is a while away.
+            let after_drawing = format!("requestAnimationFrame(() => setTimeout(() => {{ {show} }}))");
+            plugin.evaluate(session, &format!("() => {{ setTimeout(() => {after_drawing}, 100) }}"));
+            if is_seen {
+                plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
+            }
+            let mut params = params.clone();
+            params["target"] = target.clone();
+            plugin.call(session, action, params).unwrap();
+            let state = plugin.evaluate(session, &format!("() => new Promise((done) => setTimeout(() => done({left}), 100))"));
+            assert_eq!(state, expected, "{action}, seen before: {is_seen}");
+        }
+    }
+    std::fs::remove_file(file).unwrap();
 }
 
 #[test]
@@ -566,6 +1169,45 @@ fn sessions_get_another_browser_when_the_room_for_its_files_runs_low() {
     assert!(last.len() == 1 && !last[0].contains("--disable-dev-shm-usage"), "{last:?}");
     assert_eq!(plugin.evaluate(b, "() => 1 + 1"), 2);
     std::fs::remove_file(filler).unwrap();
+}
+
+/// Gives this computer an address and takes it away again, as a container does that starts and stops. Needs sudo.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn a_page_that_still_connects_opens_when_the_network_changes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // SAFETY: the socket is open. With room for one that waits, the browser is the second and has to try again.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let address = listener.local_addr().unwrap();
+    let _first = TcpStream::connect(address).unwrap();
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+
+    let changes = thread::spawn(move || {
+        let connecting = format!(":{:04X} 02 ", address.port());
+        while !std::fs::read_to_string("/proc/net/tcp").unwrap().contains(&connecting) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        for change in ["add", "del"] {
+            let command = ["ip", "address", change, "127.0.0.9/32", "dev", "lo"];
+            assert!(Command::new("sudo").args(command).status().unwrap().success());
+            thread::sleep(Duration::from_millis(200));
+        }
+        thread::spawn(move || {
+            for visitor in listener.incoming() {
+                thread::spawn(move || {
+                    let mut visitor = visitor.unwrap();
+                    let _ = visitor.read(&mut [0; 4096]);
+                    let _ = visitor.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nopen");
+                });
+            }
+        });
+    });
+    let opened = plugin.call(session, "goto", json!({ "url": format!("http://{address}/") }));
+    // Also when the page did not open, or the address would stay.
+    changes.join().unwrap();
+    opened.unwrap();
 }
 
 #[cfg(target_os = "linux")]

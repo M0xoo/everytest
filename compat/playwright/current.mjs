@@ -6,13 +6,46 @@ const steps = new AsyncLocalStorage();
 /** The real time; a test that is replayed sees the time of its first run. */
 export const now = Date.now;
 
-export const current = { connection: null, config: null, project: null, test: null, journal: null };
+export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null };
 
 /** Milliseconds a call may take: its own limit, but never past the end of the test. */
 export function timeLeft(limit) {
   const untilDeadline = current.test ? Math.max(1, current.test.deadline - now()) : Infinity;
   const left = Math.min(limit || Infinity, untilDeadline);
   return Number.isFinite(left) ? Math.ceil(left) : 24 * 60 * 60 * 1000;
+}
+
+/** Tells the engine what this worker does from now on, and how many milliseconds that may still take. Nothing may take for ever. */
+export const doing = (what, left = Infinity) => current.connection.send({ doing: { what, left: Number.isFinite(left) ? Math.max(0, Math.round(left)) : null } });
+
+/** Before code of the user's that may never wait: the engine has to know what it is busy with. */
+export async function told() {
+  if (current.connection.isBehind) await current.connection.caughtUp();
+}
+
+/** Does `work` for as long as `time`, which `test.setTimeout()` can change meanwhile. Zero is no limit. */
+export async function within(time, exceeded, work) {
+  const began = now();
+  const before = current.limit;
+  let timer;
+  let expire;
+  const expired = new Promise((_, reject) => (expire = reject));
+  const set = (time) => {
+    clearTimeout(timer);
+    const left = time ? began + time - now() : Infinity;
+    doing(time ? exceeded(time) : '', left);
+    if (time) timer = setTimeout(() => expire(new Error(`${exceeded(time)}.`)), left);
+  };
+  current.limit = set;
+  set(time);
+  try {
+    await told();
+    return await Promise.race([work(), expired]);
+  } finally {
+    clearTimeout(timer);
+    current.limit = before;
+    doing('Cleaning up');
+  }
 }
 
 /** Records `run` in the test's timeline, nested under the step it happens in. */
@@ -66,10 +99,18 @@ export async function apiCall(title, run) {
   }
 }
 
-/** Makes missing members fail loudly, so an unported test never passes by accident. */
-export function strictApi(object, name) {
+/** Fails for options that would be left out. */
+export function refuse(title, options) {
+  const names = Object.keys(options).filter((name) => options[name] !== undefined && options[name] !== false);
+  if (!names.length) return;
+  throw new Error(`${title} with the option${names.length > 1 ? 's' : ''} "${names.join('", "')}" is not supported by EveryTest yet`);
+}
+
+/** Makes missing members fail loudly, so an unported test never passes by accident. `onUse` hears of every use. */
+export function strictApi(object, name, onUse) {
   return new Proxy(object, {
     get(target, property) {
+      if (typeof property === 'string' && property !== 'then') onUse?.();
       if (property in target || typeof property === 'symbol' || property === 'then' || property === 'toJSON') {
         const value = target[property];
         return typeof value === 'function' ? value.bind(target) : value;

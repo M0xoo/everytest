@@ -1,6 +1,8 @@
 //! What a Playwright config says, settled for each project.
 
 use std::{
+    cell::OnceCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -14,6 +16,7 @@ use super::{
     value::{Fields, Flow, Regex, Stop, Value},
 };
 use crate::{
+    run::in_either_spelling,
     web_server::WebServer,
     worker::{self, Shard, Snapshots},
 };
@@ -48,23 +51,30 @@ pub struct Config {
     pub global_timeout: Duration,
     pub fails_on_flaky: bool,
     pub is_quiet: bool,
+    /// Programs that are plugins by these names.
+    plugins: std::collections::BTreeMap<String, String>,
     pub web_servers: Vec<WebServer>,
     pub projects: Vec<Rc<Project>>,
     pub global_setup: Vec<PathBuf>,
     pub global_teardown: Vec<PathBuf>,
     /// As it was written.
     pub value: Value,
+    /// As tests see it, all of them the same.
+    described: OnceCell<Value>,
 }
 
 pub struct Project {
     pub name: String,
     pub test_dir: PathBuf,
+    /// Leaves out the tests that `.gitignore` names.
+    pub respects_git_ignore: bool,
     pub matches: Patterns,
     pub ignores: Patterns,
     pub grep: Patterns,
     pub grep_invert: Patterns,
     pub dependencies: Vec<String>,
     pub teardown: Option<String>,
+    pub workers: Option<String>,
     pub retries: u32,
     /// How often to run every test.
     pub rounds: u32,
@@ -120,6 +130,10 @@ impl Patterns {
     pub fn match_any(&self, text: &str) -> bool {
         self.0.iter().any(|pattern| pattern.matches(text))
     }
+
+    pub fn match_path(&self, path: &str) -> bool {
+        in_either_spelling(path, |path| self.match_any(path))
+    }
 }
 
 fn first_of(values: [Value; 2]) -> Value {
@@ -141,9 +155,26 @@ fn merged(below: &Value, above: &Value) -> Fields {
     fields
 }
 
+/// The tsconfig that a config names for all files.
+pub fn tsconfig(config: &Value, root: &Path) -> Flow<Option<PathBuf>> {
+    match config.field("tsconfig") {
+        Value::Undefined => Ok(None),
+        Value::Text(name) => {
+            let file = root.join(name.to_string());
+            if file.exists() { Ok(Some(file)) } else { Err(Stop::error("config.tsconfig does not exist")) }
+        }
+        _ => Err(Stop::error("config.tsconfig must be a string")),
+    }
+}
+
 /// The config with what the command line replaces in it, for every project.
-pub fn replaced(config: &Value, overrides: &Json) -> Value {
+pub fn replaced(config: &Value, overrides: &Json) -> Flow<Value> {
     let overrides = Value::from_json(overrides);
+    if let (Value::List(_), Value::List(_)) = (overrides.field("projects"), config.field("projects")) {
+        return Err(Stop::error(
+            "Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.",
+        ));
+    }
     let replace = |below: &Value| {
         let mut fields = merged(below, &overrides);
         fields.insert("use".into(), Value::object(merged(&below.field("use"), &overrides.field("use"))));
@@ -154,10 +185,49 @@ pub fn replaced(config: &Value, overrides: &Json) -> Value {
         let projects: Vec<_> = projects.borrow().iter().map(|project| Value::object(replace(project))).collect();
         fields.insert("projects".into(), Value::list(projects));
     }
-    Value::object(fields)
+    Ok(Value::object(fields))
 }
 
-pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
+/// The address tests start from when the config names none: the one server that is known by its port. The server and the
+/// tests find it in the environment, too.
+fn usual_address(config: &Value, environment: &Value) -> Fields {
+    const NAME: &str = "PLAYWRIGHT_TEST_BASE_URL";
+    if let (port @ Value::Number(_), Value::Object(variables)) = (config.field("webServer").field("port"), environment) {
+        let address = format!("http://localhost:{}", port.to_text());
+        variables.fields.borrow_mut().insert(NAME.into(), address.as_str().into());
+    }
+    let given = environment.field(NAME);
+    if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
+}
+
+/// The variables a server gets from the config, beside those it names. `NO_COLOR` is for servers, too, where Playwright gives
+/// them colors all the same.
+fn variables(environment: &Value, server: &Value) -> HashMap<String, String> {
+    let mut all = HashMap::from([("BROWSER".to_owned(), "none".to_owned())]);
+    if !environment.field("NO_COLOR").is_true() {
+        all.extend(["FORCE_COLOR", "DEBUG_COLORS"].map(|name| (name.to_owned(), "1".to_owned())));
+    }
+    let given = merged(environment, &server.field("env")).into_iter().filter(|(name, value)| {
+        !matches!(value, Value::Undefined) && !matches!(&**name, "TEST_WORKER_INDEX" | "TEST_PARALLEL_INDEX")
+    });
+    all.extend(given.map(|(name, value)| (name.to_string(), value.to_text().to_string())));
+    all
+}
+
+fn pattern(value: &Value) -> Option<Json> {
+    let Value::Regex(regex) = value else { return None };
+    Some(json!({ "source": &*regex.source, "flags": &*regex.flags }))
+}
+
+/// How a server is asked to end.
+fn shutdown(given: &Value) -> Option<Json> {
+    given
+        .is_true()
+        .then(|| json!({ "signal": given.field("signal").to_text(), "timeout": whole(&given.field("timeout")).unwrap_or(0) }))
+}
+
+/// What a config says, with the variables that were there once it was read.
+pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> {
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
         _ => vec![Value::object(Fields::new())],
@@ -167,20 +237,27 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
         Value::Undefined => Vec::new(),
         server => vec![server],
     };
+    let plugins = config.field("plugins").to_json().unwrap_or_else(|| serde_json::json!({}));
+    let plugins = serde_json::from_value(plugins)
+        .map_err(|_| Stop::error("`plugins` in the config has a program for each name: { notes: './tools/notes.mjs' }"))?;
     let test_dir = config.field("testDir");
+    let usual = Value::object(usual_address(config, environment));
+    let shared = Value::object(merged(&usual, &config.field("use")));
     let projects = projects.iter().map(|project| {
         // What the project does not say, the config says for all of them.
         let either = |name: &str| first_of([project.field(name), config.field(name)]);
         let path =
             |value: Value, missing: &str| super::snapshots::normal(&root.join(value.as_text().map_or(missing, |path| path)));
-        let options = merged(&config.field("use"), &project.field("use"));
+        let options = merged(&shared, &project.field("use"));
         let usual_match = super::builtins::regex(r".*\.(spec|test)\.[cm]?[jt]sx?$".into(), "".into())?;
         let expect = merged(&config.field("expect"), &project.field("expect"));
         let texts = |value: Value| match value {
             Value::List(list) => list.borrow().iter().map(Value::to_text).collect(),
             _ => Vec::new(),
         };
-        let project_dir = path(first_of([project.field("testDir"), test_dir.clone()]), "");
+        let given_dir = first_of([project.field("testDir"), test_dir.clone()]);
+        let respects_git_ignore = first_of([either("respectGitIgnore"), (!given_dir.is_true()).into()]).is_true();
+        let project_dir = path(given_dir, "");
         Ok(Rc::new(Project {
             name: project.field("name").as_text().map(ToString::to_string).unwrap_or_default(),
             snapshot_dir: match either("snapshotDir") {
@@ -188,6 +265,7 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
                 _ => project_dir.clone(),
             },
             test_dir: project_dir,
+            respects_git_ignore,
             root: root.to_owned(),
             snapshot_template: either("snapshotPathTemplate").as_text().map(ToString::to_string),
             update_snapshots: config.field("updateSnapshots").as_text().and_then(|mode| Snapshots::read(mode)),
@@ -198,6 +276,7 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
             grep_invert: Patterns::read(&either("grepInvert"))?,
             dependencies: texts(project.field("dependencies")),
             teardown: project.field("teardown").as_text().map(ToString::to_string),
+            workers: workers(project),
             retries: whole(&either("retries")).unwrap_or(0),
             rounds: whole(&either("repeatEach")).unwrap_or(1),
             timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
@@ -216,16 +295,22 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
             _ => None,
         };
         let directory = server.field("cwd").as_text().map_or_else(|| root.to_owned(), |path| root.join(&**path));
+        let is = |name: &str, wanted: &str| server.field(name).as_text().is_some_and(|text| &**text == wanted);
         let described = json!({
             "command": server.field("command").to_text(),
             "cwd": directory,
             "url": url,
+            "by_port": matches!(server.field("port"), Value::Number(_)),
+            "ignore_https_errors": server.field("ignoreHTTPSErrors").is_true(),
             "reuse": server.field("reuseExistingServer").is_true(),
-            "timeout": whole(&server.field("timeout")).unwrap_or(60_000),
-            "env": server.field("env").to_json().unwrap_or_else(|| json!({})),
-            "name": server.field("name").as_text().map_or_else(|| "WebServer".to_owned(), |name| name.to_string()),
-            "shows_stdout": server.field("stdout").as_text().is_some_and(|mode| &**mode == "pipe"),
-            "shows_stderr": server.field("stderr").as_text().is_none_or(|mode| &**mode != "ignore"),
+            "timeout": whole(&server.field("timeout")).filter(|limit| *limit > 0).unwrap_or(60_000),
+            "env": variables(environment, server),
+            "name": server.field("name").as_text().map(ToString::to_string),
+            "prints_out": is("stdout", "pipe"),
+            "prints_err": !is("stderr", "ignore"),
+            "out_when_ready": pattern(&server.field("wait").field("stdout")),
+            "err_when_ready": pattern(&server.field("wait").field("stderr")),
+            "shutdown": shutdown(&server.field("gracefulShutdown")),
         });
         serde_json::from_value(described).map_err(|error| Stop::error(format!("the `webServer` of the config: {error}")))
     });
@@ -236,7 +321,7 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
     };
     Ok(Config {
         root: root.to_owned(),
-        workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
+        workers: workers(config),
         forbid_only: config.field("forbidOnly").is_true(),
         max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
         shard: config.field("shard").to_json().and_then(|shard| serde_json::from_value(shard).ok()),
@@ -247,8 +332,15 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
         projects: projects.collect::<Flow<_>>()?,
         global_setup: paths(&config.field("globalSetup")),
         global_teardown: paths(&config.field("globalTeardown")),
+        plugins,
         value: config.clone(),
+        described: OnceCell::new(),
     })
+}
+
+/// How many workers a config or one of its projects asks for.
+fn workers(asking: &Value) -> Option<String> {
+    Some(asking.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text())
 }
 
 impl Config {
@@ -260,6 +352,7 @@ impl Config {
                 name: project.name.clone(),
                 dependencies: project.dependencies.clone(),
                 teardown: project.teardown.clone(),
+                workers: project.workers.clone(),
                 browser: browser.as_text().map_or("chromium", |browser| browser).to_owned(),
             }
         });
@@ -274,6 +367,9 @@ impl Config {
             quiet: self.is_quiet,
             test_root: self.test_root(),
             reporter: self.value.field("reporter").to_json().unwrap_or_default(),
+            plugins: self.plugins.clone(),
+            formats: self.value.field("formats").to_json().unwrap_or_default(),
+            secrets: self.value.field("secrets").to_json().unwrap_or_default(),
             described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),
@@ -291,7 +387,7 @@ pub fn devices() -> Value {
 }
 
 impl Config {
-    fn test_root(&self) -> PathBuf {
+    pub fn test_root(&self) -> PathBuf {
         let folder = self.value.field("testDir");
         super::snapshots::normal(&folder.as_text().map_or_else(|| self.root.clone(), |folder| self.root.join(&**folder)))
     }
@@ -318,6 +414,10 @@ impl Config {
 
     /// The config as tests see it.
     pub fn describe(&self) -> Value {
+        self.described.get_or_init(|| self.to_value()).clone()
+    }
+
+    fn to_value(&self) -> Value {
         let workers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
         let fields: [(&str, Value); 8] = [
             ("rootDir", self.test_root().display().to_string().into()),
@@ -335,14 +435,29 @@ impl Config {
 
 /// The project as tests see it.
 pub fn describe(project: &Project) -> Value {
-    let fields: [(&str, Value); 7] = [
+    let fields: [(&str, Value); 9] = [
         ("repeatEach", f64::from(project.rounds).into()),
         ("name", project.name.as_str().into()),
         ("testDir", project.test_dir.display().to_string().into()),
+        ("outputDir", project.output_dir.display().to_string().into()),
+        ("snapshotDir", project.snapshot_dir.display().to_string().into()),
         ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),
         ("retries", f64::from(project.retries).into()),
         ("metadata", project.metadata.clone()),
         ("use", project.options.clone()),
     ];
     Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_files_by_patterns() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        let matches = |glob: &str| Patterns::read(&glob.into()).ok().unwrap().match_path(&file.to_string_lossy());
+        assert!(["tests/**", "**/tests/*.spec.ts", "a.spec.ts"].into_iter().all(matches));
+        assert!(!["test/**", "tests/b.spec.ts"].into_iter().any(matches));
+    }
 }

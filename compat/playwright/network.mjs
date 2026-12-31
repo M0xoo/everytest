@@ -1,7 +1,7 @@
 // Requests, responses and routes as Playwright's tests see them, built from what the browser plugin tells.
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { strictApi } from './current.mjs';
+import { current, strictApi } from './current.mjs';
 
 const lowerCase = (headers) => Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 const listed = (headers) => Object.entries(headers).flatMap(([name, value]) => String(value).split('\n').map((one) => ({ name, value: one })));
@@ -83,6 +83,9 @@ export class Request extends Headed {
       throw new Error(`POST data is not a valid JSON object: ${text}`);
     }
   }
+  frame() {
+    return this._page._frame(this.#raw.frame);
+  }
   redirectedFrom() {
     return this.#from?._api ?? null;
   }
@@ -101,18 +104,25 @@ export class Request extends Headed {
 
 export class Response extends Headed {
   #raw;
+  _isOfNavigation = false;
   constructor(request, raw) {
     super(raw.headers);
     this.#raw = raw;
     this._request = request;
     request._response = this;
-    this._api = strictApi(this, 'response');
+    this._api = strictApi(this, 'response', () => {
+      // The page is loaded again before the test goes on, and may come with another answer then.
+      if (this._isOfNavigation && current.journal) current.journal.cannotRepeat = true;
+    });
   }
   _complete() {
     return this._request._ended.promise;
   }
   request() {
     return this._request._api;
+  }
+  frame() {
+    return this._request.frame();
   }
   url() {
     return this.#raw.url;
@@ -153,9 +163,22 @@ export class Traffic {
   #page;
   #emit;
   #requests = new Map();
+  /** The last request for a document of each frame; the main one has no id. */
+  #documents = new Map();
   constructor(page, emit) {
     this.#page = page;
     this.#emit = emit;
+  }
+
+  forgetDocument(frame) {
+    this.#documents.delete(frame);
+  }
+  /** The answer that brought the document, or null if none was asked for since it was forgotten. */
+  async document(frame) {
+    const request = this.#documents.get(frame);
+    const response = (await request?.response()) ?? null;
+    if (response) request._response._isOfNavigation = true;
+    return response;
   }
 
   hear(event, data) {
@@ -169,6 +192,7 @@ export class Traffic {
         request._to = next;
       }
       this.#requests.set(data.id, next);
+      if (data.navigation) this.#documents.set(data.frame ?? undefined, next);
       this.#emit('request', next._api);
     } else if (!request) {
       // It began before anyone listened.

@@ -6,11 +6,10 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, Setup, View, from_json};
+use everytest_plugin_sdk::{PluginError, Result, Setup, Typed, View, from_json, phases};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
-    process::Child,
     sync::{Mutex as Turn, watch},
     time::{Instant, timeout, timeout_at},
 };
@@ -18,7 +17,7 @@ use tokio::{
 use crate::{
     film::Film,
     picture::Painter,
-    pty::{self, Pty, Size},
+    pty::{self, Child, Echo, Line, Pty, Size},
     screen::Screen,
 };
 
@@ -91,7 +90,6 @@ impl State {
 
 struct Running {
     pty: Pty,
-    group: u32,
     /// Held while writing, so that what two calls type does not mix. It has the time of the last key that may have made
     /// the program do something, unless that is settled.
     turn: Turn<Option<Instant>>,
@@ -119,16 +117,16 @@ impl Shared {
 }
 
 /// A command as a test writes it: a line for the shell, or a program and its arguments.
-pub fn command_line(value: &Value) -> Result<Vec<String>> {
-    let line = match value {
-        Value::String(line) => vec!["/bin/sh".to_owned(), "-c".to_owned(), line.clone()],
+pub fn command_line(value: &Value) -> Result<Line> {
+    let parts: Vec<_> = match value {
+        Value::String(line) => return Ok(Line::Shell(line.clone())),
         Value::Array(parts) => parts.iter().filter_map(|part| part.as_str().map(ToOwned::to_owned)).collect(),
         _ => Vec::new(),
     };
-    if line.is_empty() {
+    if parts.is_empty() {
         Err(PluginError::invalid("expected a command, or a list of a program and its arguments"))
     } else {
-        Ok(line)
+        Ok(Line::Program(parts))
     }
 }
 
@@ -154,21 +152,22 @@ impl Terminal {
         self.shared.state()
     }
 
-    pub fn command(&self, line: &[String], options: &Options) -> tokio::process::Command {
+    pub fn command(&self, line: &Line, options: &Options) -> Result<tokio::process::Command> {
         let mut env = self.setup.env.clone();
         for (name, value) in self.options.env.iter().chain(&options.env) {
+            pty::forget(&mut env, name);
             match value {
-                Value::Null => drop(env.remove(name)),
+                Value::Null => {}
                 Value::String(text) => drop(env.insert(name.clone(), text.clone())),
                 other => drop(env.insert(name.clone(), other.to_string())),
             }
         }
         let directory = options.cwd.as_ref().or(self.options.cwd.as_ref());
         let directory = directory.map_or_else(|| self.setup.directory.clone(), |cwd| self.setup.directory.join(cwd));
-        pty::command(line, &directory, &env)
+        pty::command(line, &directory, &env).map_err(|error| cannot_run(line, &error))
     }
 
-    pub fn run(&self, line: &[String], shown: String, options: &Options) -> Result<()> {
+    pub fn run(&self, line: &Line, shown: String, options: &Options) -> Result<()> {
         let mut running = self.running.lock().unwrap();
         if self.state().program == Program::Running {
             return Err(PluginError::invalid(format!("{} is still running in this terminal", self.state().command)));
@@ -179,10 +178,9 @@ impl Terminal {
             *size
         };
         checked(size)?;
-        let (pty, child) = pty::start(self.command(line, options), size)
-            .map_err(|error| PluginError::invalid(format!("cannot run {}: {error}", line[0])))?;
+        let (pty, child) = pty::start(self.command(line, options)?, size).map_err(|error| cannot_run(line, &error))?;
         self.state().start(size, shown);
-        let program = Arc::new(Running { pty, group: child.id().unwrap_or_default(), turn: Turn::default() });
+        let program = Arc::new(Running { pty, turn: Turn::default() });
         *running = Some(Arc::clone(&program));
         tokio::spawn(watch_program(Arc::clone(&self.shared), program, child));
         Ok(())
@@ -194,22 +192,66 @@ impl Terminal {
         let mut changes = self.shared.changed.subscribe();
         let end = pressed + LONGEST_REACTION;
         let mut quiet = pressed + QUIET;
+        let began = Instant::now();
+        let mut changed = began;
         while timeout_at(quiet.min(end), changes.changed()).await.is_ok() && Instant::now() < end {
-            quiet = Instant::now() + QUIET;
+            changed = Instant::now();
+            quiet = changed + QUIET;
         }
+        phases::note(phases::HANDLE, None, began, changed - began);
+        // That it was the last change is only known now.
+        phases::note(phases::NOTICE, None, changed, changed.elapsed());
     }
 
     /// Types something, made by `bytes` from what the program asked of its terminal.
     pub async fn send(&self, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<()> {
+        self.send_text("", bytes).await.map(drop)
+    }
+
+    /// The same for a `text` that someone types. Answers whether it went where a password goes.
+    pub async fn send_text(&self, text: &str, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<Typed> {
         let program = self.running()?;
         let bytes = bytes(&self.state().screen)?;
         let mut turn = program.turn.lock().await;
         if let Some(pressed) = turn.take() {
             self.react(pressed).await;
         }
+        // Only now: the last key may have made the program ask for a password.
+        let echo = program.pty.echo();
+        let before = self.count(text);
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);
-        Ok(())
+        drop(turn);
+        let is_secret = match echo {
+            Echo::Nobody => true,
+            Echo::Program if !text.trim().is_empty() => !self.comes_up(text, before).await,
+            _ => false,
+        };
+        Ok(Typed { is_secret })
+    }
+
+    /// How often the screen says `text`, wherever its lines break.
+    fn count(&self, text: &str) -> usize {
+        let packed = |text: &str| text.split_whitespace().collect::<String>();
+        let text = packed(text);
+        if text.is_empty() { 0 } else { packed(&self.state().screen.lines().concat()).matches(&text).count() }
+    }
+
+    /// Waits for a program that shows by itself what is typed. One that asks for a password shows dots, or nothing.
+    async fn comes_up(&self, text: &str, before: usize) -> bool {
+        let mut changes = self.shared.changed.subscribe();
+        let end = Instant::now() + LONGEST_REACTION;
+        let mut quiet = end;
+        loop {
+            if self.count(text) > before {
+                return true;
+            }
+            let is_running = self.state().program == Program::Running;
+            if !is_running || !matches!(timeout_at(quiet.min(end), changes.changed()).await, Ok(Ok(()))) {
+                return false;
+            }
+            quiet = Instant::now() + QUIET;
+        }
     }
 
     fn running(&self) -> Result<Arc<Running>> {
@@ -243,9 +285,8 @@ impl Terminal {
         Ok(())
     }
 
-    pub fn signal(&self, signal: i32) -> Result<()> {
-        pty::signal(self.running()?.group, signal);
-        Ok(())
+    pub fn signal(&self, name: &str) -> Result<()> {
+        self.running()?.pty.signal(name)
     }
 
     /// Waits until `check` has an answer. Until then it says why not, which the error after `limit` repeats.
@@ -253,6 +294,12 @@ impl Terminal {
         let deadline = Instant::now() + limit;
         let mut changes = self.shared.changed.subscribe();
         let mut drawing_since = None;
+        let mut waiting_since = None;
+        let waited = |since: Option<Instant>, kind: &str, detail: Option<&str>| {
+            if let Some(since) = since {
+                phases::note(kind, detail.map(ToOwned::to_owned), since, since.elapsed());
+            }
+        };
         loop {
             changes.borrow_and_update();
             let is_drawing = self.state().screen.modes.is_drawing;
@@ -265,11 +312,18 @@ impl Terminal {
             let is_over = Instant::now() >= deadline;
             if !is_drawing || Instant::now() >= patience {
                 match check(&self.state())? {
-                    Ok(value) => return Ok(value),
-                    Err(reason) if is_over => return Err(PluginError::timeout(reason)),
+                    Ok(value) => {
+                        waited(waiting_since, phases::CONDITION, None);
+                        return Ok(value);
+                    }
+                    Err(reason) if is_over => {
+                        waited(waiting_since, phases::LIMIT, Some(phases::CONDITION));
+                        return Err(PluginError::timeout(reason));
+                    }
                     Err(_) => {}
                 }
             }
+            waiting_since.get_or_insert_with(Instant::now);
             let next = if Instant::now() < patience { patience } else { deadline };
             let _ = timeout_at(next, changes.changed()).await;
         }
@@ -349,17 +403,25 @@ impl Terminal {
         let Some(program) = self.running.lock().unwrap().take() else { return };
         let mut changes = self.shared.changed.subscribe();
         if self.state().program == Program::Running {
-            pty::signal(program.group, libc::SIGHUP);
+            program.pty.hang_up();
             let ended = async { while self.state().program == Program::Running && changes.changed().await.is_ok() {} };
             let _ = timeout(FAREWELL, ended).await;
         }
         // Whatever it left behind.
-        pty::signal(program.group, libc::SIGKILL);
+        program.pty.kill();
     }
 }
 
 /// What was looked for, or why it is not there yet.
 pub type Outcome<T> = std::result::Result<T, String>;
+
+pub fn cannot_run(line: &Line, error: &std::io::Error) -> PluginError {
+    let program = match line {
+        Line::Shell(_) => pty::SHELL,
+        Line::Program(parts) => &parts[0],
+    };
+    PluginError::invalid(format!("cannot run {program}: {error}"))
+}
 
 fn checked(size: Size) -> Result<()> {
     if size.columns < 2 || size.rows < 2 {
@@ -391,7 +453,7 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
             },
             status = child.wait() => {
                 // Its last words may still be on the way.
-                while let Ok(count) = program.pty.read_now(&mut buffer) && count > 0 {
+                while let Ok(count) = program.pty.read_last(&mut buffer).await && count > 0 {
                     draw(&buffer[..count]).await;
                 }
                 break status;
@@ -408,5 +470,43 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
         if Arc::strong_count(&program) == 1 {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is said about a text typed into a program that is `ready`.
+    async fn types_secret(program: &str) -> bool {
+        let env = std::env::vars().collect();
+        let terminal = Terminal::new(Setup { directory: std::env::temp_dir(), env, ..Setup::default() }).unwrap();
+        let line = command_line(&Value::from(program)).unwrap();
+        terminal.run(&line, program.to_owned(), &Options::default()).unwrap();
+        let ready = |state: &State| {
+            let is_ready = state.screen.lines().iter().any(|line| line.contains("ready"));
+            Ok(if is_ready { Ok(()) } else { Err("not ready".into()) })
+        };
+        terminal.until(Duration::from_secs(60), ready).await.unwrap();
+        let typed = terminal.send_text("hunter 2", |_| Ok(b"hunter 2\r".to_vec())).await.unwrap();
+        terminal.signal("SIGKILL").unwrap();
+        typed.is_secret
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn knows_where_a_password_is_typed() {
+        assert!(!types_secret("echo ready& set /p name=").await);
+        assert!(types_secret("powershell -NoProfile -Command \"echo ready; Read-Host -AsSecureString\"").await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn knows_where_a_password_is_typed() {
+        assert!(!types_secret("echo ready; read name").await);
+        assert!(types_secret("stty -echo; echo ready; read password").await);
+        // Programs that take every key by themselves show it, or dots.
+        assert!(!types_secret("stty -icanon -echo; echo ready; exec cat").await);
+        assert!(types_secret("stty -icanon -echo; echo ready; head -c 1 > /dev/null; echo '********'; sleep 5").await);
     }
 }

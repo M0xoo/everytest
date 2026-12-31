@@ -76,7 +76,7 @@
   },
   {
     "name": "screenshot",
-    "description": "A PNG of the screen, in base64; { path } to write it there",
+    "description": "A PNG of the screen, or of what was selected, in base64; { path } to write it there",
     "kind": "act"
   },
   {
@@ -87,6 +87,11 @@
   {
     "name": "area",
     "description": "Where it is: { left, top, right, bottom } as parts of the screen",
+    "kind": "read"
+  },
+  {
+    "name": "likeness",
+    "description": "How many percent of the screen, or of what was selected, look like the PNG at { path }",
     "kind": "read"
   },
   {

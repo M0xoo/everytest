@@ -171,6 +171,11 @@ impl Device {
         }
     }
 
+    /// Returns once the gallery knows the picture or video at `path`.
+    pub async fn show_in_gallery(&self, path: &str) -> Result<()> {
+        self.ask(json!({ "do": "scan", "path": path })).await.map(drop)
+    }
+
     /// Starts the helper, once another run that has nothing to do has let go of the device.
     async fn start(&self) -> Result<Helper> {
         let end = Instant::now() + COMES_FREE_WITHIN;
@@ -281,7 +286,7 @@ impl Device {
     }
 
     /// Installs an app unless the device has exactly that, and answers its package.
-    pub async fn install(&self, file: &Path, grants: bool) -> Result<String> {
+    pub async fn install(&self, file: &Path) -> Result<String> {
         let content = tokio::fs::read(file).await;
         let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
         let digest = hash(&content);
@@ -299,8 +304,7 @@ impl Device {
             self.adb.push(&content, kept).await?;
             let about = self.ask(json!({ "do": "about", "path": kept })).await?;
             let package = about.as_str().unwrap_or_default().to_owned();
-            let grants = if grants { "-g " } else { "" };
-            self.adb.shell(&format!("pm install -r -t -d {grants}{kept}")).await?;
+            self.adb.shell(&format!("pm install -r -t -d {kept}")).await?;
             // Whatever was there of this package is not any more.
             let forget = format!("mkdir -p {mark}; grep -lx {package} {mark}/* | xargs rm -f; echo {package} > {mark}/{digest}");
             self.adb.shell(&format!("{forget}; rm -f {kept}")).await?;
@@ -372,7 +376,9 @@ fn add(told: &Value, window: usize, parent: Option<usize>, elements: &mut Vec<El
         is_selected: is('s'),
         is_focused: is('f'),
         is_editable: is('t'),
+        is_secret: is('p'),
         is_scrollable: is('r'),
+        ..Element::default()
     });
     for child in told["children"].as_array().into_iter().flatten() {
         add(child, window, Some(index), elements);
@@ -466,7 +472,7 @@ impl Driver for Device {
         }
         // There are no keys for some of it.
         let screen = self.look().await?;
-        let before = screen.elements.iter().find(|element| element.is_focused).map(|field| field.text.clone());
+        let before = screen.focused().map(|field| field.text.clone());
         self.set_text(&(before.unwrap_or_default() + text)).await
     }
 

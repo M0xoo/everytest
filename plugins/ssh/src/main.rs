@@ -3,7 +3,7 @@
 use std::{process::Stdio, sync::Mutex as Held};
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
     from_json, serve, to_json,
 };
@@ -26,6 +26,9 @@ const OPTIONS: &[&str] = &[
 
 /// What `ssh` ends with when it is the connection that failed.
 const FAILED: i32 = 255;
+
+/// How much of what `ssh` says is looked at.
+const SAID_LINES: usize = 50;
 
 struct Ssh;
 
@@ -54,6 +57,10 @@ impl Plugin for Ssh {
 
     fn kinds(&self) -> Vec<String> {
         vec![KIND.to_owned()]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "host".to_owned(), description: "The machine, as `ssh` takes it".to_owned() }])
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
@@ -87,12 +94,13 @@ impl Plugin for Ssh {
 
 impl Machine {
     async fn start(&self, command: &str) -> Result<()> {
-        // With a port it has to be written as an address.
-        let destination = if self.host.contains(':') { format!("ssh://{}", self.host) } else { self.host.clone() };
+        let destination = destination(&self.host);
         let mut process = Command::new("ssh")
             .arg("-T")
             .args(OPTIONS.iter().flat_map(|option| ["-o", option]))
             .args(["--", &destination, command])
+            // `ssh` asks nothing itself, but the one it starts for a jump host would, where nobody sees it.
+            .envs([("SSH_ASKPASS_REQUIRE", "force"), ("SSH_ASKPASS", "false")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -123,18 +131,18 @@ async fn follow(mut process: Child, host: &str, events: &Events) {
         }
     };
     let listen = async {
-        let (mut lines, mut last) = (BufReader::new(errors).lines(), String::new());
+        let (mut lines, mut said) = (BufReader::new(errors).lines(), Vec::new());
         while let Ok(Some(line)) = lines.next_line().await {
             emit(events, SAID, &Said { text: line.clone() });
-            if !line.trim().is_empty() {
-                last = line;
+            if !line.trim().is_empty() && said.len() < SAID_LINES {
+                said.push(line.trim().to_owned());
             }
         }
-        last
+        said
     };
-    let ((), last) = tokio::join!(pass_on, listen);
+    let ((), said) = tokio::join!(pass_on, listen);
     let code = process.wait().await.ok().and_then(|status| status.code());
-    let lost = (code == Some(FAILED)).then(|| explain(host, last.trim()));
+    let lost = (code == Some(FAILED)).then(|| explain(host, &said));
     emit(events, ENDED, &Ended { code: code.filter(|_| lost.is_none()), lost });
 }
 
@@ -144,23 +152,70 @@ fn emit(events: &Events, name: &str, data: &impl serde::Serialize) {
     }
 }
 
-/// What to do about what `ssh` said last.
-fn explain(host: &str, said: &str) -> String {
-    if said.contains("Host key verification failed") {
+/// The machine as `ssh` takes it: with a port it has to be written as an address.
+fn destination(host: &str) -> String {
+    if host.contains(':') { format!("ssh://{host}") } else { host.to_owned() }
+}
+
+/// What to do about what `ssh` said.
+fn explain(host: &str, said: &[String]) -> String {
+    let find = |text: &str| said.iter().find(|line| line.contains(text));
+    let Some(last) = said.last() else { return "ssh stopped without saying why".to_owned() };
+    let command = format!("ssh {}", destination(host));
+    // This is all that is left to say of a machine when the way to it is closed.
+    let who = if last.contains("UNKNOWN port") { format!("the jump host on the way to {host}") } else { host.to_owned() };
+    if find("HOST IDENTIFICATION HAS CHANGED").is_some() {
         format!(
-            "this computer does not know {host}, or {host} is not the machine it was. Run `ssh {host}` once and compare the \
-             fingerprint it shows with that of the machine"
+            "{who} shows another host key than before. It was set up again, or something else answers in its place: ask whoever \
+             runs it. If the new key is right, remove the old one from your known_hosts and run `{command}` once"
         )
-    } else if said.contains("Permission denied") {
-        format!("{host} accepts none of your SSH keys, and EveryTest uses no passwords ({said})")
-    } else if said.is_empty() {
-        "ssh stopped without saying why".to_owned()
+    } else if find("Host key verification failed").is_some() {
+        format!(
+            "this computer does not know {who} yet. Run `{command}` once and compare the fingerprint it shows with that of the \
+             machine"
+        )
+    } else if let Some(denied) = find("Permission denied") {
+        format!(
+            "{who} answers, but lets none of your SSH keys in, and EveryTest asks for no passwords. If your key has a passphrase, \
+             unlock it first with `ssh-add`. `{command}` has to work without a question ({denied})"
+        )
+    } else if let Some(gone) = find("Could not resolve hostname").or_else(|| find("timed out")) {
+        format!("{gone}. Is it on, and does this computer reach its network (a VPN, for example)?")
     } else {
-        said.to_owned()
+        said.iter().rfind(|line| !line.contains("UNKNOWN port")).unwrap_or(last).clone()
     }
 }
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     serve(Ssh).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn explained(host: &str, said: &[&str]) -> String {
+        explain(host, &said.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn says_what_to_do_about_what_ssh_says() {
+        let failed = "Host key verification failed.";
+        assert!(explained("me@box:2222", &[failed]).contains("does not know me@box:2222 yet. Run `ssh ssh://me@box:2222`"));
+        let changed = "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @";
+        assert!(explained("box", &[changed, failed]).starts_with("box shows another host key than before"));
+        let denied = "me@box: Permission denied (publickey).";
+        assert!(explained("box", &[denied]).contains("`ssh-add`"));
+        let closed = "Connection closed by UNKNOWN port 65535";
+        assert!(explained("box", &[denied, closed]).starts_with("the jump host on the way to box answers"));
+        let unknown = "ssh: Could not resolve hostname way";
+        assert!(explained("box", &[unknown, closed]).starts_with("ssh: Could not resolve hostname way. Is it on"));
+        assert!(explained("box", &["ssh: connect to host box port 22: Operation timed out"]).contains("a VPN, for example"));
+        assert_eq!(
+            explained("box", &["kex_exchange_identification: read: reset", closed]),
+            "kex_exchange_identification: read: reset"
+        );
+        assert_eq!(explained("box", &[closed]), closed);
+    }
 }

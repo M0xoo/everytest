@@ -8,11 +8,14 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, from_json};
+use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, from_json, mask::HIDDEN, phase};
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{sync::Notify, time::sleep};
+use tokio::{
+    sync::{Notify, OnceCell},
+    time::{Instant, sleep},
+};
 use url::Url;
 
 use super::{
@@ -37,7 +40,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, record},
+    steps::{LastCall, Typing, record, record_typing, spend},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -93,8 +96,11 @@ pub struct Context {
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    agent: OnceCell<String>,
     /// The service workers, each with the page that stands for it.
     services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
+    /// What stands for the main process of an app made with Electron.
+    main: RefCell<Option<Rc<Page>>>,
     filming: Option<Filming>,
     /// Of its pages, also of those that are closed.
     pub videos: RefCell<Vec<Rc<Video>>>,
@@ -113,6 +119,7 @@ impl Context {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")));
             }
         }
+        browser.start(world).await?;
         let is_isolated = options.get("isolate").is_none_or(Value::is_true);
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);
@@ -130,7 +137,10 @@ impl Context {
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
         }
-        let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
+        if world.modules.awaits_quiet.get() {
+            config["settings"]["followsRequests"] = true.into();
+        }
+        let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
@@ -161,7 +171,9 @@ impl Context {
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            agent: OnceCell::new(),
             services: RefCell::default(),
+            main: RefCell::default(),
             filming,
             videos: RefCell::default(),
             tracing: Tracing::of_context(this),
@@ -182,7 +194,7 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
-        if world.console.is_watched() {
+        if world.console.is_followed() {
             context.expect(world, "request")?;
         }
         if is_whole {
@@ -225,6 +237,21 @@ impl Context {
         let expected = self.expected.borrow().clone();
         expected.iter().for_each(|event| drop(page.expect(world, event)));
         worker
+    }
+
+    /// Lets an app made with Electron begin. Answers a page that runs scripts in its main process, and the number of that.
+    pub async fn begin_main(self: &Rc<Self>, world: &World) -> Flow<(Rc<Page>, Option<u32>)> {
+        #[derive(Deserialize)]
+        struct Begun {
+            page: u64,
+            pid: Option<u32>,
+        }
+        let begun = self.ask(world, "begin_main", &json!({})).await;
+        let begun = begun.and_then(|begun| parsed(begun.as_ref())).map_err(|error| failed("electron.launch", &error));
+        let Begun { page, pid } = begun?;
+        let page = self.make_page(page);
+        *self.main.borrow_mut() = Some(Rc::clone(&page));
+        Ok((page, pid))
     }
 
     /// Lets a recorder hear of what goes on, until the context is closed.
@@ -339,7 +366,8 @@ impl Context {
     fn page(&self, id: u64) -> Option<Rc<Page>> {
         let services = self.services.borrow();
         let known = self.pages.borrow();
-        known.iter().chain(services.iter().map(|(page, _)| page)).find(|page| page.id == id).cloned()
+        let main = self.main.borrow();
+        known.iter().chain(services.iter().map(|(page, _)| page)).chain(&*main).find(|page| page.id == id).cloned()
     }
 
     /// Something the test does.
@@ -358,10 +386,19 @@ impl Context {
 
     /// Straight to the plugin, as no part of what the test does.
     pub async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
-        world.line.request(PLUGIN, Method::Call, Some(self.session), Some(action), params).await
+        world.line.request(world, PLUGIN, Method::Call, Some(self.session), Some(action), params).await
     }
 
     /// For requests that share the cookies of the pages.
+    /// How the browser introduces itself. It is asked once.
+    pub async fn user_agent(&self, world: &World) -> Flow<String> {
+        let ask = async || {
+            let agent = self.ask(world, "user_agent", &json!({})).await;
+            agent.and_then(|agent| parsed(agent.as_ref())).map_err(|error| failed("reading the user agent", &error))
+        };
+        self.agent.get_or_try_init(ask).await.cloned()
+    }
+
     pub async fn read_cookies(&self, world: &World) -> Flow<Vec<Cookie>> {
         let cookies = self.ask(world, "cookies", &json!({})).await;
         cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("reading the cookies", &error))
@@ -663,8 +700,9 @@ impl Context {
         self.pages.borrow().iter().for_each(|page| page.history.forget());
         self.pages.borrow_mut().clear();
         self.services.borrow_mut().clear();
+        self.main.take();
         self.downloads.take().iter().for_each(|download| download.forget());
-        let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
+        let closed = world.line.request(world, PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
         if self.is_whole {
             self.browser.lose(world);
         }
@@ -1016,6 +1054,10 @@ async fn change_routes(
         for page in context.open_pages() {
             page.hold_requests(world).await;
         }
+        if owner.kind() == "context" {
+            let held = context.ask(world, "hold_worker_requests", &json!({ "patterns": routes.patterns() })).await;
+            held.map_err(|error| failed("context.route()", &error))?;
+        }
         Ok(())
     })
     .await
@@ -1117,7 +1159,7 @@ pub async fn slow_down(world: &World, kind: &str, method: &str) {
         && let Some(pause) = world.option("launchOptions").field("slowMo").as_number().filter(|pause| *pause > 0.0)
     {
         let work = async {
-            sleep(milliseconds(pause)).await;
+            spend(world, phase::SLEEP, Some("slowMo"), sleep(milliseconds(pause))).await;
             Flow::Ok(())
         };
         let _ = perform(world, || "slowMo".into(), false, None, work).await;
@@ -1169,6 +1211,23 @@ impl Page {
         self.context.ask(world, action, &asked).await.map_err(|error| failed(action, &error))
     }
 
+    /// Does nothing for a while. The plugin says since when the page has not changed.
+    async fn rest(&self, world: &World, pause: Duration) {
+        const LONG: Duration = Duration::from_millis(100);
+        const WAY_BACK: Duration = Duration::from_millis(20);
+        let pause = sleep(pause);
+        tokio::pin!(pause);
+        let left = pause.deadline().saturating_duration_since(Instant::now());
+        if left >= LONG {
+            let asked = json!({ "page": self.id, "timeout": (left - WAY_BACK).as_millis() });
+            tokio::select! {
+                () = &mut pause => return,
+                _ = self.context.ask(world, "rest", &asked) => {}
+            }
+        }
+        pause.await;
+    }
+
     /// Asks for something that has to be in place before the next step.
     fn prepare(self: &Rc<Self>, world: &Rc<World>, action: &'static str, asked: serde_json::Value) {
         self.preparing.set(self.preparing.get() + 1);
@@ -1202,8 +1261,18 @@ impl Page {
         [&self.routes, &self.context.routes]
     }
 
-    pub async fn read_response<T: serde::de::DeserializeOwned>(self: &Rc<Self>, world: &World, id: &str) -> Flow<T> {
-        let body = self.ask(world, "response_body", params([("id", id.into())]), None).await;
+    pub async fn read_response<T: serde::de::DeserializeOwned>(
+        self: &Rc<Self>,
+        world: &World,
+        id: &str,
+        is_step: bool,
+    ) -> Flow<T> {
+        const ACTION: &str = "response_body";
+        if !is_step {
+            let body = self.tell_plugin(world, ACTION, json!({ "id": id })).await?;
+            return parsed(body.as_ref()).map_err(|error| failed("reading a response", &error));
+        }
+        let body = self.ask(world, ACTION, params([("id", id.into())]), None).await;
         body.and_then(|body| parsed(body.as_ref())).map_err(|error| failed("reading a response", &error))
     }
 
@@ -1238,10 +1307,10 @@ impl Page {
             "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
             "domcontentloaded" | "load" => {
                 let this = Value::Host(Rc::clone(self) as _);
+                self.emit(world, event, this.clone());
                 if event == "load" {
                     self.context.tell(world, "pageload", &this);
                 }
-                self.emit(world, event, this);
             }
             "crash" => {
                 self.emit(world, event, Value::Host(Rc::clone(self) as _));
@@ -1322,8 +1391,8 @@ impl Page {
         if !self.is_closed.replace(true) {
             self.video().iter().for_each(|video| video.end());
             let this = Value::Host(Rc::clone(self) as _);
+            self.emit(world, "close", this.clone());
             self.context.tell(world, "pageclose", &this);
-            self.emit(world, "close", this);
             let stop = Stop::error("Target page, context or browser has been closed");
             self.listeners.end_waits("close", &stop);
             self.wires.end_waits(&stop);
@@ -1387,8 +1456,11 @@ impl Page {
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
-        let is_heard = self.listeners.emit(world, event, &value);
-        (SHARED.contains(&event) && self.context.listeners.emit(world, event, &value)) || is_heard
+        let tell_context = || SHARED.contains(&event) && self.context.listeners.emit(world, event, &value);
+        if event == "console" {
+            return self.listeners.emit(world, event, &value) | tell_context();
+        }
+        tell_context() | self.listeners.emit(world, event, &value)
     }
 
     /// Runs `function` where `origin` stores things, answering all requests with an empty document instead of the site.
@@ -1477,6 +1549,20 @@ impl Page {
         Ok(())
     }
 
+    /// Where the next document is told that it was opened from.
+    pub fn referer(&self, given: &Fields) -> Flow<Option<String>> {
+        let header = |headers: &RefCell<Fields>| {
+            let headers = headers.borrow();
+            headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("referer")).map(|(_, value)| value.to_text().to_string())
+        };
+        let header = header(&self.headers).or_else(|| header(&self.context.headers));
+        let given = given.get("referer").and_then(Value::as_text).map(|referer| referer.to_string());
+        if given.is_some() && header.is_some() && given != header {
+            return Err(Stop::error("\"referer\" is already specified as extra HTTP header"));
+        }
+        Ok(given.or(header))
+    }
+
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
         let mut headers = self.context.headers.borrow().clone();
         headers.extend(self.headers.borrow().clone());
@@ -1509,7 +1595,7 @@ impl Page {
             };
             self.ask(world, "press", params([("key", key.into())]), None).await?;
             if let Some(delay) = delay {
-                sleep(milliseconds(delay)).await;
+                spend(world, phase::SLEEP, Some("delay"), sleep(milliseconds(delay))).await;
             }
         }
         Ok(None)
@@ -1562,14 +1648,14 @@ impl Host for Page {
                 }
                 "goBack" | "goForward" => {
                     let delta = if &*method == "goBack" { -1 } else { 1 };
-                    let asked = params([("delta", delta.into())]);
+                    let asked = params([("delta", delta.into()), ("until", until.unwrap_or_default())]);
                     self.navigate(&world, None, || format!("page.{method}()"), "traverse", asked, limit).await?
                 }
                 "waitForTimeout" => {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
                         let work = async {
-                            sleep(pause).await;
+                            spend(&world, phase::SLEEP, None, self.rest(&world, pause)).await;
                             Flow::Ok(())
                         };
                         perform(&world, || format!("wait {shown}"), false, None, work)
@@ -1636,6 +1722,8 @@ impl Host for Page {
                             .map_err(|error| failed("page.close()", &error))?;
                         self.end(&world);
                     }
+                    // Listeners hear of it before the test goes on.
+                    tokio::task::yield_now().await;
                     Value::Undefined
                 }
                 "setExtraHTTPHeaders" => {
@@ -1998,12 +2086,18 @@ impl Locator {
         given: &Fields,
         shown: &str,
     ) -> Flow<Option<Json>> {
+        let (asked, timeout) = self.asked(fields, given);
+        self.page.step(world, || format!("{}.{name}({shown})", self.title), action, asked, timeout).await
+    }
+
+    /// The parameters of an action, and how long it may take.
+    fn asked(&self, fields: Params, given: &Fields) -> (Params, Option<f64>) {
         let timeout = given.get("timeout").and_then(Value::as_number).or(self.page.action_timeout.get());
         let mut asked = sent(given);
         asked.remove("timeout");
         asked.extend(fields);
         asked.insert("target".to_owned(), self.parts.clone().into());
-        self.page.step(world, || format!("{}.{name}({shown})", self.title), action, asked, timeout).await
+        (asked, timeout)
     }
 
     /// Runs JavaScript of ours on the element, which is no step of its own.
@@ -2098,7 +2192,30 @@ impl Host for Locator {
                 "selectText" => done(self.act(&world, &method, "select_text", none(), &own, "").await?),
                 "clear" => done(self.act(&world, "clear", "fill", params([("text", "".into())]), &own, "").await?),
                 "fill" => {
-                    done(self.act(&world, "fill", "fill", params([("text", first.to_text().into())]), &second, &shown).await?)
+                    let text = first.to_text();
+                    let typing = Typing::new(&world, &text, format!("{}.fill('{HIDDEN}')", self.title));
+                    let title = || format!("{}.fill({shown})", self.title);
+                    let (asked, timeout) = self.asked(params([("text", text.as_str().into())]), &second);
+                    let work = async {
+                        let answer = self.page.ask(&world, "fill", asked, timeout).await;
+                        let typed = answer.and_then(|typed| parsed(typed.as_ref())).map_err(|error| failed(&title(), &error))?;
+                        typing.went(&text, &typed);
+                        Ok(Value::Undefined)
+                    };
+                    record_typing(&world, title, "call", Some(&typing), work).await?
+                }
+                "press" if is_character(&first.to_text()) => {
+                    let key = first.to_text();
+                    let typing = Typing::new(&world, &key, format!("{}.press('{HIDDEN}')", self.title));
+                    let title = || format!("{}.press({shown})", self.title);
+                    let (asked, timeout) = self.asked(params([("key", key.as_str().into())]), &second);
+                    let work = async {
+                        let answer = self.page.ask(&world, "press", asked, timeout).await;
+                        let typed = answer.and_then(|typed| parsed(typed.as_ref())).map_err(|error| failed(&title(), &error))?;
+                        typing.went(&key, &typed);
+                        Ok(Value::Undefined)
+                    };
+                    record_typing(&world, title, "call", Some(&typing), work).await?
                 }
                 "press" => {
                     done(self.act(&world, "press", "press", params([("key", first.to_text().into())]), &second, &shown).await?)
@@ -2182,13 +2299,51 @@ impl Host for Locator {
     }
 }
 
+/// Whether a key, or the last one of a chord, types a character.
+fn is_character(chord: &str) -> bool {
+    let mut rest = chord.chars();
+    rest.next_back().is_some() && (rest.as_str().is_empty() || rest.as_str().ends_with('+'))
+}
+
 struct Keyboard(Rc<Page>);
 
 impl Keyboard {
     async fn write(&self, world: &World, text: &str, delay: Option<f64>) -> Flow<Value> {
+        // These two may go on to another field, which is a password field or not for itself.
+        let parts: Vec<_> = if text.is_empty() { vec![text] } else { text.split_inclusive(['\t', '\n']).collect() };
         let title = || format!("keyboard.type('{text}')");
-        let work = async { self.0.press(world, text, delay).await.map_err(|error| failed(&title(), &error)) };
-        record(world, title, "call", work).await?;
+        let typing = Typing::new(world, text, format!("keyboard.type('{HIDDEN}')"));
+        let work = async {
+            for (at, part) in parts.iter().enumerate() {
+                let typed = self.types_secret(world).await;
+                // That one part is no secret says nothing about those to come.
+                if typed.is_secret || at + 1 == parts.len() {
+                    typing.went(part, &typed);
+                }
+                self.0.press(world, part, delay).await.map_err(|error| failed(&title(), &error))?;
+            }
+            Ok(Value::Undefined)
+        };
+        record_typing(world, title, "call", Some(&typing), work).await
+    }
+
+    async fn types_secret(&self, world: &World) -> Typed {
+        let typed = self.0.ask(world, "types_secret", Params::new(), None).await;
+        typed.and_then(|typed| parsed(typed.as_ref())).unwrap_or(Typed { is_secret: true })
+    }
+
+    /// Records `work`, which types `text` into whatever has the focus.
+    async fn type_text(&self, world: &World, method: &str, text: &str, work: impl Future<Output = Reply>) -> Flow<Value> {
+        let title = || format!("keyboard.{method}('{text}')");
+        let typing = Typing::new(world, text, format!("keyboard.{method}('{HIDDEN}')"));
+        let work = async {
+            // By the time a key goes up, the focus may be somewhere else.
+            if method != "up" {
+                typing.went(text, &self.types_secret(world).await);
+            }
+            work.await.map(drop).map_err(|error| failed(&title(), &error))
+        };
+        record_typing(world, title, "call", Some(&typing), work).await?;
         Ok(Value::Undefined)
     }
 }
@@ -2208,7 +2363,7 @@ impl Keyboard {
         for name in &names {
             press("key_down", name).await?;
         }
-        sleep(milliseconds(delay)).await;
+        spend(world, phase::SLEEP, Some("delay"), sleep(milliseconds(delay))).await;
         for name in names.iter().rev() {
             press("key_up", name).await?;
         }
@@ -2227,6 +2382,9 @@ impl Host for Keyboard {
             let delay = argument(&arguments, 1).field("delay").as_number().filter(|delay| *delay > 0.0);
             let (action, field) = match &*method {
                 "type" => return self.write(&world, &text, delay).await,
+                "press" if let Some(delay) = delay.filter(|_| is_character(&text)) => {
+                    return self.type_text(&world, &method, &text, self.hold(&world, &text, delay)).await;
+                }
                 "press" if let Some(delay) = delay => {
                     let title = || format!("keyboard.press('{text}')");
                     let work = async { self.hold(&world, &text, delay).await.map_err(|error| failed(&title(), &error)) };
@@ -2236,9 +2394,16 @@ impl Host for Keyboard {
                 "press" => ("press", "key"),
                 "down" => ("key_down", "key"),
                 "up" => ("key_up", "key"),
-                "insertText" => ("insert_text", "text"),
+                "insertText" => {
+                    let asked = params([("text", text.as_str().into())]);
+                    return self.type_text(&world, &method, &text, self.0.ask(&world, "insert_text", asked, None)).await;
+                }
                 _ => return Err(Stop::gap(format_args!("keyboard.{method}()"))),
             };
+            if is_character(&text) {
+                let asked = params([(field, text.as_str().into())]);
+                return self.type_text(&world, &method, &text, self.0.ask(&world, action, asked, None)).await;
+            }
             let title = || format!("keyboard.{method}('{text}')");
             self.0.step(&world, title, action, params([(field, text.as_str().into())]), None).await?;
             Ok(Value::Undefined)
@@ -2294,7 +2459,7 @@ impl Host for Mouse {
                 for (action, asked) in calls {
                     self.0.ask(&world, action, asked, None).await.map_err(|error| failed(&title, &error))?;
                     if let Some(pause) = held.filter(|_| action == "mouse_down") {
-                        sleep(milliseconds(pause)).await;
+                        spend(&world, phase::SLEEP, Some("delay"), sleep(milliseconds(pause))).await;
                     }
                 }
                 Ok(Value::Undefined)
@@ -2339,6 +2504,8 @@ pub struct Mismatch {
     pub title: String,
     pub expected: Option<Value>,
     pub received: Value,
+    /// Whether it is about a password.
+    pub is_secret: bool,
 }
 
 /// Waits until a check holds for a page or a locator.
@@ -2346,6 +2513,8 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     #[derive(Deserialize)]
     struct Received {
         received: serde_json::Value,
+        #[serde(flatten)]
+        typed: Typed,
     }
     let locator = subject.as_host::<Locator>();
     let Some(page) = locator.as_ref().map(|locator| Rc::clone(&locator.page)).or_else(|| subject.as_host::<Page>()) else {
@@ -2363,15 +2532,25 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     asked.extend(target.map(|target| ("target".to_owned(), target.into())));
     asked.extend(check.expected.as_ref().and_then(Value::to_json).map(|expected| ("expected".to_owned(), expected)));
     asked.extend(check.name.as_ref().and_then(Value::to_json).map(|name| ("name".to_owned(), name)));
+    let hide = |typed: Typed, value: Option<&Value>| {
+        if let Some(text) = value.and_then(Value::as_text).filter(|_| typed.is_secret) {
+            world.console.mask().add(text);
+        }
+    };
     let error = match page.ask(world, "expect", asked, timeout).await {
-        Ok(_) => return Ok(Ok(())),
+        Ok(answer) => {
+            hide(parsed(answer.as_ref()).unwrap_or_default(), check.expected.as_ref());
+            return Ok(Ok(()));
+        }
         Err(error) if error.code == ErrorCode::Timeout => error,
         Err(error) => return Err(failed(&title, &error)),
     };
-    let received = match serde_json::from_str::<Received>(&error.message) {
-        Ok(Received { received }) => Value::from_json(&received),
+    let (received, typed) = match serde_json::from_str::<Received>(&error.message) {
+        Ok(Received { received, typed }) => (Value::from_json(&received), typed),
         // The page itself stopped answering, and says so.
-        Err(_) => error.message.into(),
+        Err(_) => (error.message.into(), Typed::default()),
     };
-    Ok(Err(Mismatch { title, expected: check.expected, received }))
+    hide(typed, check.expected.as_ref());
+    hide(typed, Some(&received));
+    Ok(Err(Mismatch { title, expected: check.expected, received, is_secret: typed.is_secret }))
 }

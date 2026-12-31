@@ -1,8 +1,11 @@
 import { apiCall, strictApi, timeLeft, current } from './current.mjs';
-import { inPage, pack, unpack } from './values.mjs';
+import { hold, holdAll, pageCall } from './handles.mjs';
+import { unpack } from './values.mjs';
 
 export const pattern = (value) => (value instanceof RegExp ? { regex: value.source, flags: value.flags } : value);
 const show = (value) => (value instanceof RegExp ? String(value) : typeof value === 'string' ? `'${value}'` : JSON.stringify(value));
+/** Whether a key, or the last one of a chord, types a character. */
+export const isCharacter = (key) => /^(?:.*\+)?.$/su.test(key);
 const showOptions = (options) => {
   const entries = Object.entries(options ?? {}).filter(([, value]) => value !== undefined);
   return entries.length ? `{ ${entries.map(([key, value]) => `${key}: ${value?.parts ? value : show(value)}`).join(', ')} }` : '';
@@ -34,13 +37,32 @@ export function parseSelector(selector) {
   });
 }
 
-/** The ways to find elements, shared by pages and locators. */
+const frameOf = (parts) => (parts[0]?.kind === 'frame' ? parts[0].id : undefined);
+/** Goes on from `base` with `added`. Locators inside of `added` say which frame they belong to: it has to be the one of `base`. */
+export function join(base, added) {
+  const frame = frameOf(base);
+  const inside = (parts) => {
+    if (frameOf(parts) !== frame) throw new Error('Locators must belong to the same frame.');
+    return frame === undefined ? parts : parts.slice(1);
+  };
+  const parts = added.flatMap(({ locator, ...part }) => {
+    if (locator) return inside(locator);
+    for (const name of ['has', 'hasNot', 'other']) if (part[name]) part[name] = inside(part[name]);
+    return [part];
+  });
+  return [...base, ...parts];
+}
+
+/** The ways to find elements, shared by pages, frames and locators. */
 const Finders = (Base) =>
   class extends Base {
     locator(selector, options) {
-      if (typeof selector !== 'string') return this._find(selector.parts, `locator(${selector})`);
+      if (typeof selector !== 'string') return this._find([{ locator: selector.parts }], `locator(${selector})`);
       const parts = [...parseSelector(selector), ...(options ? [filterPart(options)] : [])];
       return this._find(parts, call('locator', show(selector), showOptions(options)));
+    }
+    frameLocator(selector) {
+      return new FrameLocator(this._find(parseSelector(selector), call('frameLocator', show(selector))));
     }
     getByRole(role, options = {}) {
       return this._find([{ kind: 'role', role, ...options, name: pattern(options.name) }], call('getByRole', show(role), showOptions(options)));
@@ -81,7 +103,7 @@ export class Locator extends Finders(Object) {
   }
 
   _find(parts, title) {
-    return new Locator(this._page, [...this.parts, ...parts], `${this.title}.${title}`);
+    return new Locator(this._page, join(this.parts, parts), `${this.title}.${title}`);
   }
   toString() {
     return this.title;
@@ -107,6 +129,9 @@ export class Locator extends Finders(Object) {
   }
   or(other) {
     return this._find([{ kind: 'or', other: other.parts }], `or(${other})`);
+  }
+  contentFrame() {
+    return new FrameLocator(new Locator(this._page, this.parts, `${this.title}.contentFrame()`));
   }
   async all() {
     return Array.from({ length: await this.count() }, (_, index) => this.nth(index));
@@ -142,13 +167,15 @@ export class Locator extends Finders(Object) {
     return this.#act('dispatchEvent', 'dispatch_event', { type, init }, options, show(type));
   }
   fill(text, options) {
-    return this.#act('fill', 'fill', { text: String(text) }, options, show(text));
+    const typing = { title: `${this.title}.fill(${show(text)})`, hidden: `${this.title}.fill('•••')`, text: String(text) };
+    return this.#act('fill', 'fill', { text: String(text), typing }, options, show(text));
   }
   clear(options) {
     return this.#act('clear', 'fill', { text: '' }, options);
   }
   press(key, options) {
-    return this.#act('press', 'press', { key }, options, show(key));
+    const typing = isCharacter(key) ? { title: `${this.title}.press(${show(key)})`, hidden: `${this.title}.press('•••')`, text: key } : undefined;
+    return this.#act('press', 'press', { key, typing }, options, show(key));
   }
   async pressSequentially(text, { delay = 0, timeout } = {}) {
     await this.focus({ timeout });
@@ -187,11 +214,27 @@ export class Locator extends Finders(Object) {
   }
 
   async evaluate(fn, argument, options) {
-    return unpack(await this.#act('evaluate', 'evaluate', { function: inPage(fn, 'elements[0], argument'), argument: pack(argument) }, options));
+    return unpack(await this.#act('evaluate', 'evaluate', pageCall(fn, 'elements[0], argument', argument), options));
   }
   async evaluateAll(fn, argument) {
-    const asked = { function: inPage(fn, 'elements, argument'), argument: pack(argument), all: true };
-    return unpack(await this.#act('evaluateAll', 'evaluate', asked));
+    return unpack(await this.#act('evaluateAll', 'evaluate', { ...pageCall(fn, 'elements, argument', argument), all: true }));
+  }
+  async evaluateHandle(fn, argument, options) {
+    const asked = pageCall(fn, 'elements[0], argument', argument, { keep: true });
+    return hold(this._page, await this.#act('evaluateHandle', 'evaluate', asked, options));
+  }
+  async elementHandle(options) {
+    const asked = pageCall((element) => element, 'elements[0]', undefined, { keep: true });
+    return hold(this._page, await this.#act('elementHandle', 'evaluate', asked, options));
+  }
+  /** The first element there is now, or null. */
+  async _hold() {
+    const asked = { ...pageCall((elements) => elements[0] ?? null, 'elements', undefined, { keep: true }), all: true };
+    return hold(this._page, await this.#act('elementHandle', 'evaluate', asked)).asElement();
+  }
+  async elementHandles() {
+    const asked = { ...pageCall((elements) => elements, 'elements', undefined, { keep: true }), all: true };
+    return holdAll(hold(this._page, await this.#act('elementHandles', 'evaluate', asked)));
   }
 
   #read(name, property, options, extra) {
@@ -244,6 +287,37 @@ export class Locator extends Finders(Object) {
   }
   isEditable(options) {
     return this.#read('isEditable', 'editable', options);
+  }
+  screenshot(options) {
+    return this._page._picture(`${this.title}.screenshot()`, options, this.parts);
+  }
+}
+
+/** Finds elements inside the frame that an element such as an `<iframe>` shows. */
+class FrameLocator extends Finders(Object) {
+  #owner;
+  constructor(owner) {
+    super();
+    this.#owner = owner;
+    return strictApi(this, 'frameLocator');
+  }
+  _find(parts, title) {
+    return new Locator(this.#owner._page, join([...this.#owner.parts, { kind: 'frame' }], parts), `${this.#owner}.${title}`);
+  }
+  toString() {
+    return this.#owner.title;
+  }
+  owner() {
+    return this.#owner;
+  }
+  first() {
+    return new FrameLocator(this.#owner.first());
+  }
+  last() {
+    return new FrameLocator(this.#owner.last());
+  }
+  nth(index) {
+    return new FrameLocator(this.#owner.nth(index));
   }
 }
 

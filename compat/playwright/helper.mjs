@@ -1,12 +1,13 @@
 // Runs the parts of a project that EveryTest cannot translate, for tests that run outside of Node.
 // Data travels as a copy; everything else stays here, and the test holds a reference to it.
 import { createConnection } from 'node:net';
-import { readSync, writeSync } from 'node:fs';
-import { createRequire, registerHooks } from 'node:module';
+import { openSync, readSync, writeSync } from 'node:fs';
+import { createRequire, isBuiltin, registerHooks } from 'node:module';
 import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
 
 const FROM = 'everytest-from:';
@@ -63,7 +64,7 @@ function letGo([id, times]) {
 }
 
 const reference = (thing) => ({
-  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
+  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
 });
 
@@ -93,10 +94,19 @@ function withMaker(object) {
   return make(type?.__pw_jsx_fragment ? elements.Fragment : type, props, key);
 }
 
-/** Whether what it holds is only known once it is asked for. */
-const isMadeUp = (value) => types.isProxy(value) && Reflect.ownKeys(value).length === 0;
+/** Whether what it holds is only known once it is asked for, or it has methods, which know more than a copy would. */
+const isMadeUp = (value) =>
+  types.isProxy(value) && (Reflect.ownKeys(value).length === 0 || Object.keys(value).some((name) => typeof value[name] === 'function'));
 
-function pack(value) {
+/** Whether its functions work on something that a copy would not have: `{ get data() {…}, set(name, value) {…} }`. */
+function hidesState(value) {
+  const names = Object.keys(value);
+  if (!names.some((name) => typeof value[name] === 'function')) return false;
+  return names.some((name) => Object.getOwnPropertyDescriptor(value, name).get);
+}
+
+/** `isExported` is for what a module exports: compiled ones have getters for everything. */
+function pack(value, isExported = false) {
   const seen = new Map();
   const visit = (item) => {
     if (item === undefined || typeof item === 'symbol') return { $: 'undefined' };
@@ -112,6 +122,7 @@ function pack(value) {
     const isList = Array.isArray(item);
     if (!isList && isElement(item)) return visit(withoutMaker(item));
     if (isThenable(item) || !(isList || isPlain(item)) || isMadeUp(item)) return reference(item);
+    if (!isExported && !isList && hidesState(item)) return reference(item);
     const id = seen.size;
     seen.set(item, id);
     if (isList) return { $: 'array', id, items: item.map(visit) };
@@ -134,6 +145,7 @@ function unpack(packed) {
       case 'shared': return shared.get(item.id).value;
       case 'callback': return (...given) => callBack(item, given);
       case 'bytes': return Buffer.from(item.value, 'base64');
+      case 'memory': return Uint8Array.from(Buffer.from(item.value, 'base64')).buffer;
       case 'url': return new URL(item.value);
       case 'set': return new Set(item.items.map(visit));
       case 'map': return new Map(item.items.map(visit));
@@ -160,8 +172,8 @@ function unpack(packed) {
 const shared = new Map();
 
 function share(value) {
-  if (typeof value !== 'object' || value === null || isThenable(value)) return pack(value);
-  const packed = pack(value);
+  if (typeof value !== 'object' || value === null || isThenable(value)) return pack(value, true);
+  const packed = pack(value, true);
   if (packed.$ !== 'array' && packed.$ !== 'object') return packed;
   // What holds itself is a library rather than data, such as `posix` of node:path.
   if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
@@ -173,7 +185,7 @@ function share(value) {
 function changes() {
   const changed = [];
   for (const [id, entry] of shared) {
-    const packed = pack(entry.value);
+    const packed = pack(entry.value, true);
     const now = JSON.stringify(packed);
     if (now === entry.last) continue;
     entry.last = now;
@@ -191,7 +203,7 @@ function applyChanges(changed) {
       for (const name of Object.keys(entry.value)) if (!(name in fresh)) delete entry.value[name];
       Object.assign(entry.value, fresh);
     }
-    entry.last = JSON.stringify(pack(entry.value));
+    entry.last = JSON.stringify(pack(entry.value, true));
   }
 }
 
@@ -220,8 +232,16 @@ async function load({ from, specifier, names: wanted }) {
   const module = await import(key);
   if (globalThis[Symbol.for('everytest.playwright')]) return { refused: `${specifier}, which uses Playwright itself` };
   // What a module that is no ES module exports is all in its default export, too.
-  const names = Object.keys(module).filter((name) => name !== 'module.exports' && (!wanted || wanted.includes(name)));
-  return { ok: { $: 'object', id: 0, entries: names.map((name) => [name, share(module[name])]) } };
+  const isWanted = (name) => !wanted || wanted.includes(name);
+  const names = Object.keys(module).filter((name) => name !== 'module.exports' && isWanted(name));
+  const entries = names.map((name) => [name, share(module[name])]);
+  // and `require` answers just that
+  const isCommon = 'module.exports' in module || isBuiltin(specifier);
+  const whole = Object(module['module.exports'] ?? module.default);
+  // Node cannot see every name before the module runs.
+  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, share(whole[name])]);
+  if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
+  return { ok: { $: 'object', id: 0, entries } };
 }
 
 const operations = {
@@ -240,6 +260,17 @@ const operations = {
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
+  made: ({ id, by }) => ({ ok: pack(things.get(id) instanceof (by.name ? globalThis[by.name] : things.get(by.id))) }),
+  async form({ id, name }) {
+    const form = things.get(id);
+    if (!(form instanceof FormData)) return { refused: 'sending of something that lives in Node' };
+    if (name === 'form') {
+      const fields = new URLSearchParams([...form].map(([key, value]) => [key, String(value)]));
+      return { ok: pack({ type: 'application/x-www-form-urlencoded', body: Buffer.from(String(fields)) }) };
+    }
+    const encoded = new Response(form);
+    return { ok: pack({ type: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()) }) };
+  },
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   call({ id, name, args, is_new, awaited }) {
     const thing = things.get(id);
@@ -285,7 +316,6 @@ function asSoonAsPossible(work) {
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
-const chunk = Buffer.alloc(1 << 16);
 let waits = 0;
 /** Whether something was begun that only goes on once nobody waits. */
 let isHeldUp = false;
@@ -298,9 +328,9 @@ function waitHereFor(pending) {
       receive(inbox.shift());
       continue;
     }
-    const size = asSoonAsPossible(() => readSync(writing._handle.fd, chunk));
-    if (size === 0) process.exit(0);
-    take(chunk.subarray(0, size));
+    const bytes = engine.read();
+    if (!bytes) process.exit(0);
+    take(bytes);
   }
   waits -= 1;
   if (waits > 0) return;
@@ -325,14 +355,12 @@ const failure = (error) =>
     ? { name: error.name, message: error.message, stack: error.stack ?? '' }
     : { name: 'Error', message: typeof error === 'string' ? error : JSON.stringify(error) ?? String(error), stack: '' };
 
-let writing;
-
 /** What is sent has to arrive even if nobody goes back to the event loop. */
 function send(message) {
   const bytes = Buffer.from(`${JSON.stringify(message)}\n`);
   for (let sent = 0; sent < bytes.length; ) {
     const from = sent;
-    sent += asSoonAsPossible(() => writeSync(writing._handle.fd, bytes, from));
+    sent += asSoonAsPossible(() => writeSync(engine.fd, bytes, from));
   }
 }
 
@@ -380,7 +408,6 @@ function receive(message) {
 
 process.on('uncaughtException', (error) => send({ fault: failure(error) }));
 
-writing = createConnection(process.argv[2]);
 const inbox = [];
 const decoder = new StringDecoder('utf8');
 let rest = '';
@@ -395,9 +422,63 @@ function receiveAll() {
   while (inbox.length > 0) receive(inbox.shift());
 }
 
-writing.on('data', (bytes) => {
+function hear(bytes) {
+  // Without the test there is nothing left to do.
+  if (!bytes) process.exit(0);
   take(bytes);
   receiveAll();
-});
-// Without the test there is nothing left to do.
-writing.on('close', () => process.exit(0));
+}
+
+/** A socket that can also be read without going back to the event loop. */
+function overSocket(path) {
+  const socket = createConnection(path);
+  const chunk = Buffer.alloc(1 << 16);
+  socket.on('data', hear);
+  socket.on('close', () => hear(null));
+  return {
+    get fd() {
+      return socket._handle.fd;
+    },
+    read() {
+      const size = asSoonAsPossible(() => readSync(socket._handle.fd, chunk));
+      return size > 0 ? chunk.subarray(0, size) : null;
+    },
+  };
+}
+
+/**
+ * The sockets of Node have no descriptor on Windows, and a pipe that is read cannot be written to meanwhile. So there
+ * is one for each direction, and a thread that does nothing but read.
+ */
+function overPipes(path) {
+  const { port1: messages, port2: port } = new MessageChannel();
+  const arrived = new Int32Array(new SharedArrayBuffer(4));
+  const read = `
+    const { openSync, readSync } = require('node:fs');
+    const { path, port, arrived } = require('node:worker_threads').workerData;
+    const pipe = openSync(path, 'r+');
+    const chunk = new Uint8Array(1 << 16);
+    for (let size = 1; size > 0; ) {
+      try { size = readSync(pipe, chunk); } catch { size = 0; }
+      port.postMessage(size > 0 ? chunk.slice(0, size) : null);
+      Atomics.add(arrived, 0, 1);
+      Atomics.notify(arrived, 0);
+    }`;
+  new Worker(read, { eval: true, env: {}, execArgv: [], workerData: { path: `${path}-back`, port, arrived }, transferList: [port] });
+  messages.on('message', hear);
+  // Node would wait for the thread, which waits for us.
+  process.reallyExit = () => process.kill(process.pid, 'SIGKILL');
+  return {
+    fd: openSync(path, 'r+'),
+    read() {
+      for (;;) {
+        const seen = Atomics.load(arrived, 0);
+        const received = receiveMessageOnPort(messages);
+        if (received) return received.message;
+        Atomics.wait(arrived, 0, seen);
+      }
+    },
+  };
+}
+
+const engine = (process.platform === 'win32' ? overPipes : overSocket)(process.argv[2]);

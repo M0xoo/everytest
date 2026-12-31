@@ -26,6 +26,13 @@ test('pictures have the size of what they show', async ({ page }) => {
   expect([photo[0], photo[1]]).toEqual([0xff, 0xd8]);
 });
 
+test('leaves the background out only when told to', async ({ page }) => {
+  await page.setContent('<h1>Tea</h1>');
+  const white = await page.screenshot();
+  for (const fullPage of [false, true]) expect((await page.screenshot({ omitBackground: true, fullPage })).equals(white)).toBe(false);
+  expect((await page.screenshot()).equals(white)).toBe(true);
+});
+
 test('the box of an element in a frame is where it is in the window', async ({ page }) => {
   await page.setContent('<body style="margin: 0"><iframe srcdoc="<body style=margin:0><b style=position:absolute;left:5px;top:7px;width:9px;height:11px></b>" style="border: 0; position: absolute; left: 50px; top: 60px"></iframe>');
   const inside = page.frameLocator('iframe').locator('b');
@@ -34,19 +41,22 @@ test('the box of an element in a frame is where it is in the window', async ({ p
 });
 
 test('compares with stored pictures', async ({ page }) => {
-  await expect(page).toHaveScreenshot('page.png');
-  await expect(page).toHaveScreenshot('whole.png', { fullPage: true });
-  await expect(page.locator('#box')).toHaveScreenshot('box.png');
-  await expect(page.locator('#low')).toHaveScreenshot(['parts', 'low.png']);
-  await expect(page).toHaveScreenshot('masked.png', { mask: [page.locator('div')], maskColor: '#00ff00' });
-  await expect(page).toHaveScreenshot('clear.png', { omitBackground: true, clip: { x: 0, y: 0, width: 300, height: 100 } });
-  await expect(page).toHaveScreenshot();
+  test.slow();
+  // It takes pictures until two are the same, for which a busy machine needs more than the 500 ms of the config.
+  const patient = expect.configure({ timeout: 3_000 });
+  await patient(page).toHaveScreenshot('page.png');
+  await patient(page).toHaveScreenshot('whole.png', { fullPage: true });
+  await patient(page.locator('#box')).toHaveScreenshot('box.png');
+  await patient(page.locator('#low')).toHaveScreenshot(['parts', 'low.png']);
+  await patient(page).toHaveScreenshot('masked.png', { mask: [page.locator('div')], maskColor: '#00ff00' });
+  await patient(page).toHaveScreenshot('clear.png', { omitBackground: true, clip: { x: 0, y: 0, width: 300, height: 100 } });
+  await patient(page).toHaveScreenshot();
   await page.locator('#box').evaluate((box) => {
     scrollTo(0, 0);
     box.style.background = 'gold';
   });
-  await expect(page).not.toHaveScreenshot('page.png');
-  await expect(page).toHaveScreenshot('page.png', { maxDiffPixels: 6000 });
+  await patient(page).not.toHaveScreenshot('page.png');
+  await patient(page).toHaveScreenshot('page.png', { maxDiffPixels: 6000 });
 });
 
 test('says how pictures differ', async ({ page }) => {

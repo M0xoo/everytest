@@ -4,8 +4,17 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod ci;
 pub mod connection;
 pub mod event;
+pub mod files;
+pub mod format;
+pub mod machines;
+pub mod mask;
+pub mod report;
+pub mod secrets;
+pub mod sign_in;
+pub mod storage;
 
 use std::io::ErrorKind;
 
@@ -42,6 +51,17 @@ pub enum Method {
     Unknown,
 }
 
+impl Method {
+    /// What the time of a request goes on if nothing more exact is known.
+    pub fn phase(self) -> &'static str {
+        match self {
+            Self::Hello | Self::Prepare | Self::Open => phase::START,
+            Self::Close | Self::Shutdown => phase::CLOSE,
+            Self::Call | Self::Unknown => phase::UNEXPLAINED,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
@@ -62,6 +82,7 @@ pub struct Hello {
 /// What the engine expects to open soon, so slow preparation can happen before anyone waits for it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Forecast {
+    /// None asks for no more than to have started.
     pub sessions: usize,
     /// How many of them are open at the same time.
     pub at_once: usize,
@@ -85,6 +106,73 @@ pub struct Message {
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Json>,
+    /// What the time of the action went on. A plugin that leaves it out works all the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
+}
+
+/// A part of the time that something took, and why. Where two overlap, the one that began later counts, the shorter one if
+/// they began together, and the first of two that are the same.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Phase {
+    /// One of [`phase`].
+    pub kind: String,
+    /// Milliseconds since the plugin was asked.
+    pub at: f64,
+    pub ms: f64,
+    /// What exactly, such as what was in the way. It is shown and kept, so it never has what a test typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// The kinds of [`Phase`], by whose time it is.
+pub mod phase {
+    // The app's: it was not ready.
+    /// It loads a page or a screen.
+    pub const LOAD: &str = "load";
+    /// The element is not there yet.
+    pub const FIND: &str = "find";
+    pub const VISIBLE: &str = "visible";
+    pub const ENABLED: &str = "enabled";
+    /// The element still moves.
+    pub const STILL: &str = "still";
+    /// Something else is in front of the element.
+    pub const COVERED: &str = "covered";
+    /// What a test expects is not so yet.
+    pub const CONDITION: &str = "condition";
+    /// It waits for an answer from a server.
+    pub const REQUEST: &str = "request";
+    /// It reacts to input, or runs a script or a command for the test.
+    pub const HANDLE: &str = "handle";
+    /// The detail when the app did not answer an action, which may have had no effect then. The step says so.
+    pub const UNANSWERED: &str = "the app did not answer in time";
+
+    // The test's.
+    /// A pause of a fixed length.
+    pub const SLEEP: &str = "sleep";
+    /// The detail of the end of such a pause in which the app did not change any more.
+    pub const UNCHANGED: &str = "nothing changed any more";
+    /// Its own code.
+    pub const CODE: &str = "code";
+
+    /// A wait that ran out. It is the test's if the test passed all the same, and nobody's as long as the cause is not known.
+    pub const LIMIT: &str = "limit";
+
+    // Ours.
+    /// Starting a browser, an app, a device or a service.
+    pub const START: &str = "start";
+    /// Closing it again.
+    pub const CLOSE: &str = "close";
+    pub const INPUT: &str = "input";
+    /// Pictures, videos and traces.
+    pub const EVIDENCE: &str = "evidence";
+    /// The app was ready, and this was not seen or trusted yet.
+    pub const NOTICE: &str = "notice";
+    /// Everything else that is known to be ours.
+    pub const ENGINE: &str = "engine";
+
+    /// Nobody can say.
+    pub const UNEXPLAINED: &str = "unexplained";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,11 +183,35 @@ pub struct Manifest {
     /// What it is besides something to test, such as [`connection::KIND`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// What can be set where it is named. EveryTest then refuses everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<Setting>>,
     #[serde(default)]
     pub actions: Vec<Action>,
 }
 
+/// An option of a plugin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Setting {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 impl Manifest {
+    /// Whether it has all of these options, or which one it does not have.
+    pub fn accepts<'a>(&self, mut given: impl Iterator<Item = &'a String>) -> Result<(), PluginError> {
+        let Some(known) = &self.options else { return Ok(()) };
+        let names: Vec<_> = known.iter().map(|option| option.name.as_str()).collect();
+        let Some(strange) = given.find(|name| !names.contains(&name.as_str())) else { return Ok(()) };
+        let hint = match nearest(strange, &names) {
+            Some(near) => format!("Did you mean \"{near}\"?"),
+            None if names.is_empty() => "It has none.".to_owned(),
+            None => format!("It has {}.", names.join(", ")),
+        };
+        Err(PluginError::invalid(format!("there is no option \"{strange}\". {hint}")))
+    }
+
     /// What of it this program can use, or why it can use nothing.
     pub fn understood(mut self) -> Result<Self, String> {
         let theirs = self.protocol;
@@ -116,6 +228,24 @@ impl Manifest {
         self.actions.retain(|action| action.kind != ActionKind::Unknown);
         Ok(self)
     }
+}
+
+/// The one of `known` that somebody who wrote `word` most likely meant.
+fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
+    let distance = |other: &str| {
+        let mut row: Vec<usize> = (0..=other.chars().count()).collect();
+        for (i, one) in word.chars().enumerate() {
+            let mut before = std::mem::replace(&mut row[0], i + 1);
+            for (j, two) in other.chars().enumerate() {
+                let changed = before + usize::from(!one.eq_ignore_ascii_case(&two));
+                before = row[j + 1];
+                row[j + 1] = changed.min(before + 1).min(row[j] + 1);
+            }
+        }
+        row.last().copied().unwrap_or_default()
+    };
+    let (distance, near) = known.iter().map(|other| (distance(other), *other)).min()?;
+    (distance <= (word.chars().count() / 3).max(1)).then_some(near)
 }
 
 /// One thing a plugin can do. Agents and the typed test API are generated from these.
@@ -166,6 +296,16 @@ pub struct Selected {
     pub args: Vec<serde_json::Value>,
 }
 
+/// Actions by these names type their first argument, and may answer with [`Typed`].
+pub const TYPING: &[&str] = &["fill", "paste", "submit", "type"];
+
+/// What an action that types answers, for reports to leave out what nobody should read.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Typed {
+    /// Whether it went where a password goes.
+    pub is_secret: bool,
+}
+
 /// What a session begins with when a test asked for the fixture.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -176,6 +316,8 @@ pub struct Setup {
     pub env: std::collections::HashMap<String, String>,
     /// The option `<name>Options` of the test.
     pub options: Option<Json>,
+    /// How many milliseconds the test may take, if there is a limit.
+    pub timeout: Option<u64>,
 }
 
 /// What the action [`VIEW`] answers: what there is to see, for the report of a failure.
@@ -190,6 +332,10 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
 }
+
+/// An event by this name has a text that nobody should read, such as a password that the plugin made. It comes before the answer
+/// that has it.
+pub const SECRET: &str = "secret";
 
 /// An action by this name is called when a test fails.
 pub const VIEW: &str = "view";
@@ -352,6 +498,21 @@ mod tests {
         assert!(read(OLDEST_PROTOCOL).is_ok());
         assert!(read(PROTOCOL_VERSION + 1).unwrap_err().ends_with("Update EveryTest"));
         assert!(read(OLDEST_PROTOCOL - 1).unwrap_err().ends_with("Update the plugin"));
+    }
+
+    #[test]
+    fn an_option_that_is_not_there_is_refused_with_the_one_that_was_meant() {
+        let manifest = |options: &str| -> Manifest {
+            serde_json::from_str(&format!(r#"{{"name":"a","version":"1","protocol":1{options}}}"#)).unwrap()
+        };
+        let refused =
+            |options: &str, given: &str| manifest(options).accepts([given.to_owned()].iter()).map_err(|error| error.message);
+        let some = r#","options":[{"name":"channel"},{"name":"webhook"}]"#;
+        assert_eq!(refused(some, "channel"), Ok(()));
+        assert_eq!(refused(some, "chanel").unwrap_err(), "there is no option \"chanel\". Did you mean \"channel\"?");
+        assert_eq!(refused(some, "file").unwrap_err(), "there is no option \"file\". It has channel, webhook.");
+        assert_eq!(refused(r#","options":[]"#, "file").unwrap_err(), "there is no option \"file\". It has none.");
+        assert_eq!(refused("", "file"), Ok(()));
     }
 
     #[tokio::test]

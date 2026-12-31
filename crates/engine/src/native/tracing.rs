@@ -11,6 +11,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::mask::Mask;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
@@ -69,12 +70,12 @@ impl Tracers {
         self.each(|chunk| chunk.begin(step));
     }
 
-    pub async fn end(&self, world: &World, call: u64, error: Option<&Stop>) {
+    pub async fn end(&self, world: &World, call: u64, error: Option<&Stop>, note: Option<&str>) {
         let active = self.active.borrow().clone();
         for tracing in active {
             tracing.look_after(world, call).await;
         }
-        self.each(|chunk| chunk.end(call, error));
+        self.each(|chunk| chunk.end(call, error, note));
     }
 
     /// Tells the trace of the whole test what the test printed.
@@ -204,9 +205,12 @@ impl Chunk {
         self.say(Some(step.call), said);
     }
 
-    fn end(&mut self, call: u64, error: Option<&Stop>) {
+    fn end(&mut self, call: u64, error: Option<&Stop>, note: Option<&str>) {
         if !self.parents.contains_key(&call) {
             return;
+        }
+        if let Some(note) = note {
+            self.say(Some(call), json!({ "type": "log", "callId": call_name(call), "time": wall(), "message": note }));
         }
         let mut said = json!({ "type": "after", "callId": call_name(call), "endTime": wall() });
         if let Some(error) = error {
@@ -282,8 +286,12 @@ fn hash(text: &str) -> String {
     Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn lines(events: impl Iterator<Item = Json>) -> Vec<u8> {
-    events.map(|event| event.to_string() + "\n").collect::<String>().into_bytes()
+fn lines(events: impl Iterator<Item = Json>, mask: &Mask) -> Vec<u8> {
+    let clean = |mut event| {
+        mask.clean_json(&mut event);
+        event.to_string() + "\n"
+    };
+    events.map(clean).collect::<String>().into_bytes()
 }
 
 impl Tracing {
@@ -446,7 +454,7 @@ impl Tracing {
                 let (method, about) = if event == "close" {
                     ("pageClosed", json!({ "pageId": name }))
                 } else {
-                    let error = json!({ "name": value.field("name").to_text(), "message": value.field("message").to_text() });
+                    let error = describe(&Stop::Thrown(value.clone()));
                     ("pageError", json!({ "pageId": name, "error": { "error": error } }))
                 };
                 self.with_chunk(|chunk| {
@@ -537,9 +545,10 @@ impl Tracing {
         });
         let is_kept = |event: &Event| event.call.is_none_or(|call| calls.contains(&call));
         let events = chunk.events.iter().filter(|event| is_kept(event)).map(|event| event.said.clone());
+        let mask = world.console.mask().clone();
         let mut files = chunk.files;
-        files.insert("trace.trace".into(), lines([first].into_iter().chain(events)));
-        files.insert("trace.network".into(), lines(resources));
+        files.insert("trace.trace".into(), lines([first].into_iter().chain(events), &mask));
+        files.insert("trace.network".into(), lines(resources, &mask));
         files.extend(bodies.into_iter().map(|(name, body)| (format!("resources/{name}"), body)));
         let (mut sources, mut stacks) = (Vec::<Rc<Path>>::new(), Vec::new());
         for (call, Place { file, position }) in chunk.places.iter().filter(|(call, _)| calls.contains(call)) {
@@ -559,6 +568,13 @@ impl Tracing {
                 if let Ok(source) = fs::read(file) {
                     files.insert(format!("src/{}{ending}", hash(&file.display().to_string())), source);
                 }
+            }
+        }
+        for (_, content) in files.iter_mut().filter(|(name, _)| !name.starts_with("trace.")) {
+            // Pictures and the like have no text.
+            if let Ok(mut text) = String::from_utf8(std::mem::take(content)).map_err(|error| *content = error.into_bytes()) {
+                mask.clean_known(&mut text);
+                *content = text.into_bytes();
             }
         }
         files
@@ -643,7 +659,7 @@ impl Host for Tracing {
                 }
                 "groupEnd" => self.with_chunk(|chunk| {
                     if let Some(group) = chunk.groups.pop() {
-                        chunk.end(group, None);
+                        chunk.end(group, None, None);
                     }
                 }),
                 _ => return Err(Stop::gap(format_args!("tracing.{method}()"))),

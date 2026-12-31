@@ -3,18 +3,19 @@
 use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use everytest_language::Name;
+use everytest_protocol::{mask::HIDDEN, phase};
 use tokio::time::{Instant, sleep};
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, wait},
     plugin::Subject,
     request::ApiResponse,
     snapshots,
-    steps::record,
+    steps::{Pauses, record, spend},
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
 
@@ -290,6 +291,9 @@ pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
         (Value::Native(maker), Value::List(_)) => matches!(maker.name, "Array" | "Object"),
         (Value::Native(maker), Value::Regex(_)) => matches!(maker.name, "RegExp" | "Object"),
         (Value::Native(maker), Value::Promise(_)) => matches!(maker.name, "Promise" | "Object"),
+        (Value::Native(maker), Value::Host(_)) if let Some(remote) = value.as_host::<Remote>() => {
+            remote.kind == maker.name || maker.name == "Object" || remote.is_error && maker.name == "Error"
+        }
         (Value::Native(maker), Value::Host(host)) => host.kind() == maker.name || maker.name == "Object",
         (Value::Native(maker), value) if value.is_function() => matches!(maker.name, "Function" | "Object"),
         (Value::Native(maker), Value::Object(_)) => maker.name == "Object",
@@ -546,7 +550,7 @@ impl Expectation {
     async fn poll(&self, world: &Rc<World>, method: &Name, arguments: &[Value], intervals: &Value) -> Flow<()> {
         let given = pauses(intervals, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
         let timeout = world.time_left(self.settings.timeout.or_else(|| world.expect_timeout()));
-        retry(timeout, &given, async || {
+        retry(world, timeout, &given, async || {
             let received = call_and_wait(world, &self.received, Vec::new()).await?;
             let again = Self { received, mode: Mode::Value, ..self.clone() };
             again.check(world, method, arguments).await
@@ -628,10 +632,14 @@ impl Expectation {
             let work = async {
                 let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
                 let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
+                let show = |value: &Value| {
+                    let is_hidden = mismatch.is_secret && value.as_text().is_none_or(|text| !text.is_empty());
+                    if is_hidden { Value::from(HIDDEN).show() } else { value.show() }
+                };
                 if let Some(expected) = &mismatch.expected {
-                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, expected.show()));
+                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, show(expected)));
                 }
-                lines.push(format!("Received: {}", mismatch.received.show()));
+                lines.push(format!("Received: {}", show(&mismatch.received)));
                 let limit = timeout.unwrap_or(0.0);
                 #[expect(clippy::cast_precision_loss, reason = "milliseconds of a test")]
                 let is_cut = (world.time_left(Some(limit)) as f64) < limit;
@@ -701,7 +709,7 @@ impl Expectation {
         let timeout = timeout.or_else(|| world.expect_timeout());
         let (name, expected) = (argument(arguments, 0), argument(arguments, 1));
         let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
-        let work = retry(world.time_left(timeout), &pauses, async || {
+        let work = retry(world, world.time_left(timeout), &pauses, async || {
             let left = Some(timeout.unwrap_or(0.0));
             let received = locator.run_script(world, READ, name.clone(), left).await?;
             if equals(&received, &expected, false) != self.not {
@@ -725,6 +733,7 @@ impl Expectation {
         let title = format!("expect({shown}){}.toHaveScreenshot()", if self.not { ".not" } else { "" });
         let timeout = self.settings.timeout.or_else(|| world.expect_timeout());
         let work = snapshots::check_screen(world, &title, &page, locator.as_deref(), self.not, timeout, arguments);
+        let work = spend(world, phase::ENGINE, None, work);
         record(world, || title.clone(), "call", work).await
     }
 
@@ -768,7 +777,7 @@ impl Expectation {
         let given = argument(arguments, 0);
         let timeout = world.time_left(given.field("timeout").as_number().or(self.settings.timeout));
         let pauses = pauses(&given.field("intervals"), &[100.0, 250.0, 500.0, 1000.0]);
-        retry(timeout, &pauses, async || match (call_and_wait(world, &self.received, Vec::new()).await, self.not) {
+        retry(world, timeout, &pauses, async || match (call_and_wait(world, &self.received, Vec::new()).await, self.not) {
             (Ok(_), true) => Err(Stop::error("expected the function to throw, but it passed")),
             (Err(Stop::Thrown(_)), true) => Ok(()),
             (outcome, _) => outcome.map(drop),
@@ -858,14 +867,17 @@ fn pauses(given: &Value, usual: &[f64]) -> Vec<Duration> {
 }
 
 /// Tries until it works or `timeout` milliseconds are over, and answers how the last attempt went.
-async fn retry(timeout: u64, pauses: &[Duration], mut attempt: impl AsyncFnMut() -> Flow<()>) -> Flow<()> {
+async fn retry(world: &World, timeout: u64, pauses: &[Duration], mut attempt: impl AsyncFnMut() -> Flow<()>) -> Flow<()> {
     let deadline = Instant::now() + Duration::from_millis(timeout);
+    let mut pauses_taken = Pauses::new(world);
     for count in 0.. {
         let outcome = attempt().await;
+        pauses_taken.came_true = outcome.is_ok();
         let pause = pauses[count.min(pauses.len() - 1)];
         if !matches!(&outcome, Err(stop @ Stop::Thrown(_)) if !stop.is_gap()) || Instant::now() + pause > deadline {
             return outcome;
         }
+        pauses_taken.begin(pause);
         sleep(pause).await;
     }
     Ok(())

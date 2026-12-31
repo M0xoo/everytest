@@ -10,7 +10,10 @@ use std::{
 };
 
 use everytest_app_sdk::{Area, Driver, Element, Finger, Point, Screen};
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{
+    PluginError, Result,
+    phases::{self, note},
+};
 use tokio::{
     task::spawn_blocking,
     time::{Instant, sleep, timeout},
@@ -169,9 +172,14 @@ impl App {
     }
 
     /// Has the app do something, without waiting for what it does then. One that opens a dialog is busy until that is closed.
+    /// So one that is still busy with something else has to come to an end first.
     async fn act<T: Send + 'static>(&self, act: impl FnOnce() -> T + Send + 'static) -> Result<Option<T>> {
+        let process = Arc::clone(&self.process);
+        blocking(move || front_of(&process).map_or(Ok(()), Window::listen)).await??;
         let before = windows_of(&self.process);
-        let mut end = Instant::now() + ACTS_WITHIN;
+        let began = Instant::now();
+        let mut end = began + ACTS_WITHIN;
+        let mut has_reacted = false;
         let mut acting = spawn_blocking(act);
         loop {
             tokio::select! {
@@ -179,9 +187,13 @@ impl App {
                 () = sleep(SHORT_PAUSE) => {}
             }
             if windows_of(&self.process) != before {
+                has_reacted = true;
                 end = end.min(Instant::now() + ENDS_ACTING_WITHIN);
             }
             if Instant::now() >= end {
+                if !has_reacted {
+                    note(phases::HANDLE, Some(phases::UNANSWERED.into()), began, began.elapsed());
+                }
                 return Ok(None);
             }
         }
@@ -466,7 +478,9 @@ impl Look {
             is_selected: known.is_selected && !is_radio,
             is_focused: self.used.as_ref().is_some_and(|used| used.is(&node)),
             is_editable,
+            is_secret: known.is_password,
             is_scrollable: known.is_scrollable || (known.window.exists() && known.window.has_scroll_bars()),
+            ..Element::default()
         });
         self.about.push((known.window, known.is_focused));
         let narrows = is_list || matches!(role, "window" | "dialog" | "menu") || self.screen.elements[index].is_scrollable;
@@ -735,40 +749,35 @@ impl Driver for App {
 
     async fn type_text(&self, text: &str) -> Result<()> {
         let (process, text) = (Arc::clone(&self.process), text.to_owned());
-        self.act(move || listener_of(&process)?.write(&text)).await?.unwrap_or(Ok(()))
+        blocking(move || listener_of(&process)?.write(&text)).await?
     }
 
     async fn set_text(&self, text: &str) -> Result<()> {
         let node = self.focused().await?.ok_or_else(|| PluginError::invalid("nothing has the focus"))?;
-        let (process, text) = (Arc::clone(&self.process), text.to_owned());
+        let (typed, text) = (text, text.to_owned());
         let set = move || {
             let known = node.know();
             if known.window.is_kind("TRACKBAR") {
-                return Ok(text.parse().is_ok_and(|number| known.window.slide(number)));
+                return Some(text.parse().is_ok_and(|number| known.window.slide(number)));
             }
             if known.number.is_some() && (role(&known) == "slider" || !known.has_value) {
-                return Ok(text.parse().is_ok_and(|number| node.set_number(number)));
+                return Some(text.parse().is_ok_and(|number| node.set_number(number)));
             }
             if known.is_read_only || !known.is_enabled {
-                return Ok(false);
+                return Some(false);
             }
             if known.window.set_text(&text) || node.set_text(&text) {
-                return Ok(true);
+                return Some(true);
             }
             // Those that take no text as a whole take it as a keyboard gives it.
-            if !(node.select_all() || known.window.select_all()) {
-                return Ok(false);
-            }
-            let listener = listener_of(&process)?;
-            if text.is_empty() {
-                listener.press(&Key::parse("Delete")?)?
-            } else {
-                listener.write(&text)?
-            }
-            Ok(true)
+            (!(node.select_all() || known.window.select_all())).then_some(false)
         };
-        let is_set: Result<bool> = self.act(set).await?.unwrap_or(Ok(true));
-        is_set?.then_some(()).ok_or_else(|| PluginError::invalid("this does not take a text"))
+        match self.act(set).await?.unwrap_or(Some(true)) {
+            Some(true) => Ok(()),
+            Some(false) => Err(PluginError::invalid("this does not take a text")),
+            None if typed.is_empty() => self.press("Delete").await,
+            None => self.type_text(typed).await,
+        }
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -790,7 +799,7 @@ impl Driver for App {
             }
         }
         let (process, key) = (Arc::clone(&self.process), Key::parse(key)?);
-        self.act(move || listener_of(&process)?.press(&key)).await?.unwrap_or(Ok(()))
+        blocking(move || listener_of(&process)?.press(&key)).await?
     }
 
     async fn picture(&self) -> Result<Vec<u8>> {

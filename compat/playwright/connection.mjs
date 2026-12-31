@@ -1,6 +1,8 @@
 // The worker's line to the engine: one JSON object per line over a local socket.
 import { connect } from 'node:net';
 
+import { current } from './current.mjs';
+
 export class EngineError extends Error {
   constructor({ code, message }) {
     super(message);
@@ -41,6 +43,7 @@ export class Connection {
       const { id, result, error } = message.reply;
       const pending = this.#pending.get(id);
       this.#pending.delete(id);
+      current.test?.checkTime();
       if (error) pending?.reject(new EngineError(error));
       else pending?.resolve(result ?? null);
     } else if (message.event) {
@@ -53,6 +56,16 @@ export class Connection {
 
   send(message) {
     this.#socket.write(`${JSON.stringify(message)}\n`);
+  }
+
+  /** Whether something sent has not left yet. On Windows, Node keeps it back until its loop turns, which code that never waits prevents. */
+  get isBehind() {
+    return this.#socket.writableLength > 0;
+  }
+
+  /** Waits until everything sent has left. */
+  caughtUp() {
+    return new Promise((done) => this.#socket.write('', done));
   }
 
   request(plugin, method, { session, action, params } = {}) {

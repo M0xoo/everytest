@@ -1,18 +1,22 @@
 //! The window: the tests at the left, and what the chosen one does beside them.
 
+use jiff::ZonedDateTime;
 use rune::{Cx, El, ScrollSpec, col, el, row, text, text_input};
 
 use crate::{
+    board,
     model::{Status, Test, short},
-    panel, stage,
-    state::{Goal, State},
+    panel,
+    past::{End, Past},
+    stage,
+    state::{Goal, Opened, Panel, State},
     timeline,
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
     words,
 };
 
-const SIDE: f32 = 236.0;
-const EDGE: f32 = 8.0;
+pub const SIDE: f32 = 236.0;
+pub const EDGE: f32 = 8.0;
 pub const TOP: f32 = 44.0;
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -20,7 +24,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let lights = cx.titlebar_inset();
     let whole = row().w_full().h_full().fill(paint.window);
-    if state.root.is_none() {
+    if state.team.is_shown {
+        return board::view(state, paint, whole, (width, height), lights);
+    }
+    if state.root.is_none() && state.opened.is_none() {
         return whole.child(welcome(state, paint));
     }
     let side = if state.hides_side { 0.0 } else { SIDE };
@@ -44,6 +51,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if state.is_choosing {
         whole = whole.child(projects(state, paint, width));
     }
+    if state.lists_runs {
+        whole = whole.child(runs(state, paint, height));
+    }
     whole
 }
 
@@ -59,7 +69,12 @@ fn welcome(state: &State, paint: Paint) -> El {
                 .wrap(),
         )
         .child(el().h(10.0))
-        .child(row().child(button(paint, "open", "Open a folder", Some(Icon::Folder), "⌘O", true, State::ask_for_folder)));
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(paint, "open", "Open a folder", Some(Icon::Folder), "⌘O", true, State::ask_for_folder))
+                .child(button(paint, "team", "Runs of the team", Some(Icon::List), "", false, |state, _| state.show_team())),
+        );
     if !state.recent.is_empty() {
         inside = inside.child(el().h(14.0)).child(label("Opened before", SMALL, paint.faint));
     }
@@ -90,6 +105,26 @@ fn welcome(state: &State, paint: Paint) -> El {
         );
     }
     col().w_full().h_full().window_drag().center().child(inside)
+}
+
+/// Whose runs the window is about.
+pub fn switch(paint: Paint, is_team: bool) -> El {
+    let part = |key: &str, name: &str, is_on: bool, on: fn(&mut State)| {
+        let part = press(key, name, move |state, _| on(state)).checked(is_on).grow(1.0).h(24.0).center().radius(5.0);
+        let part = if is_on { part.fill(paint.raised).border(1.0, paint.line) } else { part };
+        part.child(label(name, BODY, if is_on { paint.ink } else { paint.soft }).a11y_hidden())
+    };
+    row()
+        .key("whose")
+        .h(28.0)
+        .mx(8.0)
+        .mb(6.0)
+        .padding(2.0)
+        .shrink()
+        .radius(7.0)
+        .fill(paint.up)
+        .child(part("mine", "Mine", !is_team, State::show_mine))
+        .child(part("team", "Team", is_team, State::show_team))
 }
 
 fn runs_on(test: &Test) -> Icon {
@@ -219,6 +254,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .h(height)
         .shrink()
         .child(top)
+        .child(switch(paint, false))
         .child(find)
         .child(el().h(4.0).shrink())
         .child(list)
@@ -231,16 +267,24 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
     let above = &test.listed.titles[..test.listed.titles.len().saturating_sub(1)];
     let title = if above.is_empty() { test.title().to_owned() } else { format!("{} › {}", above.join(" › "), test.title()) };
     let right = match test.status {
+        Status::New if state.opened.is_some() => label("did not run", SMALL, paint.faint),
         Status::New => el(),
         Status::Waiting => label("next", SMALL, paint.faint),
         Status::Running => label("running", SMALL, paint.soft),
+        Status::Passed if test.is_flaky() => label("flaky", SMALL, paint.ink),
         Status::Passed => label(words::time(test.duration), SMALL, paint.faint),
         Status::Failed => icon(Icon::Cross, paint.red),
+        Status::Aside => label("set aside", SMALL, paint.soft),
         Status::Skipped => label("skipped", SMALL, paint.faint),
+        Status::Stopped => label("stopped", SMALL, paint.soft),
     };
     let said = match test.status {
         Status::Failed => format!("{title}, failed"),
+        Status::Aside => format!("{title}, set aside"),
+        Status::Passed if test.is_flaky() => format!("{title}, flaky"),
         Status::Passed => format!("{title}, passed"),
+        Status::Stopped => format!("{title}, stopped"),
+        Status::New if state.opened.is_some() => format!("{title}, did not run"),
         _ => title.clone(),
     };
     let line = press(format!("test-{}", test.listed.id), said, move |state, _| state.select(&id))
@@ -252,8 +296,7 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
         .radius(6.0)
         .hover_fill(if is_chosen { paint.chosen } else { paint.up });
     let line = if is_chosen { line.fill(paint.chosen) } else { line };
-    let line = if above.is_empty() { line } else { line.help(title) };
-    line.child(
+    line.help(title).child(
         row()
             .h(27.0)
             .w_full()
@@ -268,25 +311,136 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
 }
 
 fn footer(state: &State, paint: Paint) -> El {
-    let count = |status| state.tests.iter().filter(|test| test.listed.project == state.project && test.status == status).count();
-    let (passed, failed) = (count(Status::Passed), count(Status::Failed));
-    let all = state.tests.iter().filter(|test| test.listed.project == state.project).count();
-    let mut line = row().h(40.0).w_full().shrink().px(16.0).gap(4.0).center_y();
-    if passed + failed == 0 {
+    let mine = || state.tests.iter().filter(|test| test.listed.project == state.project);
+    let count = |status| mine().filter(|test| test.status == status).count();
+    let flaky = mine().filter(|test| test.is_flaky()).count();
+    let counts = [
+        (count(Status::Passed) - flaky, "passed", paint.soft),
+        (flaky, "flaky", paint.ink),
+        (count(Status::Failed), "failed", paint.red),
+        (count(Status::Aside), "set aside", paint.soft),
+    ];
+    let counts: Vec<_> = counts.into_iter().filter(|(count, ..)| *count > 0).collect();
+    let all = mine().count();
+    let mut line = row().h(40.0).w_full().pl(8.0).gap(4.0).center_y().a11y_hidden();
+    let said: Vec<_> = counts.iter().map(|(count, word, _)| format!("{count} {word}")).collect();
+    for (at, (said, (.., ink))) in said.iter().zip(&counts).enumerate() {
+        line = line.child(label(format!("{said}{}", if at + 1 < counts.len() { "," } else { "" }), BODY, *ink));
+    }
+    if counts.is_empty() {
         line = line.child(label(if all == 1 { "1 test".into() } else { format!("{all} tests") }, BODY, paint.faint));
-    } else {
-        if passed > 0 {
-            line = line.child(label(format!("{passed} passed{}", if failed > 0 { "," } else { "" }), BODY, paint.soft));
-        }
-        if failed > 0 {
-            line = line.child(label(format!("{failed} failed"), BODY, paint.red));
-        }
     }
+    let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
     line = line.child(el().grow(1.0));
-    match state.took {
-        Some(took) => line.child(label(words::time(took), SMALL, paint.faint)),
-        None => line,
+    let took = state.took.map(words::time);
+    let mut help = "Earlier runs".to_owned();
+    if let Some(took) = took {
+        // Beside three words there is no room for it.
+        if counts.len() < 3 {
+            line = line.child(label(took, SMALL, paint.faint));
+        } else {
+            help = format!("{help}. This one took {took}");
+        }
     }
+    let line = line.child(icon(if state.lists_runs { Icon::Down } else { Icon::Up }, paint.faint));
+    let button = press("runs", format!("{said}. Earlier runs"), |state, _| state.toggle_runs())
+        .help(help)
+        .expanded(state.lists_runs)
+        .h(40.0)
+        .mx(8.0)
+        .mb(4.0)
+        .pr(6.0)
+        .shrink()
+        .radius(6.0)
+        .hover_fill(paint.up)
+        .child(line);
+    if state.lists_runs { button.fill(paint.up) } else { button }
+}
+
+/// The runs there were, over the rest of the window.
+fn runs(state: &State, paint: Paint, height: f32) -> El {
+    let mut list = col()
+        .key("runs-list")
+        .role("listbox")
+        .label("Earlier runs")
+        .w(336.0)
+        .max_h(height - 48.0 - TOP)
+        .shrink()
+        .padding(8.0)
+        .radius(10.0)
+        .fill(paint.panel)
+        .border(1.0, paint.line)
+        .shadow(8.0, 28.0, paint.shade)
+        .scroll(ScrollSpec::default());
+    let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap());
+    let today = ZonedDateTime::now().date();
+    let mut day = String::new();
+    match state.runs.as_deref() {
+        None => list = list.child(hint("Looking for runs…")),
+        Some([]) => list = list.child(hint("There are none yet. Runs are kept here, also those from the command line.")),
+        Some(runs) => {
+            for past in runs {
+                let of = past.day(today);
+                if of != day {
+                    let above = if day.is_empty() { 4.0 } else { 12.0 };
+                    list = list.child(el().pl(10.0).pt(above).pb(4.0).shrink().child(label(&*of, SMALL, paint.faint)));
+                    day = of;
+                }
+                list = list.child(run_row(state, paint, past));
+            }
+        }
+    }
+    el().key("runs-back")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|state: &mut State| state.lists_runs = false)
+        .child(col().h(height - 48.0).pl(8.0).justify_end().child(list))
+}
+
+fn run_row(state: &State, paint: Paint, past: &Past) -> El {
+    let is_now = state.current.as_ref() == Some(&past.run);
+    let is_shown = state.opened.as_ref().map_or(is_now, |opened| opened.past.id == past.id);
+    let is_readable = !matches!(past.end, End::Unreadable(_));
+    let (title, more) = past.says();
+    let mark = match () {
+        () if !is_readable => icon(Icon::Mark, paint.faint),
+        () if past.has_failed() => icon(Icon::Cross, paint.red),
+        () if past.end == End::Running => icon(Icon::Play, paint.faint),
+        () => icon(Icon::Tick, paint.soft),
+    };
+    let time = if is_now { "now".to_owned() } else { past.time() };
+    let inside = row()
+        .h(48.0)
+        .w_full()
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .a11y_hidden()
+        .child(el().pb(16.0).shrink().child(mark))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(&*title, BODY, if is_readable { paint.ink } else { paint.soft }))
+                .child(label(&*more, SMALL, paint.faint)),
+        )
+        .child(el().pb(16.0).shrink().child(label(&*time, SMALL, paint.faint)));
+    let said = [&*title, &*more, &*time].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ");
+    if !is_readable {
+        return el().key(format!("past-{}", past.id)).role("option").label(said).w_full().shrink().child(inside);
+    }
+    let opens = past.clone();
+    let line = press(format!("past-{}", past.id), said, move |state, _| state.open_run(opens.clone()))
+        .role("option")
+        .checked(is_shown)
+        .w_full()
+        .shrink()
+        .radius(6.0)
+        .hover_fill(if is_shown { paint.chosen } else { paint.up })
+        .child(inside);
+    if is_shown { line.fill(paint.chosen) } else { line }
 }
 
 fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El {
@@ -315,6 +469,35 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);
+    if let Some(Opened { past, is_of_team, .. }) = &state.opened {
+        let back = if *is_of_team { "Back to the team" } else { "Back to now" };
+        let day = past.day(ZonedDateTime::now().date());
+        let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
+        let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
+        if let Some(branch) = &past.branch {
+            inside = inside.child(label("on", BODY, paint.faint)).child(label(&**branch, BODY, paint.soft).max_w(200.0));
+        }
+        return bar
+            .child(inside)
+            .child(
+                press("now", back, |state, _| state.leave_run())
+                    .h(26.0)
+                    .px(10.0)
+                    .shrink()
+                    .center()
+                    .radius(6.0)
+                    .hover_fill(paint.up)
+                    .child(label(back, BODY, paint.soft).a11y_hidden()),
+            )
+            .child(el().w(6.0).shrink())
+            .child(if state.can_run_again() {
+                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+            } else if *is_of_team {
+                el()
+            } else {
+                label("Not in the project any more", BODY, paint.faint).shrink()
+            });
+    }
     let many = state.tests.iter().any(|test| test.listed.project != state.project);
     if let Some(test) = test.filter(|_| many || !state.project.is_empty()) {
         let mut inside = row().h(28.0).px(8.0).gap(6.0).center_y().a11y_hidden();
@@ -401,7 +584,7 @@ fn inside(state: &State, paint: Paint, wide: f32, high: f32, lights: f32) -> El 
     let times = ran.filter(|test| !test.steps.is_empty()).map(|test| timeline::view(state, paint, test, wide));
     let middle = below - times.as_ref().map_or(0.0, |(_, height)| *height);
     let widest = (wide - 280.0).max(280.0);
-    let panel_wide = state.widths[usize::from(state.shows_code)].clamp(280.0, widest);
+    let panel_wide = state.widths[usize::from(state.panel == Panel::Code)].clamp(280.0, widest);
     let mut middle_row = row().key("middle").size(wide, middle).shrink();
     middle_row = match test {
         Some(test) if state.problem.is_none() => middle_row
@@ -421,14 +604,27 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let Some(problem) = &state.problem else {
         return el().size(wide, high);
     };
+    let is_past = state.opened.is_some();
+    let is_gone = state.opened.as_ref().is_some_and(|opened| !matches!(opened.past.end, End::Problem(_) | End::Running));
+    let title = match () {
+        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed | Status::Aside)) => {
+            "The run failed"
+        }
+        () if is_gone => "This run cannot be opened",
+        () => "The tests did not run",
+    };
     col().size(wide, high).center().fill(paint.stage).child(
         col()
             .w(620.0f32.min(wide - 64.0))
             .max_h(high - 64.0)
             .gap(10.0)
-            .child(label("The tests did not run", STRONG, paint.ink))
+            .child(label(title, STRONG, paint.ink))
             .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap().selectable(true))
-            .child(row().child(button(paint, "again", "Try again", None, "", false, |state, _| state.list())))
+            .child(if is_past {
+                el()
+            } else {
+                row().child(button(paint, "again", "Try again", None, "", false, |state, _| state.list()))
+            })
             .scroll(ScrollSpec::default()),
     )
 }

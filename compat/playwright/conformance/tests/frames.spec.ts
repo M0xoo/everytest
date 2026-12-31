@@ -81,6 +81,22 @@ test('waits for a frame', async ({ page }) => {
   await expect(late.locator('b')).toBeHidden();
 });
 
+test('looks again which frame matches', async ({ page }) => {
+  const shown = page.frameLocator('.shown');
+  await page.setContent(`<iframe id="old" class="shown" srcdoc="<p>old</p>"></iframe>
+    <iframe id="new" srcdoc="<button onclick='this.textContent += 1'>New</button>"></iframe>`);
+  const swap = (after: number) => page.evaluate((after) => setTimeout(() => {
+    for (const frame of document.querySelectorAll('iframe')) frame.classList.toggle('shown');
+  }, after), after);
+  await swap(700);
+  await shown.getByRole('button').click();
+  await expect(shown.getByRole('button')).toHaveText('New1');
+  // The check is there first, and has time enough on a busy machine.
+  const check = expect(shown.locator('p')).toHaveText('old', { timeout: 10_000 });
+  await swap(200);
+  await check;
+});
+
 test('hears about frames', async ({ page }) => {
   const heard: string[] = [];
   page.on('frameattached', () => heard.push('attached'));
@@ -109,4 +125,11 @@ test('fails for more than one frame', async ({ page }) => {
 test('fails for what is no frame', async ({ page }) => {
   test.fail();
   await page.frameLocator('#outside').locator('li').first().click({ timeout: 500 });
+});
+
+test('answers with the response a frame came with', async ({ page }) => {
+  const frame = page.frames()[1];
+  const response = await frame.goto('/form');
+  expect(response!.status()).toBe(200);
+  expect(response!.frame() === frame).toBe(true);
 });

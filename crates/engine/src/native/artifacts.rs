@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -14,12 +14,12 @@ use everytest_protocol::Shot;
 use serde_json::json;
 use tokio::{
     sync::{Notify, OnceCell},
-    time::timeout,
+    time::{Instant, timeout},
 };
 
 use super::{
     World,
-    browser::{Context, Page, argument, options},
+    browser::{Context, Page, argument, options, parsed},
     plugin::Connection,
     scripts::picture_in,
     snapshots,
@@ -86,6 +86,8 @@ pub struct Artifacts {
     /// Pictures of pages that closed before it was known whether anyone wants them.
     waiting: RefCell<Vec<Vec<u8>>>,
     videos: Cell<usize>,
+    /// When each video that was attached begins.
+    video_starts: RefCell<Vec<(PathBuf, Instant)>>,
     trace: RefCell<Option<Rc<Tracing>>>,
     /// What the traces of its contexts came to.
     traces: RefCell<Files>,
@@ -101,6 +103,15 @@ impl Artifacts {
         self.traces.swap(&before.traces);
         self.traced.swap(&before.traced);
     }
+}
+
+/// When the videos of a test begin, in milliseconds since it did.
+pub fn video_starts(test: &RunningTest) -> Vec<(PathBuf, f64)> {
+    let since = |at: Instant| match at.checked_duration_since(test.started) {
+        Some(later) => later.as_secs_f64() * 1000.0,
+        None => -(test.started - at).as_secs_f64() * 1000.0,
+    };
+    test.artifacts.video_starts.borrow().iter().map(|(path, at)| (path.clone(), since(*at))).collect()
 }
 
 fn retry(test: &RunningTest) -> f64 {
@@ -125,6 +136,11 @@ fn attach(test: &RunningTest, name: &str, kind: &str, path: &Path) {
 
 fn named((name, value): (&str, Value)) -> (Name, Value) {
     (name.into(), value)
+}
+
+fn attach_video(test: &RunningTest, kind: &str, path: &Path, began: Instant) {
+    attach(test, "video", kind, path);
+    test.artifacts.video_starts.borrow_mut().push((path.to_owned(), began));
 }
 
 /// Begins the trace that the `trace` option asks for.
@@ -194,7 +210,7 @@ fn outcome(test: &RunningTest) -> Outcome {
         _ => Vec::new(),
     };
     Outcome {
-        errors: told("errors").iter().map(|error| error.field("message").to_text().into()).collect(),
+        errors: told("errors").into_iter().map(|error| Stop::Thrown(error).message().into()).collect(),
         attachments: told("attachments").iter().filter_map(Value::to_json).collect(),
     }
 }
@@ -324,7 +340,7 @@ async fn keep_film(world: &World, test: &RunningTest, connection: &Connection) -
     fs::create_dir_all(output(test)).map_err(|error| Stop::error(format!("cannot write {}: {error}", path.display())))?;
     if let Some(path) = connection.end_film(world, Some(&path)).await? {
         test.artifacts.videos.set(test.artifacts.videos.get() + 1);
-        attach(test, "video", video_type(&path), &path);
+        attach_video(test, video_type(&path), &path, connection.film_began.get());
     }
     Ok(())
 }
@@ -462,6 +478,7 @@ impl Filming {
             context: Weak::clone(context),
             page,
             path: self.folder.join(name),
+            began: Cell::new(Instant::now()),
             is_over: Cell::default(),
             ended: Notify::new(),
             saved: OnceCell::new(),
@@ -475,6 +492,8 @@ pub struct Video {
     context: Weak<Context>,
     page: u64,
     path: PathBuf,
+    /// When its first picture was taken, once it is saved.
+    began: Cell<Instant>,
     /// Whether the page is closed.
     is_over: Cell<bool>,
     ended: Notify,
@@ -495,12 +514,18 @@ impl Video {
 
     /// Writes it down, unless that is done.
     pub async fn save(&self, world: &World) -> Result<(), String> {
-        let save = || async {
-            let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
-            let asked = json!({ "page": self.page, "path": self.path });
-            context.ask(world, "save_film", &asked).await.map(drop).map_err(|error| error.message)
-        };
+        let save = || self.write(world, json!({ "page": self.page, "path": self.path }));
         self.saved.get_or_init(save).await.clone()
+    }
+
+    async fn write(&self, world: &World, asked: serde_json::Value) -> Result<(), String> {
+        let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
+        let began = context.ask(world, "save_film", &asked).await;
+        let began: f64 = began.and_then(|began| parsed(began.as_ref())).map_err(|error| error.message)?;
+        let ago = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() - began;
+        let began = Duration::try_from_secs_f64(ago).ok().and_then(|ago| Instant::now().checked_sub(ago));
+        self.began.set(began.unwrap_or_else(|| self.began.get()));
+        Ok(())
     }
 
     fn place(&self, test: &RunningTest) -> PathBuf {
@@ -508,7 +533,7 @@ impl Video {
     }
 
     fn attach(&self, test: &RunningTest, path: PathBuf) {
-        attach(test, "video", "video/webm", &path);
+        attach_video(test, "video/webm", &path, self.began.get());
         if self.place.set(path).is_ok() {
             test.artifacts.videos.set(test.artifacts.videos.get() + 1);
         }
@@ -519,9 +544,7 @@ impl Video {
         if self.saved.initialized() {
             return self.copy(to).map_err(|error| error.to_string());
         }
-        let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
-        let asked = json!({ "page": self.page, "path": to, "stays": true });
-        context.ask(world, "save_film", &asked).await.map(drop).map_err(|error| error.message)
+        self.write(world, json!({ "page": self.page, "path": to, "stays": true })).await
     }
 
     /// Its file, once there is one.

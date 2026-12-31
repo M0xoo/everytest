@@ -27,6 +27,15 @@ test('marks what is urgent', async ({ ios }) => {
   await expect(ios.getByText('Eggs!')).toBeVisible();
 });
 
+test('ends writing with Enter', async ({ ios }) => {
+  const field = ios.getByPlaceholder('What to buy');
+  await field.fill('Eggs');
+  await expect(field).toBeFocused();
+  await field.press('Enter');
+  await expect(field).not.toBeFocused();
+  await expect(field).toHaveValue('Eggs');
+});
+
 test('scrolls to what is further down', async ({ ios }) => {
   await ios.getByPlaceholder('What to buy').tap();
   // Lists only have the rows that are near.
@@ -53,14 +62,47 @@ test('turns and gets dark', async ({ ios }) => {
   await ios.setColorScheme('light');
 });
 
+test('has all permissions', async ({ ios }) => {
+  await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+  await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
+});
+
+test.describe('not started', () => {
+  test.use({ iosOptions: { app: 'app/build/Shopping.app', waits: true } });
+
+  test('leaves its permissions unused', async ({ ios }) => {
+    expect(await ios.colorScheme()).toBe('light');
+  });
+
+  test('loses its permissions unused', async ({ ios }) => {
+    await ios.allow('org.everytest.shopping', { camera: 'deny', photos: 'deny' });
+  });
+
+  test('has what another test took from it', async ({ ios }) => {
+    await ios.launch();
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
+  });
+});
+
 test.describe('asked for permissions', () => {
   test.use({ iosOptions: { app: 'app/build/Shopping.app', askPermissions: true } });
+
+  test('has none of what it did not use', async ({ ios }) => {
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByRole('dialog')).toContainText('To take a picture of a receipt.');
+  });
 
   test('answers the system', async ({ ios }) => {
     await ios.getByRole('button', { name: 'Shops nearby' }).tap();
     await expect(ios.getByRole('dialog')).toContainText('To find shops.');
     await ios.getByRole('button', { name: 'Allow Once' }).tap();
     await expect(ios.getByRole('heading', { name: 'Shopping' })).toBeVisible();
+  });
+
+  test('has none of what an earlier test was given', async ({ ios }) => {
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByRole('dialog')).toContainText('To take a picture of a receipt.');
   });
 });
 

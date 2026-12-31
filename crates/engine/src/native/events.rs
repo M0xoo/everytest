@@ -3,9 +3,11 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    task::{Context, Waker},
 };
 
 use everytest_language::Name;
+use everytest_protocol::phase;
 use serde_json::{Value as Json, json};
 use tokio::{sync::mpsc, time::timeout};
 
@@ -16,7 +18,7 @@ use super::{
     handles::JsHandle,
     interpret::call_and_wait,
     journal::perform,
-    steps::{RunningTest, record, spawn},
+    steps::{RunningTest, record, spawn, spend},
     value::{Flow, Host, Local, Stop, Value},
     workers::Worker,
 };
@@ -69,6 +71,14 @@ struct Listener {
     id: u64,
     event: Name,
     purpose: Purpose,
+}
+
+/// Runs `work` as far as it gets right now: a listener may add others, for what is told next.
+fn begin(work: impl Future<Output = ()> + 'static) {
+    let mut work = Box::pin(tokio::task::unconstrained(work));
+    if work.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+        spawn(work);
+    }
 }
 
 #[derive(Default)]
@@ -135,7 +145,7 @@ impl Listeners {
         let is_heard = !told.is_empty();
         for Listener { purpose, .. } in told {
             let (world, value) = (Rc::clone(world), value.clone());
-            spawn(async move {
+            begin(async move {
                 match purpose {
                     Purpose::Tell { function, blame, .. } => {
                         blame.take(call_and_wait(&world, &function, vec![value]).await.map(drop));
@@ -187,6 +197,11 @@ pub async fn wait_for<E: Emitter>(
     let title = format!("{}.{title}", emitter.kind());
     let next = async {
         let next = emitter.listeners().next(event, accepts, world.time_left(limit.or(emitter.patience())), what);
+        let kind = match event {
+            "request" | "requestfinished" | "requestfailed" | "response" => phase::REQUEST,
+            _ => phase::CONDITION,
+        };
+        let next = spend(world, kind, None, next);
         next.await.map_err(|stop| stop.reword(|message| format!("{title}: {message}")))
     };
     let next = async {
@@ -420,9 +435,19 @@ impl Host for FileChooser {
         "fileChooser"
     }
 
+    fn takes_time(&self, method: &str) -> bool {
+        method == "setFiles"
+    }
+
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             Ok(match &*method {
+                "element" => {
+                    let page = self.page.upgrade().ok_or_else(|| Stop::error("fileChooser.element(): the page is closed"))?;
+                    let place = json!({ "node": self.sent["backendNodeId"], "frame": self.sent["frameId"] });
+                    let element = page.tell_plugin(&world, "node_element", place).await?;
+                    Value::Host(JsHandle::read(&world, &page, element.as_ref())?)
+                }
                 "isMultiple" => (self.sent["mode"] == "selectMultiple").into(),
                 "page" => page_value(&self.page),
                 "setFiles" => {

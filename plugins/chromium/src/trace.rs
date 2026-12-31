@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json};
+use everytest_web::params::Point;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Duration, Instant};
 
-use crate::{input::Point, page::Page, tab::World};
+use crate::{page::Page, tab::World};
 
 const SNAPSHOT: &str = include_str!("snapshot.js");
 /// A page that takes longer is busy with something else.
@@ -72,12 +73,13 @@ impl Page {
         if self.tab.film.lock().unwrap().is_some() {
             return Ok(());
         }
-        if has_pictures {
-            let asked = json!({ "format": "jpeg", "quality": 60, "maxWidth": 800, "maxHeight": 800 });
-            self.send("Page.startScreencast", asked).await.map(drop)
-        } else {
-            self.send("Page.stopScreencast", json!({})).await.map(drop)
-        }
+        if has_pictures { self.send_pictures().await } else { self.send("Page.stopScreencast", json!({})).await.map(drop) }
+    }
+
+    /// Has the browser send the pictures of a trace.
+    pub async fn send_pictures(&self) -> Result<()> {
+        let asked = json!({ "format": "jpeg", "quality": 60, "maxWidth": 800, "maxHeight": 800 });
+        self.send("Page.startScreencast", asked).await.map(drop)
     }
 
     /// Tells what every document of the tab looks like. `target` is what the call is about.

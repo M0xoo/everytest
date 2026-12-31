@@ -49,15 +49,17 @@ When a test asks for a button that is not there, it says what is:
 
 ## Install
 
-The first release is on its way. Once it is [there](https://github.com/M0xoo/everytest/releases), one line installs it on macOS or
-Linux, and updates it too:
+The first release is on its way. Until then, one line installs a [preview](https://github.com/M0xoo/everytest/releases/tag/preview)
+on macOS or Linux, and updates it too:
 
 ```sh
 curl -fsSL https://everytest.dev/install.sh | sh
 ```
 
+On Windows it is `irm https://everytest.dev/install.ps1 | iex` in PowerShell.
+
 In a project with a `package.json`, `npm i -D everytest` will add it, and `npx everytest check` will run it even without that.
-Until the release, nothing on npm with this name is ours. Build it with [Rust](https://rustup.rs):
+Until the release, nothing on npm with this name is ours. You can also build it with [Rust](https://rustup.rs):
 
 ```sh
 git clone https://github.com/M0xoo/everytest
@@ -91,8 +93,14 @@ Then run this project's tests with it, or write a first one if there are none.
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| `desktop` | [A Mac or Windows app](site/docs/desktop.md) | A Mac, or Windows |
-| `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
+| `desktop` | [A Mac, Windows or Linux app](site/docs/desktop.md) | A Mac, Windows, or Linux with Xvfb |
+| `database` | An [SQLite](site/docs/database.md), [Postgres](site/docs/postgres.md) or [MySQL](site/docs/mysql.md) database: fill it, ask it, wait for what an app writes | |
+| `redis` | [Redis and Valkey](site/docs/redis.md): put keys in, read them, wait for what an app writes | |
+| `mongodb` | [MongoDB](site/docs/mongodb.md): add documents, ask for them, wait for what an app writes | |
+| `rabbitmq` | [RabbitMQ](site/docs/rabbitmq.md): send messages, and see what an app sends and gets | |
+| `kafka` | [Kafka](site/docs/kafka.md): send messages, and wait for what an app sends | |
+| `mail` | [E-mail](site/docs/mail.md): catch what an app sends, read it, follow its links | |
+| `s3` | [S3 and what speaks like it](site/docs/s3.md): put files in, read them, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.
@@ -109,8 +117,7 @@ This repository has a suite that [runs under both](compat/playwright/conformance
 
 ## Coming from Maestro
 
-`everytest check flow.yaml` runs a flow of Maestro as it is, on an Android emulator. [`compat/maestro`](compat/maestro) has flows
-that are compared with Maestro itself.
+`everytest check flow.yaml` runs a flow of Maestro. [More about Maestro flows](#maestro-flows)
 
 ## For coding agents
 
@@ -130,6 +137,19 @@ carries on. [Open a project in it](site/docs/studio.md)
 
 It reads what `everytest check --watch` prints: everything that happens, as lines of JSON. Your own programs can do the same.
 
+## Your own server
+
+A server keeps the runs of a team. On a Linux computer with Docker, a name that leads to it, and ports 80 and 443:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/M0xoo/everytest/main/container/compose.yml
+echo ADDRESS=tests.acme.com > .env
+docker compose up --detach
+docker compose exec server everytest server link --name Ada
+```
+
+The last command prints a link that signs you in as the owner. The rest is in [the server's guide](site/docs/server.md).
+
 ## Plugins
 
 A plugin is a program named `everytest-<name>`, in any language. It reads requests as lines of JSON, answers in the same way, and
@@ -146,6 +166,26 @@ test('stores an order', async ({ sqlite }) => {
 [Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the
 terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 
+## Maestro flows
+
+EveryTest reads the flows of [Maestro](https://maestro.dev), without Java and without installing an app of ours on the phone. What
+each command does is being compared with Maestro itself, in [`compat/maestro`](compat/maestro); the [changelog](CHANGELOG.md) names
+those that are proven to do the same.
+
+```sh
+everytest check flow.yaml                        # on the Android device that runs
+everytest check --platform ios flows/            # in an iPhone simulator
+everytest check -e USER=ada --include-tags smoke flows/
+```
+
+A flow with `url:` runs in Chromium. `--device` names a phone; `--exclude-tags`, `config.yaml` with its order of flows,
+`runFlow`, `repeat`, `retry`, hooks and JavaScript (`evalScript`, `runScript`, `http`, `output`, `faker`) work too.
+A mistake in a flow is reported with its line before anything runs.
+
+Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
+error. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
+and `doubleTapOn` clicks twice, which is no double click for the page, as with Maestro.
+
 ## Documentation
 
 - Start: [getting started](site/docs/getting-started.md), [Playwright suites](site/docs/playwright.md)
@@ -159,7 +199,7 @@ terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- Desktop apps on Linux. On Windows, web pages, terminals and iPhones: there are only desktop apps and tests without an app yet.
+- iPhones on Windows.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

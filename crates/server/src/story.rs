@@ -117,6 +117,11 @@ impl Try {
     }
 }
 
+/// Whether a test that ended failed. A command before this one tells only how it ended.
+pub fn has_failed(status: &str, is_failure: Option<bool>) -> bool {
+    is_failure.unwrap_or(matches!(status, "failed" | "timedOut"))
+}
+
 fn cut(text: &str, longest: usize) -> String {
     text[..text.floor_char_boundary(longest)].to_owned()
 }
@@ -177,9 +182,9 @@ impl Story {
                     now.similar = view.similar;
                 }
             }
-            Event::Ended { test, is_failure, errors, .. } => {
+            Event::Ended { test, status, is_failure, errors, .. } => {
                 let now = self.tries.entry(test).or_default();
-                (now.has_ended, now.is_failure) = (true, is_failure);
+                (now.has_ended, now.is_failure) = (true, has_failed(&status, is_failure));
                 now.errors = errors;
             }
             _ => {}

@@ -50,6 +50,28 @@ const COMMANDS: (string | string[])[] = [
   'first -g while --no-deps --global-timeout=500',
   ['first', '--last-failed'],
   ['second', '--last-failed'],
+  'other --last-failed',
+  ['first -x -j1', 'first --last-failed'],
+  ['--shard=1/2', '--shard=1/2 --last-failed'],
+  ['first --last-failed-file=kept/last.json', 'second', 'first --last-failed --last-failed-file=kept/last.json'],
+  '--test-list=some.txt',
+  '--test-list=some.txt -g quick',
+  '--test-list=nothing.txt',
+  '--test-list=missing.txt',
+  '--test-list-invert=some.txt',
+  '--test-list=some.txt --test-list-invert=other.txt',
+  '--browser=chromium second',
+];
+
+/** What is run in a suite without projects, where every test writes down that it ran. */
+const IN_ORDER = [
+  '-j1',
+  '-j1 --shuffle=1',
+  '-j1 --shuffle=2',
+  '-j1 --fully-parallel --shuffle=1',
+  '-j1 --fully-parallel --shuffle=monday',
+  '-j1 --browser=chromium a.spec',
+  '-j1 --browser=Chromium a.spec',
 ];
 
 /** How every test ended, and what the tests wrote down. */
@@ -94,6 +116,66 @@ for (const given of COMMANDS) {
     expect(await outcome(project, commands)).toMatchSnapshot(file(title));
   });
 }
+
+for (const command of IN_ORDER) {
+  test(`in order: everytest check ${command}`, async ({ project }) => {
+    rmSync(project.at('tests'), { recursive: true });
+    project.copy(join(__dirname, 'suites/order'));
+    expect(await outcome(project, [command])).toMatchSnapshot(file(`in-order ${command}`));
+  });
+}
+
+for (const command of ['--test-list=some.txt', '--test-list-invert=some.txt second', '--browser=chromium second']) {
+  test(`in Node: everytest check ${command}`, async ({ project }) => {
+    expect(await outcome(project, [command], { EVERYTEST_RUNTIME: 'node' })).toMatchSnapshot(file(command));
+  });
+}
+
+test('the file for the last failures is as Playwright writes it, and its variable names it too', async ({ project }) => {
+  const kept = () => JSON.parse(project.read('kept/last.json'));
+  await outcome(project, ['first second -g passes|fails|one'], { PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: 'kept/last.json' });
+  expect(JSON.stringify(kept(), null, 2) + '\n').toMatchSnapshot(file('last-failed-file'));
+});
+
+test('what decides whether the run is in color', async ({ project }) => {
+  const plain = { NO_COLOR: '', FORCE_COLOR: '', DEBUG_COLORS: '', PLAYWRIGHT_FORCE_TTY: '' };
+  const kinds = [
+    {}, { FORCE_COLOR: '1' }, { FORCE_COLOR: '0' }, { DEBUG_COLORS: '1' }, { PLAYWRIGHT_FORCE_TTY: '1' }, { PLAYWRIGHT_FORCE_TTY: '80' },
+    { PLAYWRIGHT_FORCE_TTY: 'false', FORCE_COLOR: '1' }, { PLAYWRIGHT_FORCE_TTY: '1', NO_COLOR: '1' }, { FORCE_COLOR: '1', NO_COLOR: '1' },
+  ];
+  const seen = [];
+  for (const kind of kinds) {
+    const { stdout } = await run(project, ['--reporter=list', '-g', 'fails', '--project=signed in', '--no-deps'], { ...plain, ...kind });
+    expect(stdout).toContain('fails');
+    seen.push(`${JSON.stringify(kind)}: ${/\x1b\[\d+m/.test(stdout) ? 'in color' : 'plain'}`);
+  }
+  expect(`${seen.join('\n')}\n`).toMatchSnapshot(file('colors'));
+});
+
+test('PWDEBUG does nothing, and the run says so', async ({ project }) => {
+  test.skip(!!process.env.RECORD_WITH, 'Playwright opens its inspector');
+  const says = async (PWDEBUG: string) => (await run(project, ['second'], { PWDEBUG })).stderr.includes('PWDEBUG does nothing here');
+  expect([await says('1'), await says('console'), await says('0'), await says('')]).toEqual([true, true, false, false]);
+});
+
+test('--trace goes before the config', async ({ project }) => {
+  const kept = async (command: string) => {
+    await outcome(project, [command]);
+    const attached = [];
+    const visit = ({ suites = [], specs = [] }) => {
+      for (const { title, tests } of specs) for (const { results } of tests) for (const { attachments, retry } of results) {
+        attached.push(`${title}, try ${retry}: ${attachments.map(({ name }) => name).filter((name) => name === 'trace').join() || 'nothing'}`);
+      }
+      suites.forEach(visit);
+    };
+    visit(JSON.parse(project.read('report.json')));
+    return `${command}\n${attached.sort().join('\n')}\n`;
+  };
+  const modes = ['on', 'off', 'on-first-retry', 'retain-on-failure', 'retain-on-first-failure', 'retain-on-failure-and-retries'];
+  let all = '';
+  for (const mode of modes) all += await kept(`first -g passes|flaky --no-deps --retries=1 --trace=${mode}`);
+  expect(all).toMatchSnapshot(file('trace'));
+});
 
 for (const filters of ['', 'other second']) {
   test(`a setup that fails: everytest check ${filters}`, async ({ project }) => {

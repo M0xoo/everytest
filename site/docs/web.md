@@ -32,7 +32,7 @@ export default defineConfig({
 
 ## Firefox
 
-```ts everytest.config.ts
+```ts
 import { defineConfig, devices } from 'everytest';
 
 export default defineConfig({

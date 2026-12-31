@@ -104,7 +104,7 @@ impl Sender {
     }
 
     /// Takes the folder that the run is kept in.
-    pub fn folder(&self) -> impl Fn(PathBuf) + Send + 'static {
+    pub fn folder(&self) -> impl Fn(PathBuf) + Clone + Send + 'static {
         let folder = self.folder.clone();
         move |found| {
             let _ = folder.send(found);
@@ -328,6 +328,7 @@ impl Sending {
             id: run.id,
             branch: run.branch,
             commit: run.commit,
+            message: run.message,
             person: run.person,
             agent: run.agent,
             ci: run.ci,

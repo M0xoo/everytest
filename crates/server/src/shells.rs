@@ -8,11 +8,11 @@ use std::{
     time::Duration,
 };
 
+use everytest_engine::plugin::Event;
 use everytest_protocol::{
     ErrorCode, PluginError,
     connection::{DATA, ENDED, KIND, SAID},
 };
-use everytest_remote::plugin::Event;
 use futures_util::{Stream, stream::unfold};
 use tokio::{
     sync::mpsc::{self, Sender, UnboundedReceiver},
@@ -64,7 +64,10 @@ impl Drop for Open {
 fn refused(error: PluginError) -> Refused {
     match error.code {
         ErrorCode::Invalid => Refused::invalid(error.message),
-        _ => Refused::unavailable(format!("the machine cannot be reached: {}", error.message)),
+        _ => {
+            eprintln!("  ! machines: {error}");
+            Refused::unavailable("the machine cannot be reached, and the log of the server says why")
+        }
     }
 }
 

@@ -13,6 +13,17 @@ test('scrolls to what is further down', async ({ android }) => {
   await expect(android.getByText(/^Languages?( &|$)/)).toBeHidden();
 });
 
+test('swipes over the screen', async ({ android }) => {
+  const first = android.getByText('Network & internet');
+  await expect(first).toBeVisible();
+  await android.swipe('up');
+  await android.swipe('up');
+  await expect(first).toBeHidden();
+  await android.swipe('down');
+  await android.swipe('down');
+  await expect(first).toBeVisible();
+});
+
 test('searches', async ({ android }) => {
   await android.getByText(/^Search settings/i).first().tap();
   await android.getByRole('textbox').fill('dark theme');

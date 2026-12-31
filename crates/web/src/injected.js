@@ -6,6 +6,32 @@
   const normalize = (text) => (text ?? '').replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
   class Invalid extends Error {}
 
+  // --- the clock ---
+
+  /** What is to run later. In a page without scripts no timer runs and no event arrives: the browser plugin calls `tick` there. */
+  const alarms = new Set();
+  let isTicked = false;
+
+  const alarm = (start) => (run, delay = 0, ...given) => {
+    const set = { at: performance.now() + delay, ring: () => alarms.delete(set) && run(...given) };
+    alarms.add(set);
+    set.id = start(set.ring, delay);
+    return set;
+  };
+  const setTimeout = alarm((ring, delay) => globalThis.setTimeout(ring, delay));
+  const requestAnimationFrame = alarm((ring) => globalThis.requestAnimationFrame(ring));
+  const requestIdleCallback = alarm((ring) => globalThis.requestIdleCallback(ring));
+  const clearTimeout = (set) => {
+    alarms.delete(set);
+    globalThis.clearTimeout(set.id);
+  };
+
+  function tick() {
+    isTicked = true;
+    for (const set of [...alarms]) if (set.at <= performance.now()) set.ring();
+    for (const wake of waiting) wake();
+  }
+
   // --- text patterns: a string, or { regex, flags } ---
 
   const toRegex = (pattern) => new RegExp(pattern.regex, pattern.flags.replace(/[gy]/g, ''));
@@ -248,7 +274,9 @@
       found.push(element);
       return true;
     };
-    for (const child of root instanceof Document ? [root.documentElement] : childrenOf(root)) visit(child);
+    if (root instanceof Document) visit(root.documentElement);
+    else if (root instanceof Element) visit(root);
+    else for (const child of childrenOf(root)) visit(child);
     return found.sort(documentOrder);
   }
 
@@ -361,17 +389,23 @@
     'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
   ]);
 
+  /** What adds its content to the name of an element around it. Others, such as a group of tree items, are left out. */
+  const ADDS_CONTENT = new Set([
+    ...NAMED_BY_CONTENT, '', 'caption', 'code', 'contentinfo', 'definition', 'deletion', 'emphasis', 'insertion', 'list', 'listitem', 'mark',
+    'none', 'paragraph', 'presentation', 'region', 'rowgroup', 'section', 'strong', 'subscript', 'superscript', 'table', 'term', 'time',
+  ]);
+
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
-  /** What an element adds to the name of `owner`; `naming` collects those that add something. */
-  function partOf(element, owner, naming) {
-    const text = nameOf(element, true, owner, naming);
+  /** What an element adds to the name of `owner`, as a `label` or its `content`; `naming` collects those that add something. */
+  function partOf(element, owner, naming, nested = 'label') {
+    const text = nameOf(element, nested, owner, naming);
     if (normalize(text)) naming?.add(element);
     return text;
   }
 
-  function contentName(element, owner, naming) {
+  function contentName(element, owner, naming, nested) {
     const parts = [];
     const pseudo = (which) => {
       const content = getComputedStyle(element, which).content;
@@ -382,7 +416,7 @@
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
       else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
         const block = !getComputedStyle(node).display.startsWith('inline');
-        const text = partOf(node, owner, naming);
+        const text = partOf(node, owner, naming, nested);
         parts.push(block ? ` ${text} ` : text);
       }
     }
@@ -396,7 +430,7 @@
    */
   function descriptionOf(element) {
     const described = referenced(element, 'aria-describedby');
-    if (described.length) return normalize(described.map((part) => nameOf(part, true, element)).join(' '));
+    if (described.length) return normalize(described.map((part) => nameOf(part, 'label', element)).join(' '));
     const description = normalize(element.getAttribute('aria-description'));
     return description || (normalize(element.title) === nameOf(element) ? '' : normalize(element.title));
   }
@@ -412,23 +446,43 @@
   function ownNameOf(element, naming) {
     const label = normalize(element.getAttribute('aria-label'));
     if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
-    return normalize(contentName(element, element, naming)) || normalize(element.title);
+    return normalize(contentName(element, element, naming, 'label')) || normalize(element.title);
   }
 
-  function nameOf(element, nested = false, owner = element, naming = undefined) {
+  /** What a field adds to the name of what it stands in: its value, whatever it is called itself. Undefined for what is no field. */
+  function valueInName(element, owner, naming) {
+    const role = roleOf(element);
+    const tag = element.nodeName.toUpperCase();
+    // Names end up in reports, and a password must not.
+    if (role === 'textbox' && element.type === 'password') return '';
+    if (role === 'textbox') return ['INPUT', 'TEXTAREA'].includes(tag) ? element.value : element.textContent;
+    if (role === 'combobox' || role === 'listbox') {
+      if (tag === 'SELECT') return [...element.selectedOptions].map((option) => partOf(option, owner, naming)).join(' ');
+      const within = (root) => [root, ...referenced(root, 'aria-owns')].flatMap((part) => [part, ...part.querySelectorAll('*')]);
+      const list = role === 'listbox' ? element : within(element).find((part) => roleOf(part) === 'listbox');
+      const selected = list ? within(list).filter((part) => part.getAttribute('aria-selected') === 'true' && roleOf(part) === 'option') : [];
+      if (!selected.length && tag === 'INPUT') return element.value;
+      return selected.map((option) => partOf(option, owner, naming)).join(' ');
+    }
+    if (['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter'].includes(role)) {
+      return element.getAttribute('aria-valuetext') ?? element.getAttribute('aria-valuenow') ?? element.getAttribute('value') ?? '';
+    }
+    return role === 'menu' ? '' : undefined;
+  }
+
+  function nameOf(element, nested = undefined, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
       if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
+    const value = nested ? valueInName(element, owner, naming) : undefined;
+    if (value !== undefined) return value;
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
 
     const tag = element.nodeName.toUpperCase();
-    if (nested && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
-      if (tag === 'SELECT') return [...element.selectedOptions].map((option) => option.text).join(' ');
-      return ['checkbox', 'radio', 'password'].includes(element.type) ? '' : element.value;
-    }
+    if (nested && tag === 'INPUT') return ['checkbox', 'radio'].includes(element.type) ? '' : element.value;
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
@@ -440,8 +494,8 @@
       const child = [...element.children].find((item) => item.nodeName.toLowerCase() === caption);
       if (child) return normalize(child.textContent);
     }
-    if (nested || tag === 'SUMMARY' || NAMED_BY_CONTENT.has(roleOf(element))) {
-      const text = contentName(element, owner, naming);
+    if (nested === 'label' || tag === 'SUMMARY' || (nested ? ADDS_CONTENT : NAMED_BY_CONTENT).has(roleOf(element) ?? '')) {
+      const text = contentName(element, owner, naming, nested ?? 'content');
       if (normalize(text)) return nested ? text : normalize(text);
     }
     return normalize(element.title || element.getAttribute('placeholder'));
@@ -486,7 +540,11 @@
     return element.getAttribute('aria-checked') === 'true';
   }
 
-  const controlOf = (element) => element.closest('label')?.control ?? element;
+  /** What takes the input meant for an element: the field of the label around it, unless it takes input itself. */
+  function controlOf(element) {
+    if (element.isContentEditable || element.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]')) return element;
+    return element.closest('label')?.control ?? element;
+  }
 
   // --- locators: a list of parts, each narrowing the last ---
 
@@ -614,6 +672,8 @@
 
   const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
 
+  /** Has everything that waits look again. */
+  const waiting = new Set();
   const NOTHING_MATCHES = 'no element matches';
   const UNCHANGED = 'nothing changed any more';
   /** What the last attempt ran into: the kind of phase, and what was in the way. */
@@ -660,7 +720,7 @@
         if (queued) return;
         queued = true;
         woken = performance.now();
-        queueMicrotask(check);
+        Promise.resolve().then(check); // unlike `queueMicrotask`, also in a page without scripts
       };
       const observer = new MutationObserver(wake);
       // Covers what no event announces: property changes, layout, and shadow roots.
@@ -675,10 +735,12 @@
         observer.disconnect();
         clearInterval(interval);
         clearTimeout(timer);
+        waiting.delete(wake);
         for (const name of WAKE_EVENTS) removeEventListener(name, wake, true);
       };
       observer.observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
       for (const name of WAKE_EVENTS) addEventListener(name, wake, true);
+      waiting.add(wake);
       check();
     });
   }
@@ -731,15 +793,36 @@
     });
   }
 
-  /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
-  function whenDrawn(then) {
+  const OUT_OF_SIGHT = 100;
+  const SLOW = self === top ? Infinity : 1000;
+
+  /** Calls `then` when the page is about to be drawn, after what its scripts do for that, or without the time of it at `limit`. */
+  function beforeDrawing(then, limit = self === top ? 1000 : OUT_OF_SIGHT) {
     let isOver = false;
-    const once = () => {
-      if (!isOver) then();
+    const once = (now) => {
+      if (!isOver) then(now);
       isOver = true;
     };
-    requestAnimationFrame(() => setTimeout(once));
-    setTimeout(once, self === top ? 1000 : 100); // a frame of another site is not drawn while it is out of sight
+    requestAnimationFrame(once);
+    if (limit < Infinity) setTimeout(once, limit);
+  }
+
+  /**
+   * Calls `then` with where `element` is in one picture and the next, until it answers that it has seen enough. A page that is slow
+   * to draw moves nothing meanwhile, so only pictures count. A frame has none while it is out of sight, so there time counts too.
+   */
+  function inPictures(element, then) {
+    const next = (before, limit) =>
+      beforeDrawing((now) => {
+        const place = placeOf(element);
+        if (!then(place, before)) next(place, now === undefined ? limit : SLOW);
+      }, limit);
+    next(undefined, self === top ? SLOW : OUT_OF_SIGHT);
+  }
+
+  /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
+  function whenDrawn(then) {
+    beforeDrawing(() => setTimeout(then));
   }
 
   /** The page was waited for once already, and went on loading. */
@@ -777,16 +860,24 @@
 
   // --- pointer actions ---
 
-  /** Where elements with a running animation were when we last looked. */
+  /** Changes of these leave an element where it is. */
+  const STILL = /^(opacity|boxShadow|textShadow|fill|stroke|(background|outline).*|.*Color|color)$/;
+
+  function moves(animation) {
+    if (animation.playState !== 'running' || !Number.isFinite(animation.effect?.getComputedTiming().endTime)) return false;
+    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...animation.effect.getKeyframes());
+    return Object.keys(changed).some((property) => !STILL.test(property));
+  }
+
+  /** Where an element that an animation runs on was last. */
   const places = new WeakMap();
 
   /** An element still being moved by an animation would be missed. */
   function isMoving(element) {
     for (let node = element; node; node = parentOf(node)) {
-      const running = node.getAnimations().find((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+      const running = node.getAnimations().find(moves);
       if (!running) continue;
-      const { x, y, width, height } = element.getBoundingClientRect();
-      const place = `${x} ${y} ${width} ${height}`;
+      const place = placeOf(element);
       const hasMoved = place !== (places.get(element) ?? place);
       places.set(element, place);
       const name = running.transitionProperty ?? running.animationName ?? 'an animation';
@@ -806,6 +897,41 @@
       if (node instanceof Element && getComputedStyle(node).overflow !== 'visible') isSeen = holds(node.getBoundingClientRect());
     }
     if (!isSeen) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  }
+
+  function placeOf(element) {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return `${x} ${y} ${width} ${height}`;
+  }
+
+  /** The elements being looked at, with where they stood still. */
+  const looks = new WeakMap();
+
+  /**
+   * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
+   * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   */
+  function stoodStill(element) {
+    const known = looks.get(element);
+    hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
+    if (known) return known.place === placeOf(element);
+    const look = {};
+    looks.set(element, look);
+    inPictures(element, (place, before) => {
+      if (place === before) {
+        look.place = place;
+        for (const wake of waiting) wake();
+        setTimeout(() => looks.delete(element));
+        return true;
+      }
+      if (before === undefined || waiting.size > 0) {
+        look.hasMoved = before !== undefined;
+        return false;
+      }
+      looks.delete(element);
+      return true;
+    });
+    return false;
   }
 
   function hitTest(point) {
@@ -875,7 +1001,7 @@
     return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
   }
 
-  function aimAt({ target, position, force, enabled }) {
+  function aimAt({ target, position, force, enabled }, isFirstLook) {
     const element = one(target);
     if (!element) return 'no element matches';
     if (force) {
@@ -888,9 +1014,13 @@
     if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
+    const isStill = stoodStill(element);
+    const unsure = hindrance;
     const hit = hitTest(point);
     hindrance = ['covered', hit && nameless(hit)];
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
+    hindrance = unsure;
+    if (!isStill && !isFirstLook) return `${describe(element)} is still moving`;
     return { element, point };
   }
 
@@ -925,7 +1055,10 @@
       here = place();
       hit = hitTest(here);
     }
+    const places = new Promise((resolve) => inPictures(owner, (place, before) => before !== undefined && (resolve([before, place]), true)));
     if (isForeign) await settleFor(owner);
+    const [first, second] = await places;
+    if (first !== second || second !== placeOf(owner)) return { Err: `${describe(owner)} is still moving` };
     if (hit !== owner) return { Err: `${describe(owner)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}` };
     return { Ok: here };
   }
@@ -1219,7 +1352,7 @@
     const isOneText = element.childNodes.length === 1 && element.firstChild.nodeType === Node.TEXT_NODE;
     if (role === 'generic' && style.display === 'inline' && isOneText) return null;
     const naming = new Set();
-    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, false, element, naming);
+    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, undefined, element, naming);
     const item = { role, name, states: {}, props: {}, children: [], element, naming };
     if (!isFrame) for (const state of Object.keys(STATES)) item.states[state] = stateOf(element, role, state);
     if (role === 'link' && element.hasAttribute('href')) {
@@ -1526,7 +1659,7 @@
     let found = [];
     if (part.kind === 'role') {
       const same = elements.filter((element) => roleOf(element) === part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
-      found = rank(same, wanted(part.name), 0);
+      found = rank(same, wanted(part.name), 0.3);
       if (part.name !== undefined) {
         const others = elements.filter((element) => roleOf(element) && roleOf(element) !== part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
         found = [...found, ...rank(others, wanted(part.name), 0.6)].sort((a, b) => b.score - a.score);
@@ -1536,7 +1669,7 @@
       found = rank(leaves.map((element) => [element, textOf(element), line(element, hidden(element))]), wanted(part.value ?? part.hasText), 0.4);
     } else if (part.kind === 'label') {
       const fields = elements.filter((element) => element.labels?.length || element.hasAttribute('aria-label') || element.hasAttribute('placeholder'));
-      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0);
+      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0.3);
     } else if (part.kind === 'attribute') {
       const having = elements.filter((element) => element.hasAttribute(part.name));
       found = rank(having.map((element) => [element, element.getAttribute(part.name), describe(element)]), wanted(part.value), 0.3);
@@ -1561,20 +1694,25 @@
     aim: async (wanted, timeout) => {
       const end = performance.now() + timeout;
       let attempts = 0;
+      let isFirstLook = true;
       const attempt = () => {
         attempts++;
-        const aimed = aimAt(wanted);
+        const aimed = aimAt(wanted, isFirstLook);
         if (typeof aimed === 'string') return aimed;
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
       };
       const found = await until(attempt, timeout);
+      if (!('ok' in found)) return found;
       // Many apps only listen to what they show once it is drawn.
-      if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
-      const before = [...(found.waits ?? []), ['notice', 'drawing', performance.now()]];
-      await new Promise(whenDrawn);
+      const waits = [...(found.waits ?? [])];
+      if (attempts > 1 || isTreeFresh) {
+        waits.push(['notice', 'drawing', performance.now()]);
+        await new Promise(whenDrawn);
+      }
+      isFirstLook = false;
       const again = await until(attempt, Math.max(end - performance.now(), 0));
-      return { ...again, waits: [...before, ...(again.waits ?? [])] };
+      return { ...again, waits: [...waits, ...(again.waits ?? [])] };
     },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
@@ -1614,7 +1752,7 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
-        if (isMoving(element)) return `${describe(element)} is still moving`;
+        if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         reveal(holderOf(drawnOf(element), element));
         return { value: null };
       }, timeout),
@@ -1667,7 +1805,7 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
-        if (isMoving(element)) return `${describe(element)} is still moving`;
+        if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         reveal(element);
         const { x, y, width, height } = element.getBoundingClientRect();
         return { value: { x, y, width, height } };
@@ -1705,7 +1843,7 @@
     // A new document has no press to report on: the click landed and navigated.
     landed: ({ inFrame }) => {
       // A press that never arrived went to what is around the frame.
-      const landed = press ? press.landed ?? !inFrame : true;
+      const landed = press ? press.landed ?? (!inFrame || isTicked) : true;
       press = null;
       return { ok: landed };
     },
@@ -1808,7 +1946,8 @@
         if (!run) throw new Invalid(`unknown expectation "${matcher}"`);
         const { pass, received, missing } = target ? run(query(target), check) : run(check);
         const holds = not ? !pass && (!missing || ['toBeVisible', 'toBeAttached', 'toBeInViewport'].includes(matcher)) : pass;
-        return holds ? { value: null } : JSON.stringify({ received });
+        const is_secret = ['toHaveValue', 'toBeEmpty'].includes(matcher) && query(target).some((e) => controlOf(e).type === 'password');
+        return holds ? { value: { is_secret } } : JSON.stringify({ received, is_secret });
       }, timeout, true),
 
     /** Reads now for `count` and `state`; other properties wait for the element. */
@@ -1866,6 +2005,7 @@
   }
 
   globalThis.__everytest = {
+    tick,
     introduce,
     outwards,
     query: (target) => (target ? query(target) : []),

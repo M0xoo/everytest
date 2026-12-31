@@ -13,7 +13,7 @@ use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
-    sync::Notify,
+    sync::{Notify, OnceCell},
     time::{Instant, sleep},
 };
 use url::Url;
@@ -94,6 +94,7 @@ pub struct Context {
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    agent: OnceCell<String>,
     /// The service workers, each with the page that stands for it.
     services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
     /// What stands for the main process of an app made with Electron.
@@ -168,6 +169,7 @@ impl Context {
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            agent: OnceCell::new(),
             services: RefCell::default(),
             main: RefCell::default(),
             filming,
@@ -386,6 +388,15 @@ impl Context {
     }
 
     /// For requests that share the cookies of the pages.
+    /// How the browser introduces itself. It is asked once.
+    pub async fn user_agent(&self, world: &World) -> Flow<String> {
+        let ask = async || {
+            let agent = self.ask(world, "user_agent", &json!({})).await;
+            agent.and_then(|agent| parsed(agent.as_ref())).map_err(|error| failed("reading the user agent", &error))
+        };
+        self.agent.get_or_try_init(ask).await.cloned()
+    }
+
     pub async fn read_cookies(&self, world: &World) -> Flow<Vec<Cookie>> {
         let cookies = self.ask(world, "cookies", &json!({})).await;
         cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("reading the cookies", &error))
@@ -1704,6 +1715,8 @@ impl Host for Page {
                             .map_err(|error| failed("page.close()", &error))?;
                         self.end(&world);
                     }
+                    // Listeners hear of it before the test goes on.
+                    tokio::task::yield_now().await;
                     Value::Undefined
                 }
                 "setExtraHTTPHeaders" => {
@@ -2484,6 +2497,8 @@ pub struct Mismatch {
     pub title: String,
     pub expected: Option<Value>,
     pub received: Value,
+    /// Whether it is about a password.
+    pub is_secret: bool,
 }
 
 /// Waits until a check holds for a page or a locator.
@@ -2491,6 +2506,8 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     #[derive(Deserialize)]
     struct Received {
         received: serde_json::Value,
+        #[serde(flatten)]
+        typed: Typed,
     }
     let locator = subject.as_host::<Locator>();
     let Some(page) = locator.as_ref().map(|locator| Rc::clone(&locator.page)).or_else(|| subject.as_host::<Page>()) else {
@@ -2508,15 +2525,25 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     asked.extend(target.map(|target| ("target".to_owned(), target.into())));
     asked.extend(check.expected.as_ref().and_then(Value::to_json).map(|expected| ("expected".to_owned(), expected)));
     asked.extend(check.name.as_ref().and_then(Value::to_json).map(|name| ("name".to_owned(), name)));
+    let hide = |typed: Typed, value: Option<&Value>| {
+        if let Some(text) = value.and_then(Value::as_text).filter(|_| typed.is_secret) {
+            world.console.mask().add(text);
+        }
+    };
     let error = match page.ask(world, "expect", asked, timeout).await {
-        Ok(_) => return Ok(Ok(())),
+        Ok(answer) => {
+            hide(parsed(answer.as_ref()).unwrap_or_default(), check.expected.as_ref());
+            return Ok(Ok(()));
+        }
         Err(error) if error.code == ErrorCode::Timeout => error,
         Err(error) => return Err(failed(&title, &error)),
     };
-    let received = match serde_json::from_str::<Received>(&error.message) {
-        Ok(Received { received }) => Value::from_json(&received),
+    let (received, typed) = match serde_json::from_str::<Received>(&error.message) {
+        Ok(Received { received, typed }) => (Value::from_json(&received), typed),
         // The page itself stopped answering, and says so.
-        Err(_) => error.message.into(),
+        Err(_) => (error.message.into(), Typed::default()),
     };
-    Ok(Err(Mismatch { title, expected: check.expected, received }))
+    hide(typed, check.expected.as_ref());
+    hide(typed, Some(&received));
+    Ok(Err(Mismatch { title, expected: check.expected, received, is_secret: typed.is_secret }))
 }

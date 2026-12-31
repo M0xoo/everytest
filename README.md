@@ -139,6 +139,19 @@ carries on. [Open a project in it](site/docs/studio.md)
 
 It reads what `everytest check --watch` prints: everything that happens, as lines of JSON. Your own programs can do the same.
 
+## Your own server
+
+A server keeps the runs of a team. On a Linux computer with Docker, a name that leads to it, and ports 80 and 443:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/M0xoo/everytest/main/container/compose.yml
+echo ADDRESS=tests.acme.com > .env
+docker compose up --detach
+docker compose exec server everytest server link --name Ada
+```
+
+The last command prints a link that signs you in as the owner. The rest is in [the server's guide](site/docs/server.md).
+
 ## Plugins
 
 A plugin is a program named `everytest-<name>`, in any language. It reads requests as lines of JSON, answers in the same way, and
@@ -169,7 +182,7 @@ EveryTest is early: version 0.0.1, with no release yet. Options and the plugin p
 
 - WebKit. Projects of a config that use it are left out, and the run says so.
 - [Some parts of Playwright in Firefox](site/docs/web.md#firefox), such as traces and videos.
-- On Windows, web pages, terminals and iPhones: there are only desktop apps and tests without an app yet.
+- iPhones on Windows.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

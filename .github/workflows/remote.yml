@@ -63,6 +63,18 @@ jobs:
         run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
         env:
           EVERYTEST_RUNTIME: native
+      # three machines that share the tests, also with one of them lost for good in the middle, and how long that takes
+      - if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/three" "$RUNNER_TEMP/two"
+          node selftest/remote/machines.mjs "$RUNNER_TEMP/three" one two three
+          node selftest/remote/shares.mjs "$PWD/target/release/everytest" "$RUNNER_TEMP/three"
+          MACHINES="$RUNNER_TEMP/three/given" node selftest/remote/compare.mjs "$PWD/target/release/everytest" office selftest/remote/shop examples/terminal examples/pages compat/playwright/conformance
+          node selftest/remote/machines.mjs "$RUNNER_TEMP/two" one two three
+          selftest/remote/lose.sh "$RUNNER_TEMP/two" two &
+          MACHINES="$RUNNER_TEMP/two/given" node selftest/remote/compare.mjs "$PWD/target/release/everytest" office compat/playwright/conformance
+          wait
+          test -e "$RUNNER_TEMP/two/two.gone"
       # the same over a long way that loses packets, and with the cable out for 20 s in the middle of a run
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |

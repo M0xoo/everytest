@@ -1,4 +1,7 @@
 // How tests share a browser and workers.
+import { execFileSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { basename } from 'node:path';
 import { everytest, expect, freePort, type Project, test } from '../project';
 
 /** The first test leaves what it can in its page. The second one looks for it, and both say which tab they had. */
@@ -107,6 +110,44 @@ test('a session runs what changed, and stays until it is stopped', async ({ proj
   expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
   expect((await project.stop()).stdout).toBe('  no session\n');
 });
+
+/** Every process of this computer, as the system lists them. */
+function processes() {
+  const list = process.platform === 'win32'
+    ? ['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine }"]
+    : ['ps', '-A', '-ww', '-o', 'pid=,ppid=,args='];
+  const said = execFileSync(list[0], list.slice(1), { encoding: 'utf8', maxBuffer: 1 << 26 });
+  return [...said.matchAll(/^ *(\d+) +(\d+) (.*)/gm)].map(([, id, parent, line]) => ({ id: Number(id), parent: Number(parent), line }));
+}
+
+for (const [how, end] of [
+  ['is stopped', (project) => project.stop()],
+  ['is killed', async (_, session) => process.kill(session, 'SIGKILL')],
+] as [string, (project: Project, session: number) => Promise<unknown>][]) {
+  test(`the browser of a session outlives the command, and ends when the session ${how}`, async ({ project }) => {
+    project.write({
+      'temporary/.keep': '',
+      'a.spec.ts': "import { test } from 'everytest';\ntest('one', async ({ page }) => { await page.goto('data:text/html,one'); });\n",
+    });
+    // The browser has its profile in there, which tells it from all others.
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) project.env[name] = project.at('temporary');
+    const ours = () => processes().filter(({ line }) => line.includes('everytest-chromium-') && line.includes(basename(project.directory)));
+    const browser = () => ours().filter(({ line }) => !line.includes('--type=') && !line.includes('crashpad')).map(({ id }) => id);
+
+    expect((await project.checkAgain()).stdout).toContain('1 passed');
+    const [first, ...others] = browser();
+    expect(first).toBeGreaterThan(0);
+    expect(others).toEqual([]);
+    project.edit('a.spec.ts', 'html,one', 'html,two');
+    expect((await project.checkAgain()).stdout).toContain('1 passed');
+    expect(browser()).toEqual([first]);
+
+    const all = new Map(processes().map(({ id, parent }) => [id, parent]));
+    await end(project, all.get(all.get(first)!)!);
+    await expect.poll(ours, { timeout: 30_000 }).toEqual([]);
+    await expect.poll(() => readdirSync(project.at('temporary')).filter((name) => name.startsWith('everytest-chromium-')), { timeout: 30_000 }).toEqual([]);
+  });
+}
 
 test('interrupted, and run again at once', async ({ project }) => {
   test.skip(process.platform === 'win32', 'its shells cannot interrupt a program, only end it');

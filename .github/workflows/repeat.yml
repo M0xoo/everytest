@@ -40,12 +40,7 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '2/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '4/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '5/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '6/6', rounds: 1 }
+          - { project: documenso-look, node: 24, shard: '', rounds: 1, only: 'look/look' }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

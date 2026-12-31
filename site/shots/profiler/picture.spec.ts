@@ -1,5 +1,5 @@
 // Shows what `everytest profile` has printed, and takes the four pictures of it.
-import { test } from 'everytest';
+import { expect, test } from 'everytest';
 import { readFileSync } from 'node:fs';
 
 const lines = readFileSync(process.env.PROFILE!, 'utf8').split('\n');
@@ -12,7 +12,7 @@ const summary = lines.slice(0, lines.indexOf('')), faster = part('  What would')
 // On a phone: only the first thing to change, and no words in the last column.
 const narrow = [...faster.slice(0, 3).map((line) => line.replace(/^ {5,}/, '    ')), '', ...largest.map((line) => line.slice(0, 37))];
 const sizes = [
-  { name: 'profiler-run', viewport: { width: 1280, height: 800 }, rows: [...summary, '', ...faster, '', ...largest], font: '17.5px/43px', padding: '48px 36px' },
+  { name: 'profiler-run', viewport: { width: 1280, height: 800 }, rows: [...summary, '', ...faster, '', ...largest], font: '16px/43px', padding: '48px 36px' },
   { name: 'profiler-run-phone', viewport: { width: 390, height: 520 }, rows: [...summary, '', ...narrow], font: '13px/22px', padding: '24px 18px' },
 ];
 
@@ -27,6 +27,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           p{margin:0;min-height:1lh;padding-left:4ch;text-indent:-4ch;white-space:pre-wrap}</style>
           <main>${['$ everytest profile', ...rows].map((row) => `<p>${escaped(row)}</p>`).join('')}</main>`);
         await page.evaluate(() => document.fonts.load('15px "Geist Mono"'));
+        expect(await page.evaluate(() => document.querySelector('main')!.offsetHeight), 'the text fits').toBeLessThanOrEqual(viewport.height);
         await page.screenshot({ path: `${process.env.OUT}/${name}-${colorScheme}.png` });
       });
     });

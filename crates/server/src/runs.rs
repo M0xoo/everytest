@@ -20,7 +20,7 @@ use crate::{
     api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, LARGEST, NewRun, Role, Run, Runs, State, Tested},
     config::Clock,
     http::Refused,
-    limits::Going,
+    limits::{Going, length},
     projects::{no_project, touched_project},
     secret::{hash, random},
     store::{Found, Large, changed, new, removed},
@@ -39,6 +39,8 @@ const PAUSE: Duration = Duration::from_millis(500);
 const ANSWER: usize = 4 << 20;
 /// How long a branch or a name may be.
 const LONGEST: usize = 200;
+/// How many machines one run can ask for.
+const MACHINES: usize = 100;
 /// How many entries are removed at once.
 const AT_ONCE: usize = 50;
 /// What the key of a machine begins with that tells about its run.
@@ -106,8 +108,8 @@ impl Kept {
             Some(why) => why.into(),
             None if is_silent => "nothing was heard of it for a minute".into(),
             None => {
-                let its = if going.minutes == longest { "one run may take" } else { "were left this month" };
-                format!("it was not done after the {} min that {its}", going.minutes)
+                let its = if going.seconds >= longest.saturating_mul(60) { "one run may take" } else { "were left this month" };
+                format!("it was not done after the {} that {its}", length(going.seconds))
             }
         });
     }
@@ -310,6 +312,9 @@ impl Accounts {
         let NewRun { id, branch, commit, person, agent, ci, machines, wants } = run;
         if machines > 0 && self.machines.is_none() {
             return Err(Refused::invalid("this server has no `machines` in its server.yml, so it only keeps runs"));
+        }
+        if machines as usize > MACHINES {
+            return Err(Refused::invalid(format!("a run can have {MACHINES} machines, not {machines}")));
         }
         let id = format!("r_{}", &hash(&format!("{}/{}/{id}", key.account, key.project))[..22]);
         let page = format!("{}/runs/{id}", self.address.as_str().trim_end_matches('/'));

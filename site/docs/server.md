@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. So far people can sign in, form teams, and see the runs that a key sent; the server does not run tests itself yet.
+> This is not in a release yet. What is described here works, and can still change.
 
 A server is one program and one file. In an empty folder, on the computer where it will run:
 
@@ -23,6 +23,47 @@ everytest login --link https://tests.acme.com/v1/owner/…
 If the link is over, or you need to sign in on another computer, run `everytest server link` next to `server.yml`. Each new link ends the one before. Whoever can run commands there can sign in as the owner, so choose who may use that computer.
 
 For scripts, all answers are options: `everytest server setup --address https://tests.acme.com --listen 127.0.0.1:4300 --name Ada`.
+
+## On a Linux server
+
+Two ways, with the same program. Both start again with the computer.
+
+### With Docker
+
+It needs a name that leads to this computer, and ports 80 and 443. The proxy in it gets the certificate by itself:
+
+```sh
+curl -fsSLO https://everytest.dev/compose.yml
+echo ADDRESS=tests.acme.com > .env
+docker compose up --detach
+docker compose exec server everytest server link --name Ada
+```
+
+The last command prints the link of the owner. To change `server.yml`, and then to use it:
+
+```sh
+docker compose exec server vi server.yml
+docker compose restart server
+```
+
+What `server.yml` names as a `secret` goes into `.env`, as `GITHUB_SECRET=…`. After a change there, run `docker compose up --detach` again.
+
+### Without Docker
+
+On Linux with systemd:
+
+```sh
+curl -fsSL https://everytest.dev/install.sh | sudo EVERYTEST_INSTALL=/usr/local sh
+sudo everytest server setup --service
+```
+
+The server runs as a user of its own, `everytest`, and has its files in `/var/lib/everytest`. It speaks HTTP on port 4300 of this computer only, so put a proxy with a certificate in front. With [Caddy](https://caddyserver.com) that is one command:
+
+```sh
+sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
+```
+
+What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. For a new link, run `sudo everytest server link /var/lib/everytest/server.yml`.
 
 ## How your team signs in
 
@@ -164,9 +205,9 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 
 | | |
 |---|---|
-| `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
-| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
-| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
+| `minutes` | How many an account has in a calendar month, by the clock of UTC. Every second counts, and a machine that is paid for by the minute counts at least that long |
+| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old. Google and Microsoft do not tell, so there it is the first 30 days on your server |
+| `runs` | How many machines the runs of an account have at once, and never more than 100 for one run. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
@@ -176,7 +217,7 @@ Whatever you leave out has no limit, except `longest`. A project and a key can h
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
 
-A run can have several machines. Each counts for itself, with its own minutes. If a limit never allows as many as the run wants, it gets fewer and says why.
+A run can have several machines. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
 Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
@@ -208,4 +249,4 @@ sign-in:
 
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/) and [Write a way in for CI](/docs/write-a-ci/) say how. The messages of `machines` are in [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs), and can still change. Ours use nothing else.

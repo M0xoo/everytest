@@ -27,6 +27,7 @@ to. In every part:
 - What this computer cannot do is skipped with `test.skip()` and a reason.
 - `install` tries a packed release, which [scripts/release](../scripts/release/README.md) makes. Without one it is skipped, or fails if you
   name it: `run.mjs install`.
+- `windows` runs the command that a failure prints in PowerShell and cmd: `node --test selftest/windows/command.mjs`, on Windows only.
 
 [`project.ts`](project.ts) has a `project` fixture: a folder of its own for every test, with a cache of its own, so that sessions and
 `everytest stop` touch nobody else's.

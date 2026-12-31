@@ -23,6 +23,8 @@ const pages = {
   '/busy': page('<input>', \`for (const type of ['input', 'keydown']) document.querySelector('input').addEventListener(type, () => {
     for (const end = performance.now() + 400; performance.now() < end; );
   })\`),
+  '/leaves': page('<h1>Cart</h1>', "setTimeout(() => (location.href = '/arrived'), 700)"),
+  '/arrived': page('<h1>Order placed</h1>'),
   '/missing': page('<main></main>', "setTimeout(() => (document.querySelector('main').innerHTML = '<button>Go</button>'), 400)"),
 };
 createServer((request, response) => {
@@ -81,6 +83,11 @@ for (const [path, kind] of [['/covered', 'covered'], ['/disabled', 'enabled'], [
   });
 }
 
+test('a page that goes elsewhere after 700 ms, while a check waits', async ({ project }) => {
+  const body = `test('arrives', async ({ page }) => { await page.goto('/leaves'); await expect(page.locator('h1')).toHaveText('Order placed'); });`;
+  check(await run(project, body), 'condition', 700);
+});
+
 test('a wait that runs out', async ({ project }) => {
   const body = `test('goes on', async ({ page }) => {
     await page.goto('/plain');
@@ -120,6 +127,25 @@ const animated = (style: string, value: string) => `test('clicks', async ({ page
 test('a button that slides for 600 ms is what the app does', async ({ project }) => {
   const sums = spent(await run(project, animated('transform', 'translate(200px, 100px)')));
   // The first look cannot tell yet whether it moves.
+  expect(sums.still, JSON.stringify(sums)).toBeGreaterThan(450);
+  expect(sums.still, JSON.stringify(sums)).toBeLessThan(700);
+});
+
+test('a button that a script moves for 600 ms is what the app does', async ({ project }) => {
+  const body = `test('clicks', async ({ page }) => {
+    await page.goto('/plain');
+    await page.getByRole('button').evaluate((button) => {
+      const start = performance.now();
+      const step = () => {
+        const part = Math.min((performance.now() - start) / 600, 1);
+        button.style.marginLeft = part * 200 + 'px';
+        if (part < 1) requestAnimationFrame(step);
+      };
+      step();
+    });
+    await page.getByRole('button').click();
+  });`;
+  const sums = spent(await run(project, body));
   expect(sums.still, JSON.stringify(sums)).toBeGreaterThan(450);
   expect(sums.still, JSON.stringify(sums)).toBeLessThan(700);
 });

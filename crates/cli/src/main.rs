@@ -8,6 +8,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
@@ -145,6 +146,9 @@ enum ServerCommand {
         /// The file to write
         #[arg(default_value = "server.yml")]
         config: PathBuf,
+        /// Have it start with this computer, on Linux with systemd; its file is then in `/var/lib/everytest`
+        #[arg(long, conflicts_with = "config")]
+        service: bool,
         /// How others reach the server, such as `https://tests.acme.com`; asked for if it is missing
         #[arg(long, value_name = "URL")]
         address: Option<String>,
@@ -360,8 +364,21 @@ impl CarryOn {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("  Error: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(act());
+    // On Windows a process that was left behind can keep what is read from it open forever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    code
+}
+
+async fn act() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let given = Cli::command().get_matches();
     let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
@@ -384,8 +401,8 @@ async fn main() -> ExitCode {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
         }
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
-        Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name }), .. } => {
-            server::setup(&config, server::Answers { address, listen, name }).await.map(|()| true)
+        Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
+            server::setup(&config, server::Answers { address, listen, name, service }).await.map(|()| true)
         }
         Command::Server { act: Some(ServerCommand::Link { config, name }), .. } => {
             server::link(&config, name).await.map(|()| true)
@@ -595,6 +612,12 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
     });
     let outcome = engine.run(options, sender).await;
     let _ = printer.await;
+    // Windows cannot stop reading what they print, so the end of this process waits for them.
+    if cfg!(windows) {
+        for plugin in engine.end().await {
+            eprintln!("  ! the {plugin} plugin did not end after the run, so it was stopped");
+        }
+    }
     outcome
 }
 

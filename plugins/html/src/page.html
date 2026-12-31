@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EveryTest report</title>
+<style>
+:root{color-scheme:light;--bg:#e7e9ec;--lift:#f6f7f8;--ink:#17191d;--soft:#4e555f;--line:#c9cdd3;--plug:#ffc400;--ok:#11734a;--bad:#b8322a;--dock:#24272c;--stage:#d5d8dd}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#1c1f24;--lift:#272b31;--ink:#eff1f4;--soft:#a9b0ba;--line:#3c424b;--ok:#5fd699;--bad:#ff8d82;--dock:#121418;--stage:#121418}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#1c1f24;--lift:#272b31;--ink:#eff1f4;--soft:#a9b0ba;--line:#3c424b;--ok:#5fd699;--bad:#ff8d82;--dock:#121418;--stage:#121418}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,"Segoe UI",sans-serif;height:100vh;display:grid;grid-template:auto minmax(0,1fr)/minmax(280px,360px) minmax(0,1fr);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+code,pre,.mono{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px;font-variant-ligatures:none}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.soft{color:var(--soft)}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding:14px 24px;border-bottom:1px solid var(--line)}
+header h1{font-size:19px;font-weight:620;letter-spacing:-.015em}
+header .soft{margin-left:auto}
+nav{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.tools{display:grid;gap:10px;padding:14px 16px 10px}
+.tools input{width:100%;height:38px;padding:0 12px;border:0;border-radius:9px;background:var(--lift)}
+.tools input::placeholder{color:var(--soft);opacity:1}
+.tools div{display:flex;flex-wrap:wrap;gap:4px}
+.tools button{min-height:32px;padding:0 10px;border-radius:8px}
+.tools button:hover{background:var(--lift)}
+.tools [aria-pressed=true]{background:var(--ink)!important;color:var(--bg)}
+#list{overflow:auto;padding:0 8px 24px}
+#list h2{font:600 13px/1.4 inherit;font-size:13px;color:var(--soft);padding:16px 8px 6px;overflow-wrap:anywhere}
+#list button{display:flex;flex-wrap:wrap;gap:0 8px;width:100%;padding:8px;border-radius:9px;line-height:1.35;overflow-wrap:anywhere}
+#list button>:first-child{flex:0 0 1.1em}#list button>:nth-child(2){flex:1 1 6em;min-width:0}#list button>.soft:last-child{margin-left:auto}
+#list button:hover{background:var(--lift)}
+#list [aria-current]{background:var(--plug)!important;color:#17191d}
+#list [aria-current] *{color:inherit}
+#list button>.soft{white-space:nowrap}
+main{overflow:auto;padding:26px 32px 60px;overflow-wrap:anywhere}
+main>*{max-width:1240px}
+main h2{font-size:25px;line-height:1.2;font-weight:600;letter-spacing:-.02em;text-wrap:balance}
+.where{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:6px;color:var(--soft)}
+.tries{display:flex;gap:4px;margin-top:16px}
+.tries button{padding:5px 12px;border-radius:8px}.tries button:hover{background:var(--lift)}
+.tries [aria-pressed=true]{background:var(--ink)!important;color:var(--bg)}
+.tries [aria-pressed=true] *{color:inherit}
+.error{margin-bottom:22px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.55;font-weight:550}
+.snippet{margin-top:24px;background:var(--dock);color:#dfe3e9;border-radius:11px;padding:14px 16px;overflow-x:auto;line-height:1.65}
+.snippet .hit{color:#ffd95c}
+.play{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,1fr);gap:32px;margin-top:22px;align-items:start}
+.play:not(:has(.stage)){grid-template-columns:minmax(0,1fr)}
+.stage{background:var(--stage);border-radius:14px;overflow:hidden;position:sticky;top:0}
+.stage .screen{display:grid;place-items:center;padding:0 14px 14px}
+.stage :is(img,video){max-width:100%;max-height:max(320px,100vh - 260px);display:block;border-radius:6px}
+.kinds{display:flex;flex-wrap:wrap;gap:4px;padding:8px}
+.kinds :is(button,a){padding:6px 12px;border-radius:8px;color:inherit;text-decoration:none}
+.kinds :is(button,a):hover{background:var(--bg)}
+.kinds [aria-pressed=true]{background:var(--ink)!important;color:var(--bg)}
+.kinds a{margin-left:auto;color:var(--soft)}.kinds a~a{margin-left:0}
+h3{font-size:15px;font-weight:620;margin-bottom:8px}
+.steps{list-style:none;padding:0}
+.steps button{display:grid;grid-template-columns:1.1em minmax(0,1fr) auto;gap:8px;width:100%;padding:6px 8px;border-radius:8px;overflow-wrap:anywhere;line-height:1.45}
+.can-seek button:hover{background:var(--lift)}
+.steps:not(.can-seek) button{cursor:default}
+.steps .now{background:var(--lift);box-shadow:inset 3px 0 var(--plug)}
+.steps ol{list-style:none;padding-left:18px}
+.more{margin-top:26px;border-top:1px solid var(--line)}
+.more summary{padding:12px 0;font-weight:620;cursor:pointer}
+.more pre{overflow-x:auto;padding:0 0 18px;line-height:1.6}
+.again{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:26px}
+.again code{background:var(--lift);padding:8px 12px;border-radius:9px;overflow-wrap:anywhere}
+.again button{padding:7px 14px;border-radius:9px;background:var(--plug);color:#17191d;font-weight:600}
+.back{display:none;margin-bottom:14px;padding:6px 0;font-weight:600}
+@media(max-width:1000px){.play{grid-template-columns:minmax(0,1fr)}.stage{position:static}}
+@media(max-width:720px){body{grid-template-columns:minmax(0,1fr)}header{padding:12px 16px}header .soft{margin:0}nav{border:0}main{padding:16px}body:not(.open) main,body.open nav{display:none}.back{display:block}}
+</style>
+<header><h1 id="sum"></h1><span class="soft" id="when"></span></header>
+<nav aria-label="Tests"><div class="tools"><input type="search" placeholder="Find a test" aria-label="Find a test"><div id="kinds"></div></div><div id="list"></div></nav>
+<main tabindex="-1"></main>
+<script type="application/json" id="run">/*RUN*/</script>
+<script>
+const run = JSON.parse(document.getElementById('run').textContent), $ = q => document.querySelector(q);
+const el = (name, props = {}, ...inside) => {
+  const made = document.createElement(name);
+  for (const [key, value] of Object.entries(props)) if (value !== undefined && value !== false) key.startsWith('on') ? made.addEventListener(key.slice(2), value) : made.setAttribute(key, value === true ? '' : value);
+  made.append(...inside.flat().filter(one => one !== undefined && one !== null && one !== false));
+  return made;
+};
+const time = ms => ms < 1000 ? `${Math.round(ms)}ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m ${Math.round(ms % 60000 / 1000)}s`;
+const MARKS = { failed: ['✗', 'bad'], flaky: ['±', 'bad'], set_aside: ['✗', 'soft'], passed: ['✓', 'ok'], skipped: ['–', 'soft'], did_not_run: ['–', 'soft'] };
+const mark = verdict => el('span', { class: MARKS[verdict][1], 'aria-label': verdict }, MARKS[verdict][0]);
+const plain = text => text.replace(/\x1b\[[\d;]*[A-Za-z]/g, '');
+const NAMES = { failed: 'Failed', flaky: 'Flaky', set_aside: 'Set aside', passed: 'Passed', skipped: 'Skipped', did_not_run: 'Did not run' }, ORDER = Object.keys(NAMES);
+const count = kind => run.tests.filter(test => test.verdict === kind).length;
+let shown = 'all', words = '';
+
+$('#sum').append(...ORDER.filter(count).flatMap((kind, at) => [at ? ', ' : '', el('span', { class: MARKS[kind][1] }, `${count(kind)} ${NAMES[kind].toLowerCase()}`)]));
+$('#when').append(`${run.title ? `${run.title} · ` : ''}${new Date(run.started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, took ${time(run.duration)}`);
+document.title = `${count('failed') ? `${count('failed')} failed` : 'All passed'} · ${run.title ?? 'EveryTest report'}`;
+
+function list() {
+  $('#kinds').replaceChildren(...['all', ...ORDER.filter(count)].map(kind => el('button', { 'aria-pressed': String(kind === shown), onclick: () => { shown = kind; list(); } }, kind === 'all' ? `All ${run.tests.length}` : `${NAMES[kind]} ${count(kind)}`)));
+  const fits = test => (shown === 'all' || test.verdict === shown) && `${test.file} ${test.titles.join(' ')} ${test.project}`.toLowerCase().includes(words);
+  const files = Map.groupBy(run.tests.filter(fits), test => test.file), worst = tests => Math.min(...tests.map(test => ORDER.indexOf(test.verdict)));
+  $('#list').replaceChildren(...[...files].sort((a, b) => worst(a[1]) - worst(b[1])).flatMap(([file, tests]) => [
+    el('h2', {}, file),
+    ...tests.sort((a, b) => ORDER.indexOf(a.verdict) - ORDER.indexOf(b.verdict)).map(test => el('button', { 'aria-current': test.id === current() && 'true', onclick: () => { location.hash = encodeURIComponent(test.id); } },
+      mark(test.verdict), el('span', {}, test.titles.join(' › '), test.project && el('span', { class: 'soft' }, ` ${test.project}`)), el('span', { class: 'soft' }, time(test.runs.at(-1)?.duration ?? 0)))),
+  ]));
+  if (!files.size) $('#list').append(el('p', { class: 'soft', style: 'padding:16px 8px' }, 'No test matches.'));
+}
+const current = () => decodeURIComponent(location.hash.slice(1));
+
+function show(at) {
+  const test = run.tests.find(test => test.id === current()), main = $('main');
+  document.body.classList.toggle('open', Boolean(test));
+  if (!test) return main.replaceChildren(el('p', { class: 'soft' }, 'Choose a test.'));
+  const tried = test.runs[at ?? test.runs.length - 1];
+  main.replaceChildren(...[
+    el('button', { class: 'back', onclick: () => { location.hash = ''; } }, '← All tests'),
+    el('h2', {}, test.titles.join(' › ')),
+    el('p', { class: 'where' }, mark(test.verdict), el('span', { class: 'mono' }, `${test.file}:${test.line}`), test.project && el('span', {}, test.project), tried && el('span', {}, time(tried.duration))),
+    test.runs.length > 1 && el('div', { class: 'tries' }, test.runs.map((one, index) => el('button', { 'aria-pressed': String(one === tried), onclick: () => show(index) }, mark(one.status), index ? ` Retry ${index}` : ' First run'))),
+    ...test.notes.map(note => el('p', { class: 'soft' }, note)),
+    ...(tried ? detail(test, tried) : []),
+  ].filter(Boolean));
+  main.scrollTop = 0;
+}
+
+function detail(test, tried) {
+  const errors = tried.errors.map(error => el('p', { class: 'error mono' }, plain(error.message)));
+  const snippets = tried.errors.map(error => error.snippet && el('pre', { class: 'snippet' }, error.snippet.split('\n').map(line => el('span', { class: line.startsWith('>') && 'hit' }, `${line}\n`))));
+  const { stage, seek, follow, canSeek } = evidence(tried.attachments);
+  const step = one => el('li', {}, el('button', { onclick: () => seek(one.start), 'data-start': one.start, title: canSeek && 'Show this moment in the video' }, mark(one.error ? 'failed' : one.unfinished ? 'did_not_run' : 'passed'), el('span', { class: 'mono' }, one.title), el('span', { class: 'soft' }, one.unfinished ? 'still going' : one.kept ? 'kept' : time(one.duration))), one.steps.length > 0 && el('ol', {}, one.steps.map(step)));
+  const steps = el('ol', { class: canSeek ? 'steps can-seek' : 'steps' }, tried.steps.map(step));
+  follow(now => {
+    const all = [...steps.querySelectorAll('button')], last = all.findLast(button => Number(button.dataset.start) <= now);
+    all.forEach(button => button.classList.toggle('now', button === last));
+  });
+  const more = (title, text, open) => text && el('details', { class: 'more', open }, el('summary', {}, title), el('pre', {}, text));
+  const command = `everytest check ${test.file}:${test.line}`;
+  return [
+    el('div', { class: 'play' }, stage, el('section', {}, errors, tried.steps.length > 0 && el('h3', {}, 'What happened'), steps)),
+    ...snippets,
+    tried.status === 'failed' && el('div', { class: 'again' }, el('code', {}, command), el('button', { onclick: event => copy(command, event.target) }, 'Copy command')),
+    ...tried.views.map(view => more(view.title, view.lines.join('\n'), !stage)),
+    more('Printed', plain(tried.output)),
+  ].filter(Boolean);
+}
+
+/** Browsers may refuse the clipboard to a page from a file. */
+async function copy(command, button) {
+  try {
+    await navigator.clipboard.writeText(command);
+    button.textContent = 'Copied';
+  } catch {
+    getSelection().selectAllChildren(button.previousSibling);
+    button.textContent = 'Selected, copy it now';
+  }
+}
+
+/** Pictures and videos on one stage. */
+function evidence(attachments) {
+  const nothing = { seek() {}, follow() {} }, seen = attachments.filter(one => /^(image|video)\//.test(one.contentType)), files = attachments.filter(one => !seen.includes(one));
+  if (!attachments.length) return nothing;
+  let watch = () => {}, video, newest;
+  const screen = el('div', { class: 'screen' }), kinds = el('div', { class: 'kinds' });
+  const begins = one => one.start ?? 0;
+  const put = (one, to) => {
+    video = one.contentType.startsWith('video/') ? el('video', { src: one.path, controls: true, playsinline: true, preload: 'auto', ontimeupdate: event => watch(event.target.currentTime * 1000 + begins(one)) }) : undefined;
+    const made = newest = video ?? el('img', { src: one.path, alt: one.name });
+    const show = () => made === newest && screen.replaceChildren(made);
+    if (to === undefined) show();
+    else {
+      video.currentTime = to;
+      for (const event of ['seeked', 'error']) made.addEventListener(event, show, { once: true });
+    }
+    [...kinds.children].forEach(button => button.dataset.at && button.setAttribute('aria-pressed', String(seen[button.dataset.at] === one)));
+  };
+  const name = one => one.name[0].toUpperCase() + one.name.slice(1);
+  kinds.append(...seen.map((one, at) => el('button', { 'data-at': String(at), onclick: () => put(one) }, name(one))), ...files.map(one => el('a', { href: one.path, download: one.file }, name(one))));
+  if (seen.length) put(seen.find(one => one.contentType.startsWith('image/') && one.name === 'screenshot') ?? seen[0]);
+  return {
+    canSeek: seen.some(one => one.contentType.startsWith('video/')),
+    stage: el('div', { class: 'stage' }, kinds, seen.length > 0 && screen),
+    follow: then => { watch = then; },
+    seek(start) {
+      const one = seen.find(one => one.contentType.startsWith('video/'));
+      if (!one) return;
+      const to = Math.max(0, start - begins(one)) / 1000 + .001;
+      if (video && !video.paused) video.currentTime = to;
+      // A new one, shown once it is there: browsers can go on showing the picture that they draw when the jump comes.
+      else put(one, to);
+    },
+  };
+}
+
+$('input').addEventListener('input', event => { words = event.target.value.trim().toLowerCase(); list(); });
+addEventListener('hashchange', () => { list(); show(); });
+if (!current() && innerWidth > 720) history.replaceState(null, '', `#${encodeURIComponent((run.tests.toSorted((a, b) => ORDER.indexOf(a.verdict) - ORDER.indexOf(b.verdict))[0] ?? {}).id ?? '')}`);
+list(); show();
+</script>
+</html>

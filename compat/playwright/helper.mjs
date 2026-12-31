@@ -1,12 +1,13 @@
 // Runs the parts of a project that EveryTest cannot translate, for tests that run outside of Node.
 // Data travels as a copy; everything else stays here, and the test holds a reference to it.
 import { createConnection } from 'node:net';
-import { readSync, writeSync } from 'node:fs';
+import { openSync, readSync, writeSync } from 'node:fs';
 import { createRequire, isBuiltin, registerHooks } from 'node:module';
 import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
 
 const FROM = 'everytest-from:';
@@ -63,7 +64,7 @@ function letGo([id, times]) {
 }
 
 const reference = (thing) => ({
-  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
+  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
 });
 
@@ -235,6 +236,9 @@ async function load({ from, specifier, names: wanted }) {
   const entries = names.map((name) => [name, share(module[name])]);
   // and `require` answers just that
   const isCommon = 'module.exports' in module || isBuiltin(specifier);
+  const whole = Object(module['module.exports'] ?? module.default);
+  // Node cannot see every name before the module runs.
+  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, share(whole[name])]);
   if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
   return { ok: { $: 'object', id: 0, entries } };
 }
@@ -300,7 +304,6 @@ function asSoonAsPossible(work) {
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
-const chunk = Buffer.alloc(1 << 16);
 let waits = 0;
 /** Whether something was begun that only goes on once nobody waits. */
 let isHeldUp = false;
@@ -313,9 +316,9 @@ function waitHereFor(pending) {
       receive(inbox.shift());
       continue;
     }
-    const size = asSoonAsPossible(() => readSync(writing._handle.fd, chunk));
-    if (size === 0) process.exit(0);
-    take(chunk.subarray(0, size));
+    const bytes = engine.read();
+    if (!bytes) process.exit(0);
+    take(bytes);
   }
   waits -= 1;
   if (waits > 0) return;
@@ -340,14 +343,12 @@ const failure = (error) =>
     ? { name: error.name, message: error.message, stack: error.stack ?? '' }
     : { name: 'Error', message: typeof error === 'string' ? error : JSON.stringify(error) ?? String(error), stack: '' };
 
-let writing;
-
 /** What is sent has to arrive even if nobody goes back to the event loop. */
 function send(message) {
   const bytes = Buffer.from(`${JSON.stringify(message)}\n`);
   for (let sent = 0; sent < bytes.length; ) {
     const from = sent;
-    sent += asSoonAsPossible(() => writeSync(writing._handle.fd, bytes, from));
+    sent += asSoonAsPossible(() => writeSync(engine.fd, bytes, from));
   }
 }
 
@@ -395,7 +396,6 @@ function receive(message) {
 
 process.on('uncaughtException', (error) => send({ fault: failure(error) }));
 
-writing = createConnection(process.argv[2]);
 const inbox = [];
 const decoder = new StringDecoder('utf8');
 let rest = '';
@@ -410,9 +410,63 @@ function receiveAll() {
   while (inbox.length > 0) receive(inbox.shift());
 }
 
-writing.on('data', (bytes) => {
+function hear(bytes) {
+  // Without the test there is nothing left to do.
+  if (!bytes) process.exit(0);
   take(bytes);
   receiveAll();
-});
-// Without the test there is nothing left to do.
-writing.on('close', () => process.exit(0));
+}
+
+/** A socket that can also be read without going back to the event loop. */
+function overSocket(path) {
+  const socket = createConnection(path);
+  const chunk = Buffer.alloc(1 << 16);
+  socket.on('data', hear);
+  socket.on('close', () => hear(null));
+  return {
+    get fd() {
+      return socket._handle.fd;
+    },
+    read() {
+      const size = asSoonAsPossible(() => readSync(socket._handle.fd, chunk));
+      return size > 0 ? chunk.subarray(0, size) : null;
+    },
+  };
+}
+
+/**
+ * The sockets of Node have no descriptor on Windows, and a pipe that is read cannot be written to meanwhile. So there
+ * is one for each direction, and a thread that does nothing but read.
+ */
+function overPipes(path) {
+  const { port1: messages, port2: port } = new MessageChannel();
+  const arrived = new Int32Array(new SharedArrayBuffer(4));
+  const read = `
+    const { openSync, readSync } = require('node:fs');
+    const { path, port, arrived } = require('node:worker_threads').workerData;
+    const pipe = openSync(path, 'r+');
+    const chunk = new Uint8Array(1 << 16);
+    for (let size = 1; size > 0; ) {
+      try { size = readSync(pipe, chunk); } catch { size = 0; }
+      port.postMessage(size > 0 ? chunk.slice(0, size) : null);
+      Atomics.add(arrived, 0, 1);
+      Atomics.notify(arrived, 0);
+    }`;
+  new Worker(read, { eval: true, env: {}, execArgv: [], workerData: { path: `${path}-back`, port, arrived }, transferList: [port] });
+  messages.on('message', hear);
+  // Node would wait for the thread, which waits for us.
+  process.reallyExit = () => process.kill(process.pid, 'SIGKILL');
+  return {
+    fd: openSync(path, 'r+'),
+    read() {
+      for (;;) {
+        const seen = Atomics.load(arrived, 0);
+        const received = receiveMessageOnPort(messages);
+        if (received) return received.message;
+        Atomics.wait(arrived, 0, seen);
+      }
+    },
+  };
+}
+
+const engine = (process.platform === 'win32' ? overPipes : overSocket)(process.argv[2]);

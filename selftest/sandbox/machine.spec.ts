@@ -90,7 +90,7 @@ test('a sandbox that is still starting is cleaned up after Ctrl-C', async ({ sho
   await expect.poll(() => project.has('seen/asked') && asked().at(-1), { timeout: 30_000 }).toBe('start');
   running.kill('SIGINT');
   await ended;
-  await expect.poll(() => asked().at(-1)).toBe('cleaned up');
+  expect(asked().at(-1)).toBe('cleaned up');
 });
 
 test('a sandbox that ends in the middle ends the run, and fails no test', async ({ shop }) => {
@@ -137,6 +137,17 @@ test('a plugin of the project starts no sandbox on another machine', async ({ sh
   expect(said).toContain('asks for the sandbox `./rooms.mjs`, which is a file on this computer');
   expect(said).toContain('can start one on ssh://box');
   expect(exitCode).toBe(1);
+});
+
+test('a coding agent gets the same answer for a sandbox on another machine', async ({ shop }) => {
+  const calls = [
+    { method: 'initialize', id: 1, params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'selftest', version: '1' } } },
+    { method: 'notifications/initialized' },
+    { method: 'tools/call', id: 2, params: { name: 'run_tests', arguments: { on: 'ssh://box' } } },
+  ];
+  const { stdout } = await shop.ask(calls.map((call) => JSON.stringify({ jsonrpc: '2.0', ...call })).join('\n'));
+  expect(stdout).toContain('asks for the sandbox `./rooms.mjs`, which is a file on this computer');
+  expect(shop.setups()).toBe(0);
 });
 
 test('says why there can be no sandbox on another machine, and runs nothing instead', async ({ shop, project }) => {

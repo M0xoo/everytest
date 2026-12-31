@@ -18,7 +18,7 @@ use everytest_engine::{
     profile::{Profile, Run, compare, trace},
     session,
 };
-use everytest_proof::prove::{Answer, Asked};
+use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -160,6 +160,33 @@ enum ServerCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// See whether everything a server needs works: its address, certificate, storage, sign-in and machines
+    Check {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
+    /// Copy everything that the server keeps to a new folder; the server can go on meanwhile
+    Backup {
+        /// The file of the server
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// The folder to make; named after the day if nothing is said
+        #[arg(long, value_name = "FOLDER")]
+        to: Option<PathBuf>,
+    },
+    /// Bring a backup back, also on another computer; the server has to be stopped
+    Restore {
+        /// The file of the server; that of the backup if it is not there
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+        /// The folder of the backup
+        #[arg(long, value_name = "FOLDER")]
+        from: PathBuf,
+        /// Remove what the server keeps now
+        #[arg(long)]
+        replace: bool,
+    },
     /// Make a new link for whoever runs the server to sign in with; it ends the one before
     Link {
         /// The file of the server
@@ -239,7 +266,7 @@ struct ProveArgs {
     #[arg(short, long)]
     config: Option<PathBuf>,
     /// How often the tests have to pass; more for one that failed at random
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, default_value_t = TIMES, value_parser = clap::value_parser!(u32).range(1..))]
     times: u32,
     /// Only compare the code of the tests, without running them
     #[arg(long)]
@@ -432,6 +459,13 @@ async fn act() -> ExitCode {
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
         Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
             server::setup(&config, server::Answers { address, listen, name, service }).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Check { config }), .. } => server::check_up(&config).await,
+        Command::Server { act: Some(ServerCommand::Backup { config, to }), .. } => {
+            server::backup(&config, to).await.map(|()| true)
+        }
+        Command::Server { act: Some(ServerCommand::Restore { config, from, replace }), .. } => {
+            server::restore(&config, &from, replace).await.map(|()| true)
         }
         Command::Server { act: Some(ServerCommand::Link { config, name }), .. } => {
             server::link(&config, name).await.map(|()| true)

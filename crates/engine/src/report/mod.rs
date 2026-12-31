@@ -537,14 +537,10 @@ impl<'a> Report<'a> {
             text += &outline(page);
         }
         text.extend(result.views.iter().map(sight));
-        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
-        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let place = format!("{}:{}", file.display(), test.line);
-        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
-        let finds = self.repeated(&self.again.finds);
-        let _ = write!(text, "\n    Run it again: everytest check {on}{place}{}", finds.as_deref().unwrap_or_default());
+        let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
-            let others = finds.and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            let others =
+                self.repeated(&self.again.finds).and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
             text.push_str(others.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
             text.push_str(if others.is_some() {
@@ -559,6 +555,15 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// What runs `test` again, from its start.
+    fn command(&self, test: &Test) -> String {
+        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
+        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
+        format!("everytest check {on}{place}{}", self.repeated(&self.again.finds).unwrap_or_default())
     }
 
     /// Options for the command line, unless they would show a secret.
@@ -633,6 +638,9 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            /// The command that runs it again, if it failed.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            again: Option<String>,
             #[serde(flatten)]
             place: Option<Place>,
             /// The tries before the last one.
@@ -670,6 +678,8 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                again: matches!(entry.verdict(), Verdict::Failed | Verdict::SetAside | Verdict::Flaky)
+                    .then(|| self.cleaned(self.command(entry.test))),
                 place: entry.runs.last().map(place),
                 tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),

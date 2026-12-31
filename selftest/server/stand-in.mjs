@@ -1,5 +1,5 @@
 // Stands in for a service that people sign in with, as OAuth 2 has it. The header `x-person` says who sits at the browser.
-// `/came?person=…&at=…` says when somebody came to the service, which is long ago otherwise.
+// `/came?person=…&at=…` says when somebody came to the service, which is long ago otherwise. Without `at` it does not tell.
 // It also gives CI jobs their tokens, as GitHub does: what the address of a job has after `/job?` is what its token says.
 import { createHash, createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -67,7 +67,7 @@ const server = createServer(async (request, response) => {
   } else if (url.pathname === '/person') {
     const person = tokens.get(request.headers.authorization?.replace('Bearer ', ''));
     if (!person) return answer(401, { message: 'who?' });
-    answer(200, { id: createHash('sha256').update(person).digest().readUInt32BE(), login: person, created_at: came.get(person) ?? '2020-02-29T12:00:00Z' });
+    answer(200, { id: createHash('sha256').update(person).digest().readUInt32BE(), login: person, created_at: came.has(person) ? came.get(person) : '2020-02-29T12:00:00Z' });
   } else {
     answer(404, { message: 'there is no such page' });
   }

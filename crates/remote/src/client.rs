@@ -13,12 +13,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_engine::{Engine, Error, Options, Output, Result, cache, changed_since, session::Reply};
-use everytest_protocol::connection::KIND;
+use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply};
+use everytest_protocol::connection::{KIND, Target};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     signal,
     sync::mpsc,
     task::JoinHandle,
@@ -34,8 +34,8 @@ use crate::{
     launch::{self, Agent},
     machines::{self, Connection, Machine},
     paths::Folders,
-    plugin::{Plugin, content, is_ours, locate},
-    stream::{Ends, Way, target},
+    plugin::{Held, Plugin, content, is_ours, locate},
+    stream::{self, Ends, SANDBOX, Stream, Way, target},
     trust::{self, Named},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
@@ -212,6 +212,7 @@ pub async fn check_here(directory: &Path, options: Options, given: Variables, sh
     show(Output::Err("  Sandbox: a folder of its own on this computer. Tests can still read your other files.\n".to_owned()));
     let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
     let _place = take_place(&mut run.project)?;
+    run.is_apart = true;
     run.project.is_bound = true;
     // Windows does not care how the name of a variable is written.
     let is_needed = |name: &str| {
@@ -225,6 +226,179 @@ pub async fn check_here(directory: &Path, options: Options, given: Variables, sh
     run.options = Some(options);
     run.given = given;
     run.finish().await
+}
+
+/// Why this computer cannot start the sandbox, if its plugin says so. Starts none.
+pub async fn why_no_sandbox(plugin: String, options: Map<String, Value>, file: &Path) -> Result<Option<String>> {
+    let connection = Connection::Plugin { plugin, options };
+    let machine = Machine { name: String::new(), connection, is_windows: false };
+    let Way::Plugin { plugin, target } = way(&machine, Some(file)).await? else { return Ok(None) };
+    Ok(match stream::open(&plugin, &target).await {
+        Ok((ends, ..)) => {
+            let why = ends.check().await;
+            ends.close().await;
+            why
+        }
+        Err(error) => Some(error.message),
+    })
+}
+
+/// The machines that `on` means, for a sandbox on one of them.
+pub struct Afar {
+    on: String,
+    place: machines::Place,
+}
+
+impl Afar {
+    pub fn find(on: &str, directory: &Path) -> Result<Self> {
+        Ok(Self { on: on.to_owned(), place: machines::find(on, directory)? })
+    }
+
+    /// The first one that can be reached.
+    async fn first(self) -> Result<Machine> {
+        let machines::Place { machines, file } = self.place;
+        let say = |text: String| eprintln!("  {text}");
+        let mut problems = Vec::new();
+        let has_choice = machines.len() > 1;
+        for machine in machines {
+            if !has_choice {
+                return Ok(machine);
+            }
+            let reached = async {
+                let way = way(&machine, file.as_deref()).await?;
+                launch::launch(&way, &machine.name, machine.is_windows, Act::Echo, &say).await
+            };
+            match reached.await {
+                Ok(_) => {
+                    problems.iter().for_each(|problem| eprintln!("  ! {problem}"));
+                    eprintln!("  Running on {}", machine.name);
+                    return Ok(machine);
+                }
+                Err(trouble) => problems.push(trouble.to_string()),
+            }
+        }
+        Err(Error::Setup(problems.join("\n  ")))
+    }
+}
+
+/// The sandbox that `file` asks for.
+pub struct Asked<'a> {
+    pub plugin: String,
+    pub options: Map<String, Value>,
+    pub file: &'a Path,
+}
+
+/// Runs tests in a sandbox that a plugin starts for them alone, here or on another machine. How it is after the setup is kept
+/// there, so that the next run goes on from it.
+pub async fn check_in(
+    asked: Asked<'_>,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    afar: Option<Afar>,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
+    const NAME: &str = "the sandbox";
+    let Asked { plugin, options: sandbox, file } = asked;
+    let on = afar.as_ref().map(|afar| afar.on.clone());
+    let place = on.as_ref().map(|on| format!(" on {on}")).unwrap_or_default();
+    show(Output::Err(format!("  Sandbox: {plugin}, started for this run alone{place}\n")));
+    let mut run = Run::new(on.as_deref().unwrap_or(NAME), NAME, directory, new_name(), show)?;
+    if let Some(on) = on.as_ref().filter(|_| plugin.contains(['/', '\\'])) {
+        return Err(Error::Setup(format!(
+            "{} asks for the sandbox `{plugin}`, which is a file on this computer. Only a plugin that comes with EveryTest, such \
+             as `vm`, can start one on {on}",
+            file.display()
+        )));
+    }
+    let machines_file = afar.as_ref().and_then(|afar| afar.place.file.clone());
+    let host = match afar {
+        Some(afar) => Some(afar.first().await?),
+        None => None,
+    };
+    run.is_afar = host.is_some();
+    let kept = name_of_setup(&plugin, &sandbox, &run.project, &options.ground)?;
+    let machine = |from: Option<&str>| {
+        let from = from.map(|name| ("from".to_owned(), name.into()));
+        let options = sandbox.clone().into_iter().chain(from).collect();
+        let plugin = plugin.clone();
+        let connection = match &host {
+            Some(host) => Connection::Afar { plugin, options, on: Box::new(host.clone()), file: machines_file.clone() },
+            None => Connection::Plugin { plugin, options },
+        };
+        Machine { name: NAME.to_owned(), connection, is_windows: false }
+    };
+    run.is_apart = true;
+    run.file = Some(file.to_owned());
+    // It ends with the run, so there is nothing to carry on with.
+    run.options = Some(Options { keep_after: None, ..options });
+    run.given = given;
+    let ready = async {
+        let unusable = match run.connect(machine(Some(&kept))).await {
+            Ok(()) => return Ok(()),
+            // Nothing was kept yet.
+            Err(Trouble::Refused(_)) => None,
+            Err(trouble) => Some(trouble),
+        };
+        let failed = |trouble: Trouble| {
+            let instead = on.as_ref().map_or_else(
+                || "in a folder of their own on this computer, and can read your other files".to_owned(),
+                |on| format!("on {on} itself, and can read its other files"),
+            );
+            Error::Setup(format!(
+                "cannot run tests in the sandbox `{plugin}` that {} asks for{place}: {trouble}\n  Without `machine` there, they run \
+                 {instead}",
+                file.display()
+            ))
+        };
+        run.connect(machine(None)).await.map_err(failed)?;
+        if let Some(trouble) = unusable {
+            eprintln!("  ! What was kept of the last setup cannot be used, so it is done again: {trouble}");
+        }
+        if !run.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+            return Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")));
+        }
+        let gone = |trouble: Trouble| match trouble {
+            Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
+            Trouble::Final(error) | Trouble::Refused(error) => error,
+        };
+        run.set_up().await.map_err(gone)?;
+        let is_kept = run.link().map_err(gone)?.ends.keep(&kept).await;
+        if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
+            run.let_go().await;
+            run.connect(machine(Some(&kept))).await.map_err(failed)?;
+        }
+        Ok(())
+    };
+    let ready = tokio::select! {
+        ready = ready => ready,
+        _ = signal::ctrl_c() => {
+            run.let_go().await;
+            return Ok(Ending::Stopped);
+        }
+    };
+    if ready.is_err() {
+        run.let_go().await;
+    }
+    ready?;
+    run.finish().await
+}
+
+/// Without the steps at the end that every run does anyway.
+fn steps_to_keep(ground: &Ground) -> &[Step] {
+    let count = ground.steps.iter().rposition(|step| step.when.is_some()).map_or(0, |last| last + 1);
+    &ground.steps[..count]
+}
+
+/// Names what the setup of a project makes from the files it has now. A wrong one would only cost time, as each step looks at its
+/// files again.
+fn name_of_setup(plugin: &str, sandbox: &Map<String, Value>, project: &Project, ground: &Ground) -> Result<String> {
+    let steps = steps_to_keep(ground).iter().map(|step| {
+        let files = step.when.iter().flatten().map(|file| hash(&fs::read(ground.folder.join(file)).unwrap_or_default()));
+        json!([step.run, step.when, files.collect::<Vec<_>>()])
+    });
+    let all = json!([launch::build()?, plugin, sandbox, project.key, ground.folder, steps.collect::<Vec<_>>()]);
+    Ok(hash(all.to_string().as_bytes())[..32].to_owned())
 }
 
 /// Gives the project a number that no other run on this computer has, the lowest one, so that a test that waits is found again.
@@ -329,6 +503,10 @@ struct Run<'s> {
     root: PathBuf,
     directory: PathBuf,
     project: Project,
+    /// Whether `everytest.yml` says where it is, and no `--on`.
+    is_apart: bool,
+    /// Whether that is on the machine that `--on` names.
+    is_afar: bool,
     /// The file that names the machine.
     file: Option<PathBuf>,
     machine: Option<Machine>,
@@ -377,6 +555,8 @@ impl<'s> Run<'s> {
             root,
             directory,
             project,
+            is_apart: false,
+            is_afar: false,
             file: None,
             machine: None,
             link: None,
@@ -398,8 +578,28 @@ impl<'s> Run<'s> {
         })
     }
 
-    fn is_here(&self) -> bool {
-        self.machine.as_ref().is_some_and(|machine| matches!(machine.connection, Connection::Here(_)))
+    async fn connect(&mut self, machine: Machine) -> Attempt<()> {
+        self.link = Some(Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await?);
+        self.machine = Some(machine);
+        Ok(())
+    }
+
+    /// Does only the setup, as a run of its own.
+    async fn set_up(&mut self) -> Attempt<()> {
+        let options = self.options.clone();
+        if let Some(options) = &mut self.options {
+            options.ground.steps = steps_to_keep(&options.ground).to_vec();
+            options.only_set_up = true;
+        }
+        self.send_files().await?;
+        self.order().await?;
+        self.listen().await?;
+        self.options = options;
+        (self.name, self.is_ordered, self.seen) = (new_name(), false, 0);
+        match self.finished.take() {
+            Some(Err(problem)) => Err(Error::Setup(self.link()?.folders.home(&problem)).into()),
+            _ => Ok(()),
+        }
     }
 
     fn machine_name(&self) -> &str {
@@ -407,13 +607,29 @@ impl<'s> Run<'s> {
     }
 
     async fn finish(mut self) -> Result<Ending> {
+        let ending = self.end().await;
+        self.let_go().await;
+        ending
+    }
+
+    /// Hangs up. A sandbox ends with that.
+    async fn let_go(&mut self) {
+        if let Some(link) = self.link.take()
+            && link.ends.is_sandbox()
+        {
+            link.ends.close().await;
+        }
+    }
+
+    async fn end(&mut self) -> Result<Ending> {
         let show = self.show;
         self.read_leaves();
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
         };
-        if interrupted && self.is_ordered && self.finished.is_none() {
+        let is_sandbox = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox());
+        if interrupted && !is_sandbox && self.is_ordered && self.finished.is_none() {
             let stopped = tokio::select! {
                 stopped = timeout(Duration::from_secs(15), self.stop()) => matches!(stopped, Ok(Ok(()))),
                 _ = signal::ctrl_c() => false,
@@ -442,6 +658,9 @@ impl<'s> Run<'s> {
                 Err(Trouble::Final(error) | Trouble::Refused(error)) => return Err(error),
                 Err(Trouble::Lost(why)) => why,
             };
+            if self.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+                return Err(Error::Setup(format!("the run did not end, as its sandbox is gone: {why}")));
+            }
             let was_connected = self.link.take().is_some();
             self.is_lost |= was_connected;
             let name = self.machine_name().to_owned();
@@ -605,7 +824,7 @@ impl<'s> Run<'s> {
         let mut options = self.options.clone().unwrap_or_default();
         options.env.retain(|name, _| is_told(name));
         options.env.extend(self.given.clone());
-        if !self.is_here() {
+        if !self.is_apart || self.is_afar {
             options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
         }
         if let Some(reference) = &options.only_changed {
@@ -633,7 +852,7 @@ impl<'s> Run<'s> {
             overrides: self.overrides.clone(),
             sent: self.sent.clone(),
         };
-        if let Some(file) = begun_file(&self.directory) {
+        if let Some(file) = begun_file(&self.directory).filter(|_| !self.is_apart) {
             let _ = file.parent().map(fs::create_dir_all);
             let _ = serde_json::to_vec(&begun).map(|text| fs::write(file, text));
         }
@@ -895,7 +1114,7 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
-            if self.is_here() {
+            if self.is_apart {
                 tell(
                     show,
                     "  ! Packages are not copied into the sandbox; `setup` in everytest.yml can install them, like `run: npm ci`"
@@ -924,7 +1143,7 @@ impl<'s> Run<'s> {
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
-            if self.is_here() {
+            if self.is_apart {
                 tell(
                     show,
                     format!(
@@ -969,7 +1188,7 @@ fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
     }
     let commands = machines.iter().filter_map(|machine| match &machine.connection {
         Connection::Command(command) => Some(Named { name: command, content: command.as_bytes(), by }),
-        Connection::Plugin { .. } | Connection::Here(_) => None,
+        Connection::Plugin { .. } | Connection::Afar { .. } | Connection::Here(_) => None,
     });
     let commands: Vec<_> = commands.collect();
     trust::agree_to_all(&commands)?;
@@ -1012,6 +1231,15 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             }
             Ok(Way::Command(command.clone()))
         }
+        Connection::Afar { plugin: name, on, file, .. } => {
+            let way = Box::pin(way(on, file.as_deref())).await?;
+            let plugin = start_afar(&way, on, name).await.map_err(|trouble| match trouble {
+                Trouble::Lost(why) => Error::Setup(why),
+                Trouble::Final(error) | Trouble::Refused(error) => error,
+            })?;
+            let target = accepted(&plugin, name, target(machine, Path::new("."))).await?;
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
+        }
         Connection::Plugin { plugin: name, .. } => {
             let program =
                 locate(name, &folder).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" to connect with")))?;
@@ -1026,20 +1254,45 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
-            let mut target = target(machine, &folder);
-            plugin
-                .manifest
-                .accepts(target.options.keys())
-                .map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
+            let target = accepted(&plugin, name, target(machine, &folder)).await?;
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
-            // No run has begun yet, so nothing that is printed has a value in it.
-            let filled = keeper::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
-            filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
             Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
     }
+}
+
+/// The target as the plugin gets it, if it knows all its options.
+async fn accepted(plugin: &Plugin, name: &str, mut target: Target) -> Result<Target> {
+    plugin.manifest.accepts(target.options.keys()).map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
+    // No run has begun yet, so nothing that is printed has a value in it.
+    let filled = keeper::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
+    filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
+    Ok(target)
+}
+
+/// Starts the plugin `name` on the machine `on`. It ends with the connection.
+async fn start_afar(way: &Way, on: &Machine, name: &str) -> Attempt<Plugin> {
+    let say = |text: String| eprintln!("  {text}");
+    let Agent { mut reader, stream: Stream { mut writer, told, ends, .. }, .. } =
+        launch::launch(way, &on.name, on.is_windows, Act::Plugin, &say).await?;
+    let lost = |said: String| {
+        let said = if said.is_empty() { told.text() } else { said };
+        Trouble::Lost(format!("the connection to {} is gone: {said}", on.name))
+    };
+    let mut answer = String::new();
+    let asked = async {
+        writer.write_all(format!("{name}\n").as_bytes()).await?;
+        writer.flush().await?;
+        reader.read_line(&mut answer).await
+    };
+    timeout(PATIENCE, asked).await.map_err(|_| lost("it says nothing".into()))?.map_err(|error| lost(error.to_string()))?;
+    let problem = serde_json::from_str::<Option<String>>(&answer).map_err(|_| lost(String::new()))?;
+    if let Some(problem) = problem {
+        return Err(Error::Setup(format!("{} says: {problem}", on.name)).into());
+    }
+    Ok(Plugin::over(reader, writer, Held::Connection(Box::new(ends)), name).await?)
 }
 
 /// A connection to an agent.

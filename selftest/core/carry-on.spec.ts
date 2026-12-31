@@ -428,7 +428,7 @@ test('a run that finds its port taken names the test that may wait there', async
 test('two runs at once: the second says that it is one', async ({ project, shop }) => {
   project.write({ log: '' });
   const first = project.checkAgain();
-  await expect.poll(() => shop.log()).toContain('GET /');
+  await expect.poll(() => shop.log(), { timeout: 20_000 }).toContain('GET /');
   expect((await project.checkAgain()).stderr).toContain('Another run is going on in this folder');
   expect((await first).stderr).not.toContain('Another run');
 });

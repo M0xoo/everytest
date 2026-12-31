@@ -34,14 +34,11 @@ jobs:
       - if: matrix.part != 'units'
         run: |
           (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
-          if [ $PART = old ]; then cp .github/trial/copy.rs crates/proof/src/copy.rs; fi
-          more=; if [ $PART = rest ]; then more="-p everytest-database -p everytest-html -p everytest-android -p everytest-desktop -p everytest-kafka -p everytest-mail -p everytest-mongodb -p everytest-rabbitmq -p everytest-redis -p everytest-s3"; fi
-          cargo build --locked -p everytest -p everytest-terminal -p everytest-chromium $more
+          cargo build --locked -p everytest -p everytest-terminal -p everytest-chromium
       - if: matrix.part != 'units'
         timeout-minutes: 14
         run: |
           export PATH="$PATH:/c/Program Files/Git/usr/bin"
           mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
           export EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe"
-          if [ $PART = rest ]; then node selftest/run.mjs core; exit; fi
-          for round in 1 2 3; do node selftest/run.mjs core -- mcp.spec.ts:249 2>&1 | grep -aE "(✓|✗) mcp|exceeded|passed|failed" || true; done
+          for round in 1 2 3 4 5; do node selftest/run.mjs core -- running || true; done

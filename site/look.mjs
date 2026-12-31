@@ -6,7 +6,7 @@ const VIEWS = [
   {
     feature: 'studio',
     name: 'Studio',
-    text: `A Mac app to watch a run, stop where it fails${shows('earlier-runs') ? ', carry on from there, or open an older one.' : ', and carry on from there.'}`,
+    text: `A Mac app that comes with the release. Watch a run, stop where it fails${shows('earlier-runs') ? ', carry on from there, or open an older one.' : ', and carry on from there.'}`,
     picture: 'studio-stopped',
     alt: 'Studio after a failed test: the page of a shop with one button marked, the steps beside it with a button to use its new name, and the time line below',
   },

@@ -9,7 +9,7 @@ const LIMIT = 900_000;
 const LONG_LIMIT = 2_700_000;
 
 const must = (command, args, cwd, env = process.env) => {
-  const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'] });
+  const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'], shell: process.platform === 'win32' }); // npm is a script there
   if (status !== 0) throw new Error(`${command} ${args.join(' ')}: ${error?.message ?? `exit code ${status}`}`);
 };
 

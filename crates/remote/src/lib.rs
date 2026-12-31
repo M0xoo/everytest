@@ -7,6 +7,7 @@ mod kit;
 mod launch;
 mod machines;
 mod paths;
+mod ports;
 mod programs;
 mod stream;
 mod wire;

@@ -26,6 +26,7 @@ use tokio::{
 use crate::{
     files::{Draft, Pieces, compare, left},
     plugin::{apart, is_ours, locate},
+    ports::{Passages, is_signed},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
@@ -294,7 +295,14 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
+        let mut agent = Agent {
+            home: None,
+            wanted: Vec::new(),
+            changed: Vec::new(),
+            draft: None,
+            passages: Passages::new(outbox.clone()),
+            outbox: outbox.clone(),
+        };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -326,6 +334,7 @@ struct Agent {
     changed: Vec<Entry>,
     /// The file that is arriving, and which of the expected ones it is.
     draft: Option<(usize, Draft)>,
+    passages: Passages<Answer>,
     outbox: Outbox,
 }
 
@@ -345,6 +354,13 @@ impl Agent {
                 self.answer(Answer::Here(home.root.clone())).await;
                 self.home = Some(Arc::new(home));
             }
+            Order::Ports { ports, at, word } => {
+                if !is_signed(at, &word).await {
+                    let listening = self.passages.listen(&ports).await;
+                    listening.map_err(|source| Error::Io { context: "a service cannot be reached".to_owned(), source })?;
+                }
+            }
+            Order::Passage(passage) => self.passages.hear(passage, bytes),
             Order::Files(entries) => {
                 let home = self.home()?;
                 if home.is_in_use() {

@@ -1,6 +1,8 @@
 // A service of everytest.yml that a plugin starts, here one that somebody else wrote.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { everytest, expect, isRunning, test as base } from './shop';
 
 /** A store of words on a port of its own, which takes a moment to close. */
@@ -133,4 +135,17 @@ test('is refused where it cannot be reached yet, before anything starts', async 
   expect(said).toContain('the service `store` of everytest.yml needs a plugin, and with `machine` only services with `run` and `ready` start yet');
   expect(exitCode).toBe(1);
   expect(asked()).toEqual([]);
+});
+
+test('is there, too, in a sandbox of somebody else that has the loopback of this computer', async ({ shop, project, asked }) => {
+  const boxes = readFileSync(join(__dirname, 'boxes.mjs'), 'utf8');
+  const checksums = [STORE, boxes].map((plugin) => createHash('sha256').update(plugin).digest('hex'));
+  project.write({ 'config/everytest/agreed.json': JSON.stringify({ checksums }) });
+  shop.write({ 'boxes.mjs': boxes });
+  shop.edit('everytest.yml', 'sandbox:\n', `sandbox:\n  machine: { plugin: ./boxes.mjs, folder: ${shop.seen} }\n`);
+  const { said } = await shop.check();
+  expect(said).toContain('1 passed');
+  expect(said).toContain('the word is •••');
+  expect(said).not.toContain('marked-word-0815');
+  expect(asked()).toHaveLength(2);
 });

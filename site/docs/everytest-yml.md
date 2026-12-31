@@ -78,7 +78,7 @@ A service with `run` and `ready` is a program of the project. It starts after `s
 
 Any other service is a plugin: `db: { plugin: ./tools/db.mjs }`, with its options beside it. It needs [an action](/docs/write-a-plugin/) `address`, which answers where the server is. It ends its server when its session closes or its stdin ends.
 
-Together with `machine`, only services with `run` and `ready` start yet.
+With `machine`, they run beside it, on the computer where you start the tests. What runs in the machine reaches their ports as if they were its own, also with the network off, and no other port of that computer. With `--on` and a machine, they do not start yet.
 
 ## What tests see
 

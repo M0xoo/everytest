@@ -344,7 +344,7 @@ const typed = async (command, subject, text, options) => {
   const isFocused = (element) => activeOf(doc) === element || Boolean(editableHost(element)?.contains(activeOf(doc)));
   // A page may give it the focus while it is waited for.
   const { element, target, point } = isWhole ? {} : await ready(command, options, undefined, { mayBeReadonly: false });
-  if (element && !isFocused(element)) {
+  if (element && !isFocused(element) && !isFocused(target)) {
     moveTo(options.force ? element : target, point);
     let isTold = false;
     press(options.force ? element : target, point, { isForced: Boolean(options.force), onFocus: (hasFocus) => { isTold = hasFocus; } });

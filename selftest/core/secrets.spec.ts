@@ -1,8 +1,7 @@
 // The environment and the input of a command can hold secrets, as can a password field, and reports get shared.
-import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { everytest, expect, type Project, test } from '../project';
+import { everytest, expect, type Project, test, unzip } from '../project';
 
 const SECRET = 'marked-value-4711';
 
@@ -12,7 +11,7 @@ const secret = process.env.GIVEN!;
 const env = { TOKEN: secret };
 test.use({ trace: 'on' });
 test('works', async ({ terminal }) => {
-  const { stdout } = await terminal.exec('test "$TOKEN" = "$(cat)" && echo same', { env, input: secret });
+  const { stdout } = await terminal.exec(['sh', '-c', 'test "$TOKEN" = "$(cat)" && echo same'], { env, input: secret });
   expect(stdout).toBe('same\\n');
 });
 test('fails later', async ({ terminal }) => {
@@ -38,7 +37,7 @@ function filesIn(folder: string): string[] {
 }
 
 const read = (path: string) =>
-  path.endsWith('.zip') ? execFileSync('unzip', ['-p', path]).toString() : readFileSync(path, 'utf8');
+  path.endsWith('.zip') ? unzip(path) : readFileSync(path, 'utf8');
 
 function start(project: Project) {
   project.write({ 'a.spec.ts': SPEC });

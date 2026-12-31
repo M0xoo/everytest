@@ -2,7 +2,7 @@
 import { readdirSync } from 'node:fs';
 import { expect, test } from '../project';
 import { checkWithout, provesSteps } from './outside';
-import { containers, has, killed, leaks } from './shared';
+import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_REDIS;
 const image = process.env.SELFTEST_REDIS_IMAGE ?? 'redis:8-alpine';
@@ -106,12 +106,12 @@ for (const [name, server] of [['an installed program', 'redis'], ['a container',
       const data = () => readdirSync(project.directory).filter((file) => file.startsWith('everytest-redis-')).join();
       const there = () => (server === image ? containers(project) : data());
       // That of the test before may still be going away.
-      await expect.poll(there, { timeout: 20_000 }).toBe('');
+      await gone(project, there, 20_000);
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project, 'everytest-redis');
       await expect.poll(there, { timeout: 60_000 }).not.toBe('');
       expect((await run).said).toContain('the redis plugin failed');
-      await expect.poll(there, { timeout: 20_000 }).toBe('');
+      await gone(project, there, 20_000);
     });
   });
 }

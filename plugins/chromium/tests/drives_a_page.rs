@@ -225,6 +225,40 @@ fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
     );
 }
 
+/// Moves on in every picture, which come late as the process that draws them is stopped for a while.
+#[cfg(unix)]
+#[test]
+fn a_click_waits_for_what_moves_in_a_page_that_is_slow_to_draw() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>")).unwrap();
+    let begin = "async () => { globalThis.isMoving = true; let moves = 0; const button = document.querySelector('button'); \
+        const step = () => { button.style.marginLeft = ++moves * 5 + 'px'; \
+          if (moves < 40) requestAnimationFrame(step); else isMoving = false; }; step(); }";
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    let browser = processes_with(&own).into_iter().find(|line| !line.contains("--type=")).unwrap();
+    let browser = browser.split(' ').next().unwrap();
+    let listed = Command::new("ps").args(["-A", "-ww", "-o", "pid=,ppid=,args="]).output().unwrap().stdout;
+    let listed = String::from_utf8_lossy(&listed).into_owned();
+    let parents: std::collections::HashMap<_, _> =
+        listed.lines().map(|line| line.split_whitespace()).filter_map(|mut ids| Some((ids.next()?, ids.next()?))).collect();
+    // On Linux another process of the browser starts it.
+    let is_ours = |pid: &&str| std::iter::successors(Some(*pid), |pid| parents.get(pid).copied()).any(|pid| pid == browser);
+    let mut drawing =
+        listed.lines().filter(|line| line.contains("--type=gpu-process")).filter_map(|line| line.split_whitespace().next());
+    let drawing = drawing.find(is_ours).unwrap_or_else(|| panic!("nothing draws for {browser}:\n{listed}")).to_owned();
+    let signal = move |name: &str| assert!(Command::new("kill").args([name, &drawing]).status().unwrap().success());
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    signal("-STOP");
+    let later = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(2500));
+        signal("-CONT");
+    });
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    later.join().unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+}
+
 #[test]
 fn a_click_waits_for_a_frame_that_a_script_moves() {
     let mut plugin = Plugin::start();

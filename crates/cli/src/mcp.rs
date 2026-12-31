@@ -9,7 +9,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Again, Error, Filter, KEEP_AFTER, Options, Output, plugin,
+    Again, Error, Filter, KEEP_AFTER, Options, Output, paths, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -595,7 +595,7 @@ impl Drop for Draft {
 
 fn folder(asked: Option<PathBuf>) -> Outcome<PathBuf> {
     let directory = env::current_dir().unwrap_or_default().join(asked.unwrap_or_default());
-    directory.canonicalize().map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))
+    paths::canonical(&directory).map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))
 }
 
 fn filters(tests: &[String]) -> Vec<Filter> {

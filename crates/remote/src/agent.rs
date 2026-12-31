@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, made, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, paths, session, session::Reply};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -76,9 +76,7 @@ impl Home {
         // First, so that nobody takes this one for unused.
         File::create(base.join(USED)).map_err(failed)?;
         forget_unused(&home.join("everytest"), UNUSED);
-        let root = root.canonicalize().map_err(failed)?;
-        #[cfg(windows)]
-        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = paths::canonical(&root).map_err(failed)?;
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
         Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })

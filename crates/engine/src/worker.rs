@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, phase, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -81,6 +81,12 @@ pub enum FromWorker {
         env: HashMap<String, String>,
     },
     Broken(Failure),
+    /// A fixture that belongs to no single test could not end.
+    NotCleanedUp {
+        why: String,
+    },
+    /// Values to hide from now on.
+    Secrets(Vec<String>),
     /// This worker cannot run what it was asked to, and another kind may.
     #[serde(skip)]
     Untranslatable {
@@ -573,6 +579,11 @@ pub struct Step {
     pub steps: Vec<Step>,
 }
 
+/// Whether an action was over before the app answered it.
+pub fn is_unanswered(phases: &[Phase]) -> bool {
+    phases.iter().any(|phase| phase.detail.as_deref() == Some(phase::UNANSWERED))
+}
+
 impl FromWorker {
     /// Hands what a test printed to its result, and hides secrets in it. This has to happen where the worker's messages come
     /// from: once they reach the run, the worker may have printed more.
@@ -790,9 +801,10 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, console),
             // What was printed says itself which test it is of.
             FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
+            FromWorker::Secrets(values) => values.iter().for_each(|value| console.mask().add(value)),
             message => {
                 if let Some(ended) = &mut ended
                     && matches!(message, FromWorker::End(_) | FromWorker::CarriedOn(_))

@@ -18,6 +18,7 @@ const PAGES: [rule: string, what: string, bad: string, good: string][] = [
   ['sticks out', 'a card that is too low', `<div style="${card}; height: 40px"><p>${LINE} ${LINE}</p></div>`, `<div style="${card}; min-height: 40px"><p>${LINE} ${LINE}</p></div>`],
   ['cut off', 'a line with an ellipsis', `<p style="width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${LINE}</p>`, `<p title="${LINE}" style="width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">${LINE}</p>`],
   ['cut off', 'an ellipsis that is pointed at', `<style>p { width: 200px; overflow: hidden; white-space: nowrap } p:hover { color: #222 }</style><p>${LINE}</p>`, `<style>p { width: 200px; overflow: hidden; white-space: nowrap } p:hover { white-space: normal }</style><p>${LINE}</p>`],
+  ['cut off', 'two lines of one element', `<p style="width: 200px; overflow: hidden; white-space: nowrap">${LINE}<br>And ${LINE}</p>`, `<p style="width: 200px">${LINE}<br>And ${LINE}</p>`],
   ['cut off', 'a page that hides what is too wide', `<style>body { overflow-x: clip }</style><p style="white-space: nowrap; width: 6000px">${LINE.repeat(9)}</p>`, `<style>body { overflow-x: clip }</style><p>${LINE.repeat(9)}</p>`],
   ['cut off', 'a box with a fixed height', `<div style="height: 30px; width: 200px; overflow: hidden"><p>${LINE}</p></div>`, `<div style="height: 30px; width: 200px; overflow: auto"><p>${LINE}</p></div>`],
   ['cut off', 'a name squeezed to nothing', '<p title="Orders" style="width: 4px; overflow: hidden">Orders</p>', '<p title="Orders" style="width: 40px; overflow: hidden">Orders</p>'],
@@ -58,3 +59,10 @@ for (const [rule, what, bad, good] of PAGES) {
     expect(await faults(good)).toEqual([]);
   });
 }
+
+test('a page that changed is looked at anew', async ({ page }) => {
+  await page.setContent(`<!doctype html><style>p, h1 { width: 200px; overflow: hidden; white-space: nowrap }</style><h1>${LINE}</h1><p>And ${LINE}</p>`);
+  expect(await audit(page)).toHaveLength(2);
+  await page.locator('h1').evaluate(element => { element.style.whiteSpace = 'normal'; });
+  expect(await audit(page)).toEqual([expect.stringContaining('cut off: p ')]);
+});

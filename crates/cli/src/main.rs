@@ -8,11 +8,12 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
-    Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
+    Again, Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
     profile::{Profile, Run, compare, trace},
     session,
 };
@@ -360,11 +361,25 @@ impl CarryOn {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("  Error: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(act());
+    // On Windows a process that was left behind can keep what is read from it open forever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    code
+}
+
+async fn act() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
-    let passed = match Cli::parse().command {
-        Command::Check(args) => check(*args).await,
+    let given = Cli::command().get_matches();
+    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
+        Command::Check(args) => check(*args, again(&given)).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
@@ -504,12 +519,12 @@ fn prove(args: ProveArgs) -> Result<u8> {
     })
 }
 
-async fn check(args: CheckArgs) -> Result<bool> {
+async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
-    let mut options = options(args, &directory);
+    let mut options = options(args, again, &directory);
     let given = prepare(&directory, &mut options)?;
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
@@ -594,6 +609,12 @@ async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + 
     });
     let outcome = engine.run(options, sender).await;
     let _ = printer.await;
+    // Windows cannot stop reading what they print, so the end of this process waits for them.
+    if cfg!(windows) {
+        for plugin in engine.end().await {
+            eprintln!("  ! the {plugin} plugin did not end after the run, so it was stopped");
+        }
+    }
     outcome
 }
 
@@ -636,7 +657,54 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
     all.into()
 }
 
-fn options(args: CheckArgs, directory: &Path) -> Options {
+/// The options that were given, for a command with the place of a test.
+fn again(given: &ArgMatches) -> Again {
+    let command = Cli::command();
+    let (Some(command), Some(given)) = (command.find_subcommand("check"), given.subcommand_matches("check")) else {
+        return Again::default();
+    };
+    let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
+    for option in command.get_arguments().filter(|option| is_given(option, given)) {
+        match option.get_id().as_str() {
+            // The place says which test, and the report which machine.
+            "filters" | "grep" | "grep_invert" | "last_failed" | "only_changed" | "on" => {}
+            "config" | "project" => again.finds.extend(typed(option, given).unwrap_or_default()),
+            // One test is in another part than it was among all, and a variable may be a secret.
+            "shard" | "env" => again.others = None,
+            _ => {
+                again.others = again.others.zip(typed(option, given)).map(|(mut others, words)| {
+                    others.extend(words);
+                    others
+                });
+            }
+        }
+    }
+    again
+}
+
+fn is_given(option: &Arg, given: &ArgMatches) -> bool {
+    given.value_source(option.get_id().as_str()) == Some(ValueSource::CommandLine)
+}
+
+/// An option in words, if all of them are valid text.
+fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
+    let name = option.get_long().map(|long| format!("--{long}")).or_else(|| Some(format!("-{}", option.get_short()?)))?;
+    if !option.get_action().takes_values() {
+        return Some(vec![name]);
+    }
+    let mut words = Vec::new();
+    for values in given.get_raw_occurrences(option.get_id().as_str())? {
+        words.push(name.clone());
+        let values: Option<Vec<_>> = values.map(|value| value.to_str().map(ToOwned::to_owned)).collect();
+        match option.get_value_delimiter() {
+            Some(delimiter) => words.push(values?.join(&delimiter.to_string())),
+            None => words.extend(values?),
+        }
+    }
+    Some(words)
+}
+
+fn options(args: CheckArgs, again: Again, directory: &Path) -> Options {
     let mut options = Options {
         overrides: overrides(&args, directory),
         config: args.config,
@@ -664,6 +732,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
             .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
+        again,
     };
     args.flows.apply(&mut options, directory);
     options

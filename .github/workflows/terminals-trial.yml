@@ -1,28 +1,16 @@
-name: Windows install trial
+name: Empty document trial
 on:
   push:
     branches: [windows-terminals-trial]
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: windows-terminals-trial
   cancel-in-progress: true
 jobs:
-  try:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { system: windows-x86_64, runner: windows-2025 }
-          - { system: windows-arm64, runner: windows-11-arm }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    env:
-      SYSTEM: ${{ matrix.system }}
+  text:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,11 +18,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: release
-          path: target/dist
-          run-id: 52990442435
-          github-token: ${{ github.token }}
-      - run: npm install --global pnpm yarn bun
-      - run: node --test selftest/install/windows.mjs
+          shared-key: test
+          save-if: false
+      - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium)
+      - run: |
+          T="cargo test --locked -p everytest-chromium --test drives_a_page"
+          cp crates/web/src/injected.js /tmp/after.js; cp injected.before.js crates/web/src/injected.js
+          echo "== before"; $T waits_for_a_text_while 2>&1 | tail -20
+          cp /tmp/after.js crates/web/src/injected.js; touch crates/web/src/injected.js
+          echo "== after"; $T waits_for_a_text_while 2>&1 | tail -6
+          echo "== all"; $T 2>&1 | tail -20

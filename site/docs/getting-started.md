@@ -31,6 +31,8 @@ On Windows, in PowerShell:
 irm https://everytest.dev/install.ps1 | iex
 ```
 
+The plugins for desktop apps, Android apps and databases work there. Those for web pages and terminals do not yet.
+
 The programs are not signed for Windows yet, so Windows may warn you before it starts one that you downloaded with a browser.
 
 After the release you can use npm instead in a project with a `package.json`, so that everyone who works on it has the same version. Your editor then knows the types too:

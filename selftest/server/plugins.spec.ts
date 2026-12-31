@@ -84,6 +84,9 @@ const FAULTS: [kind: string, what: string, from: string, to: string, says: strin
   ['machines', 'forgets that one ends by itself', '> Date.now()', '> 0', '✗ ends a machine whose time is over, though nobody asks'],
   ['machines', 'complains of one that is gone', 'return {};', 'throw failure(\'invalid\', \'there is none\');', '✗ stops a machine, and says nothing of one that is gone'],
   ['machines', 'runs a program for a machine that is gone', 'throw failure(\'closed\', `${machine} is not on`)', 'void 0', '✗ has no way to a machine that is gone'],
+  ['machines', 'has no way to its machines', 'kinds: [\'machines\', \'connection\']', 'kinds: [\'machines\']', '✗ has a way to its machines'],
+  ['machines', 'sends the key of a machine where all can read it', 'if (place && action === \'offer\') return offer();', 'if (place && action === \'offer\') return offer(); if (place && action === \'reach\') return { url: \'http://machines.acme.com\' };', '✗ has a way to its machines: the `url`'],
+  ['machines', 'says how to get to a machine that is gone', 'if (place && action === \'offer\') return offer();', 'if (place && action === \'offer\') return offer(); if (place && action === \'reach\') return { url: \'https://machines.acme.com\' };', '✗ has no way to a machine that is gone'],
 ];
 
 for (const [kind, what, from, to, says] of FAULTS) {

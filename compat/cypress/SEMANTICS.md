@@ -70,12 +70,13 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - A press on a `label` reaches its field as a second click with `detail` 0.
 - A field that is typed into says `change` when a command or a script takes the focus from it within the same test, also when `cy.focus`
   gives it once more. It says none when it is removed, moved, hidden or disabled. The next test knows nothing of it.
-- `type` and `clear` press their element only if it does not have the focus once it can be used. If the page gives it the focus while they
-  wait, they send just the keys.
+- `type` and `clear` press their element only if neither it nor what is under the pointer has the focus once it can be used. If the page
+  gives it the focus while they wait, or a field in the middle of the element has it, they send just the keys.
 - `contains` looks inside all of its subjects first, in the order of the page, and at the subjects themselves only if nothing is there. The
   innermost element with the words counts, also with a selector. The nearest submit input, button, link or label around it is taken
   instead if it is inside the subject and fits the selector.
 - `type` with `force` sends the keys to its element, whatever has the focus, and changes the text of a field that is disabled or read-only too.
+  An element that takes no keys itself is pressed, and then the command fails, also if there is a field in it.
 - A page that calls `focus()` on something visible that is disabled and has a `tabindex`, or is in a disabled `fieldset` or in what is
   `inert`, takes the focus from what had it. The element hears `focus` and `focusin` each time, and nothing has the focus. React does
   this to a button that its own press disables.

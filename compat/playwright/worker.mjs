@@ -531,6 +531,21 @@ class TestRun {
 
 // --- running a group ---
 
+/** Between tests nothing else would end the hook, or hear of what fails where nothing waits. */
+async function alone(work, title, limit) {
+  let timer;
+  const over = new Promise((_, reject) => {
+    current.giveUpHook = reject;
+    if (limit) timer = setTimeout(() => reject(new Error(`"${title.replace(/ hook$/, '')}" hook timeout of ${limit}ms exceeded.`)), limit);
+  });
+  try {
+    await Promise.race([work, over]);
+  } finally {
+    clearTimeout(timer);
+    current.giveUpHook = null;
+  }
+}
+
 async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
@@ -540,7 +555,8 @@ async function runHook(hook, project, suites) {
   const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
-    await record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+    const work = record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+    await (own ? work : alone(work, hook.title, project.timeout));
   } finally {
     errors = await pool.tearDown();
     Object.assign(current, { requestDefaults, contextDefaults });
@@ -737,6 +753,7 @@ const HANDLERS = {
 // Thrown where nothing waits for it, such as in a timer or a listener: the running test is to blame.
 process.on('uncaughtException', (error) => {
   if (current.test) return current.test.giveUp(error);
+  if (current.giveUpHook) return current.giveUpHook(error);
   console.error(error);
   process.exit(1);
 });

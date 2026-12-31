@@ -3,8 +3,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module';
-import { dirname, join, resolve as resolvePath } from 'node:path';
+import { createRequire, findPackageJSON, registerHooks, stripTypeScriptTypes } from 'node:module';
+import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const API = new URL('./index.mjs', import.meta.url).href;
@@ -187,6 +187,28 @@ export function toJavaScript(path, source) {
   return WITH_ELEMENTS.test(path) ? writeOut(path, source) : source;
 }
 
+const isCommonJs = (path) => path.endsWith('.cjs') || (path.endsWith('.js') && JSON.parse(readFileSync(findPackageJSON(pathToFileURL(path)), 'utf8')).type !== 'module');
+
+/** Playwright compiles tests to CommonJS, where a name that a package does not have, or that only running it shows, is no error. */
+function looseNames(code, path) {
+  const { resolve: find } = createRequire(path);
+  let count = 0;
+  return code.replace(/\bimport\s+(?:([\w$]+)\s*,\s*)?\{([^;'"]*)\}\s*from\s*\/\*names\*\/((["'])([^"']+)\4)/g, (written, whole, names, source, _, specifier) => {
+    try {
+      const found = find(specifier);
+      if (!found.includes(`${sep}node_modules${sep}`) || !isCommonJs(found)) return written;
+    } catch {
+      return written;
+    }
+    const all = `__names${count++}`;
+    const variables = names.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '').split(',').map((item) => item.trim()).filter(Boolean).map((item) => {
+      const [name, local = name] = item.split(/\s+as\s+/);
+      return `${local} = '${name}' in ${all} ? ${all}.${name} : (${all}['module.exports'] ?? ${all}.default)?.${name}`;
+    });
+    return `import ${whole ? `${whole}, ` : ''}* as ${all} from ${source}; var ${variables.join(', ')}${'\n'.repeat(written.split('\n').length - 1)}`;
+  });
+}
+
 /** Test files written for CommonJS expect these to exist. */
 function commonJsNames(code, url) {
   const missing = (name) => new RegExp(`(?<![\\w$.])${name}(?![\\w$])`).test(code) && !new RegExp(`(?:const|let|var|function)\\s+${name}\\b`).test(code);
@@ -206,7 +228,7 @@ function load(url, context, next) {
   const source = readFileSync(path, 'utf8');
   loaded.set(path, source);
   if (TYPESCRIPT.test(path) || WITH_ELEMENTS.test(path)) {
-    const code = toJavaScript(path, source);
+    const code = looseNames(toJavaScript(path, source), path);
     if (path.endsWith('.cts') || !/^\s*(?:import|export)\b/m.test(source)) return { format: 'commonjs', source: code, shortCircuit: true };
     return { format: 'module', source: commonJsNames(code, url) + code, shortCircuit: true };
   }

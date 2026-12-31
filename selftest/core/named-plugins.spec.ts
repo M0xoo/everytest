@@ -178,9 +178,12 @@ for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'm
   });
 }
 
-test('plugin check waits for a plugin that has one device for all tests', async ({ project }) => {
+test('plugin check waits for a plugin that has one device for all tests, and is slow to give it back', async ({ project }) => {
   await set(project);
   project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    while (sessions.size) await sleep(10);');
+  // the first of the two sessions that are asked for at once
+  project.edit('tools/notes.mjs', 'close: ({ session }) =>', 'close: async ({ session }) => (session === 4 && await sleep(11_000),');
+  project.edit('tools/notes.mjs', 'void sessions.delete(session),', 'void sessions.delete(session)),');
   const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
   expect(checked.stdout).toContain('✓ keeps two tests apart (one after the other)');
   expect(checked.exitCode).toBe(0);

@@ -118,7 +118,7 @@ test('finds the text of the element that it looks in', async ({ page }) => {
   const words = page.locator('.word');
   await expect(words.getByText('No', { exact: true })).toHaveCount(1);
   await expect(words.getByText('no')).toHaveCount(2);
-  await expect(words.getByText('Yes')).toHaveJSProperty('nodeName', 'I');
+  expect(await words.getByText('Yes').evaluate((element) => element.nodeName)).toBe('I');
   await expect(words.locator('text=and')).toHaveText('and');
   await expect(page.locator('body').getByText('Now and then')).toHaveClass('word');
   await expect(words.filter({ has: page.getByText('Yes') })).toHaveCount(1);

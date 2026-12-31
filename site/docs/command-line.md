@@ -89,6 +89,10 @@ Tests that run one after the other stay on the same machine, so with `--fully-pa
 
 `everytest profile` says what the time of the last run [went on](/docs/profile/).
 
+## See why a test fails, and prove its repair
+
+`everytest case` says all that is known about a failed test, and `everytest prove` whether its repair [still checks what it did before](/docs/prove/).
+
 ## Stop the background session
 
 A session stays ready so that the next run does not start a browser again. [What that saves](/docs/speed/#what-we-measured) It ends after ten minutes without a run. To end it now, in the folder of the project:

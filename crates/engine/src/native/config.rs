@@ -16,6 +16,7 @@ use super::{
     value::{Fields, Flow, Regex, Stop, Value},
 };
 use crate::{
+    run::in_either_spelling,
     web_server::WebServer,
     worker::{self, Shard, Snapshots},
 };
@@ -50,6 +51,8 @@ pub struct Config {
     pub global_timeout: Duration,
     pub fails_on_flaky: bool,
     pub is_quiet: bool,
+    /// Programs that are plugins by these names.
+    plugins: std::collections::BTreeMap<String, String>,
     pub web_servers: Vec<WebServer>,
     pub projects: Vec<Rc<Project>>,
     pub global_setup: Vec<PathBuf>,
@@ -125,6 +128,10 @@ impl Patterns {
 
     pub fn match_any(&self, text: &str) -> bool {
         self.0.iter().any(|pattern| pattern.matches(text))
+    }
+
+    pub fn match_path(&self, path: &str) -> bool {
+        in_either_spelling(path, |path| self.match_any(path))
     }
 }
 
@@ -229,6 +236,9 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
         Value::Undefined => Vec::new(),
         server => vec![server],
     };
+    let plugins = config.field("plugins").to_json().unwrap_or_else(|| serde_json::json!({}));
+    let plugins = serde_json::from_value(plugins)
+        .map_err(|_| Stop::error("`plugins` in the config has a program for each name: { notes: './tools/notes.mjs' }"))?;
     let test_dir = config.field("testDir");
     let usual = Value::object(usual_address(config, environment));
     let shared = Value::object(merged(&usual, &config.field("use")));
@@ -320,6 +330,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
         projects: projects.collect::<Flow<_>>()?,
         global_setup: paths(&config.field("globalSetup")),
         global_teardown: paths(&config.field("globalTeardown")),
+        plugins,
         value: config.clone(),
         described: OnceCell::new(),
     })
@@ -348,6 +359,9 @@ impl Config {
             quiet: self.is_quiet,
             test_root: self.test_root(),
             reporter: self.value.field("reporter").to_json().unwrap_or_default(),
+            plugins: self.plugins.clone(),
+            formats: self.value.field("formats").to_json().unwrap_or_default(),
+            secrets: self.value.field("secrets").to_json().unwrap_or_default(),
             described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),
@@ -423,4 +437,17 @@ pub fn describe(project: &Project) -> Value {
         ("use", project.options.clone()),
     ];
     Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_files_by_patterns() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        let matches = |glob: &str| Patterns::read(&glob.into()).ok().unwrap().match_path(&file.to_string_lossy());
+        assert!(["tests/**", "**/tests/*.spec.ts", "a.spec.ts"].into_iter().all(matches));
+        assert!(!["test/**", "tests/b.spec.ts"].into_iter().any(matches));
+    }
 }

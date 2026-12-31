@@ -17,11 +17,15 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
     let first = last.filter(|_| state.opened.is_none()).map(|_| 0);
     let Some(at) = state.at.map_or(last, |at| test.frame_at(at).or(first)) else {
         let said = match test.status {
+            Status::New if state.opened.is_some() => "It did not run",
             Status::New => "Run it to see what it does",
             Status::Waiting | Status::Running => "Starting…",
+            Status::Stopped => "The run was stopped here",
             Status::Skipped => "It was skipped",
-            Status::Passed | Status::Failed if state.opened.is_some() => "No picture of it was kept",
-            Status::Passed | Status::Failed => "It shows nothing on a screen",
+            Status::Passed | Status::Failed | Status::Aside if state.opened.is_some() && !test.steps.is_empty() => {
+                "No picture of it was kept"
+            }
+            Status::Passed | Status::Failed | Status::Aside => "It shows nothing on a screen",
         };
         return stage.child(label(said, BODY, paint.faint));
     };

@@ -107,7 +107,7 @@ export async function run(server, me, id) {
         about.duration !== undefined && h('li', {}, long(about.duration)), about.state === 'running' && h('li', { class: 'so-far', title: `Since ${hour(about.started)}` }, soFar()), about.state !== 'running' && h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, when(about.started)),
         /^https:\/\//.test(pull) && h('li', {}, away(pull, `Pull request ${pull.split('/').at(-1)}`))),
       isOn() && account.role && account.role !== 'viewer' && h('button', { class: 'button stop', onclick: () =>
-        sure(`Stop run ${about.number}?`, 'It ends now. What is here already stays.', 'Stop', async () => {
+        sure(`Stop run ${about.number}?`, 'What is here already stays, and nothing more comes. Machines of this server end at once. A command on somebody’s own computer goes on there.', 'Stop', async () => {
           await ask(`${path}/stop`, { method: 'POST' });
           await refresh();
         }) }, 'Stop'),

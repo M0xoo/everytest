@@ -325,6 +325,9 @@ body:has(.alone) { display: grid; place-items: center; }
   .run > :is(.by, .length) { display: none; }
 }
 @media (max-width: 900px) {
+  .table li { grid-template-columns: minmax(0, 1fr) auto; }
+  .table button { grid-row: 1; }
+  .rest-of { grid-column: 1; }
   .columns { display: none !important; }
   .run { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 10px; padding: 7px 6px; }
   .run .name { grid-column: 2; display: block; white-space: normal; }
@@ -388,12 +391,9 @@ body:has(.alone) { display: grid; place-items: center; }
   .beside { border: 0; }
   .time { padding: 6px 12px 8px; }
   .ticks span:nth-child(even) { display: none; }
-  .table li { grid-template-columns: minmax(0, 1fr) auto; }
-  .table button { grid-row: 1; }
   .table .link, .choice button, .tools select, .tools .find input { min-height: 40px; }
   .tools .find .icon { top: 12px; }
   .table .link { padding-inline: 8px; margin-right: -8px; }
-  .rest-of { grid-column: 1; }
   .fill label, .fill :is(input, select), .fill .button { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

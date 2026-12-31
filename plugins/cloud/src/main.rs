@@ -115,7 +115,8 @@ impl Plugin for Cloud {
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;
         let Heard { state, why } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
-        if state != "running" {
+        // What the tests of a run that is over left there can still be fetched.
+        if !matches!(&*state, "running" | "passed" | "failed") {
             return Err(PluginError::invalid(
                 why.unwrap_or_else(|| format!("this run is {state}, so it has no machine any more")),
             ));

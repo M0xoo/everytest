@@ -18,6 +18,8 @@ pub const SIGN_IN: &str = "/v1/sign-in/";
 pub const SIGNED_IN: &str = "/v1/signed-in/";
 /// `POST` gets [`Claim`] and answers [`Token`]; `DELETE` ends the token that it is asked with.
 pub const TOKENS: &str = "/v1/tokens";
+/// `POST` gets [`Linked`] and answers [`Token`]. Followed by the secret of a link, it is the page that signs a browser in.
+pub const OWNER: &str = "/v1/owner";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
 /// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
@@ -68,6 +70,12 @@ pub struct Claim {
     /// What the browser brought to the command.
     pub code: String,
     /// What [`Leaving::challenge`] was made of.
+    pub secret: String,
+}
+
+/// What the link for the owner ends with.
+#[derive(Serialize, Deserialize)]
+pub struct Linked {
     pub secret: String,
 }
 

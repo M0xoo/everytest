@@ -1,5 +1,7 @@
 // Tests EveryTest with EveryTest. Every folder here is a part, and is run by a build that is known to work.
 // usage: node selftest/run.mjs [part...] [-- options of `everytest check`]
+//        node selftest/run.mjs --but part... [-- options]   all parts but these
+//        node selftest/run.mjs --judge                      only builds the build that judges
 //   EVERYTEST_UNDER_TEST  the build to test, target/release/everytest if nothing is said
 //   EVERYTEST_RUNNER      the build that judges it, the commit in selftest/runner if nothing is said
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -11,13 +13,20 @@ const suffix = process.platform === 'win32' ? '.exe' : '';
 const given = process.argv.slice(2);
 const end = given.includes('--') ? given.indexOf('--') : given.length;
 const options = given.slice(end + 1);
+if (given[0] === '--judge') {
+  knownGood();
+  process.exit();
+}
+const isBut = given[0] === '--but';
+const named = given.slice(isBut ? 1 : 0, end);
+const isNamed = named.length > 0 && !isBut;
 
 const all = readdirSync(import.meta.dirname).filter((name) => existsSync(join(import.meta.dirname, name, 'everytest.config.ts')));
 // Studio only runs on a Mac, and needs its own app and a newer runner: .github/workflows/studio.yml has both.
 // The services need their servers and clients: .github/workflows/services.yml has them.
-const parts = end ? given.slice(0, end) : all.filter((part) => part !== 'studio' && part !== 'services');
-if (!end) console.log('without studio and services, which run only when they are named');
-const unknown = parts.filter((part) => !all.includes(part));
+const parts = isNamed ? named : all.filter((part) => part !== 'studio' && part !== 'services' && !named.includes(part));
+if (!isNamed) console.log('without studio and services, which run only when they are named');
+const unknown = named.filter((part) => !all.includes(part));
 if (unknown.length) fail(`there is no part ${unknown.join(', ')}; there is ${all.join(', ')}`);
 
 const tested = resolve(process.env.EVERYTEST_UNDER_TEST ?? join(root, `target/release/everytest${suffix}`));
@@ -30,7 +39,7 @@ if (realpathSync(runner) === realpathSync(tested) || readFileSync(runner).equals
 
 const env = { ...process.env, EVERYTEST_UNDER_TEST: tested };
 // Who names a part wants it tested: then what it needs has to be there.
-if (end) env.SELFTEST_NAMED = '1';
+if (isNamed) env.SELFTEST_NAMED = '1';
 delete env.EVERYTEST_RUNTIME;
 console.log(`${version(runner)} tests ${version(tested)}`);
 const outcomes = parts.map((part) => {

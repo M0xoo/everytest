@@ -121,7 +121,12 @@ test('a repository that takes the name of an allowed one is refused', async ({ s
   const mia = await enter(server, person, request, 'mia-names');
   await allowing(mia, 'mia-names', 'mug/names');
   const job = async (id: string) => show(server, await tokenOf(server, { repository: 'mug/names', repository_id: id }), 'mia-names/shop');
+  // Until the first job only the name is known, so that does not last.
+  const listed = async () => (await mia.ask('GET', '/accounts/mia-names/repositories')).body[0];
+  const { since, until } = await listed();
+  expect(until - since).toBe(7 * 24 * 60 * 60 * 1000);
   expect((await job('1')).status).toBe(200);
+  expect((await listed()).until).toBeUndefined();
   expect(await job('2')).toMatchObject({ status: 403, body: { error: expect.stringContaining('another one with its name') } });
   // Whoever allows it once more means the one that is there now.
   expect((await mia.ask('POST', '/accounts/mia-names/repositories', { name: 'mug/names' })).status).toBe(200);
@@ -146,7 +151,10 @@ test('jobs stop at once when their repository is not allowed any more', async ({
   const { key } = (await show(server, await tokenOf(server, claims), 'stoppers/shop')).body;
   const begun = await use(server, key, '/runs', 'POST', JSON.stringify({ id: 'a1' }));
   expect(begun.status, begun.body.error).toBe(200);
+  const teller = (await use(server, key, `/runs/${begun.body.id}/token`, 'POST')).body.key;
+  expect((await use(server, teller, `/runs/${begun.body.id}/events?from=0`, 'POST')).status).toBe(200);
   expect((await mia.ask('DELETE', '/accounts/stoppers/repositories/mug/stops')).status).toBe(200);
+  expect((await use(server, teller, `/runs/${begun.body.id}/events?from=0`, 'POST')).status).toBe(401);
   expect((await use(server, key, `/runs/${begun.body.id}/events?from=0`, 'POST', '{"event":"finished","passed":true,"duration":1}\n')).status).toBe(401);
   expect((await show(server, await tokenOf(server, claims), 'stoppers/shop')).status).toBe(403);
 

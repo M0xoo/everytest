@@ -200,6 +200,9 @@ impl Worker {
         self.keep_after = start.keep_after.map(f64::from);
         self.live = start.live;
         let file = config::find(start.config.as_deref(), &self.directory)?;
+        let tsconfig = start.overrides["tsconfig"].as_str().map(|named| self.directory.join(named));
+        let is_named = tsconfig.is_some();
+        tsconfig.into_iter().for_each(|tsconfig| self.world.modules.use_tsconfig(tsconfig));
         let value = match &file {
             _ if start.settled.is_some() => unpack(start.settled.as_ref()),
             Some(file) => {
@@ -211,6 +214,9 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
+        if let Some(tsconfig) = config::tsconfig(&value, root)?.filter(|_| !is_named) {
+            self.world.modules.use_tsconfig(tsconfig);
+        }
         let config = config::settle(&config::replaced(&value, &start.overrides)?, root, &self.world.environment)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
@@ -765,6 +771,7 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         timeout: None,
         expected: "passed".to_owned(),
         is_final: false,
+        tries_again: false,
         kept: false,
     }
 }
@@ -1026,6 +1033,9 @@ impl Attempt<'_> {
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
         if let Some(page) = &mut self.page {
+            if let Some(unloaded) = &mut page.unloaded {
+                unloaded.asked = self.running.started.elapsed().as_secs_f64() * 1000.0 - unloaded.asked;
+            }
             let view = event::of_page(page);
             console.happened(|| Event::Seen { test: self.running.id.clone(), view });
         }

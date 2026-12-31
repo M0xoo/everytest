@@ -11,7 +11,7 @@ use super::{
     bridge::{Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
-    interpret::{call, call_and_wait, wait},
+    interpret::{call, call_and_wait, finish, wait},
     plugin::Subject,
     request::ApiResponse,
     snapshots,
@@ -569,7 +569,7 @@ impl Expectation {
                 let received = if received.is_function() {
                     call_and_wait(world, received, Vec::new()).await
                 } else {
-                    wait(received.clone()).await
+                    finish(world, received.clone()).await
                 };
                 match (received, is_rejection) {
                     (Ok(value), false) => value,

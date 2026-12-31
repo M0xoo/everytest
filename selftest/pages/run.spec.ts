@@ -81,6 +81,18 @@ test('tests with the same cause are together, and can be searched', async ({ pag
   await looksGood(page, 'many');
 });
 
+test('on a tablet the screen can be read, with the line of time and the steps below it', async ({ pages, page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await pages.open('/runs/r_214');
+  const box = async (of: string) => (await page.locator(of).boundingBox())!;
+  await expect(image(page)).toBeVisible();
+  await expect.poll(async () => (await box('.shot img')).width).toBeGreaterThan(440);
+  const [screen, time, list] = [await box('.shot'), await box('.time'), await box('.steps')];
+  expect(screen.y + screen.height).toBeLessThan(time.y);
+  expect(time.y + time.height).toBeLessThanOrEqual(list.y);
+  await expect(steps(page).locator('.bad')).toBeInViewport();
+});
+
 test('on a phone the reason is above the screen, and the failures are turned one by one', async ({ pages, page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await pages.open('/runs/r_214');

@@ -482,7 +482,7 @@ test('a wish that cannot be met is refused, and never something else given', asy
   const rosa = await enter(server, person, request, 'rosa');
   const key = await keyFor(rosa, 'rosa');
   await (await Run.begin(server, key, 'a', 1, { region: 'north' })).is('running');
-  await (await Run.begin(server, key, 'b', 2, { region: 'south' })).is('refused', 'there is no region south');
+  await (await Run.begin(server, key, 'b', 2, { region: 'south' })).is('refused', 'there is no such machine. The plugin machines says: there is no region south');
   await (await Run.begin(server, key, 'c', 1, { system: 'macos' })).is('refused', 'nobody can choose the system here');
   const unknown = await send(server, key, '/runs', JSON.stringify({ id: 'd', machines: 1, wants: { colour: 'red' } }));
   expect(unknown).toMatchObject({ status: 400, body: { error: expect.stringContaining('colour') } });
@@ -602,7 +602,7 @@ test('whoever plays the clock does not make the server ask for its machines each
   }
 });
 
-test('nobody reads in an answer why a machine cannot be reached, and nowhere a secret', async ({ limited, person, request }) => {
+test('an answer names the plugin that refuses a machine, but not why one cannot be reached, and nowhere a secret', async ({ limited, person, request }) => {
   const server = await limited('longest: 1', ', token: { secret: STAND_IN_SECRET }');
   const key = await keyFor(await enter(server, person, request, 'rosa'), 'rosa');
   const run = await Run.begin(server, key, 'a');
@@ -610,4 +610,7 @@ test('nobody reads in an answer why a machine cannot be reached, and nowhere a s
   writeFileSync(join(server.folder, 'cut-off'), '');
   const refused = await send(server, key, `/runs/${run.id}/shells`, JSON.stringify({ command: 'true' }));
   expect(refused).toEqual({ status: 503, body: { error: 'the machine cannot be reached, and the log of the server says why' } });
+  rmSync(join(server.folder, 'on'), { recursive: true });
+  const gone = await send(server, key, `/runs/${run.id}/shells`, JSON.stringify({ command: 'true' }));
+  expect(gone).toEqual({ status: 400, body: { error: 'the plugin machines says: there is no such machine' } });
 });

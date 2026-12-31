@@ -61,9 +61,9 @@ impl Drop for Open {
     }
 }
 
-fn refused(error: PluginError) -> Refused {
+fn refused(plugin: &str, error: PluginError) -> Refused {
     match error.code {
-        ErrorCode::Invalid => Refused::invalid(error.message),
+        ErrorCode::Invalid => Refused::invalid(format!("the plugin {plugin} says: {}", error.message)),
         _ => {
             eprintln!("  ! machines: {error}");
             Refused::unavailable("the machine cannot be reached, and the log of the server says why")
@@ -105,7 +105,8 @@ impl Accounts {
         if !machines.opened.is_also(KIND) {
             return Err(Refused::invalid("the machines of this server cannot be reached: their plugin is no `connection`"));
         }
-        let (program, events) = machines.opened.connect(&machine, command).await.map_err(refused)?;
+        let (program, events) =
+            machines.opened.connect(&machine, command).await.map_err(|error| refused(&machines.opened.title, error))?;
         let name = random()?;
         let open = Open { accounts: Arc::clone(self), name: name.clone(), program: program.clone() };
         machines.shells.open.lock().unwrap().insert(name.clone(), Shell { run: id.to_owned(), program });
@@ -122,7 +123,7 @@ impl Accounts {
         let program =
             machines.shells.open.lock().unwrap().get(name).filter(|shell| shell.run == id).map(|shell| shell.program.clone());
         let program = program.ok_or_else(|| Refused::not_found("the connection to this machine is over"))?;
-        program.pass_on(bytes).await.map_err(refused)
+        program.pass_on(bytes).await.map_err(|error| refused(&machines.opened.title, error))
     }
 }
 

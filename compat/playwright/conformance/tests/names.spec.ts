@@ -12,3 +12,26 @@ test('an element can be one of its own labels', async ({ page }) => {
   await expect(page.locator('#told')).toHaveAccessibleName('Date format Told');
   await expect(page.locator('#all')).toHaveAccessibleName('Date format Days');
 });
+
+test('a field adds its value to the name of what it stands in, not its own name', async ({ page }) => {
+  await page.setContent(`<table>
+    <tr><td id="edited"><div contenteditable role="textbox" aria-label="Editor"><p>Stable <b>text</b></p></div></td></tr>
+    <tr><td id="typed">Name <input aria-label="Called" value="Ada"></td></tr>
+    <tr><td id="chosen"><select aria-label="Size"><option>Small<option selected>Large</select></td></tr>
+    <tr><td id="picked"><div role="combobox" aria-label="Town"><ul role="listbox"><li role="option">Oslo<li role="option" aria-selected="true">Rome</ul></div></td></tr>
+    <tr><td id="counted"><input type="number" aria-label="Count" value="3"> of <span role="slider" aria-label="Level" aria-valuenow="4" aria-valuetext="four"></span></td></tr>
+    <tr><td id="menu">More <ul role="menu" aria-label="Actions"><li role="menuitem">Copy</ul></td></tr>
+    <tr><td id="ticked"><input type="checkbox" aria-label="Agree"> terms</td></tr>
+  </table>
+  <button aria-labelledby="field">x</button><input id="field" aria-label="Field" value="Written">`);
+  await expect(page.getByRole('cell', { name: 'Stable text', exact: true }).locator('p')).toHaveText('Stable text');
+  await expect(page.locator('#edited')).toHaveAccessibleName('Stable text');
+  await expect(page.locator('#typed')).toHaveAccessibleName('Name Ada');
+  await expect(page.locator('#chosen')).toHaveAccessibleName('Large');
+  await expect(page.locator('#picked')).toHaveAccessibleName('Rome');
+  await expect(page.locator('#counted')).toHaveAccessibleName('3 of four');
+  await expect(page.locator('#menu')).toHaveAccessibleName('More');
+  await expect(page.locator('#ticked')).toHaveAccessibleName('Agree terms');
+  await expect(page.getByRole('button')).toHaveAccessibleName('Written');
+  await expect(page.getByRole('textbox', { name: 'Editor' })).toHaveText('Stable text');
+});

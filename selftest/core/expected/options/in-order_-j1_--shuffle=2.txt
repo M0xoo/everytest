@@ -1,0 +1,34 @@
+exit code 0
+ › a.spec.ts › one: passed, 1 tries
+ › a.spec.ts › together › four: passed, 1 tries
+ › a.spec.ts › together › three: passed, 1 tries
+ › a.spec.ts › two: passed, 1 tries
+ › b.spec.ts › one: passed, 1 tries
+ › b.spec.ts › together › four: passed, 1 tries
+ › b.spec.ts › together › three: passed, 1 tries
+ › b.spec.ts › two: passed, 1 tries
+ › c.spec.ts › one: passed, 1 tries
+ › c.spec.ts › together › four: passed, 1 tries
+ › c.spec.ts › together › three: passed, 1 tries
+ › c.spec.ts › two: passed, 1 tries
+ › d.spec.ts › one: passed, 1 tries
+ › d.spec.ts › together › four: passed, 1 tries
+ › d.spec.ts › together › three: passed, 1 tries
+ › d.spec.ts › two: passed, 1 tries
+order: d one
+d two
+d three
+d four
+b one
+b two
+b three
+b four
+c one
+c two
+c three
+c four
+a one
+a two
+a three
+a four
+

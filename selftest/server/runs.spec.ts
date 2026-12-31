@@ -1,4 +1,5 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
@@ -23,7 +24,7 @@ const test = base.extend<{ project: Project }>({
 const SHOP = `import { test } from 'everytest';
 test('opens', async ({ page }) => { await page.setContent('<h1>Shop</h1>'); });
 for (const name of ['pays', 'pays again']) test(name, async ({ page }) => {
-  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Pay now</button>');
+  await page.setContent('<h1>Check out</h1><input type="password" aria-label="Password"><button>Place your order</button>');
   await page.getByLabel('Password').fill(process.env.TYPED!);
   await page.evaluate(typed => { document.title = typed; }, process.env.TYPED!);
   await page.getByRole('button', { name: 'Place order' }).click({ timeout: 300 });
@@ -113,7 +114,7 @@ test('a run with a key is on the server as it is on disk, without passwords and 
   expect(fixes.fixes).toHaveLength(1);
   expect(fixes.fixes[0]).toMatchObject({ project: 'shop', run: id, titles: ['pays'], file: 'shop.spec.ts', line: 3, step: expect.any(Number), tests: 2, since: run.started });
   expect(fixes.fixes[0].title).toContain('Place order');
-  expect(fixes.fixes[0].similar[0]).toContain('Pay now');
+  expect(fixes.fixes[0].similar[0]).toContain('Place your order');
   expect(pictures).toContain(fixes.fixes[0].picture);
 });
 
@@ -240,6 +241,19 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
 });
 
+test('a run has what its commit says, and how many tests were skipped', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-says');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1', { commit: 'a41c9e2', message: 'Say what the button does' });
+  const about = async () => (await rosa.ask('GET', `/runs/${run}`)).body;
+  const skipped = { ...ended('b'), status: 'skipped' };
+  await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a', 'b'), began('a'), ended('a', 'broken'), began('b'), skipped));
+  const said = { message: 'Say what the button does', tests: 2, done: 2, failed: 1, skipped: 1 };
+  expect(await about()).toMatchObject({ ...said, state: 'running' });
+  await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
+  expect(await about()).toMatchObject({ ...said, state: 'failed' });
+});
+
 test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-large');
   const key = await keyFor(rosa, 'rosa-large', 'shop');
@@ -253,6 +267,28 @@ test('events and failures that are too large for an entry are there as they came
   expect(body.fixes.map((fix: { error: string }) => fix.error).sort()).toEqual(Object.values(errors).sort());
   expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
   expect(onDisk(server)).not.toContain('large-mark');
+});
+
+test('what is left of a run whose removal broke off goes when the server starts again', async ({ shape, person, request }) => {
+  const own = await serve(shape);
+  try {
+    const rosa = await enter(own, person, request, 'rosa');
+    const key = await keyFor(rosa, 'rosa', 'shop');
+    const run = await ran(own, key, 'broken-off', { pays: 'broken-off-mark' });
+    const change = (sql: string) =>
+      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec('PRAGMA busy_timeout = 5000; ' + process.argv[2])", join(own.folder, 'everytest.db'), sql]);
+    // It ends as if the server did, after the run itself and before its events.
+    change("CREATE TRIGGER broken BEFORE DELETE ON entries WHEN old.key LIKE 'events/%' BEGIN SELECT RAISE(ABORT, 'broken off'); END");
+    expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(500);
+    await own.stop();
+    change('DROP TRIGGER broken');
+    expect(onDisk(own)).toContain('broken-off-mark');
+    await own.start();
+    if (shape === 'calls') await request.post(`${own.address}/v1/clock`);
+    await expect.poll(() => onDisk(own)).not.toContain('broken-off-mark');
+  } finally {
+    await own.end();
+  }
 });
 
 test('the largest part that is taken is there as it came', async ({ server, person, request }) => {

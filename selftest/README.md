@@ -27,6 +27,7 @@ to. In every part:
 - What this computer cannot do is skipped with `test.skip()` and a reason.
 - `install` tries a packed release, which [scripts/release](../scripts/release/README.md) makes. Without one it is skipped, or fails if you
   name it: `run.mjs install`.
+- `windows` runs the command that a failure prints in PowerShell and cmd: `node --test selftest/windows/command.mjs`, on Windows only.
 
 [`project.ts`](project.ts) has a `project` fixture: a folder of its own for every test, with a cache of its own, so that sessions and
 `everytest stop` touch nobody else's.
@@ -41,6 +42,13 @@ test('says which test failed', async ({ project }) => {
   expect(exitCode).toBe(1);
 });
 ```
+
+## How a page looks
+
+`audit(page)` in [`audit.ts`](audit.ts) says what is broken on the page that is open: text that sticks out of its card or is cut off,
+things on top of each other, controls that cannot be reached, focus that is not seen, too little contrast. The part `looks` asks it
+about the HTML report in four widths, light and dark, and with text at 200 %. A new page goes there with the hardest things it can
+be given, those in `looks/words.ts`; a new rule gets two pages in `looks/rules.spec.ts`, one with the fault and one that is fine.
 
 ## A new spec
 

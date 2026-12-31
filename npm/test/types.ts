@@ -38,6 +38,8 @@ test('a terminal', async ({ terminal }) => {
 test('phones', async ({ android, ios }) => {
   await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');
   await expect(android.getByText('Saved')).toBeVisible();
+  await android.addMedia(['cat.png']);
+  expect(await android.likeness({ path: 'home.png' })).toBeGreaterThan(99);
   await ios.launch({ clear: true });
   await expect(ios.getByRole('switch')).toBeChecked();
 });

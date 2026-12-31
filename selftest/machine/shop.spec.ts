@@ -91,8 +91,10 @@ test.describe('on another computer', () => {
     chmodSync(project.at('bin/ssh'), 0o755);
     Object.assign(project.env, { CI: null, PATH: `${project.at('bin')}:${process.env.PATH}`, XDG_CACHE_HOME: join(machines.cache, 'here') });
   });
-  test.afterEach(({ project }) => {
+  test.afterEach(async ({ project, machines }) => {
     execFileSync(SSH, ['stop', project.at('box')]);
+    // The way there to its machines is in the project, which is removed next.
+    await expect.poll(() => machines.left(), { timeout: 10_000 }).toEqual([]);
   });
 
   test('sets up once there, and says when the connection is gone', async ({ project, check, machines }) => {

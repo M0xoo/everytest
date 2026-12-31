@@ -20,19 +20,15 @@ jobs:
         with:
           node-version: 24
       - run: sudo chmod 666 /dev/kvm
-      - run: git checkout -q 6a448b83 -- crates plugins Cargo.lock && rm -rf plugins/folder && cargo build --release --locked && mkdir /tmp/before && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/before/ \;
-      - run: git checkout -q HEAD -- crates plugins Cargo.lock && git diff --stat HEAD && cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
+      - run: cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
         id: built
-      - run: node trial/pairs.mjs
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: |
-          mkdir /tmp/one && cd /tmp/one
-          /tmp/after/everytest plugin check vm; vm=$?
-          /tmp/after/everytest plugin check folder; folder=$?
-          sleep 5; echo "LEFT:"; pgrep -af "firecracker|everytest-vm|everytest-folder" || echo nothing
-          echo "CHECK vm $vm folder $folder"; [ $vm$folder = 00 ]
+          set +e; mkdir /tmp/one && cd /tmp/one; bad=0
+          for which in vm folder "container image=node:24-slim"; do /tmp/after/everytest plugin check $which; is=$?; echo "CHECK $which: $is"; bad=$((bad+is)); done
+          sleep 5; echo "LEFT:"; pgrep -af "firecracker|everytest-vm|everytest-folder|everytest-container" || echo nothing; docker ps -a
+          [ $bad = 0 ]
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs sandbox machine remote
+      - run: node selftest/run.mjs sandbox machine
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-remote -p everytest-folder -p everytest-engine
+      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-vm -p everytest-container -p everytest-folder -p everytest-plugin-sdk
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

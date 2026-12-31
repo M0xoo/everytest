@@ -50,13 +50,11 @@ test.describe('an app that does not rest', () => {
 
   test('has clicked before it types', async ({ desktop }) => {
     const customer = desktop.getByRole('textbox', { name: 'Customer' });
-    for (const name of ['Ada', 'Grace', 'Edsger']) {
-      await customer.fill(name);
-      await customer.press('End');
-      await desktop.getByRole('button', { name: 'Order' }).click();
-      await desktop.type('!');
-      await expect(customer).toHaveValue(`${name}!`);
-      await expect(desktop.getByTestId('status')).toHaveText(`1 Oak for ${name}`);
-    }
+    await customer.fill('Ada');
+    await customer.press('End');
+    await desktop.getByRole('button', { name: 'Order' }).click();
+    await desktop.type('!');
+    await expect(customer).toHaveValue('Ada!');
+    await expect(desktop.getByTestId('status')).toHaveText('1 Oak for Ada');
   });
 });

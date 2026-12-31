@@ -14,10 +14,12 @@ process.env.EFFECTS = `${output}.effects`;
 begin(process.env.EFFECTS);
 process.env.CYPRESS_FROM_SHELL = 'shell';
 const close = await serve([4600, 4601]);
-const result = await cypress.run({ browser: process.env.BROWSER || 'chrome', spec, quiet: true });
+const browser = process.env.BROWSER || 'chrome';
+const result = await cypress.run({ browser, spec, quiet: true });
+const files = await cypress.run({ browser, project: 'files', quiet: true });
 close();
 const tests = {};
-for (const run of result.runs ?? []) {
+for (const run of [...(result.runs ?? []), ...(files.runs ?? [])]) {
   if (run.error) tests[run.spec.name] = { state: 'broken', attempts: [], error: run.error };
   for (const test of run.tests) {
     const name = [run.spec.name, ...test.title].join(' › ');
@@ -25,6 +27,6 @@ for (const run of result.runs ?? []) {
   }
 }
 const seen = readFileSync(facts, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-writeFileSync(output, JSON.stringify({ version: result.cypressVersion, failure: result.message, tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
+writeFileSync(output, JSON.stringify({ version: result.cypressVersion, failure: result.message ?? files.message, tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
 const states = Object.values(tests).map(({ state }) => state);
-console.log(result.cypressVersion, result.message ?? '', Object.fromEntries([...new Set(states)].map((state) => [state, states.filter((one) => one === state).length])));
+console.log(result.cypressVersion, result.message ?? files.message ?? '', Object.fromEntries([...new Set(states)].map((state) => [state, states.filter((one) => one === state).length])));

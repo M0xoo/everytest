@@ -92,7 +92,8 @@ impl Accounts {
         self.step().await;
         let (machines, name) = self.machine_of(key, id).await?;
         let is_on = self.is_on(&name).await?;
-        let reach = if is_on { machines.reach(name).await.map_err(refused)? } else { None };
+        let reach =
+            if is_on { machines.reach(name).await.map_err(|error| refused(&machines.opened.title, error))? } else { None };
         Ok(OnMachine { is_on, reach })
     }
 

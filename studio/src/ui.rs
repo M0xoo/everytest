@@ -11,6 +11,8 @@ pub struct Paint {
     pub stage: Color,
     pub up: Color,
     pub chosen: Color,
+    /// What stands out of `up`.
+    pub raised: Color,
     pub line: Color,
     pub ink: Color,
     pub soft: Color,
@@ -37,6 +39,7 @@ impl Paint {
             stage: of(0xf7f7f8, 0x111213),
             up: of(0xececee, 0x202123),
             chosen: of(0xe6e6e9, 0x242628),
+            raised: of(0xffffff, 0x35373b),
             line: thin(0.085, 0.075),
             ink: of(0x1b1c1e, 0xececee),
             soft: of(0x66686d, 0x94969b),
@@ -84,7 +87,6 @@ pub enum Icon {
     Agent,
     Round,
     List,
-    Enter,
 }
 
 /// An icon of 16 points.
@@ -141,7 +143,6 @@ pub fn icon(icon: Icon, color: Color) -> El {
         ]),
         Icon::Round => lines(&["M13 7A5.2 5.2 0 0 0 3.6 5.2M3 9A5.2 5.2 0 0 0 12.4 10.8", "M3.4 2.6V5.4H6.2M12.6 13.4V10.6H9.8"]),
         Icon::List => lines(&["M2.8 4.2H3.2M2.8 8H3.2M2.8 11.8H3.2", "M6 4.2H13.4M6 8H13.4M6 11.8H13.4"]),
-        Icon::Enter => lines(&["M12.6 4V8.6H3.8", "M6.4 6L3.8 8.6L6.4 11.2"]),
         Icon::Folder => lines(&[
             "M2 4.6A1.4 1.4 0 0 1 3.4 3.2H6L7.6 5H12.6A1.4 1.4 0 0 1 14 6.4V11.4A1.4 1.4 0 0 1 12.6 12.8H3.4A1.4 1.4 0 0 1 2 11.4Z",
         ]),

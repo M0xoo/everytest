@@ -67,6 +67,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .justify_end()
         .window_drag()
         .child(icon_button(paint, "side", "Hide the side  ⌘B", Icon::Side, false, |state, _| state.hides_side = true));
+    let wanted = if team.page == Page::Runs { "Find a run" } else { "Find a failure" };
     let find = row()
         .h(30.0)
         .mx(8.0)
@@ -79,11 +80,11 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .child(
             text_input(&team.find, BODY.lh(20.0))
                 .key("find")
-                .label("Find a run")
+                .label(wanted)
                 .single_line()
                 .grow(1.0)
                 .color(paint.ink)
-                .placeholder("Find a run", paint.soft)
+                .placeholder(wanted, paint.soft)
                 .on_edit(|state: &mut State| &mut state.team.find),
         )
         .child(label("⌘K", SMALL, paint.faint));
@@ -108,7 +109,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         let is_on = team.only.project.as_ref() == Some(&id);
         let choose = move |state: &mut State| {
             let id = id.clone();
-            state.limit_team(move |only| only.project = Some(id).filter(|_| !is_on));
+            state.limit_team(move |only| only.project = (!is_on).then_some(id));
         };
         parts = parts.child(part(paint, &project.id, Icon::Folder, (project.failing, paint.red), is_on, choose));
     }
@@ -118,7 +119,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
             [("People", Icon::Person, "person"), ("Agents", Icon::Agent, "agent"), ("CI", Icon::Round, "ci")]
         {
             let is_on = team.only.by == Some(kind);
-            let choose = move |state: &mut State| state.limit_team(move |only| only.by = Some(kind).filter(|_| !is_on));
+            let choose = move |state: &mut State| state.limit_team(move |only| only.by = (!is_on).then_some(kind));
             parts = parts.child(part(paint, name, shows, (0, paint.faint), is_on, choose));
         }
     }
@@ -592,7 +593,7 @@ fn headline(paint: Paint, story: &Story, run: &Run) -> El {
         marks.push(Span { bg: Some(paint.yellow.alpha(0.3)), bg_pad: 2.0, ..Span::new(start, end) });
         from = end;
     }
-    let font = if said.contains('\n') { TextStyle::new(14.0, 500.0).lh(20.0) } else { TextStyle::new(18.0, 600.0).lh(25.0) };
+    let font = if said.contains('\n') { TextStyle::new(14.0, 500.0).lh(20.0) } else { TextStyle::new(18.0, 600.0).lh(28.0) };
     rich(said, marks).font(font).color(paint.ink).w_full().max_lines(8).wrap().selectable(true)
 }
 

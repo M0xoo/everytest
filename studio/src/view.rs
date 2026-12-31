@@ -111,7 +111,7 @@ fn welcome(state: &State, paint: Paint) -> El {
 pub fn switch(paint: Paint, is_team: bool) -> El {
     let part = |key: &str, name: &str, is_on: bool, on: fn(&mut State)| {
         let part = press(key, name, move |state, _| on(state)).checked(is_on).grow(1.0).h(24.0).center().radius(5.0);
-        let part = if is_on { part.fill(paint.panel).border(1.0, paint.line) } else { part };
+        let part = if is_on { part.fill(paint.raised).border(1.0, paint.line) } else { part };
         part.child(label(name, BODY, if is_on { paint.ink } else { paint.soft }).a11y_hidden())
     };
     row()

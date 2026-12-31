@@ -417,9 +417,11 @@ impl State {
 
     pub fn choose_first(&mut self) {
         let first = match self.team.page {
-            Page::Runs => {
-                self.team.found().max_by_key(|run| (run.state.goes_on(), run.started)).map(|run| (run.id.clone(), None))
-            }
+            Page::Runs => self
+                .team
+                .found()
+                .max_by_key(|run| (run.state.goes_on(), run.failed > 0, run.started))
+                .map(|run| (run.id.clone(), None)),
             Page::Fixes => self.team.found_fixes().next().map(|fix| (fix.run.clone(), fix.titles.first().cloned())),
         };
         match first {

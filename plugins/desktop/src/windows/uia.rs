@@ -207,6 +207,13 @@ impl Node {
         pattern.is_some_and(|this: IUIAutomationSelectionItemPattern| element!(this.Select()).is_ok())
     }
 
+    pub fn is_selected(&self) -> bool {
+        let pattern = self.pattern(UIA_SelectionItemPatternId);
+        pattern.is_some_and(|this: IUIAutomationSelectionItemPattern| {
+            element!(this.CurrentIsSelected()).is_ok_and(|is_selected| is_selected.as_bool())
+        })
+    }
+
     /// Opens or closes it. Answers false for what does not open, such as the last item of a menu.
     pub fn open(&self, is_open: bool) -> bool {
         let Some(this) = self.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) else { return false };

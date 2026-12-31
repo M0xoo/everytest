@@ -194,6 +194,11 @@ impl Window {
         self.class().starts_with("WindowsForms")
     }
 
+    /// WPF draws all controls of a window itself.
+    pub fn is_from_wpf(self) -> bool {
+        self.class().starts_with("HwndWrapper")
+    }
+
     /// Whether it has bars to scroll with, down or across.
     pub fn has_scroll_bars(self) -> bool {
         // SAFETY: only asks.

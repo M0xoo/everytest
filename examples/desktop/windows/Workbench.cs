@@ -22,12 +22,19 @@ sealed class Workbench : Form {
         tree.Nodes.Add("Iron").Nodes.Add("Nails");
         tree.AfterSelect += delegate(object sender, TreeViewEventArgs e) { status.Text = "In " + e.Node.Text; };
 
-        var tools = new ListView { Name = "tools", Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+        var tools = new ListView { Name = "tools", Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, CheckBoxes = true, LabelEdit = true };
         tools.Columns.Add("Name", 150);
         tools.Columns.Add("Weight", 100);
         for (var tool = 1; tool <= 200; tool++) tools.Items.Add(new ListViewItem(new[] { "Tool " + tool, tool + " g" }));
         tools.SelectedIndexChanged += delegate { if (tools.SelectedItems.Count > 0) status.Text = "Chose " + tools.SelectedItems[0].Text; };
         tools.ColumnClick += delegate(object sender, ColumnClickEventArgs e) { status.Text = "Sorted by " + tools.Columns[e.Column].Text; };
+
+        tools.ItemChecked += delegate(object sender, ItemCheckedEventArgs e) { if (e.Item.Checked) status.Text = "Packed " + e.Item.Text; };
+        tools.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.F2 && tools.SelectedItems.Count > 0) tools.SelectedItems[0].BeginEdit(); };
+        tools.AfterLabelEdit += delegate(object sender, LabelEditEventArgs e) { status.Text = "Renamed " + tools.Items[e.Item].Text + " to " + e.Label; };
+        var onTool = new ContextMenuStrip();
+        onTool.Items.Add("Lend out", null, delegate { status.Text = "Lent out " + (tools.SelectedItems.Count > 0 ? tools.SelectedItems[0].Text : "nothing"); });
+        tools.ContextMenuStrip = onTool;
 
         var inputs = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
         var oak = new RadioButton { Text = "Oak", Checked = true };

@@ -549,17 +549,34 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
         let known = node.know();
         let window = window_around(&nodes[at..]).unwrap_or_default();
         let is_window = window.exists() && window == known.window;
+        // Controls that WPF draws get the focus with the mouse, and keys then go to them.
+        let takes_focus =
+            matches!(role(&known), "option" | "row" | "treeitem" | "tab" | "radio" | "checkbox" | "switch" | "button");
+        if takes_focus && window.is_from_wpf() {
+            focus(node);
+        }
         let is_done = match role(&known) {
             "button" | "checkbox" | "radio" if is_window && (window.is_kind("BUTTON") || window.is_from_forms()) => {
                 window.press_button().is_ok()
             }
             // These would change what is chosen, but not tell the app.
             "option" if window.is_kind("LISTBOX") => window.click_inside(point, 1).is_ok(),
+            // Chosen in another way, keys go on from the row that had them before.
+            "option" if window.is_kind("SYSLISTVIEW32") => {
+                let is_clicked = window.click_inside(point, 1).is_ok();
+                // Some lists only take a click on the name.
+                if is_clicked && !node.is_selected() {
+                    node.select();
+                }
+                is_clicked
+            }
             "tab" if window.is_kind("TABCONTROL") => window.click_inside(point, 1).is_ok(),
             "columnheader" if window.is_kind("SYSHEADER") => window.click_inside(point, 1).is_ok(),
             "button" | "menuitem" if !is_window && window.is_from_forms() && window.is_inside(point) => {
                 window.click_inside(point, 1).is_ok()
             }
+            // A name that can be changed, not yet a field: the click is for its row.
+            "textbox" if window.is_kind("SYSLISTVIEW32") => false,
             "textbox" | "searchbox" | "spinbutton" | "slider" => return Some((!focus(node)).then(|| node.clone())),
             "combobox" => node.open(!node.is_open()),
             "option" | "row" | "treeitem" | "tab" | "radio" => {

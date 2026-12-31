@@ -98,6 +98,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core = "0.62"
 x11rb = { version = "0.13", features = ["xtest"] }
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 

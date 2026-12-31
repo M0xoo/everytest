@@ -104,7 +104,7 @@ pub async fn work(
         }
     }
     for stop in worker.pool.tear_down(&worker.world).await {
-        worker.world.console.error_line(format_args!("  ! {}", stop.message()));
+        send(FromWorker::NotCleanedUp { why: stop.message() });
     }
 }
 

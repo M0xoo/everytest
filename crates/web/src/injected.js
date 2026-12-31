@@ -428,7 +428,7 @@
     for (const node of [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]) {
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
       else if (node.nodeType === Node.ELEMENT_NODE && !(isReadHidden ? SILENT.has(node.nodeName) : hiddenFromAccessibility(node))) {
-        const block = !getComputedStyle(node).display.startsWith('inline');
+        const block = getComputedStyle(node).display !== 'inline' || node.nodeName === 'BR';
         const text = partOf(node, owner, naming, nested);
         parts.push(block ? ` ${text} ` : text);
       }
@@ -535,11 +535,17 @@
   }
 
   const DISABLEABLE = new Set(['BUTTON', 'SELECT', 'INPUT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
+  const ARIA_DISABLEABLE = new Set([
+    'application', 'button', 'checkbox', 'columnheader', 'combobox', 'composite', 'grid', 'gridcell', 'group', 'input', 'link', 'listbox', 'menu', 'menubar',
+    'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'scrollbar', 'searchbox', 'select', 'separator',
+    'slider', 'spinbutton', 'switch', 'tab', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
+  ]);
   function isDisabled(element) {
-    if (DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    if (element.nodeName !== 'FIELDSET' && DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    if (!ARIA_DISABLEABLE.has(roleOf(element))) return false;
     for (let node = element; node; node = parentOf(node)) {
-      const value = node.getAttribute('aria-disabled');
-      if (value) return value === 'true';
+      const value = node.getAttribute('aria-disabled')?.toLowerCase();
+      if (value === 'true' || value === 'false') return value === 'true';
     }
     return false;
   }
@@ -554,8 +560,11 @@
     return element.getAttribute('aria-checked') === 'true';
   }
 
-  /** What takes the input meant for an element: the field of the label around it, unless it takes input itself. */
+  const takesText = (element) => element.isContentEditable || element.matches('input, textarea, select');
+
+  /** What takes the input meant for an element: the button around it or the field of its label, unless it takes input itself. */
   function controlOf(element) {
+    if (!takesText(element)) element = element.closest('button, [role=button], [role=checkbox], [role=radio]') ?? element;
     if (element.isContentEditable || element.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]')) return element;
     return element.closest('label')?.control ?? element;
   }
@@ -953,6 +962,7 @@
   }
 
   function accepts(element, hit) {
+    if (!takesText(element)) element = element.closest('button, [role=button], a, [role=link]') ?? element;
     for (let node = hit; node; node = parentOf(node)) if (node === element) return true;
     return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
@@ -1014,7 +1024,7 @@
     hindrance = ['visible'];
     if (!isVisible(element)) return `${describe(element)} is not visible`;
     hindrance = ['enabled'];
-    if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
+    if (enabled && isDisabled(controlOf(element))) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const isStill = stoodStill(element);
@@ -1168,13 +1178,13 @@
   const CHECKS = {
     toBeAttached: (elements, { options = {} }) => ({ pass: elements.length > 0 !== (options.inverted ?? false), received: elements.length ? 'attached' : 'detached' }),
     toBeChecked: state((e) => isChecked(controlOf(e)), 'checked', 'unchecked'),
-    toBeDisabled: state(isDisabled, 'disabled', 'enabled'),
-    toBeEditable: state(isEditable, 'editable', 'readonly'),
+    toBeDisabled: state((e) => isDisabled(controlOf(e)), 'disabled', 'enabled'),
+    toBeEditable: state((e) => isEditable(controlOf(e)), 'editable', 'readonly'),
     toBeEmpty: onOne((element) => {
       const text = 'value' in element && element.nodeName !== 'LI' ? element.value : normalize(element.textContent);
       return { pass: !text, received: text };
     }),
-    toBeEnabled: state((e) => !isDisabled(e), 'enabled', 'disabled'),
+    toBeEnabled: state((e) => !isDisabled(controlOf(e)), 'enabled', 'disabled'),
     toBeFocused: state((e) => e.getRootNode().activeElement === e, 'focused', 'inactive'),
     toBeHidden: absent(state((e) => !isVisible(e), 'hidden', 'visible')),
     toBeInViewport: onOne((element, { options = {} }) => {
@@ -1957,7 +1967,7 @@
     read: ({ target, property, name, ...options }, timeout) => {
       const READ = {
         aria: (e) => lookAt(e, options), text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
-        attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: isDisabled, enabled: (e) => !isDisabled(e), editable: isEditable,
+        attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: (e) => isDisabled(controlOf(e)), enabled: (e) => !isDisabled(controlOf(e)), editable: (e) => isEditable(controlOf(e)),
         box: (e) => {
           const { x, y, width, height } = e.getBoundingClientRect();
           return width || height ? { x, y, width, height } : null;

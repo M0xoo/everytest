@@ -250,6 +250,9 @@ pub struct Project {
     #[serde(default)]
     pub teardown: Option<String>,
     pub browser: String,
+    /// How many workers may run its tests at once.
+    #[serde(default)]
+    pub workers: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

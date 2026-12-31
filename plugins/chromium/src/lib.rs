@@ -765,6 +765,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("release", "Forget an `object` that `evaluate` kept"),
     ("collect_garbage", "Free what the page no longer uses"),
     ("frame_element", "The element that shows the `frame`, kept in the page"),
+    ("node_element", "The element with the browser's number `node` in `frame`, kept in the page"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
     ("cdp_attach", "Open a connection that speaks the browser's own protocol, to the page or the `browser`; answers its id"),
     ("cdp_send", "Send the command `method` with `params` over the connection `session`"),
@@ -1104,6 +1105,15 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 frame: &'a str,
             }
             page.frame_element(from_borrowed::<Shown>(params)?.frame).await
+        }
+        "node_element" => {
+            #[derive(Deserialize)]
+            struct Numbered<'a> {
+                frame: &'a str,
+                node: i64,
+            }
+            let Numbered { frame, node } = from_borrowed(params)?;
+            page.node_element(frame, node).await
         }
         "release" | "content_frame" => {
             #[derive(Deserialize)]

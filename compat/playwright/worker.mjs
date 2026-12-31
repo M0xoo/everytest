@@ -767,7 +767,9 @@ const HANDLERS = {
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
         plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
-        projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
+        projects: projects.map(({ name, dependencies, teardown, use, workers }) => ({
+          name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium', workers: workers === undefined ? null : String(workers),
+        })),
         settled: pack(config.source),
       },
     });

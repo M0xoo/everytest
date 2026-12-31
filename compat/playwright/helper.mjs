@@ -145,6 +145,7 @@ function unpack(packed) {
       case 'shared': return shared.get(item.id).value;
       case 'callback': return (...given) => callBack(item, given);
       case 'bytes': return Buffer.from(item.value, 'base64');
+      case 'memory': return Uint8Array.from(Buffer.from(item.value, 'base64')).buffer;
       case 'url': return new URL(item.value);
       case 'set': return new Set(item.items.map(visit));
       case 'map': return new Map(item.items.map(visit));

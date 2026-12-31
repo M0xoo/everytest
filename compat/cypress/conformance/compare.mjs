@@ -10,6 +10,7 @@ import { serve } from './server.mjs';
 import { begin, seenIn } from './witness.mjs';
 
 const directory = import.meta.dirname;
+const IS_WINDOWS = process.platform === 'win32';
 const [binary] = process.argv.slice(2);
 if (!binary) throw new Error('usage: node compare.mjs <everytest binary>');
 const output = process.env.OUTPUT ?? tmpdir();
@@ -86,7 +87,7 @@ async function check(name, files, seconds, project = directory) {
   const close = await serve([4600, 4601]);
   const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
-  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: project, env, detached: true });
+  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: project, env, detached: !IS_WINDOWS });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
   let isLate = false;
   let end;
@@ -94,7 +95,7 @@ async function check(name, files, seconds, project = directory) {
     isLate = true;
     // It still tells what it knows, and then goes with the browsers that it began.
     child.kill('SIGINT');
-    end = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 10000);
+    end = setTimeout(() => (IS_WINDOWS ? spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']) : process.kill(-child.pid, 'SIGKILL')), 10000);
   }, seconds * 1000);
   await new Promise((resolve) => child.on('exit', resolve));
   clearTimeout(timer);
@@ -183,7 +184,7 @@ const settled = (value) =>
   JSON.stringify(value)
     .replace(/after \d+ms/g, 'after …ms')
     .replace(/(\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
-    .replaceAll(directory, '')
+    .replaceAll(JSON.stringify(directory).slice(1, -1), '')
     .replace(/ at [\w.<> ]+ \(http[^)]*\)/g, ' at …')
     .replace(/(\\"date\\": \\")[^"\\]+/g, '$1…')
     .replace(/"(expiry|duration|timeStamp|startedAt|endedAt)":[\d.]+/g, '"$1":0');

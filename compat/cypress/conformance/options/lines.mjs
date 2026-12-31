@@ -6,4 +6,6 @@ export const lines = (version) => [
   [...ALL, '--headless', '--spec', 'options/cypress/e2e/a.cy.js', '--config', 'viewportWidth=800,viewportHeight=500,requestTimeout=1234', '--env', VARIABLES, ...(Number.parseInt(version, 10) >= 16 ? ['--expose', 'stage=test,level=3'] : [])],
   [...ALL, '-s', 'options/cypress/e2e/deep/*.cy.js,options/cypress/e2e/b.cy.js', '-c', '{"retries":{"runMode":1,"openMode":0}}'],
   [...ALL, '--spec', 'options/cypress/e2e/{b,deep/d}.cy.js', '--e2e', '--quiet'],
+  // The last one shows a window.
+  [...ALL, '--spec', 'options/cypress/e2e/b.cy.js', '--headed'],
 ];

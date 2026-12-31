@@ -87,7 +87,7 @@ const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isT
   if (major < 16) values.env = config.env;
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
-  const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
+  const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: !project.headed, isHeaded: Boolean(project.headed) };
   return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut };
 };
 
@@ -124,7 +124,7 @@ const specFiles = () => {
   const excluded = [excludeSpecPattern].flat().filter(Boolean);
   const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
   const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
-  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split(/[/\\]/).includes('node_modules')).sort().map((path) => join(project.root, path));
   return project.specs ? all.filter((path) => project.specs.some((spec) => path === spec || matchesGlob(path, spec))) : all;
 };
 const selects = ({ file }, path) => {

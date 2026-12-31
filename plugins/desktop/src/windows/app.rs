@@ -471,6 +471,7 @@ impl Look {
             is_editable,
             is_secret: known.is_password,
             is_scrollable: known.is_scrollable || (known.window.exists() && known.window.has_scroll_bars()),
+            ..Element::default()
         });
         self.about.push((known.window, known.is_focused));
         let narrows = is_list || matches!(role, "window" | "dialog" | "menu") || self.screen.elements[index].is_scrollable;

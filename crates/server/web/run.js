@@ -66,7 +66,7 @@ export async function run(server, me, id) {
   } }, parts);
   const item = (test, says) => link({ test: test.id }, { 'data-test': test.id, class: isBad(test) && 'bad', title: `${name(test)}, ${place(test)}` }, () => pick(test),
     test.status === 'running' && isOn() ? h('i', { class: 'dot' }) : icon(isBad(test) ? 'cross' : test.status === 'passed' ? 'tick' : test.status === 'waiting' ? 'clock' : 'dash'),
-    h('span', {}, h('span', { class: 'name' }, test.titles.at(-1)), says && h('small', {}, says)));
+    h('span', {}, h('span', { class: 'name' }, test.titles.at(-1)), says && h('small', { title: says }, says)));
 
   const summary = h('div', { class: 'sum' });
   const tests = h('nav', { class: 'tests', 'aria-label': 'Tests' });
@@ -107,7 +107,7 @@ export async function run(server, me, id) {
         about.duration !== undefined && h('li', {}, long(about.duration)), about.state === 'running' && h('li', { class: 'so-far', title: `Since ${hour(about.started)}` }, soFar()), about.state !== 'running' && h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, when(about.started)),
         /^https:\/\//.test(pull) && h('li', {}, away(pull, `Pull request ${pull.split('/').at(-1)}`))),
       isOn() && account.role && account.role !== 'viewer' && h('button', { class: 'button stop', onclick: () =>
-        sure(`Stop run ${about.number}?`, 'It ends now. What is here already stays.', 'Stop', async () => {
+        sure(`Stop run ${about.number}?`, 'What is here already stays. A command on somebody’s own computer ends within 15 seconds.', 'Stop', async () => {
           await ask(`${path}/stop`, { method: 'POST' });
           await refresh();
         }) }, 'Stop'),

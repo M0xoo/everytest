@@ -41,9 +41,10 @@ jobs:
       - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
       - name: In turns
         run: |
-          here=$(cygpath -m "$PWD"); cd compat/playwright/conformance
+          here=$(cygpath -m "$PWD"); cd compat/playwright/conformance/features
           for round in $(seq 1 30); do for which in with without; do
-            timeout 120 "$here/$which/everytest.exe" check --no-session features/page-history.spec.ts -g "hears of its pages" > "$here/out/$which-$round.log" 2>&1 || true
+            timeout 120 "$here/$which/everytest.exe" check --no-session page-history.spec.ts -g "hears of its pages" > "$here/out/$which-$round.log" 2>&1 || true
             echo "RESULT $which $round: $(grep -aoE '[0-9]+ (passed|failed)' "$here/out/$which-$round.log" | tr '\n' ' ')"
           done; done
-          cat "$here/out/without-1.log" | head -40
+          head -40 "$here/out/without-1.log"
+          grep -q "1 passed" "$here/out/with-1.log"

@@ -1,52 +1,69 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-root="./">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EveryTest: one framework to test everything you ship</title>
-<meta name="description" content="Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Fast, open source, and made for coding agents and people. Coming soon.">
+<title>EveryTest: one test framework for web, terminal, Android and iPhone</title>
+<meta name="description" content="Web pages, terminal programs, phone and desktop apps, with the databases, queues and mails behind them, tested the same way.">
 <link rel="canonical" href="https://everytest.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="EveryTest">
-<meta property="og:title" content="EveryTest: one framework to test everything you ship">
-<meta property="og:description" content="Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Coming soon.">
+<meta property="og:title" content="EveryTest: one test framework for web, terminal, Android and iPhone">
+<meta property="og:description" content="Web pages, terminal programs, phone and desktop apps, with the databases, queues and mails behind them, tested the same way.">
 <meta property="og:url" content="https://everytest.dev/">
 <meta property="og:image" content="https://everytest.dev/share.jpg">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="EveryTest: a dock with a web page, a terminal, an Android phone and an iPhone plugged in, and a plugin about to join them">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="EveryTest: one framework to test everything you ship">
-<meta name="twitter:description" content="Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Coming soon.">
-<meta name="twitter:image" content="https://everytest.dev/share.jpg">
-<link rel="icon" href="favicon.ico" sizes="32x32">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="preload" href="fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?2">
-<script>{let s;try{s=localStorage.theme}catch{}const h=document.documentElement;h.dataset.theme=s||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');h.classList.add('js')}</script>
-<script type="module" src="home.js" onerror="document.documentElement.classList.remove('js')"></script>
+<link rel="icon" href="./favicon.ico" sizes="32x32">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+
+<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./pages.css">
+<script>{const q=new URLSearchParams(location.search).get('theme');let s;try{s=localStorage.theme}catch{}document.documentElement.dataset.theme=q||s||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light')}</script>
+<script type="module" src="./site.js"></script>
+<script type="module" src="./home.js"></script>
 </head>
-<body>
-<header><nav class="wrap top" aria-label="Main"><a class="brand" href="./"><svg viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="17" width="24" height="8" rx="2.5" fill="currentColor"/><rect x="3" y="4" width="8" height="11" rx="2" fill="currentColor"/><rect x="14.5" y="1" width="8" height="11" rx="2" fill="#ffc400"/></svg>EveryTest</a><a href="https://github.com/M0xoo/everytest">GitHub</a><button class="theme" aria-label="Switch between light and dark"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"/></svg></button></nav></header>
+<body class="home">
+<header><nav class="wrap top" aria-label="Main"><a class="brand" href="./"><svg viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="17" width="24" height="8" rx="2.5" fill="currentColor"/><rect x="3" y="4" width="8" height="11" rx="2" fill="currentColor"/><rect x="14.5" y="1" width="8" height="11" rx="2" class="tip"/></svg><span>EveryTest</span></a><a href="https://github.com/M0xoo/everytest/tree/main/site/docs" >Docs</a><a href="https://github.com/M0xoo/everytest/tree/main/plugins" >Plugins</a><a class="x" href="https://github.com/M0xoo/everytest">GitHub</a><button class="theme" aria-label="Switch between light and dark"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"/></svg></button></nav></header>
 <main>
-<div class="wrap open"><h1>One framework to test everything you ship</h1><div><p>Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Fast, and made for coding agents and people.</p><div class="act"><a class="btn" href="https://github.com/M0xoo/everytest">Follow it on GitHub</a><b>Coming soon</b></div></div></div>
-<div class="stage" id="stage"><picture><source srcset="poster-dark.jpg" media="(prefers-color-scheme:dark)"><img src="poster-light.jpg" width="1440" height="620" alt="A dock with a web page, a terminal, an Android phone and an iPhone plugged in, and a plugin about to join them"></picture></div>
-<div class="bays" role="group" aria-label="Play a test"></div>
+<div class="hero"><div class="wrap"><h1>One click. <br>Check all of it.</h1><div class="lead"><p>The page, the row in the database, the message in the queue and the mail to the customer. One test, one command.</p><div class="act"><a class="btn" href="#start">Get started</a><a href="#suites">Run the tests you have</a></div></div></div></div>
+<div class="wrap"><ol class="order"><li><div><h2>Click</h2><pre><span class="cl" style="--i:0"><span class="kw">await</span> page<wbr>.getByRole(<span class="st">'button'</span>, { name: <span class="st">'Place order'</span> })<wbr>.click();</span></pre></div><div class="seen shop"><strong>2 enamel mugs, $36.00</strong><i>Place order</i></div></li>
+<li><div><h2>The page</h2><pre><span class="cl" style="--i:0"><span class="kw">await</span> expect(page<wbr>.getByText(<span class="st">'Order placed'</span>))<wbr>.toBeVisible();</span></pre></div><div class="seen"><strong>Order placed</strong><small>It arrives on Thursday.</small></div></li>
+<li><div><h2>The database</h2><pre><span class="cl" style="--i:0"><span class="kw">await</span> expect(database<wbr>.table(<span class="st">'orders'</span>))<wbr>.toContainRow({ id: 1042, customer: <span class="st">'Ada'</span>, total: 36 });</span></pre></div><div class="seen"><table><tr><th>id</th><th>customer</th><th>total</th></tr><tr><td>1042</td><td>Ada</td><td>36</td></tr></table></div></li>
+<li><div><h2>The queue</h2><pre><span class="cl" style="--i:0"><span class="kw">await</span> expect(kafka<wbr>.topic(<span class="st">'orders'</span>))<wbr>.toContainMessage({ id: 1042, state: <span class="st">'placed'</span> });</span></pre></div><div class="seen"><code>{"id":1042,"state":"placed"}</code></div></li>
+<li><div><h2>The mail</h2><pre><span class="cl" style="--i:0"><span class="kw">await</span> expect(mail<wbr>.to(<span class="st">'ada@example.com'</span>))<wbr>.toContainMessage({ subject: <span class="st">'Your order 1042'</span> });</span></pre></div><div class="seen"><strong>Your order 1042</strong><small>To ada@example.com</small></div></li></ol><p class="fine"><a href="https://github.com/M0xoo/everytest/tree/main/examples/order">The whole test, and the small shop it runs on</a></p></div>
 
-<section><div class="wrap split points"><h2>One way to test all of it</h2><dl>
-<div><dt>Runs your Playwright test files</dt><dd>TypeScript tests run in Rust, without starting Node. A file that still needs Node runs there. Browsers are Chromium, Chrome and Edge for now.</dd></div>
-<div><dt>Failures that show what was there instead</dt><dd>You see the closest match, the steps so far and the page as text. An agent can read that without a screenshot.</dd></div>
-<div><dt>Everything is a plugin</dt><dd>If a program can drive it, EveryTest can test it. Write a plugin in any language, alone, with no change in EveryTest.</dd></div>
-</dl></div></section>
+<section id="failure"><div class="wrap"><div class="head"><h2>It failed. <br>Here is why.</h2><p>EveryTest stops at the step and shows what was there instead. Fix it, and <a href="https://github.com/M0xoo/everytest/blob/main/site/docs/carry-on.md">carry on from that step</a>.</p></div>
+<div class="look" id="look">
+<div class="view" data-way="studio"><picture class="shot on-light"><source media="(max-width:860px)" srcset="./shots/studio-stopped-phone-light.webp" width="780" height="1040"><img src="./shots/studio-stopped-light.webp" width="2560" height="1600" loading="lazy" alt="Studio after a failed test: the page of a shop with one button marked, the steps beside it with a button to use its new name, and the time line below"></picture><picture class="shot on-dark"><source media="(max-width:860px)" srcset="./shots/studio-stopped-phone-dark.webp" width="780" height="1040"><img src="./shots/studio-stopped-dark.webp" width="2560" height="1600" loading="lazy" alt="Studio after a failed test: the page of a shop with one button marked, the steps beside it with a button to use its new name, and the time line below"></picture><p>A Mac app to watch a run, stop where it fails, carry on from there, or open an older one. <a href="https://github.com/M0xoo/everytest/blob/main/site/docs/studio.md">Studio guide</a></p></div>
+</div>
+<div class="split said"><div class="txt"><h3>Your agent reads the same thing as text</h3><p>The closest match, every step so far and the page. No screenshot needed.</p></div><pre class="out"><span class="cl" style="--i:0"><span class="bad">✗</span> <b>checkout<wbr>.spec<wbr>.ts:3 › places an order</b></span><span class="cl" style="--i:0"></span><span class="cl" style="--i:0"><span class="bad">TimeoutError: page<wbr>.getByRole('button', { name: 'Place order' })<wbr>.click(): no element matches</span></span><span class="cl" style="--i:0"></span><span class="cl" style="--i:0"><span class="dim">…</span></span><span class="cl" style="--i:0"></span><span class="cl" style="--i:0">Nothing on the page matches. The closest:</span><span class="cl" style="--i:2"><span class="y">button "Place your order"</span></span><span class="cl" style="--i:0"></span><span class="cl" style="--i:0">What happened:</span><span class="cl" style="--i:2"><span class="ok">✓</span> page<wbr>.goto('/cart') <span class="dim">18ms</span></span><span class="cl" style="--i:2"><span class="ok">✓</span> expect(getByRole('heading'))<wbr>.toHaveText() <span class="dim">2ms</span></span><span class="cl" style="--i:2"><span class="ok">✓</span> page<wbr>.getByRole('button', { name: 'One more' })<wbr>.click() <span class="dim">7ms</span></span><span class="cl" style="--i:2"><span class="ok">✓</span> expect(locator('#total'))<wbr>.toHaveText() <span class="dim">0ms</span></span><span class="cl" style="--i:2"><span class="bad">✗</span> page<wbr>.getByRole('button', { name: 'Place order' })<wbr>.click() <span class="dim">1.5s</span></span></pre></div></div></section>
 
-<section><div class="wrap"><div class="head"><h2>Real test suites, done sooner</h2><p>Each suite ran in its usual tool and in EveryTest, and every test ended the same.</p></div>
+<section id="same"><div class="wrap head"><h2>The same way for everything you ship</h2><p>Web pages, terminal programs, Android, iPhone and desktop apps. Learn it once, and test them all.</p></div>
+<div class="stage" id="stage"></div>
+<div class="bays" role="group" aria-label="Choose what to test"></div>
+<div class="wrap demo"><div><pre id="code"></pre></div><div class="side"><ul class="runs"></ul><button class="plain" id="all">Run all five</button></div></div></section>
+
+<section id="suites"><div class="wrap"><div class="head"><h2>Run the suite you have, done sooner</h2><p>You change the command, not the tests. <a href="https://github.com/M0xoo/everytest/blob/main/site/docs/playwright.md">What runs from Playwright, and what does not yet</a></p></div>
 <div class="suite"><div><h3>epic-stack, an open source web app</h3><p>26 Playwright tests, the whole run</p></div><div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1"></i><b>32.2 s</b></div></div><div class="bar us"><span>EveryTest</span><div><i style="--n:0.736"></i><b>23.7 s</b></div></div></div></div>
 <div class="suite"><div><h3>A banking demo app</h3><p>119 Cypress tests, the whole run</p></div><div class="bars"><div class="bar"><span>Cypress</span><div><i style="--n:1"></i><b>119.5 s</b></div></div><div class="bar us"><span>EveryTest</span><div><i style="--n:0.607"></i><b>72.5 s</b></div></div></div></div>
 <div class="suite"><div><h3>Android’s own Settings app</h3><p>5 tests written for each tool, the whole run, from the second run on</p></div><div class="bars"><div class="bar"><span>Appium</span><div><i style="--n:1"></i><b>17.4 s</b></div></div><div class="bar us"><span>EveryTest</span><div><i style="--n:0.583"></i><b>10.2 s</b></div></div></div></div>
 <p class="fine">Medians of 10, 5 and 7 rounds on 29 and 30 December 2026, one test at a time, both tools in turns on the same GitHub runner with Ubuntu 24.04. Playwright 1.58.1, Cypress 16.7.0 with Chrome 158, Appium 4.1.0 with an Android 14 emulator. The web apps were already running, and the times include the app’s own work. Bars are to scale within each suite.</p></div></section>
+
+<section class="plug" id="plugins"><div class="wrap">
+<div class="head"><h2>Everything is a plugin, and you can write one alone</h2><p>If a program can drive it, EveryTest can test it. A plugin is a small program in any language. It lists what it can do, and each entry becomes a method in your tests.</p></div>
+<div class="join"><svg aria-hidden="true"></svg>
+<div class="cardk"><h3>What your plugin answers</h3><pre><span class="cl" style="--i:0"><span class="dim">everytest-redis</span></span><span class="cl" style="--i:0"></span><span class="cl" style="--i:0">{ "name": "redis", "actions": [</span><span class="cl" style="--i:2">{ "kind": "act",</span><span class="cl" style="--i:4">"name": <b data-a="0">"set"</b> },</span><span class="cl" style="--i:2">{ "kind": "select",</span><span class="cl" style="--i:4">"name": <b data-a="1">"key"</b> },</span><span class="cl" style="--i:2">{ "kind": "expect",</span><span class="cl" style="--i:4">"name": <b data-a="2">"toExist"</b> }</span><span class="cl" style="--i:0">] }</span></pre></div>
+<div class="cardk"><h3>What your tests can do</h3><pre><span class="cl" style="--i:0">test(<span class="st">'stores the order'</span>, async ({ page, redis }) =&gt; {</span><span class="cl" style="--i:2">await redis<wbr>.<b data-b="0">set</b>(<span class="st">'cart:42'</span>, <span class="st">'2 mugs'</span>);</span><span class="cl" style="--i:2">await page<wbr>.goto(<span class="st">'/cart'</span>);</span><span class="cl" style="--i:2">await page<wbr>.getByRole(<span class="st">'button'</span>)<wbr>.click();</span><span class="cl" style="--i:0"></span><span class="cl" style="--i:2">const order = redis<wbr>.<b data-b="1">key</b>(<span class="st">'order:1042'</span>);</span><span class="cl" style="--i:2">await expect(order)<wbr>.<b data-b="2">toExist</b>();</span><span class="cl" style="--i:2">await expect(order)<wbr>.toHaveValue(<span class="st">'placed'</span>);</span><span class="cl" style="--i:0">});</span></pre></div></div>
+<div class="foot"><p>Plugins speak JSON over stdin and stdout. Our web, terminal, Android and iPhone support are plugins too.</p><p>You need no change in EveryTest and nobody's permission. <a href="https://github.com/M0xoo/everytest/blob/main/site/docs/write-a-plugin.md">Write your first plugin</a> or <a href="https://github.com/M0xoo/everytest/tree/main/plugins">browse the catalog</a>.</p></div>
+</div></section>
 </main>
-<section class="end"><div class="wrap"><h2>The first release is on its way</h2><p>EveryTest is open source and written in Rust. Follow the work on GitHub.</p><a class="btn" href="https://github.com/M0xoo/everytest">Follow it on GitHub</a>
-<footer><span>EveryTest</span><a href="https://github.com/M0xoo/everytest">GitHub</a></footer></div></section>
+<section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Try it on your project</h2><p>Paste the prompt into your coding agent, in the project you want to test. It installs EveryTest and runs your tests.</p><p>The first release is on its way. Until then, you get a preview, in which things will change.</p></div>
+<div class="ask"><div class="ways" role="group" aria-label="Set up with"><button aria-pressed="true" data-way="agent">Agent</button><button aria-pressed="false" data-way="terminal">Terminal</button></div>
+<figure class="code" data-way="agent"><pre class="prompt"><span class="cl" style="--i:0">Set up EveryTest from <span class="url">https://github.com/M0xoo/everytest</span> and read its skill. Then run this project's tests with it, or write a first one if there are none.</span></pre></figure>
+<figure class="code" data-way="terminal" hidden><pre class="sh"><span class="cl" style="--i:0">curl -fsSL https://everytest<wbr>.dev/install<wbr>.sh | sh</span><span class="cl" style="--i:0"></span><span class="cl" style="--i:0">cd your-project</span><span class="cl" style="--i:0">everytest check</span></pre></figure></div></div>
+<footer><span>EveryTest</span><a href="https://github.com/M0xoo/everytest/tree/main/site/docs">Docs</a><a href="https://github.com/M0xoo/everytest/tree/main/plugins">Plugins</a><a href="https://github.com/M0xoo/everytest">GitHub</a></footer>
+</div></section>
+
 </body>
 </html>

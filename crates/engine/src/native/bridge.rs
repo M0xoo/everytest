@@ -546,6 +546,11 @@ impl Remote {
         helper.ask(world, "set", json!({ "id": self.id, "name": name, "value": value })).await.map(drop)
     }
 
+    /// The type and the bytes of a `FormData`, as the option `name` of a request sends it.
+    pub async fn form(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
+        self.helper()?.ask(world, "form", json!({ "id": self.id, "name": name })).await
+    }
+
     /// Its items, for a loop or a spread.
     pub async fn items(&self, world: &Rc<World>) -> Flow<Value> {
         self.helper()?.ask(world, "list", json!({ "id": self.id })).await

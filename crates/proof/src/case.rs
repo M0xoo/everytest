@@ -162,7 +162,7 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
     let whole = title(test);
     let (file, line) = place_in(&whole).unwrap_or_default();
     let mut case = Case {
-        again: format!("everytest check {file}:{line}"),
+        again: test["again"].as_str().map_or_else(|| format!("everytest check {file}:{line}"), clean),
         others: failed.iter().map(|test| title(test)).filter(|other| *other != whole).collect(),
         id,
         title: clean(&whole),

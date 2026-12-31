@@ -35,7 +35,7 @@ const methods = {
   call({ session, action, params }) {
     const box = boxes.get(session);
     if (!box) throw failure('closed', `session ${session} is closed`);
-    if (action === 'start') return start(session, box, params.command);
+    if (action === 'start') return start(session, box, params);
     if (action === 'write') return new Promise(done => box.child.stdin.write(Buffer.from(params.data, 'base64'), () => done()));
     if (action === 'check' && box.fault === 'unable') throw failure('invalid', 'the boxes are used up');
     if (action === 'check') return;
@@ -56,10 +56,11 @@ const methods = {
   },
 };
 
-function start(session, box, command) {
+function start(session, box, { command, here }) {
   const tell = (event, data) => send({ event, session, data });
   const env = { HOME: box.home, PATH: process.env.PATH, EVERYTEST_NODE: process.execPath };
-  const child = (box.child = spawn('/bin/sh', ['-c', command], { env, detached: ['orphans', 'detached'].includes(box.fault) }));
+  const [program, ...given] = here ?? ['/bin/sh', '-c', command];
+  const child = (box.child = spawn(program, given, { env, detached: ['orphans', 'detached'].includes(box.fault) }));
   child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));
   child.stderr.on('data', text => tell('said', { text: String(text) }));
   child.stdin.on('error', () => {});

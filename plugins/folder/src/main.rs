@@ -5,7 +5,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex as Held,
+    sync::{Arc, Mutex as Held, Weak},
     time::Duration,
 };
 
@@ -61,13 +61,22 @@ const FAREWELL: Duration = Duration::from_secs(5);
 /// How long its output is still read once it has ended, as something that it started may hold it open.
 const REST: Duration = Duration::from_secs(1);
 
-struct Folder;
+#[derive(Default)]
+struct Folder {
+    /// Those of all places that are open.
+    programs: Held<Vec<Weak<Program>>>,
+}
+
+#[derive(Default)]
+struct Program {
+    input: Mutex<Option<ChildStdin>>,
+    running: Held<Option<JoinHandle<()>>>,
+}
 
 struct Place {
     name: String,
     events: Events,
-    input: Mutex<Option<ChildStdin>>,
-    running: Held<Option<JoinHandle<()>>>,
+    program: Arc<Program>,
     /// Nobody else has the place for as long as this is open, however this process ends.
     _mine: fs::File,
 }
@@ -104,14 +113,16 @@ impl Plugin for Folder {
         let locks = cache().ok_or_else(|| PluginError::internal("there is no home directory"))?.join("sandboxes");
         let taken = take(&locks, &directory);
         let (name, mine) = taken.map_err(|error| PluginError::internal(format!("cannot use {}: {error}", locks.display())))?;
-        Ok(Place { name, events, input: Mutex::default(), running: Held::default(), _mine: mine })
+        let program = Arc::new(Program::default());
+        self.programs.lock().unwrap().push(Arc::downgrade(&program));
+        Ok(Place { name, events, program, _mine: mine })
     }
 
     async fn call(&self, place: &Place, action: &str, params: Option<&RawValue>) -> Result<Json> {
         match action {
             START => place.start(&from_json(params)?).await?,
             WRITE => {
-                let mut input = place.input.lock().await;
+                let mut input = place.program.input.lock().await;
                 let input = input.as_mut().ok_or_else(|| PluginError::invalid("nothing was started"))?;
                 let written = input.write_all(&from_json::<Data>(params)?.data).await;
                 written.map_err(|error| PluginError::closed(format!("the program has ended: {error}")))?;
@@ -121,16 +132,30 @@ impl Plugin for Folder {
         to_json(&())
     }
 
-    /// The program hears that nobody is there any more, and ends what it started.
     async fn close(&self, place: &Place) -> Result<()> {
-        place.input.lock().await.take();
-        let running = place.running.lock().unwrap().take();
+        place.program.end().await;
+        Ok(())
+    }
+
+    /// EveryTest is gone, maybe without a word.
+    async fn shutdown(&self) {
+        let programs = std::mem::take(&mut *self.programs.lock().unwrap());
+        for program in programs.iter().filter_map(Weak::upgrade) {
+            program.end().await;
+        }
+    }
+}
+
+impl Program {
+    /// It hears that nobody is there any more, and ends what it started.
+    async fn end(&self) {
+        self.input.lock().await.take();
+        let running = self.running.lock().unwrap().take();
         if let Some(mut running) = running
             && timeout(FAREWELL, &mut running).await.is_err()
         {
             running.abort();
         }
-        Ok(())
     }
 }
 
@@ -146,6 +171,9 @@ impl Place {
             None => shell(&start.command),
         };
         let needed = env::vars_os().filter(|(name, _)| name.to_str().is_some_and(is_needed));
+        // Whoever kills this plugin does not kill the program, which still has to end what it started.
+        #[cfg(unix)]
+        command.process_group(0);
         let mut process = command
             .env_clear()
             .envs(needed)
@@ -156,8 +184,8 @@ impl Place {
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| PluginError::internal(format!("cannot start a program here: {error}")))?;
-        *self.input.lock().await = process.stdin.take();
-        *self.running.lock().unwrap() = Some(tokio::spawn(follow(process, self.events.clone())));
+        *self.program.input.lock().await = process.stdin.take();
+        *self.program.running.lock().unwrap() = Some(tokio::spawn(follow(process, self.events.clone())));
         Ok(())
     }
 }
@@ -255,7 +283,7 @@ fn take(locks: &Path, project: &Path) -> io::Result<(String, fs::File)> {
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    serve(Folder).await
+    serve(Folder::default()).await
 }
 
 #[cfg(test)]

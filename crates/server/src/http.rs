@@ -315,7 +315,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             }
             ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
             ("POST", ["runs", id, "shells"]) => {
-                let Start { command } = body(request).await?;
+                let Start { command, .. } = body(request).await?;
                 Ok(lines(accounts.shell(&key, id, command).await?))
             }
             ("POST", ["runs", id, "shells", name]) => {

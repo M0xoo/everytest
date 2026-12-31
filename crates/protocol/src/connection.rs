@@ -26,7 +26,7 @@ pub const SAID: &str = "said";
 /// Carries [`Ended`], after all data.
 pub const ENDED: &str = "ended";
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Target {
     /// Where the file is that names the plugin, such as `machines.yml`.

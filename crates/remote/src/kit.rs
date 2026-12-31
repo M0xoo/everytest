@@ -511,8 +511,10 @@ async fn silent(way: &Way) -> Checked {
     if timeout(Duration::from_secs(1), agent.reader.read_u8()).await.is_ok() {
         return Err("something came from a program that says nothing".to_owned());
     }
-    let other = timeout(SOON, async { there_and_back(act(way, Act::Echo).await?, vec![1], Duration::ZERO).await });
-    other.await.map_err(|_| "no other program could be used meanwhile".to_owned())??;
+    // In a new sandbox it may take a while to start.
+    let other = act(way, Act::Echo).await?;
+    let other = timeout(SOON, there_and_back(other, vec![1], Duration::ZERO)).await;
+    other.map_err(|_| "no other program could be used meanwhile".to_owned())??;
     if let (Way::Plugin { plugin, .. }, crate::stream::Ends::Session { session, .. }) = (way, &agent.stream.ends) {
         let closed = timeout(SOON, plugin.ask(Method::Close, Some(*session), None, &())).await;
         closed.map_err(|_| "`close` was not answered".to_owned())?.map_err(|error| format!("`close` failed: {error}"))?;

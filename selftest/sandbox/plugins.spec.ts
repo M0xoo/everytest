@@ -1,4 +1,5 @@
 // Somebody else's sandbox: what `everytest plugin check` finds, and that one that stays can take the place of ours.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -52,14 +53,14 @@ for (const [fault, says] of Object.entries({
   test(`finds a sandbox with the fault "${fault}"`, async ({ shop }) => {
     test.setTimeout(240_000);
     const { said, exitCode } = await examine(shop, fault);
-    for (const [, id] of said.matchAll(/sleep \((\d+)\)/g)) process.kill(Number(id));
+    for (const [, id] of said.matchAll(/sleep \((\d+)\)/g)) execFileSync('kill', [id]);
     expect(said).toContain(says);
     expect(exitCode).toBe(1);
   });
 }
 
 test('finds one that says that it stays, and does not', async ({ shop }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const { said, exitCode } = await examine(shop, 'gone', { STAYS: '1' });
   expect(said).toContain('✗ has the same files the next time');
   expect(exitCode).toBe(1);

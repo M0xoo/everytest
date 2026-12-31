@@ -10,6 +10,7 @@ test('keys come after the click before them', async ({ desktop }) => {
   let clicks = 0;
   for (let round = 10; round < 25; round++) {
     await customer.fill(`Ada${round}`);
+    await customer.press('End');
     const began = Date.now();
     await desktop.getByRole('button', { name: 'Order' }).click();
     clicks += Date.now() - began;

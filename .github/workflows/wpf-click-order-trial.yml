@@ -35,7 +35,11 @@ jobs:
       - name: The new test is red without it
         if: ${{ !cancelled() && matrix.kind == 'quiet' }}
         shell: bash
-        run: if out/main/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts; then exit 1; fi
+        run: |
+          for round in 1 2 3 4 5; do
+            if out/main/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts; then exit 1; fi
+            out/mend/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts
+          done
         working-directory: examples/desktop/windows
       - run: node turns.mjs ${{ matrix.kind }} ${{ matrix.kind == 'quiet' && 2 || 5 }} main mend
         if: ${{ !cancelled() }}

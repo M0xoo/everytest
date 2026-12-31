@@ -66,9 +66,9 @@ const COMMANDS: (string | string[])[] = [
 /** What chooses tests by their titles. */
 const PATTERNS = [
   '--grep=QUICK',
-  '--grep-invert=Quick',
+  '--grep-invert=Quick second',
   '--grep=/quick/',
-  '--grep-invert=/QUICK/',
+  '--grep-invert=/QUICK/ second',
   '--grep=/QUICK/gi',
   '--grep=quick/',
 ];

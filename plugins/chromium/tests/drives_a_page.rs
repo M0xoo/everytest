@@ -621,6 +621,10 @@ fn a_look_explains_why_nothing_matches() {
 
     let hidden = plugin.call(session, "look", json!({ "target": role("button", "Remove") })).unwrap();
     assert_eq!(hidden["similar"], json!(["button \"Remove\" [hidden]"]));
+    for nothing_like_it in [role("button", "Log in"), json!([{ "kind": "label", "value": "City" }])] {
+        let seen = plugin.call(session, "look", json!({ "target": nothing_like_it })).unwrap();
+        assert_eq!((&seen["missing"], &seen["similar"]), (&json!(true), &json!([])));
+    }
     let css = json!({ "target": [{ "kind": "css", "value": "#saveorder" }] });
     let css = plugin.call(session, "look", css).unwrap();
     assert!(css["similar"][0].as_str().unwrap().contains("save-order"), "{css}");

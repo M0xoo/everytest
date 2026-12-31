@@ -789,10 +789,14 @@
   /** Changes of these leave an element where it is. */
   const STILL = /^(opacity|boxShadow|textShadow|fill|stroke|(background|outline).*|.*Color|color)$/;
 
+  function leavesInPlace(animation) {
+    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...(animation.effect?.getKeyframes() ?? []));
+    return Object.keys(changed).every((property) => STILL.test(property));
+  }
+
   function moves(animation) {
     if (animation.playState !== 'running' || !Number.isFinite(animation.effect?.getComputedTiming().endTime)) return false;
-    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...animation.effect.getKeyframes());
-    return Object.keys(changed).some((property) => !STILL.test(property));
+    return !leavesInPlace(animation);
   }
 
   /** Where an element that an animation runs on was last. */
@@ -822,11 +826,37 @@
   /** The elements being looked at, with where they stood still. */
   const looks = new WeakMap();
 
+  /** How often the page changed, and whether it did since the last picture. What a script moves changes it for each one. */
+  let changes = 0;
+  let isCalm = true;
+  function change() {
+    changes++;
+    if (!isCalm) return;
+    isCalm = false;
+    const look = (before) =>
+      whenDrawn(() => {
+        if (changes !== before) return look(changes);
+        isCalm = true;
+        for (const wake of waiting) wake();
+      });
+    look(changes);
+  }
+  new MutationObserver(change).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+  for (const name of [...WAKE_EVENTS, 'click', 'keydown']) addEventListener(name, change, true);
+
+  /** Whether nothing on the page can be moving. Changes in a shadow root are not told, and animations change nothing. */
+  function isAtRest() {
+    if (!isCalm || document.getAnimations().some((animation) => animation.playState === 'running' && !leavesInPlace(animation))) return false;
+    return ![...document.querySelectorAll('*')].some((element) => element.shadowRoot);
+  }
+
   /**
-   * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
-   * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   * Whether nothing moves an element: scripts and neighbors do too, not only animations. If the page keeps changing, it has to be
+   * in the same place in two pictures, one after the other: what has just begun to move is still where it was in the first. What
+   * waits looks again once it is known.
    */
   function stoodStill(element) {
+    if (isAtRest()) return true;
     const known = looks.get(element);
     hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
     if (known) return known.place === placeOf(element);
@@ -1609,6 +1639,8 @@
 
   const FUNCTIONS = {
     aim: async (wanted, timeout) => {
+      // What the test ran itself may begin to move something with the next picture.
+      if (wanted.after_script) change();
       const end = performance.now() + timeout;
       let attempts = 0;
       let isFirstLook = true;

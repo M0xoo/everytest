@@ -29,7 +29,7 @@ use crate::{
     Event,
     output::Console,
     secrets::without_passwords,
-    worker::{Location, Step},
+    worker::{Location, Step, is_unanswered},
 };
 
 tokio::task_local! {
@@ -327,7 +327,8 @@ pub async fn record_typing<T>(
     if is_followed && entry.steps.entries.borrow().is_empty() && is_live() {
         spend(world, phase::EVIDENCE, None, glance::take(world, &test)).await;
     }
-    spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err())).await;
+    let note = is_unanswered(&entry.steps.phases()).then_some(phase::UNANSWERED);
+    spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err(), note)).await;
     outcome
 }
 

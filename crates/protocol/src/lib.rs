@@ -145,6 +145,8 @@ pub mod phase {
     pub const REQUEST: &str = "request";
     /// It reacts to input, or runs a script or a command for the test.
     pub const HANDLE: &str = "handle";
+    /// The detail when the app did not answer an action, which may have had no effect then. The step says so.
+    pub const UNANSWERED: &str = "the app did not answer in time";
 
     // The test's.
     /// A pause of a fixed length.

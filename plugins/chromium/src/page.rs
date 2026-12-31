@@ -15,7 +15,7 @@ use everytest_web::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
@@ -363,8 +363,16 @@ impl Page {
     }
 
     pub async fn reload(&self, until: LoadState, deadline: Instant) -> Result<()> {
-        let before = self.tab.state.borrow().main().loader.clone();
-        self.send("Page.reload", json!({})).await?;
+        let before = loop {
+            let before = self.tab.state.borrow().main().loader.clone();
+            match self.send("Page.reload", json!({})).await {
+                // The page is about to be replaced by the next one, which can be reloaded.
+                Err(error) if error.message.contains("Not attached to an active page") && Instant::now() < deadline => {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                sent => break sent.map(|_| before)?,
+            }
+        };
         self.wait(
             deadline,
             || "the page did not finish reloading".into(),
@@ -403,7 +411,7 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));

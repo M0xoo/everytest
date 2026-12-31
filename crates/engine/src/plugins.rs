@@ -277,13 +277,8 @@ impl Plugin {
 
     fn run(name: &str, mut command: Command, executable: PathBuf, console: Console) -> Result<Arc<Self>, PluginError> {
         let built = modified(&executable);
-        let mut process =
-            starting::start(command.stdin(Stdio::piped()).stdout(Stdio::piped())).map_err(|e| {
-                match not_here_yet(name).filter(|_| !executable.is_file()) {
-                    Some(why) => PluginError::invalid(why),
-                    None => PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())),
-                }
-            })?;
+        let mut process = starting::start(command.stdin(Stdio::piped()).stdout(Stdio::piped()))
+            .map_err(|e| PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())))?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };
@@ -488,15 +483,6 @@ fn installed(name: &str) -> PathBuf {
     let on_path = env::var_os("PATH").unwrap_or_default();
     let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));
     candidates.find(|path| path.is_file()).unwrap_or_else(|| file.into())
-}
-
-/// Why there is no such plugin, when it is one of ours that this system does not have yet.
-pub fn not_here_yet(name: &str) -> Option<&'static str> {
-    match name {
-        "chromium" if cfg!(windows) => Some("EveryTest cannot test web pages on Windows yet"),
-        "terminal" if cfg!(windows) => Some("EveryTest cannot test programs in a terminal on Windows yet"),
-        _ => None,
-    }
 }
 
 /// Whether there is a plugin by this name.

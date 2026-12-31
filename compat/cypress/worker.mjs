@@ -203,12 +203,23 @@ const runFile = async ({ file, tests }) => {
     begun.set(index, performance.now());
     connection.send({ begin: { index } });
   };
+  const tell = (index, status, errors, steps, isTriedAgain) => {
+    begin(index);
+    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null, tries_again: isTriedAgain } });
+    shown = null;
+  };
   const end = (index, status, errors = [], state = status, steps = []) => {
     if (!left.delete(index)) return;
-    begin(index);
+    tell(index, status, errors, steps, false);
     seen.push({ index, state });
-    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null } });
-    shown = null;
+  };
+  /** How often each test has failed and was tried again. */
+  const failures = new Map();
+  const again = ({ index, errors, steps }) => {
+    tell(index, 'failed', errors, steps, true);
+    failures.set(index, (failures.get(index) ?? 0) + 1);
+    begun.delete(index);
+    begin(index);
   };
   const load = async (origin, resumed) => {
     await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
@@ -217,7 +228,7 @@ const runFile = async ({ file, tests }) => {
   const says = {
     begin: ({ index }) => begin(index),
     end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
-    again: ({ titles, errors }) => console.error(`  ! ${file} › ${titles.join(' › ')} is tried again, as it failed: ${errors[0]?.message.split('\n')[0]}`),
+    again,
     skip: ({ index }) => end(index, 'skipped', [], 'pending'),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {
@@ -298,7 +309,7 @@ const runFile = async ({ file, tests }) => {
   const count = (state) => seen.filter((one) => one.state === state).length;
   const endedAt = new Date();
   const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
-  const results = { stats, spec, tests: seen.map(({ state }) => ({ state, attempts: [{ state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+  const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
   await told('after:spec', spec, results);
   totals.runs.push(results);
   totals.totalTests += stats.tests;

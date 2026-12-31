@@ -89,7 +89,8 @@ mod tests {
 
     #[test]
     fn names_do_not_depend_on_the_machine() {
-        let projects = [Project { name: "web".into(), dependencies: Vec::new(), teardown: None, browser: "chromium".into() }];
+        let projects =
+            [Project { name: "web".into(), dependencies: Vec::new(), teardown: None, browser: "chromium".into(), workers: None }];
         let tests = [test("one", "g", 0), test("two", "g", 0), test("one", "again", 1)];
         assert_eq!(
             together(&tests, &projects, Path::new("/shop")),

@@ -46,7 +46,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
   for (const tool of round % 2 ? ['everytest', 'playwright'] : ['playwright', 'everytest']) {
     rmSync(report, { force: true });
     const [command, ...before] = tools[tool];
-    const args = [...before, ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
+    const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
     const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 50 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;

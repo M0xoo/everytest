@@ -169,19 +169,21 @@ function writeOut(path, source) {
   return readFileSync(file, 'utf8');
 }
 
-/** Removes types, keeping every line and column where it was. */
-function compile(source) {
+/** Removes types, keeping every line and column where it was if there is nothing but types. Node 26 cannot do more than that. */
+function compile(path, source) {
   try {
     return stripTypeScriptTypes(source);
   } catch (error) {
     if (error.code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') throw error;
-    return stripTypeScriptTypes(source, { mode: 'transform', sourceMap: true });
+    const { stdout, stderr, status } = spawnSync(EXECUTABLE, ['untyped', path], { input: source, encoding: 'utf8', maxBuffer: 1 << 28 });
+    if (status) throw new SyntaxError(stderr.trim());
+    return stdout;
   }
 }
 
 /** The code of a file without its types, whether or not every import is used. */
 export function toJavaScript(path, source) {
-  if (TYPESCRIPT.test(path)) return compile(writeOut(path, source));
+  if (TYPESCRIPT.test(path)) return compile(path, writeOut(path, source));
   return WITH_ELEMENTS.test(path) ? writeOut(path, source) : source;
 }
 

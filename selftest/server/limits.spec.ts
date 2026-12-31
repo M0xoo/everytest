@@ -590,7 +590,7 @@ test('a run that is deleted still counts for its project and its key', async ({ 
   await run.is('running');
   expect((await rosa.ask('DELETE', `/runs/${run.id}`)).status).toBe(200);
   await expect.poll(() => log(server)).toContain(`stop ${run.id}-1`);
-  await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1, by: [{ project: 'shop' }] });
+  await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1, by: [{ projects: { shop: 1 } }] });
   await (await Run.begin(server, key, 'b')).is('refused', 'this key has used 1 of 1 minutes');
 });
 

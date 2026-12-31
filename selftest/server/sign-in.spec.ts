@@ -1,8 +1,8 @@
 // Signing in and out, and what somebody else can do with a link, a code or the files of the server.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, next, SECRET, test } from './team';
+import { expect, next, onDisk, SECRET, test } from './team';
 
 const bearer = (token?: string) => ({ headers: { authorization: `Bearer ${token}` } });
 const hash = (secret: string) => createHash('sha256').update(secret).digest('base64url');
@@ -92,12 +92,11 @@ test('keeps people signed in when it starts again, and no secret in its files', 
   expect((await dorothy.run(['login'])).exitCode).toBe(0);
   const token = dorothy.token()!;
   await server.stop();
-  const files = readdirSync(server.folder).filter(name => name.startsWith('everytest.db'));
-  expect(files.includes('everytest.db')).toBe(shape !== 'aws');
-  for (const name of files) {
-    const content = readFileSync(join(server.folder, name), 'latin1');
-    expect(content.includes(token), `${name} has the token`).toBe(false);
-    expect(content.includes(SECRET), `${name} has the secret`).toBe(false);
+  if (shape !== 'aws') {
+    const content = onDisk(server);
+    expect(content).toContain('dorothy');
+    expect(content.includes(token), 'the token is in the files').toBe(false);
+    expect(content.includes(SECRET), 'the secret is in the files').toBe(false);
   }
   await server.start();
   expect((await request.get(`${server.address}/v1/me`, bearer(token))).status()).toBe(200);

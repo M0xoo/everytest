@@ -51,7 +51,8 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
         match attempt(way, script, name, say).await? {
             Ok(agent) => return Ok(agent),
             Err(said) => {
-                let is_other_shell = ["not recognized", "not found", "CommandNotFound"].iter().any(|text| said.contains(text));
+                let is_other_shell =
+                    ["not recognized", "not found", "CommandNotFound", "syntax error"].iter().any(|text| said.contains(text));
                 if problem.is_empty() {
                     problem = said;
                 }
@@ -169,14 +170,20 @@ fn for_unix(build: &str, act: &str) -> String {
     )
 }
 
-/// The same for Windows, encoded, so that it does not matter whether its shell is cmd or PowerShell.
+/// The same for Windows, encoded, so that it does not matter whether its shell is cmd or PowerShell. It reads its input as a
+/// file, as the console's own stream stops when much arrives over SSH.
 fn for_windows(build: &str, act: &str) -> String {
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+trap {{ [Console]::Error.WriteLine("$_"); exit 1 }}
 $c = Join-Path $HOME '.cache\everytest\builds'
 $b = Join-Path $c '{build}'
 if (-not (Test-Path (Join-Path $b 'everytest.exe'))) {{
-  $in = [Console]::OpenStandardInput()
+  $kernel = Add-Type -PassThru -Name Kernel -Namespace EveryTest -MemberDefinition `
+    '[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int which);'
+  $handle = New-Object Microsoft.Win32.SafeHandles.SafeFileHandle($kernel::GetStdHandle(-10), $false)
+  $in = New-Object IO.FileStream($handle, [IO.FileAccess]::Read)
   [Console]::Out.Write("`n{WANTS}Windows $env:PROCESSOR_ARCHITECTURE`n")
   $n = ''
   while (($byte = $in.ReadByte()) -ne 10) {{ $n += [char]$byte }}
@@ -192,7 +199,8 @@ if (-not (Test-Path (Join-Path $b 'everytest.exe'))) {{
     $left -= $count
   }}
   $file.Close()
-  tar -xzf "$draft.tgz" -C $draft
+  & "$env:SystemRoot\System32\tar.exe" -xzf "$draft.tgz" -C $draft
+  if ($LASTEXITCODE) {{ throw 'tar cannot unpack EveryTest' }}
   Remove-Item "$draft.tgz"
   Move-Item $draft $b
 }}

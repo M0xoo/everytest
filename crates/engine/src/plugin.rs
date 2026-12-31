@@ -25,7 +25,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Error, Result, hash};
+use crate::{Error, Result, Tied, hash};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -45,6 +45,8 @@ pub struct Plugin {
     requests: mpsc::UnboundedSender<Request>,
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
+    /// What it started ends with it, such as the `ssh` to a jump host.
+    _tied: Tied,
     /// Ends with this.
     process: Mutex<Child>,
 }
@@ -64,16 +66,6 @@ pub fn apart(command: &mut Command) {
     command.process_group(0);
     #[cfg(windows)]
     command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
-}
-
-/// Ends a program that was started [`apart`], and what it started itself, such as the `ssh` to a jump host.
-pub fn end(process: &mut Child) {
-    #[cfg(unix)]
-    if let Some(id) = process.id().and_then(|id| i32::try_from(id).ok()) {
-        // SAFETY: only sends a signal. Nobody waited for the process yet, so the number is still its own.
-        unsafe { libc::kill(-id, libc::SIGKILL) };
-    }
-    let _ = process.start_kill();
 }
 
 /// Runs the program of a plugin.
@@ -152,7 +144,7 @@ fn is_program(file: &Path) -> bool {
 
 /// Starts a plugin only to ask what it is.
 pub async fn describe(program: &Path, name: &str) -> Result<Manifest> {
-    Ok(Plugin::start(program, name).await?.manifest.clone())
+    Ok(Plugin::start(program, name).await?.manifest)
 }
 
 /// Where the programs are that came with this one.
@@ -175,6 +167,7 @@ impl Plugin {
         let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
+        let tied = Tied::to(&process).map_err(|error| failed(format!("does not start: {error}")))?;
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
         tokio::spawn(async move {
             while let Some(request) = outgoing.recv().await {
@@ -197,6 +190,7 @@ impl Plugin {
             requests,
             waiting,
             next: AtomicU64::new(1),
+            _tied: tied,
             process: Mutex::new(process),
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
@@ -250,9 +244,10 @@ impl Plugin {
     }
 
     /// Closes its stdin, and answers whether it ends by itself.
-    pub async fn hang_up(mut self, patience: Duration) -> bool {
-        self.requests = mpsc::unbounded_channel().0;
-        let process = self.process.get_mut().unwrap();
+    pub async fn hang_up(self, patience: Duration) -> bool {
+        let Self { requests, process, .. } = self;
+        drop(requests);
+        let mut process = process.into_inner().unwrap();
         timeout(patience, process.wait()).await.is_ok()
     }
 
@@ -268,13 +263,7 @@ impl Plugin {
 
     /// Kills it, as a crash would.
     pub fn kill(&self) {
-        end(&mut self.process.lock().unwrap());
-    }
-}
-
-impl Drop for Plugin {
-    fn drop(&mut self) {
-        self.kill();
+        let _ = self.process.lock().unwrap().start_kill();
     }
 }
 

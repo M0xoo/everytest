@@ -39,12 +39,22 @@ jobs:
           cargo build --locked -p everytest; cp target/debug/everytest.exe without/
           if cmp -s with/everytest.exe without/everytest.exe; then exit 1; fi
       - run: (cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium)
-      - name: In turns
+      - name: In turns, many at once, on one runner beside other programs
         run: |
           here=$(cygpath -m "$PWD"); cd compat/playwright/conformance/features
-          for round in $(seq 1 30); do for which in with without; do
-            timeout 120 "$here/$which/everytest.exe" check --no-session page-history.spec.ts -g "hears of its pages" > "$here/out/$which-$round.log" 2>&1 || true
-            echo "RESULT $which $round: $(grep -aoE '[0-9]+ (passed|failed)' "$here/out/$which-$round.log" | tr '\n' ' ')"
+          loads=()
+          if [ "${{ matrix.number }}" = 2 ]; then
+            echo "import { spawnSync } from 'node:child_process'; for (;;) { spawnSync('cmd', ['/d', '/c', 'ver']); for (let i = 0; i < 2e8; i++); }" > "$here/load.mjs"
+            for _ in 1 2 3 4; do node "$here/load.mjs" & loads+=($!); done
+          fi
+          for round in 1 2 3 4 5 6 7 8; do for which in with without; do
+            timeout 300 "$here/$which/everytest.exe" check --no-session --workers 6 --repeat-each=250 --reporter=line page-history.spec.ts -g "hears of its pages" > "$here/out/$which-$round.log" 2>&1 || true
+            echo "RESULT $which $round: $(grep -aoE '[0-9]+ (passed|failed)' "$here/out/$which-$round.log" | sort -u | tr '\n' ' ') missing close: $(grep -acE "Received: \[ 'load true' \]" "$here/out/$which-$round.log" || true)"
           done; done
-          head -40 "$here/out/without-1.log"
-          grep -q "1 passed" "$here/out/with-1.log"
+          [ ${#loads[@]} = 0 ] || kill "${loads[@]}" || true
+          grep -aqE "250 passed|failed" "$here/out/with-1.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.number }}
+          path: out/*.log

@@ -1,5 +1,5 @@
 // Breaks a test in different ways, and reads what `everytest case` knows about it.
-import { everytest, expect, Project, test as base } from '../project';
+import { everytest, expect, Project, quoted, test as base } from '../project';
 
 const WHO = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com' };
 
@@ -76,7 +76,7 @@ test('the command to run it again is that of the run', async ({ work, project })
   await work.commit('dearer', { 'price.ts': 'export const price = () => 6;\n', 'own.config.ts': config });
   const { said } = await project.check('--config', 'own.config.ts', '--project', 'small phone');
   const { again } = await work.case();
-  expect(again).toBe("everytest check a.spec.ts:3 --config own.config.ts --project 'small phone'");
+  expect(again).toBe(`everytest check a.spec.ts:3 --config own.config.ts --project ${quoted('small phone')}`);
   expect(said).toContain(`Run it again: ${again}\n`);
 });
 

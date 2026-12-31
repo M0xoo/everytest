@@ -248,7 +248,7 @@ fn plain(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, path::Path};
 
     use super::{Alias, of_typescript, plain};
 
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn knows_whether_a_name_fits() {
-        let here = std::fs::canonicalize("src/native/aliases.rs").unwrap();
+        let here = crate::paths::canonical(Path::new("src/native/aliases.rs")).unwrap();
         let folder = here.parent().unwrap();
         let alias = Alias::new("@/*.source", vec![folder.join("nowhere/*"), folder.join("*.rs")]);
         assert_eq!(alias.find("@/aliases.source"), Some(here.clone()));
@@ -273,7 +273,7 @@ mod tests {
     fn reads_configs_once_that_many_refer_to() {
         let folder = std::env::temp_dir().join(format!("everytest-configs-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = std::fs::canonicalize(folder).unwrap();
+        let folder = crate::paths::canonical(&folder).unwrap();
         for at in 0..12 {
             let others: Vec<_> = (0..12).map(|other| serde_json::json!({ "path": format!("{other}.json") })).collect();
             let paths = serde_json::json!({ format!("name-{at}"): ["./file.ts"] });

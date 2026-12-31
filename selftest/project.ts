@@ -16,6 +16,9 @@ if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error(
 /** On a Mac the usual folder is too deep for the name of a socket. */
 const temporary = process.platform === 'win32' ? tmpdir() : '/tmp';
 
+/** A word as our commands name it for a shell of this system. */
+export const quoted = (word: string) => (process.platform === 'win32' ? `"${word}"` : `'${word.replaceAll("'", "'\\''")}'`);
+
 /** Windows starts no scripts, so it gets a program that has `sh` run this one. */
 function startWithShell(script: string) {
   const code = `using System.Diagnostics; class Start { static int Main() {
@@ -70,7 +73,7 @@ export class Project {
     writeFileSync(this.at(name), text.replace(from, () => to));
   }
 
-  async run(command: string[], env: Environment = {}) {
+  async run(command: string | string[], env: Environment = {}) {
     const { stdout, stderr, exitCode } = await this.terminal.exec(command, { cwd: this.directory, env: { ...this.env, ...env } });
     return { exitCode, stdout, stderr, said: stdout + stderr };
   }

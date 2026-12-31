@@ -1,7 +1,8 @@
 // Fails a test, fixes it or its app, and checks what the next run does again and what it does not.
 import { spawn } from 'node:child_process';
 import { utimesSync } from 'node:fs';
-import { everytest, expect, freePort, Project, test as base } from '../project';
+import { join } from 'node:path';
+import { everytest, expect, freePort, Project, quoted, test as base } from '../project';
 
 const SPEC = `import { test, expect } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
@@ -488,10 +489,10 @@ test('the command of the report has the other options of the run, as a shell nee
       export default defineConfig({ projects: [{ name: "Ada's phone" }, { name: 'desk' }] });`,
   });
   // A shell adds variables of its own, so both runs come from one.
-  const check = (given: string) => project.run(['sh', '-c', `"$0" check ${given}`, everytest]);
-  const { stdout } = await check(`-c 'my config.ts' --grep=names --project="Ada's phone" -j1 -x --continue=always`);
+  const check = (given: string) => project.run(`"${everytest}" check ${given}`);
+  const { stdout } = await check(`-c "my config.ts" --grep=names --project="Ada's phone" -j1 -x --continue=always`);
   const [, options] = stdout.match(/Run it again: everytest check a\.spec\.ts:2 (.+)\n +It waits where it stopped, for ten minutes: this command/)!;
-  expect(options).toBe(`--config 'my config.ts' --project 'Ada'\\''s phone' --workers 1 -x --continue always`);
+  expect(options).toBe(`--config ${quoted('my config.ts')} --project ${quoted("Ada's phone")} --workers 1 -x --continue always`);
   project.edit('a.spec.ts', "'Three'", "'Two'");
   const second = await check(`a.spec.ts:2 ${options}`);
   expect(second.stdout).toContain('Carried on');
@@ -518,8 +519,8 @@ test('the command for any failure has the config and the project', async ({ proj
   });
   const { stdout } = await project.check('-c', 'own.config.ts', '--project=small phone', '--timeout=20000');
   const [, command] = stdout.match(/Run it again: everytest (.+)/)!;
-  expect(command).toBe("check own/a.spec.ts:2 --config own.config.ts --project 'small phone'");
-  const second = await project.run(['sh', '-c', `"$0" ${command} --no-session`, everytest]);
+  expect(command).toBe(`check ${join('own', 'a.spec.ts')}:2 --config own.config.ts --project ${quoted('small phone')}`);
+  const second = await project.run(`"${everytest}" ${command} --no-session`);
   expect(second.stdout).toMatch(/\[small phone\][^]*1 failed/);
 });
 

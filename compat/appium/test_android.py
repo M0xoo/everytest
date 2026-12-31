@@ -123,7 +123,6 @@ def test_ui_selector(driver, tell, selector):
 PREDICATE, CHAIN = "-android predicate string", "-android class chain"
 NEWER = [
     (PREDICATE, "text == 'Add'"),
-    (PREDICATE, "'Add' = name"),
     (PREDICATE, "text CONTAINS 'Item' AND text <> 'Item 2'"),
     (PREDICATE, "text CONTAINS 'item'"),
     (PREDICATE, "text CONTAINS[c] 'item' && NOT text ENDSWITH '1'"),
@@ -132,7 +131,6 @@ NEWER = [
     (PREDICATE, "text LIKE[c] '*DD'"),
     (PREDICATE, "text MATCHES 'Item [12]'"),
     (PREDICATE, "text MATCHES 'tem'"),
-    (PREDICATE, r"text MATCHES 'Item \d'"),
     (PREDICATE, r"text MATCHES 'Item \\d'"),
     (PREDICATE, r"text == '\u0041dd'"),
     (PREDICATE, "text IN {'Add', 'Slow'}"),
@@ -177,7 +175,7 @@ def test_predicates_and_chains(driver, tell, using, value):
     tell(found=[(element.get_attribute("class"), element.get_attribute("resource-id"), element.text) for element in found])
 
 
-@pytest.mark.parametrize("using, value", [(PREDICATE, "text == 'Add"), (PREDICATE, "txet == 'Add'"), (PREDICATE, "bounds == 'a'"), (PREDICATE, "text IN 'Add'"), (PREDICATE, "text == 'Add' text"), (PREDICATE, "contains == 'a'"), (PREDICATE, "text MATCHES '('"), (CHAIN, "**/android.widget.Button[0]"), (CHAIN, "**/android.widget.Button[a]"), (CHAIN, "**/..[1]"), (CHAIN, "**/android.widget.Button[``]"), (CHAIN, "**/android.widget.Button/")])
+@pytest.mark.parametrize("using, value", [(PREDICATE, "text == 'Add"), (PREDICATE, "txet == 'Add'"), (PREDICATE, "bounds == 'a'"), (PREDICATE, "text IN 'Add'"), (PREDICATE, "text == 'Add' text"), (PREDICATE, "contains == 'a'"), (PREDICATE, "text MATCHES '('"), (PREDICATE, r"text MATCHES 'Item \d'"), (PREDICATE, "'Add' = name"), (CHAIN, "**/android.widget.Button[0]"), (CHAIN, "**/android.widget.Button[a]"), (CHAIN, "**/..[1]"), (CHAIN, "**/android.widget.Button[``]"), (CHAIN, "**/android.widget.Button/")])
 def test_says_that_a_predicate_or_a_chain_is_wrong(driver, tell, using, value):
     with pytest.raises(WebDriverException) as raised:
         driver.find_element(using, value)

@@ -43,7 +43,7 @@ From top to bottom:
 2. The closest matches, when nothing fits.
 3. Every step so far, with how long it took.
 4. What went wrong in the page itself.
-5. The page as text, at the moment of the failure. A terminal shows its screen, an app what is on the phone.
+5. The page as text, at the moment of the failure. A terminal shows its screen, an app what is on the phone. If the page did not load, it says which address, why, and which step asked for it.
 6. The command that runs only this test, and [carries on](/docs/carry-on/) after your fix. If you ran it with other options, repeat those too.
 
 You can often fix the cause from this alone, without running anything again.

@@ -14,7 +14,7 @@ use std::{
 };
 
 use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply};
-use everytest_protocol::connection::KIND;
+use everytest_protocol::connection::{KIND, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -1188,7 +1188,7 @@ fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
     }
     let commands = machines.iter().filter_map(|machine| match &machine.connection {
         Connection::Command(command) => Some(Named { name: command, content: command.as_bytes(), by }),
-        Connection::Plugin { .. } | Connection::Here(_) => None,
+        Connection::Plugin { .. } | Connection::Afar { .. } | Connection::Here(_) => None,
     });
     let commands: Vec<_> = commands.collect();
     trust::agree_to_all(&commands)?;
@@ -1237,7 +1237,8 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
                 Trouble::Lost(why) => Error::Setup(why),
                 Trouble::Final(error) | Trouble::Refused(error) => error,
             })?;
-            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target(machine, Path::new("."))) })
+            let target = accepted(&plugin, name, target(machine, Path::new("."))).await?;
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
         Connection::Plugin { plugin: name, .. } => {
             let program =
@@ -1253,20 +1254,22 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
-            let mut target = target(machine, &folder);
-            plugin
-                .manifest
-                .accepts(target.options.keys())
-                .map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
+            let target = accepted(&plugin, name, target(machine, &folder)).await?;
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
-            // No run has begun yet, so nothing that is printed has a value in it.
-            let filled = keeper::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
-            filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
             Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
     }
+}
+
+/// The target as the plugin gets it, if it knows all its options.
+async fn accepted(plugin: &Plugin, name: &str, mut target: Target) -> Result<Target> {
+    plugin.manifest.accepts(target.options.keys()).map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
+    // No run has begun yet, so nothing that is printed has a value in it.
+    let filled = keeper::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
+    filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
+    Ok(target)
 }
 
 /// Starts the plugin `name` on the machine `on`. It ends with the connection.

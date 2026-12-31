@@ -1,45 +1,48 @@
-// Trial: how often a page cannot be opened, run after run without a pause; or what a kept session costs.
-import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+// Trial: whose fault ERR_ADDRESS_IN_USE is. One tool per machine, and connections of a third program beside it.
+import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { prepare } from './prepare.mjs';
 const job = process.env.SUITE;
-const say = (command, ...args) => spawnSync(command, args, { encoding: 'utf8', timeout: 15_000 }).stdout?.trim() ?? '';
-const { tools, run, end } = await prepare(job === 'kept' ? 'web' : 'web-long', (all) => {
-  const chosen = all.filter(({ name }) => name === 'EveryTest' || (name === 'Playwright' && job !== 'kept'));
-  chosen.find(({ name }) => name === 'EveryTest').binary = realpathSync('target/release/everytest.exe');
-  return chosen;
+const say = (command, ...args) => spawnSync(command, args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 1 << 27 }).stdout?.trim() ?? '';
+const { tools: [tool], run, end } = await prepare('web-long', (all) => {
+  const one = all.find(({ name }) => name === (job === 'playwright' ? 'Playwright' : 'EveryTest'));
+  if (one.name === 'EveryTest') one.binary = realpathSync('target/release/everytest.exe');
+  return [one];
 });
-const until = Date.now() + 20 * 60_000;
-if (job === 'kept') {
-  for (let round = 0; round <= 12; round++) {
-    for (const atOnce of [1, 4]) {
-      for (const warm of round % 2 ? [true, false] : [false, true]) {
-        const result = await run(tools[0], { atOnce, warm });
-        const said = result.said().replaceAll(/\x1b\[[\d;]*m/g, '');
-        const tests = [...said.matchAll(/✓.* (\d+(?:\.\d+)?)(ms|s)$/gm)].map(([, number, unit]) => Math.round(number * (unit === 's' ? 1000 : 1)));
-        console.log(`KEPT round ${round} ${warm ? 'next ' : 'first'} ${atOnce} at once: ${(result.seconds * 1000).toFixed()} ms, says ${/passed \((.*?)\)/.exec(said)?.[1]}, tests ${tests.join(' ')}`);
-        if (round === 1) console.log(said);
-      }
-    }
-  }
-} else {
-  if (job === 'few') console.log(say('netsh', 'int', 'ipv4', 'set', 'dynamicport', 'tcp', 'start=50000', 'num=6000'));
-  console.log(say('netsh', 'int', 'ipv4', 'show', 'dynamicport', 'tcp'));
-  const sums = {};
-  for (let round = 1; Date.now() < until; round++) {
-    for (const tool of round % 2 ? tools : tools.toReversed()) {
-      const result = await run(tool, { atOnce: 4, warm: tool.name === 'EveryTest' && round % 4 > 1 });
-      const lines = say('netstat', '-ano', '-p', 'TCP').split('\n').filter((line) => line.includes('127.0.0.1:4199') && line.includes('TIME_WAIT'));
-      const ports = lines.map((line) => Number(/127\.0\.0\.1:(?!4199\b)(\d+)/.exec(line)?.[1]));
-      const said = result.said();
-      const failed = Number(/(\d+) failed/.exec(said)?.[1] ?? 0);
-      const inUse = said.match(/page\.goto.*ERR_ADDRESS_IN_USE/g)?.length ?? 0;
-      const sum = (sums[tool.name] ??= { runs: 0, failed: 0, redRuns: 0 });
-      sum.runs++; sum.failed += failed; sum.redRuns += failed ? 1 : 0;
-      console.log(`PORTS ${job} round ${round} ${tool.name}: ${result.seconds.toFixed(1)} s, ${failed} failed, ERR_ADDRESS_IN_USE lines ${inUse}, blocked ${lines.length}, from ${Math.min(...ports)} to ${Math.max(...ports)}`);
-      if (failed && !inUse) console.log(said.slice(-3000));
-    }
-  }
-  console.log('SUMS', job, JSON.stringify(sums));
+if (job === 'orderly') {
+  const file = join(tool.at, 'playwright.config.ts');
+  const text = readFileSync(file, 'utf8');
+  const changed = text.replace("use: { baseURL:", "use: { launchOptions: { args: ['--disable-features=TcpPortRandomizationWin'] }, baseURL:");
+  if (changed === text) throw new Error('the config is not as expected');
+  writeFileSync(file, changed);
 }
+console.log(say('cmd', '/c', 'ver'), '\n', say('netsh', 'int', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp'));
+// 0x3005 is SO_RANDOMIZE_PORT, which Chromium sets too.
+const probe = spawn('powershell', ['-NoProfile', '-Command', `
+  $ok = 0; $bad = 0
+  while ($true) {
+    $s = New-Object Net.Sockets.Socket('InterNetwork', 'Stream', 'Tcp')
+    try { $s.SetSocketOption('Socket', 0x3005, 1); $s.Connect('127.0.0.1', 4199); $ok++ }
+    catch { $bad++; [Console]::WriteLine('PROBE ' + (Get-Date).ToUniversalTime().ToString('HH:mm:ss') + ' failed: ' + $_.Exception.InnerException.SocketErrorCode + ' after ' + $ok + ' that worked, ' + $bad + ' failed') }
+    $s.Dispose(); Start-Sleep -Milliseconds 100
+    if (($ok + $bad) % 3000 -eq 0) { [Console]::WriteLine('PROBE so far ' + $ok + ' worked, ' + $bad + ' failed') }
+  }`], { stdio: ['ignore', 'inherit', 'inherit'] });
+const until = Date.now() + 40 * 60_000;
+let runs = 0, red = 0, tests = 0;
+while (Date.now() < until) {
+  const result = await run(tool, { atOnce: 4, warm: false, pause: 200 });
+  const said = result.said().replaceAll(/\x1b\[[\d;]*m/g, '');
+  const failed = Number(/(\d+) failed/.exec(said)?.[1] ?? 0);
+  const lines = say('netstat', '-ano', '-p', 'TCP').split('\n');
+  const waits = lines.filter((line) => line.includes('TIME_WAIT'));
+  runs++; red += failed ? 1 : 0; tests += failed;
+  console.log(`PORTS ${job} run ${runs} ended ${new Date().toISOString().slice(11, 19)}: ${result.seconds.toFixed(1)} s, ${failed} failed, waiting ${waits.length}, of these to the app ${waits.filter((line) => line.includes(':4199')).length}, all ${lines.length}`);
+  if (failed) {
+    console.log([...new Set(said.match(/net::ERR_\w+[^\n]*|✗[^\n]*|✘[^\n]*/g))].slice(0, 30).join('\n'));
+    console.log('BOUND', say('powershell', '-NoProfile', '-Command', 'Get-NetTCPConnection | Group-Object State, OwningProcess | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Count) $($_.Name)" }'));
+  }
+}
+probe.kill();
+console.log(`SUMS ${job}: ${runs} runs, ${red} red, ${tests} tests failed`);
 end();

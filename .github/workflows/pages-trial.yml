@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [many, few, kept]
+        suite: [everytest, playwright, orderly]
     name: ${{ matrix.suite }}
     runs-on: windows-2025
     timeout-minutes: 120
@@ -36,4 +36,4 @@ jobs:
       - run: node bench/ports.mjs
         env:
           SUITE: ${{ matrix.suite }}
-        timeout-minutes: 30
+        timeout-minutes: 55

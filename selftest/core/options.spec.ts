@@ -74,6 +74,19 @@ const IN_ORDER = [
   '-j1 --browser=Chromium a.spec',
 ];
 
+/** What is run in a suite with a tsconfig in several folders. */
+const NAMED = [
+  '',
+  '--tsconfig=other/tsconfig.json',
+  '--tsconfig=nowhere.json',
+  '--config=named.config.ts',
+  '--config=named.config.ts --tsconfig=tsconfig.json',
+  '--config=missing.config.ts',
+  '--config=number.config.ts',
+  '--config=uses.config.ts',
+  '--config=uses.config.ts --tsconfig=other/tsconfig.json',
+];
+
 /** How every test ended, and what the tests wrote down. */
 async function outcome(project: Project, commands: string[], env = {}) {
   let ran;
@@ -115,6 +128,16 @@ for (const given of COMMANDS) {
   test(`everytest check ${title}`, async ({ project }) => {
     expect(await outcome(project, commands)).toMatchSnapshot(file(title));
   });
+}
+
+for (const runtime of ['native', 'node']) {
+  for (const command of NAMED) {
+    test(`names, in ${runtime === 'node' ? 'Node' : 'Rust'}: everytest check ${command}`, async ({ project }) => {
+      rmSync(project.at('tests'), { recursive: true });
+      project.copy(join(__dirname, 'suites/tsconfig'));
+      expect(await outcome(project, [command], { EVERYTEST_RUNTIME: runtime })).toMatchSnapshot(file(`names ${command}`));
+    });
+  }
 }
 
 for (const command of IN_ORDER) {

@@ -135,3 +135,8 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo test --locked --no-fail-fast -p everytest-protocol -p everytest-plugin-sdk -p everytest-engine -p everytest-remote -p everytest-ssh -p everytest
+      - run: cargo build --locked -p everytest -p everytest-ssh
+      # this machine checks a project on itself over its own SSH server
+      - run: selftest/remote/windows.ps1 "$PWD/target/debug"
+        shell: pwsh
+        timeout-minutes: 15

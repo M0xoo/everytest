@@ -62,6 +62,8 @@ pub struct Console {
     shared: Arc<Shared>,
     /// The worker that prints here.
     worker: Option<usize>,
+    /// The test that does, if what it prints says so itself.
+    test: Option<String>,
 }
 
 #[derive(Default)]
@@ -153,7 +155,8 @@ impl Console {
     }
 
     fn printed(&self, text: &str, is_error: bool) {
-        let test = self.worker.and_then(|worker| self.shared.running.lock().unwrap().get(&worker).cloned());
+        let running = || self.worker.and_then(|worker| self.shared.running.lock().unwrap().get(&worker).cloned());
+        let test = self.test.clone().or_else(running);
         self.share(Event::Printed { text: text.to_owned(), is_error, test });
     }
 
@@ -166,6 +169,16 @@ impl Console {
     /// The same for one worker.
     pub fn of(&self, worker: usize) -> Self {
         Self { worker: Some(worker), ..self.clone() }
+    }
+
+    /// From here on the output like `kind` is of `test`. What came before belongs to no test.
+    pub fn turn_to(&mut self, test: &str, kind: &impl Fn(String) -> Output) {
+        self.test = Some(test.to_owned());
+        let kind = std::mem::discriminant(&kind(String::new()));
+        let mut told = self.shared.told.lock().unwrap();
+        if let Some(told) = self.worker.and_then(|worker| told.get_mut(&worker)) {
+            told.retain(|output| std::mem::discriminant(output) != kind);
+        }
     }
 
     /// What the tests of this worker printed since this was asked last.
@@ -403,6 +416,8 @@ impl Console {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::watch;
+
     use super::*;
 
     #[test]
@@ -442,5 +457,32 @@ mod tests {
             event(r#"{"event":"ended","test":"a","status":"failed","duration":1,"kept":false,"errors":[],"page_errors":[]}"#)
         });
         assert!(heard().contains("\"request\""));
+    }
+
+    #[tokio::test]
+    async fn what_a_test_prints_is_its_own_however_late_its_beginning_is_heard_of() {
+        let console = Console::default().of(1);
+        let (reader, mut told) = mpsc::unbounded_channel();
+        console.connect(Some(reader));
+        console.shared.is_watched.store(true, Ordering::Relaxed);
+        console.shared.is_followed.store(true, Ordering::Relaxed);
+        console.began("a", 0, false, 1);
+
+        let (marks, ends) = watch::channel(0);
+        let printed: &[u8] = b"loading\n\0b\0\nfrom b\nno end\0\0\n";
+        crate::worker::forward(printed, Output::Out, console.clone(), Some(marks)).await;
+
+        let mut heard = Vec::new();
+        while let Ok(output) = told.try_recv() {
+            let Output::Event(event) = output else { continue };
+            if let Event::Printed { text, test, .. } = *event {
+                heard.push((text, test.unwrap_or_default()));
+            }
+        }
+        let own = |text: &str, test: &str| (text.to_owned(), test.to_owned());
+        assert_eq!(heard, [own("loading\n", "a"), own("from b\n", "b"), own("no end", "b")]);
+        let kept = console.take();
+        assert!(matches!(&kept[..], [Output::Out(first), Output::Out(last)] if first == "from b\n" && last == "no end"));
+        assert_eq!(*ends.borrow(), 1);
     }
 }

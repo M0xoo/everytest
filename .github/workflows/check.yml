@@ -76,10 +76,11 @@ jobs:
       matrix:
         include:
           # every test judged as Playwright judges it, whether Rust or Node runs it
+          # on a screen that does not start anew, and let nobody in meanwhile, when its last program leaves,
           # and with frames of other sites in processes of their own, as in a full Chrome
           - name: verdicts
             run: |
-              xvfb-run -a node compare.mjs "$EVERYTEST"
+              xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$EVERYTEST"
               EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
           # the project's own reporters, merged shards and the page, which Playwright writes, and
           # what suites of real projects need, one small project each;
@@ -94,7 +95,7 @@ jobs:
           # what programs that show a run get to know, no password in anything that is written, and one spec per feature, which Rust runs without any help from Node
           - name: verdicts with Node, watch, features, examples
             run: |
-              EVERYTEST_RUNTIME=node xvfb-run -a node compare.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$EVERYTEST"
               node watch.mjs "$EVERYTEST"
               EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
               node mask.mjs "$EVERYTEST"
@@ -201,6 +202,14 @@ jobs:
           name: programs
       - run: tar -xzf programs.tar.gz
       - run: node selftest/run.mjs
+      # how the pages of the server look, for people to see
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures of the pages
+          path: selftest/pages/.everytest/pictures
+          include-hidden-files: true
+          retention-days: 7
   # The rule for main asks for this one: green only if all of them are. GitHub takes a job that was
   # skipped for a green one, so this one always runs, and is red for a draft.
   check:

@@ -132,6 +132,7 @@ jobs:
           name: release
           path: |
             target/dist/*.tar.gz
+            target/dist/SHA256SUMS
             target/dist/npm
           if-no-files-found: error
 

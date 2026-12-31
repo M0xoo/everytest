@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use everytest_protocol::machines::Wants;
+use everytest_protocol::machines::{Reach, Wants};
 use serde::{Deserialize, Serialize};
 
 use crate::{jobs::Running, story::Reason};
@@ -29,6 +29,9 @@ pub const CLOCK: &str = "/v1/clock";
 #[serde(rename_all = "camelCase")]
 pub struct About {
     pub version: String,
+    /// The oldest command that it takes.
+    #[serde(default)]
+    pub oldest: String,
     /// What `--on` calls this server.
     pub on: String,
     pub sign_in: Vec<Way>,
@@ -477,6 +480,16 @@ pub struct Tested {
     pub id: String,
     pub tests: usize,
     pub failing: usize,
+}
+
+/// How whoever began a run gets onto its machine.
+#[derive(Serialize)]
+pub struct OnMachine {
+    /// Whether it can be used. If not, ask again a moment later.
+    pub is_on: bool,
+    /// If there is none, all goes through the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
 }
 
 #[derive(Serialize, Deserialize)]

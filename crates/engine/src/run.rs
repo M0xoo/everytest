@@ -398,7 +398,7 @@ impl Engine {
             }
             Ok(Outcome::Finished(passed)) => {
                 self.crew.stop().await;
-                Ok(passed)
+                Ok(passed && self.crew.run.as_ref().is_none_or(|run| run.is_clean))
             }
             Err(error) => {
                 self.crew.stop().await;
@@ -1374,7 +1374,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_)
+            | FromWorker::Secrets(_)
             | FromWorker::Doing(_)
+            | FromWorker::NotCleanedUp { .. }
             | FromWorker::Collected(_)
             | FromWorker::GlobalDone { .. }
             | FromWorker::CarriedOn(_) => {}
@@ -1616,6 +1618,8 @@ struct Run {
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,
     leaves: Vec<PathBuf>,
+    /// Whether everything that belongs to no single test could end.
+    is_clean: bool,
 }
 
 impl Run {
@@ -1632,6 +1636,7 @@ impl Run {
             most_in_node: 0,
             settled: None,
             leaves: Vec::new(),
+            is_clean: true,
         }
     }
 }
@@ -1798,12 +1803,17 @@ impl Crew {
                 return Ok((worker, Notice::Stuck(why)));
             }
             match tokio::time::timeout(check, self.notices.recv()).await {
-                Ok(Some((id, notice))) if let Some(hired) = self.workers.get_mut(&id) => {
-                    hired.doing = match &notice {
-                        Notice::Message(message) if let FromWorker::Doing(doing) = &**message => Busy::of(doing),
-                        _ => return Ok((id, notice)),
-                    };
-                }
+                Ok(Some((id, notice))) if let Some(hired) = self.workers.get_mut(&id) => match &notice {
+                    Notice::Message(message) if let FromWorker::Doing(doing) = &**message => hired.doing = Busy::of(doing),
+                    Notice::Message(message) if let FromWorker::NotCleanedUp { why } = &**message => {
+                        self.launcher.console.error_line(format_args!("  ! {why}"));
+                        self.run.iter_mut().for_each(|run| run.is_clean = false);
+                    }
+                    _ => {
+                        hired.doing = None;
+                        return Ok((id, notice));
+                    }
+                },
                 // One that was never used, or belonged to an earlier run.
                 Ok(Some((id, _))) => self.waiting.retain(|(waiting, _)| *waiting != id),
                 Ok(None) => return Err(Error::Setup("every worker is gone".into())),

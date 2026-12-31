@@ -335,6 +335,7 @@ pub fn create_private(folder: &Path) -> io::Result<()> {
 /// Ends what the engine keeps, unless a run is going on. Right after one the engine is busy for a moment.
 async fn end(engine: &Mutex<Engine>) {
     if let Ok(mut engine) = timeout(Duration::from_secs(1), engine.lock()).await {
+        engine.let_go().await;
         engine.end().await;
     }
 }

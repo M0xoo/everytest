@@ -437,11 +437,6 @@ impl Engine {
             self.crew.let_go(kept).await;
         }
     }
-
-    pub async fn end(&mut self) {
-        self.let_go().await;
-        self.crew.launcher.plugins.end().await;
-    }
 }
 
 /// How far a kept test got when it was carried on.

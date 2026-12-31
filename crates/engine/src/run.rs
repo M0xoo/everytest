@@ -390,6 +390,11 @@ impl Engine {
         self.crew.stop().await;
     }
 
+    /// Has the plugins end, and says which of them did not by themselves.
+    pub async fn end(&mut self) -> Vec<String> {
+        self.crew.launcher.plugins.end().await
+    }
+
     /// Lets a kept test clean up after itself.
     pub async fn let_go(&mut self) {
         if let Some(kept) = self.kept.take() {

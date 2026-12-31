@@ -624,6 +624,9 @@ impl<'a> Report<'a> {
             again: Option<String>,
             #[serde(flatten)]
             place: Option<Place>,
+            /// The tries before the last one.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            tried: Vec<Tried>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
@@ -637,9 +640,16 @@ impl<'a> Report<'a> {
             /// Milliseconds since the run began.
             began: u128,
         }
+        #[derive(Serialize)]
+        struct Tried {
+            #[serde(flatten)]
+            place: Place,
+            duration: f64,
+        }
         let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
         let place =
             |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
+        let tried = |run: &Run| Tried { place: place(run), duration: run.result.duration };
         let tests = self
             .entries
             .iter()
@@ -652,6 +662,7 @@ impl<'a> Report<'a> {
                 again: matches!(entry.verdict(), Verdict::Failed | Verdict::SetAside | Verdict::Flaky)
                     .then(|| self.cleaned(self.command(entry.test))),
                 place: entry.runs.last().map(place),
+                tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })

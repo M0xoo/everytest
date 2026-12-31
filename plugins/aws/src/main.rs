@@ -37,8 +37,13 @@ struct Options {
 const OPTIONS: &[(&str, &str)] = &[
     ("table", "The DynamoDB table that keeps the entries"),
     ("bucket", "The S3 bucket that keeps the files"),
-    ("region", "Where both are; without it, AWS_REGION says it"),
+    ("region", "Where all of it is; without it, AWS_REGION says it"),
     ("endpoint", "The address of another server that talks like AWS"),
+    ("image", "For machines: the ARN of what is on their disk"),
+    ("processor", "What the image was made for: arm64 or x64"),
+    ("memory", "What the image was made for, in GB"),
+    ("start", "What a start costs at most, in dollars"),
+    ("minute", "What a minute costs at most, in dollars"),
 ];
 
 struct Plug;

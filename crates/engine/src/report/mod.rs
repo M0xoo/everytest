@@ -67,6 +67,8 @@ pub struct Report<'a> {
     pub again: Again,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
+    /// Another file for what failed, as Playwright writes it.
+    pub last_run: Option<PathBuf>,
 }
 
 struct Entry<'a> {
@@ -111,6 +113,9 @@ impl Run {
             line: error.location.as_ref().map(|at| at.line),
             snippet: error.snippet.clone(),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
         let attachment = |given: &Value| {
@@ -130,12 +135,12 @@ impl Run {
             test: test.id.clone(),
             attempt,
             status: self.status().to_owned(),
-            is_failure: self.result.status == Status::Failed && !test.is_aside(),
+            is_failure: Some(self.result.status == Status::Failed && !test.is_aside()),
             is_aside: self.result.status == Status::Failed && test.is_aside(),
             tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
             annotations: annotations.iter().filter_map(note).collect(),
             attachments: self.result.attachments.iter().filter_map(attachment).collect(),
@@ -253,6 +258,7 @@ impl<'a> Report<'a> {
             workers: 1,
             again: Again::default(),
             stopped: None,
+            last_run: None,
         }
     }
 
@@ -372,6 +378,7 @@ impl<'a> Report<'a> {
         self.write_file(&totals, elapsed)?;
         let is_flaky = |entry: &Entry| entry.verdict() == Verdict::Flaky && !entry.test.is_aside();
         let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && self.entries.iter().any(is_flaky));
+        self.write_last_run(passed)?;
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
     }
@@ -530,14 +537,10 @@ impl<'a> Report<'a> {
             text += &outline(page);
         }
         text.extend(result.views.iter().map(sight));
-        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
-        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let place = format!("{}:{}", file.display(), test.line);
-        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
-        let finds = self.repeated(&self.again.finds);
-        let _ = write!(text, "\n    Run it again: everytest check {on}{place}{}", finds.as_deref().unwrap_or_default());
+        let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
-            let others = finds.and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            let others =
+                self.repeated(&self.again.finds).and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
             text.push_str(others.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
             text.push_str(if others.is_some() {
@@ -552,6 +555,15 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// What runs `test` again, from its start.
+    fn command(&self, test: &Test) -> String {
+        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
+        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
+        format!("everytest check {on}{place}{}", self.repeated(&self.again.finds).unwrap_or_default())
     }
 
     /// Options for the command line, unless they would show a secret.
@@ -595,6 +607,18 @@ impl<'a> Report<'a> {
         if self.color { format!("\x1b[{style}m{text}\x1b[0m") } else { text.to_owned() }
     }
 
+    /// Writes what failed or never ran as Playwright does, if a file for it was named.
+    fn write_last_run(&self, passed: bool) -> Result<()> {
+        let Some(file) = &self.last_run else { return Ok(()) };
+        let is_open = |entry: &&Entry| matches!(entry.verdict(), Verdict::Failed | Verdict::DidNotRun | Verdict::Interrupted);
+        let failed: Vec<_> = self.entries.iter().filter(is_open).map(|entry| &entry.test.id).collect();
+        let content = serde_json::json!({ "status": if passed { "passed" } else { "failed" }, "failedTests": failed });
+        file.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(file, format!("{content:#}")))
+            .map_err(Error::io(format!("cannot write {}", file.display())))
+    }
+
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
@@ -614,6 +638,9 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            /// The command that runs it again, if it failed.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            again: Option<String>,
             #[serde(flatten)]
             place: Option<Place>,
             /// The tries before the last one.
@@ -651,6 +678,8 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                again: matches!(entry.verdict(), Verdict::Failed | Verdict::SetAside | Verdict::Flaky)
+                    .then(|| self.cleaned(self.command(entry.test))),
                 place: entry.runs.last().map(place),
                 tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),

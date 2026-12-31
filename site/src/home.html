@@ -4,14 +4,13 @@
 <div class="bays" role="group" aria-label="Choose what to test"></div>
 <div class="wrap demo"><div><pre id="code"></pre></div><div class="side"><ul class="runs"></ul><button class="plain" id="all">Run all five</button></div></div>
 
-<section class="ask" id="agent"><div class="wrap split"><div class="txt"><h2>Ask your agent</h2><p>Paste the prompt into your coding agent, in the project you want to test. It builds EveryTest and runs your tests.</p><p>The first release is on its way. Until then, you build EveryTest from source, which needs <a href="https://rustup.rs">Rust</a>. To do it yourself, use the terminal commands.</p></div>
+<section class="ask" id="agent"><div class="wrap split"><div class="txt"><h2>Ask your agent</h2><p>Paste the prompt into your coding agent, in the project you want to test. It installs EveryTest and runs your tests.</p><p>The first release is on its way. Until then, you get a preview, in which things will change. To do it yourself, use the terminal commands.</p></div>
 <div><div class="ways" role="group" aria-label="Set up with"><button aria-pressed="true" data-way="agent">Agent</button><button aria-pressed="false" data-way="terminal">Terminal</button></div>
 <figure class="code" data-way="agent"><pre class="prompt">Set up EveryTest from <span class="url">https://github.com/M0xoo/everytest</span> and read its skill. Then run this project's tests with it, or write a first one if there are none.</pre></figure>
-<figure class="code" data-way="terminal" hidden><pre class="sh">git clone https://github.com/M0xoo/everytest
-cd everytest &amp;&amp; cargo build --release
+<figure class="code" data-way="terminal" hidden><pre class="sh">curl -fsSL https://everytest.dev/install.sh | sh
 
-cd ../your-project
-../everytest/target/release/everytest check</pre></figure></div></div></section>
+cd your-project
+everytest check</pre></figure></div></div></section>
 
 <section class="plug" id="plugins"><div class="wrap">
 <div class="head"><h2>Everything is a plugin, and you can write one alone</h2><p>If a program can drive it, EveryTest can test it. A plugin is a small program in any language. It lists what it can do, and each entry becomes a method in your tests.</p></div>
@@ -71,9 +70,8 @@ The page then: http://127.0.0.1:4391/cart "Tinmug"
 
 {{look}}
 </main>
-<section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Try it on your project</h2><p>The first release is on its way. Until then, build it from source once, then run it in a folder that has Playwright tests, or write your first test for a terminal program.</p></div><pre>git clone https://github.com/M0xoo/everytest
-cd everytest &amp;&amp; cargo build --release
+<section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Try it on your project</h2><p>The first release is on its way. Until then, install the preview, then run it in a folder that has Playwright tests, or write your first test for a terminal program.</p></div><pre>curl -fsSL https://everytest.dev/install.sh | sh
 
-cd ../your-project
-../everytest/target/release/everytest check</pre></div>
+cd your-project
+everytest check</pre></div>
 {{footer}}</div></section>

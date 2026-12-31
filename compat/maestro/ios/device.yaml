@@ -1,0 +1,13 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- setDarkMode: enabled
+- assertDarkMode
+- toggleDarkMode
+- assertLightMode
+- setLocation:
+    latitude: 52.3676
+    longitude: 4.9041
+- setOrientation: LANDSCAPE_LEFT
+- setOrientation: PORTRAIT
+- assertVisible: "Accessibility"

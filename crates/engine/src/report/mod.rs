@@ -11,9 +11,10 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    thread::available_parallelism,
+    process::{self, Child, Command, Stdio},
+    thread::{JoinHandle, available_parallelism, sleep, spawn},
     time::{Duration, SystemTime},
 };
 
@@ -29,7 +30,7 @@ use crate::{
     event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
     parts,
-    run::Again,
+    run::{Again, Busy, Late},
     runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -72,6 +73,18 @@ pub struct Report<'a> {
     pub last_run: Option<PathBuf>,
     /// Whether another machine makes the report, and is told everything.
     pub is_told: bool,
+    /// How long a report of Playwright may take.
+    pub longest: Option<Duration>,
+}
+
+/// Reads all of it, so that whoever writes it never has to wait.
+fn read(mut source: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    spawn(move || {
+        let mut text = Vec::new();
+        // What came before it broke is still worth showing.
+        let _ = source.as_mut().map(|source| source.read_to_end(&mut text));
+        text
+    })
 }
 
 struct Entry<'a> {
@@ -300,6 +313,7 @@ impl<'a> Report<'a> {
             again: Again::default(),
             stopped: None,
             last_run: None,
+            longest: None,
             is_told: false,
         }
     }
@@ -477,7 +491,8 @@ impl<'a> Report<'a> {
             .and_then(|()| fs::write(folder.join("reporters.json"), known.to_string()))
             .and_then(|()| fs::write(folder.join("report.zip"), blob::write(self, elapsed, passed)))
             .map_err(Error::io(format!("cannot write to {}", folder.display())))?;
-        let done = Command::new("node")
+        let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
+        let started = Command::new("node")
             .arg("--disable-warning=ExperimentalWarning")
             .arg(runtime::script("reports.mjs")?)
             .current_dir(&self.config.root)
@@ -486,10 +501,14 @@ impl<'a> Report<'a> {
             .env("EVERYTEST_REPORTS", &folder)
             .env("PLAYWRIGHT_HTML_OPEN", "never")
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let done = self.wait(started, &format!("The {} report", names.join(", ")))?;
         let has_finished = folder.join("finished").exists();
         let _ = fs::remove_dir_all(&folder);
+        let Some(done) = done else { return Ok(false) };
         for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
             let text = String::from_utf8_lossy(&text);
             match text.trim_end() {
@@ -499,10 +518,33 @@ impl<'a> Report<'a> {
             }
         }
         if !has_finished && done.status.success() {
-            let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
             self.console.error_line(format_args!("  ! no {} report: Playwright ended before it was written", names.join(", ")));
         }
         Ok(has_finished && done.status.success())
+    }
+
+    /// Waits for `process` to end, and answers with nothing if it took longer than it may.
+    fn wait(&self, mut process: Child, what: &str) -> Result<Option<process::Output>> {
+        const LOOKS_EVERY: Duration = Duration::from_millis(5);
+        let (stdout, stderr) = (read(process.stdout.take()), read(process.stderr.take()));
+        let mut busy = Busy::without_limit(what);
+        loop {
+            if let Some(status) = process.try_wait().map_err(Error::io("cannot wait for Node"))? {
+                let [stdout, stderr] = [stdout, stderr].map(|text| text.join().unwrap_or_default());
+                return Ok(Some(process::Output { status, stdout, stderr }));
+            }
+            match busy.late(self.longest) {
+                Some(Late::Long(why)) => self.console.error_line(format_args!("  ! {why}")),
+                Some(Late::Stuck(why)) => {
+                    self.console.error_line(format_args!("  ! {why}"));
+                    // It may have ended by itself just now.
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    return Ok(None);
+                }
+                None => sleep(LOOKS_EVERY),
+            }
+        }
     }
 
     /// Messages for GitHub to show next to the code.

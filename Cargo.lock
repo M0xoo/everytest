@@ -990,6 +990,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.23.1",
  "everytest-plugin-sdk",
+ "png",
  "serde_json",
  "tokio",
 ]
@@ -1377,6 +1378,7 @@ dependencies = [
  "base64 0.23.1",
  "everytest-plugin-sdk",
  "rusqlite",
+ "rustix",
  "serde_json",
  "tokio",
 ]
@@ -1423,6 +1425,19 @@ dependencies = [
  "base64 0.23.1",
  "everytest-plugin-sdk",
  "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "everytest-web-plugin"
+version = "0.0.1"
+dependencies = [
+ "base64 0.23.1",
+ "everytest-app-sdk",
+ "everytest-chromium",
+ "everytest-plugin-sdk",
  "serde",
  "serde_json",
  "tokio",

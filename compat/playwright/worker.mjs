@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
-import { basename, join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loaded, toJavaScript } from './loader.mjs';
@@ -53,6 +53,8 @@ function* testsIn(suite) {
 }
 
 const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test.title].filter(Boolean);
+/** Whether given apart or written in a title, from the outside in. */
+const tagsOf = (test) => [...test.suite.path, test].flatMap(({ title, tags }) => [...(title.match(/@\S+/g) ?? []), ...tags]);
 /** What `Mask::read_env` in crates/protocol/src/mask.rs hides, for the names of folders. */
 const NAMES_A_SECRET = /(?:^|_)(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)$|(?:API_KEY|ACCESS_KEY|PRIVATE_KEY)$/i;
 const withoutSecrets = (title) => Object.entries(process.env)
@@ -95,6 +97,24 @@ function mark(id = '') {
 }
 
 const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
+
+/** Text with a dash for whatever is awkward in a path. */
+const forPath = (text) => text.replace(/[\x00-\x2c\x2e\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]+/g, '-');
+
+/** The folder for what a test makes, as Playwright and `run.rs` in crates/engine/src/native name it. */
+function folderOf(file, title) {
+  const LONGEST = 60;
+  let shown = withoutSecrets(title);
+  // Without what is hidden, it could be the title of another test.
+  if (shown !== title) shown += ` ${hash(title).slice(0, 5)}`;
+  const name = `${file.replace(/(\.(spec|test))\.[^.]+$/, '').replaceAll(sep, '-')}-${forPath(shown)}`;
+  const characters = [...name];
+  if (characters.length <= LONGEST) return name;
+  const middle = `-${hash(name).slice(0, 5)}-`;
+  const left = LONGEST - middle.length;
+  const start = Math.floor(left / 2);
+  return characters.slice(0, start).join('') + middle + characters.slice(start - left).join('');
+}
 
 /** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
 function idOf(project, path, titles, round) {
@@ -147,7 +167,8 @@ async function collectAll({ projects, filters, ...given }) {
       declared[path] = count;
       for (const [index, test] of all.entries()) {
         const titles = titlesOf(test);
-        const full = [project.name, local, ...titles].join(' ');
+        const tags = tagsOf(test).filter((tag) => !titles.join(' ').includes(tag));
+        const full = [project.name, local, ...titles, ...tags].join(' ');
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
@@ -160,7 +181,7 @@ async function collectAll({ projects, filters, ...given }) {
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
-            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, tags, all_tags: tagsOf(test), line: test.line, column: test.column, only: isOnly(test), round,
             annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
@@ -230,12 +251,12 @@ class RunningTest {
     this.#expect();
     this.setTimeout(this.limit);
     const running = this;
-    const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
-      + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
+    const folder = folderOf(relative(project.testDir, file), titlesOf(test).join(' '))
+      + [project.name && `-${forPath(project.name)}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
-      title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
+      title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], tags: tagsOf(test), file, line: test.line, column: test.column,
       retry: attempt, repeatEachIndex: round, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
-      annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, slug), snapshotSuffix: '',
+      annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, folder), snapshotSuffix: '',
       outputPath: (...parts) => {
         mkdirSync(this.info.outputDir, { recursive: true });
         return join(this.info.outputDir, ...parts);
@@ -264,6 +285,10 @@ class RunningTest {
 
   annotate(type, description) {
     this.annotations.push({ type, description });
+    this.obey(type, description);
+  }
+
+  obey(type, description) {
     if (type === 'skip' || type === 'fixme') throw new Skipped(description ?? '');
     if (type === 'fail') this.expected = 'failed';
     if (type === 'slow') this.setTimeout(this.limit * 3);
@@ -399,9 +424,9 @@ class TestRun {
   }
 
   #annotate(test) {
-    for (const { type, description } of [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations]) {
-      if (['skip', 'fixme', 'fail', 'slow'].includes(type)) this.running.annotate(type, description);
-    }
+    const given = [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations];
+    this.running.annotations.push(...given);
+    for (const { type, description } of given) this.running.obey(type, description);
   }
 
   /** Whether the answer to a condition is the same for all tests of its suite. */
@@ -455,6 +480,8 @@ class TestRun {
     doing('Looking at the page');
     const { page, target } = this.running.lastCall;
     this.page = await Promise.race([page._look(target), sleep(2000, null, { ref: false })]).catch(() => null);
+    const unloaded = this.page?.unloaded;
+    if (unloaded) unloaded.asked = now() - this.running.startedAt - unloaded.asked;
   }
 
   /** Milliseconds a new attempt would not have to spend again, or nothing when this one cannot be carried on. */
@@ -767,7 +794,9 @@ const HANDLERS = {
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
         plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
-        projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
+        projects: projects.map(({ name, dependencies, teardown, use, workers }) => ({
+          name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium', workers: workers === undefined ? null : String(workers),
+        })),
         settled: pack(config.source),
       },
     });

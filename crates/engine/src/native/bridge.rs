@@ -29,7 +29,7 @@ use super::{
     journal::perform,
     steps::record,
     value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
-    web::{self, Address, Bytes},
+    web::{self, Address, Bytes, Memory},
 };
 use crate::{
     door::{self, Door},
@@ -353,6 +353,8 @@ impl Helper {
                     json!({ "$": kind, "items": all(&items)? })
                 } else if let Some(bytes) = value.as_host::<Bytes>() {
                     json!({ "$": "bytes", "value": web::to_base64(&bytes.0) })
+                } else if let Some(memory) = value.as_host::<Memory>() {
+                    json!({ "$": "memory", "value": web::to_base64(&memory.0) })
                 } else if value.as_host::<Big>().is_some() {
                     json!({ "$": "bigint", "value": value.to_text() })
                 } else if value.as_host::<Address>().is_some() {
@@ -544,6 +546,11 @@ impl Remote {
         let helper = self.helper()?;
         let value = helper.pack(value)?;
         helper.ask(world, "set", json!({ "id": self.id, "name": name, "value": value })).await.map(drop)
+    }
+
+    /// The type and the bytes of a `FormData`, as the option `name` of a request sends it.
+    pub async fn form(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
+        self.helper()?.ask(world, "form", json!({ "id": self.id, "name": name })).await
     }
 
     /// Its items, for a loop or a spread.

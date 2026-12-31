@@ -1,6 +1,6 @@
 //! What something to test has to be able to do.
 
-use std::{env, path::Path, time::Duration};
+use std::{env, path::Path, pin::pin, time::Duration};
 
 use everytest_engine::{
     Error, Result,
@@ -12,7 +12,7 @@ use everytest_protocol::{
 use serde_json::{Map, Value};
 use tokio::time::timeout;
 
-use super::{Checked, Checks, SOON, close, later, open, options_of};
+use super::{Checked, Checks, SOON, close, later, options_of};
 use crate::plugin::Plugin;
 
 /// What `plugin new` calls it. In `hello` it has no kind.
@@ -20,7 +20,9 @@ pub const KIND: &str = "fixture";
 
 /// How long a check of the plugin gets, and how much later its answer may come.
 const SHORT: Duration = Duration::from_millis(300);
-const LATE: Duration = Duration::from_secs(2);
+const LATE: Duration = Duration::from_secs(5);
+/// As long as a test waits for a device to start, or for one that others use.
+const LONGEST_OPENING: Duration = Duration::from_secs(600);
 
 /// Sees whether tests can use a plugin, and answers whether they can.
 pub async fn examine(program: &Path, name: &str, directory: &Path, options: &Map<String, Value>) -> Result<bool> {
@@ -82,18 +84,32 @@ fn actions(actions: &[Action]) -> Checked {
     if names.is_empty() { Err("its `actions` have nothing that a test can call".into()) } else { Ok(names.join(", ")) }
 }
 
+async fn open(plugin: &Plugin, setup: &Setup) -> std::result::Result<SessionId, String> {
+    let opened = timeout(LONGEST_OPENING, plugin.open(setup)).await.map_err(|_| "`open` was not answered in 10 minutes")?;
+    opened.map(|(session, _)| session).map_err(|error| format!("`open` failed: {error}"))
+}
+
 async fn whole(plugin: &Plugin, setup: &Setup) -> Checked {
     let session = open(plugin, setup).await?;
     close(plugin, session).await
 }
 
 async fn two(plugin: &Plugin, setup: &Setup) -> Checked {
-    let (first, second) = (open(plugin, setup).await?, open(plugin, setup).await?);
+    let first = open(plugin, setup).await?;
+    let mut other = pin!(open(plugin, setup));
+    let Ok(second) = timeout(SOON, &mut other).await else {
+        // One that has a single device keeps the next test waiting for it.
+        close(plugin, first).await?;
+        close(plugin, other.await?).await?;
+        return Ok("one after the other".into());
+    };
+    let second = second?;
     if first == second {
         return Err("both have the same session".into());
     }
     close(plugin, first).await?;
-    close(plugin, second).await.map_err(|problem| format!("after the other one was closed, {problem}"))
+    close(plugin, second).await.map_err(|problem| format!("after the other one was closed, {problem}"))?;
+    Ok(String::new())
 }
 
 /// Asks for one action, and answers with nothing if there was no answer in time.
@@ -123,9 +139,10 @@ async fn give_up<'p>(plugin: &'p Plugin, setup: &Setup) -> std::result::Result<(
         for not in [false, true] {
             let usage = Usage { not, timeout: SHORT.as_millis() as u64, ..Usage::default() };
             let answer = call(plugin, session, name, &usage).await;
-            let answer = answer.ok_or_else(|| {
-                format!("`{name}` got {} ms and had not answered {} s later", SHORT.as_millis(), LATE.as_secs())
-            })?;
+            let Some(answer) = answer else {
+                plugin.tell(Method::Close, session);
+                return Err(format!("`{name}` got {} ms and had not answered {} s later", SHORT.as_millis(), LATE.as_secs()));
+            };
             if matches!(&answer, Err(error) if error.code == ErrorCode::Closed) {
                 return Err(format!("`{name}` without arguments ended it"));
             }

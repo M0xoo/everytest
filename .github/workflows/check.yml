@@ -251,5 +251,6 @@ jobs:
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android
+      - run: target/release/everytest plugin check android package=com.android.settings keepData=true
       - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
         working-directory: plugins/android/tests/permissions

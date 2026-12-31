@@ -169,6 +169,8 @@ jobs:
         env:
           REDIS_URL: ${{ matrix.image }}
       - if: always()
+        run: target/release/everytest plugin check redis "server=$SELFTEST_REDIS_IMAGE"
+      - if: always()
         run: node selftest/run.mjs services -- redis
   mongodb:
     if: ${{ !github.event.pull_request.draft }}
@@ -202,6 +204,8 @@ jobs:
           MONGODB_URL: ${{ matrix.image }}
           MONGOSH: docker exec running mongosh
       - if: always()
+        run: target/release/everytest plugin check mongodb "server=$SELFTEST_MONGODB_IMAGE"
+      - if: always()
         run: node selftest/run.mjs services -- mongodb
   rabbitmq:
     if: ${{ !github.event.pull_request.draft }}
@@ -234,6 +238,8 @@ jobs:
         env:
           RABBITMQ_URL: ${{ matrix.image }}
       - if: always()
+        run: target/release/everytest plugin check rabbitmq "server=$SELFTEST_RABBITMQ_IMAGE"
+      - if: always()
         run: node selftest/run.mjs services -- rabbitmq
   kafka:
     if: ${{ !github.event.pull_request.draft }}
@@ -264,6 +270,8 @@ jobs:
         working-directory: examples/kafka
         env:
           KAFKA_IMAGE: ${{ matrix.image }}
+      - if: always()
+        run: target/release/everytest plugin check kafka "server=$SELFTEST_KAFKA_IMAGE"
       - if: always()
         run: node selftest/run.mjs services -- kafka
   mail:
@@ -312,6 +320,8 @@ jobs:
         working-directory: examples/s3
         env:
           S3_URL: ${{ matrix.image }}
+      - if: always()
+        run: target/release/everytest plugin check s3 "server=$SELFTEST_S3_IMAGE"
       - if: always()
         run: node selftest/run.mjs services -- s3
   docs:

@@ -202,6 +202,20 @@ impl Page {
         self.tab.state.borrow().main().url.clone()
     }
 
+    /// Whether it stands for a service worker.
+    pub fn is_service(&self) -> bool {
+        self.tab.state.borrow().is_service
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tab.state.borrow().closed
+    }
+
+    /// The frames in it right now with those they are in, the main one without any.
+    pub fn frames(&self) -> Vec<(String, Option<String>)> {
+        self.tab.state.borrow().frames.iter().map(|(id, frame)| (id.clone(), frame.parent.clone())).collect()
+    }
+
     pub async fn close(&self) -> Result<()> {
         self.tab.state.send_modify(|state| state.closed = true);
         self.tab.cdp.unsubscribe(&self.tab.session);
@@ -288,6 +302,8 @@ impl Page {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
+        let is_bare = ["localhost", "127.0.0.1"].iter().any(|host| url.starts_with(host));
+        let url = &if is_bare { format!("http://{url}") } else { url.to_owned() };
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let mut wanted = json!({ "url": url, "frameId": frame });
         if let Some(referrer) = referrer {

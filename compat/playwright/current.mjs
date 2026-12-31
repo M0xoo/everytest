@@ -6,13 +6,40 @@ const steps = new AsyncLocalStorage();
 /** The real time; a test that is replayed sees the time of its first run. */
 export const now = Date.now;
 
-export const current = { connection: null, config: null, project: null, test: null, journal: null };
+export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null };
 
 /** Milliseconds a call may take: its own limit, but never past the end of the test. */
 export function timeLeft(limit) {
   const untilDeadline = current.test ? Math.max(1, current.test.deadline - now()) : Infinity;
   const left = Math.min(limit || Infinity, untilDeadline);
   return Number.isFinite(left) ? Math.ceil(left) : 24 * 60 * 60 * 1000;
+}
+
+/** Tells the engine what this worker does from now on, and how many milliseconds that may still take. Nothing may take for ever. */
+export const doing = (what, left = Infinity) => current.connection.send({ doing: { what, left: Number.isFinite(left) ? Math.max(0, Math.round(left)) : null } });
+
+/** Does `work` for as long as `time`, which `test.setTimeout()` can change meanwhile. Zero is no limit. */
+export async function within(time, exceeded, work) {
+  const began = now();
+  const before = current.limit;
+  let timer;
+  let expire;
+  const expired = new Promise((_, reject) => (expire = reject));
+  const set = (time) => {
+    clearTimeout(timer);
+    const left = time ? began + time - now() : Infinity;
+    doing(time ? exceeded(time) : '', left);
+    if (time) timer = setTimeout(() => expire(new Error(`${exceeded(time)}.`)), left);
+  };
+  current.limit = set;
+  set(time);
+  try {
+    return await Promise.race([work(), expired]);
+  } finally {
+    clearTimeout(timer);
+    current.limit = before;
+    doing('Cleaning up');
+  }
 }
 
 /** Records `run` in the test's timeline, nested under the step it happens in. */

@@ -64,7 +64,7 @@ function letGo([id, times]) {
 }
 
 const reference = (thing) => ({
-  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
+  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
 });
 
@@ -236,6 +236,9 @@ async function load({ from, specifier, names: wanted }) {
   const entries = names.map((name) => [name, share(module[name])]);
   // and `require` answers just that
   const isCommon = 'module.exports' in module || isBuiltin(specifier);
+  const whole = Object(module['module.exports'] ?? module.default);
+  // Node cannot see every name before the module runs.
+  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, share(whole[name])]);
   if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
   return { ok: { $: 'object', id: 0, entries } };
 }
@@ -256,6 +259,7 @@ const operations = {
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
+  made: ({ id, by }) => ({ ok: pack(things.get(id) instanceof (by.name ? globalThis[by.name] : things.get(by.id))) }),
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   call({ id, name, args, is_new, awaited }) {
     const thing = things.get(id);

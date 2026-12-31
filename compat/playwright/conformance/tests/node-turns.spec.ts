@@ -1,4 +1,5 @@
 import { once, EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test, expect } from '@playwright/test';
 
@@ -21,4 +22,9 @@ test('goes on when many wait for Node at once', async () => {
     const paths = Array.from({ length: 30 }, async () => (await answer())?.pathname);
     expect(new Set(await Promise.all(paths))).toEqual(new Set(['/there']));
   }
+});
+
+test('gives Node what a function returns, also if it lives in Node', async () => {
+  const read = Readable.from(['four', 'eleven']).map(async (text) => await new Blob([text]).arrayBuffer());
+  expect((await read.toArray()).map((bytes) => bytes.byteLength)).toEqual([4, 6]);
 });

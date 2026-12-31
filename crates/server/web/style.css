@@ -128,7 +128,7 @@ body:has(.side) { display: grid; grid-template-columns: 230px minmax(0, 1fr); gr
 .find { position: relative; color: var(--soft); }
 .find .icon { position: absolute; left: 9px; top: 6px; }
 .find input { width: 240px; padding-left: 31px; border-color: var(--line); color: var(--ink); }
-.find input::placeholder { color: var(--soft); opacity: 1; }
+::placeholder { color: var(--soft); opacity: 1; }
 
 .flat, .body, .middle, .times { flex: 1; overflow-y: auto; }
 .middle { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 8px; padding: 28px 16px; text-align: center; }
@@ -280,7 +280,7 @@ a.run:hover { background: var(--stage); }
 .span .bad { background: var(--red); }
 
 /* projects, keys, people and machines */
-.body { padding: 16px; }
+.body { padding: 16px; container-type: inline-size; }
 .body > * { max-width: 58.5em; }
 .chapter { margin-bottom: 28px; }
 .body h2 { margin-bottom: 6px; }
@@ -305,6 +305,13 @@ details .facts { margin-top: 8px; }
 .used li { grid-template-columns: 116px minmax(0, 1fr); }
 .share i { display: block; height: 100%; background: var(--soft); }
 
+/* In em, so that it also holds when the text is large. */
+@container (max-width: 46em) {
+  .table li { grid-template-columns: minmax(0, 1fr) auto; }
+  .table button { grid-row: 1; }
+  .rest-of { grid-column: 1; }
+}
+
 /* signing in, joining, and what is not there */
 body:has(.alone) { display: grid; place-items: center; }
 .alone { display: grid; gap: 10px; width: min(360px, 100vw - 32px); margin: 32px 0; padding: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
@@ -315,6 +322,7 @@ body:has(.alone) { display: grid; place-items: center; }
 .alone .bad { margin: 0; }
 
 @media (max-width: 1000px) and (min-width: 701px) {
+  .bar:has(.find), .tools:has(.find) { flex-wrap: wrap; }
   .stage { grid-template-columns: minmax(0, 1fr) 280px; }
   /* What opens with the button beside it says this too. */
   .bar .tools > span { display: none; }
@@ -325,13 +333,11 @@ body:has(.alone) { display: grid; place-items: center; }
   .run > :is(.by, .length) { display: none; }
 }
 @media (max-width: 900px) {
-  .table li { grid-template-columns: minmax(0, 1fr) auto; }
-  .table button { grid-row: 1; }
-  .rest-of { grid-column: 1; }
   .columns { display: none !important; }
   .run { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 10px; padding: 7px 6px; }
   .run .name { grid-column: 2; display: block; white-space: normal; }
-  .name .which { white-space: nowrap; }
+  .name .which { display: inline-block; max-width: 100%; }
+  .run .numbers { white-space: normal; }
   .run.refused .name b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .run time { grid-column: 3; grid-row: 1; }
   .run { align-items: start; }

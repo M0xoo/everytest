@@ -87,9 +87,9 @@ pub enum Event {
         attempt: u32,
         /// As Playwright says it: `passed`, `failed`, `timedOut`, `skipped` or `interrupted`.
         status: String,
-        /// Whether that is a failure of the run. One that a test says should happen is none.
-        #[serde(default)]
-        is_failure: bool,
+        /// Whether that is a failure of the run. One that a test says should happen is none. Left out by older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_failure: Option<bool>,
         /// Whether it failed, and the project says that this is fine for now.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_aside: bool,

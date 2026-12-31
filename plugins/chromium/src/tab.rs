@@ -38,6 +38,7 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
+pub const NO_SCRIPTS: &str = "Emulation.setScriptExecutionDisabled";
 /// How long a document has to be without requests until its network counts as quiet, as in Playwright.
 const QUIET: Duration = Duration::from_millis(500);
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
@@ -499,6 +500,11 @@ impl Tab {
     pub fn send_to_all(&self, method: &'static str, params: Value) -> Pending {
         self.shared.lock().unwrap().commands.retain(|(earlier, _)| *earlier != method);
         self.add_to_all(method, params)
+    }
+
+    /// Whether the scripts of its pages are switched off.
+    pub fn is_scriptless(&self) -> bool {
+        self.shared.lock().unwrap().commands.iter().any(|(method, _)| *method == NO_SCRIPTS)
     }
 
     /// Like [`Self::send_to_all`], next to earlier ones with the same method.

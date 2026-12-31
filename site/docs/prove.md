@@ -37,7 +37,7 @@ Repair the test, then, in the folder of the config:
 everytest prove
 ```
 
-It compares your files with the commit where your branch left the main one. `--since HEAD` compares with the last commit. Then it runs the tests in copies of the project, not in your folder:
+It compares your files with the commit where your branch left the main one. `--since HEAD` compares with the last commit. Then it runs the tests in copies of the project, not in your folder. A failed test that still [waits there](/docs/carry-on/) is closed, as its server has the port that the copies need:
 
 1. **The code of the tests** is compared, before and after.
 2. **The tests pass**, three times and without retries, also the others that use the changed files. `--times 20` is for one that failed at random.
@@ -71,6 +71,10 @@ jobs:
 ```
 
 Here "needs a person" does not fail the job, as a person reads the pull request anyway. The job runs the code of the pull request, so give it no secrets.
+
+## For agents
+
+The [MCP server](/docs/mcp/) has both as the tools `failure` and `prove`, and the [skill](/docs/skill/) says when to repair a test, and when to stop and report a bug.
 
 ## What it cannot do
 

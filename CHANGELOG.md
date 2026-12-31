@@ -29,6 +29,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
 - `everytest server setup` writes `server.yml`, checks the computer, and gives its owner a link to sign in with. No other service is needed
   to begin.
+- The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
+  `everytest server setup --service`.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
@@ -64,6 +66,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - `everytest prove` says whether a repaired test still checks what it did before, whoever repaired it: it compares the code, and
   runs the tests before and after. `everytest case` says all that is known about a failure, and with `--why` which commit it is from.
+- Coding agents have both as the tools `failure` and `prove` of `everytest mcp`, and the skill says when to repair a test and when to
+  report a bug instead.
 - An MCP server and a skill for coding agents. An agent sees every installed plugin, also yours, with all that it can do.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
   what happens in a run.

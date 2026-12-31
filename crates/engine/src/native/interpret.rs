@@ -610,8 +610,8 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         return Err(Stop::type_error(message));
     }
     if let Value::Object(own) = object {
-        if let Some(value) = own.fields.borrow().get(name) {
-            return Ok(value.clone());
+        if let Some(value) = own.get(name) {
+            return Ok(value);
         }
         if let (Some(class), "constructor") = (&own.class, name) {
             return Ok(Value::Class(Rc::clone(class)));
@@ -663,7 +663,7 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
         match object {
             Value::Undefined | Value::Null => member(world, object, name).await,
             Value::Object(own) => {
-                let field = own.fields.borrow().get(name).cloned();
+                let field = own.get(name);
                 if let Some(function) = field {
                     if !function.is_function() && !matches!(function, Value::Host(_)) {
                         return Err(Stop::type_error(format!("{name} is not a function")));
@@ -752,7 +752,8 @@ pub async fn set_member(world: &Rc<World>, object: &Value, key: &Value, value: V
     match object {
         Value::Host(_) if let Some(proxy) = object.as_host::<Proxy>() => proxy.set(world, key, value).await,
         Value::Object(object) => {
-            object.fields.borrow_mut().insert(key.to_key(), value);
+            let key = object.key(key.to_key());
+            object.fields.borrow_mut().insert(key, value);
             Ok(())
         }
         Value::Class(class) => {
@@ -860,7 +861,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             let Value::Class(class) = define_class(world, accessors, scope).await? else {
                 return Err(Stop::error("an object is no class"));
             };
-            Value::Object(Rc::new(Object { class: Some(class), fields: RefCell::new(fields) }))
+            Value::Object(Rc::new(Object { class: Some(class), fields: RefCell::new(fields), ignores_case: false }))
         }
         ExprKind::BigInt(digits) => Big::read(digits)?,
         ExprKind::Texts { texts, raw } => builtins::texts(texts, raw),
@@ -909,7 +910,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             let arguments = items(world, arguments, scope).await?;
             match &class {
                 Value::Class(class) => {
-                    let this = Rc::new(Object { class: Some(Rc::clone(class)), fields: RefCell::default() });
+                    let this = Rc::new(Object { class: Some(Rc::clone(class)), ..Object::default() });
                     construct(world, class, &this, arguments).await?;
                     if class.error.is_none() {
                         return Ok(Value::Object(this));
@@ -991,7 +992,8 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Delete(member) => {
             match Target::find(world, member, scope).await? {
                 Target::Member { object: Value::Object(object), key } => {
-                    object.fields.borrow_mut().shift_remove(&*key.to_key());
+                    let key = object.key(key.to_key());
+                    object.fields.borrow_mut().shift_remove(&*key);
                 }
                 _ => return Err(Stop::gap("deleting a member of this")),
             }
@@ -1253,7 +1255,7 @@ fn binary(operator: Binary, a: &Value, b: &Value) -> Flow<Value> {
         }
         Binary::InstanceOf => super::expect::is_made_by(a, b)?.into(),
         Binary::In => match b {
-            Value::Object(object) => object.fields.borrow().contains_key(&*a.to_key()).into(),
+            Value::Object(object) => object.fields.borrow().contains_key(&*object.key(a.to_key())).into(),
             Value::List(list) => builtins::index(a).is_some_and(|index| index < list.borrow().len()).into(),
             other => {
                 return Err(Stop::type_error(format!("Cannot use 'in' operator to search for {} in {}", a.show(), other.show())));

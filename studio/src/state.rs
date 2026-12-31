@@ -22,7 +22,9 @@ use crate::{
     model::{Look, Status, Step, Test, about, short},
     past::{End, Folder, Past, Runs},
     runner::{self, News, Run},
-    saves, words,
+    saves,
+    team::Team,
+    words,
 };
 
 pub struct Source {
@@ -69,6 +71,7 @@ struct Shows {
 /// An earlier run that is open.
 pub struct Opened {
     pub past: Past,
+    pub is_of_team: bool,
     pub is_loading: bool,
     /// Whoever tells of it stops when this is gone.
     number: Arc<usize>,
@@ -99,6 +102,7 @@ pub struct State {
     lists: u64,
     pub opened: Option<Opened>,
     openings: usize,
+    pub team: Team,
     keeper: Option<Arc<dyn Runs>>,
     /// What the last run in this window calls itself.
     pub current: Option<String>,
@@ -159,6 +163,7 @@ impl Default for State {
             lists: 0,
             opened: None,
             openings: 0,
+            team: Team::default(),
             keeper: None,
             current: None,
             run: None,
@@ -226,6 +231,7 @@ impl State {
     }
 
     pub fn open(&mut self, root: PathBuf) {
+        self.show_mine();
         self.back_to_now();
         self.stop();
         (self.runs, self.lists_runs, self.current) = (None, false, None);
@@ -377,7 +383,12 @@ impl State {
     pub fn open_run(&mut self, past: Past) {
         self.lists_runs = false;
         let is_shown = self.opened.as_ref().is_some_and(|opened| opened.past.id == past.id);
-        let Some(keeper) = self.keeper.clone().filter(|_| !is_shown) else { return };
+        if let Some(keeper) = self.keeper.clone().filter(|_| !is_shown) {
+            self.open_from(keeper, past, false);
+        }
+    }
+
+    pub fn open_from(&mut self, keeper: Arc<dyn Runs>, past: Past, is_of_team: bool) {
         self.back_to_now();
         if self.current.as_ref() == Some(&past.run) {
             return;
@@ -392,7 +403,7 @@ impl State {
         self.openings += 1;
         let number = Arc::new(self.openings);
         let is_wanted = Arc::downgrade(&number);
-        self.opened = Some(Opened { past, is_loading: true, number, now });
+        self.opened = Some(Opened { past, is_of_team, is_loading: true, number, now });
         let (told, handle) = (self.earlier.0.clone(), self.handle.clone());
         thread::spawn(move || {
             let last = Cell::new(Instant::now());
@@ -408,6 +419,10 @@ impl State {
                 true
             });
         });
+    }
+
+    pub fn leave_run(&mut self) {
+        if self.opened.as_ref().is_some_and(|opened| opened.is_of_team) { self.show_team() } else { self.back_to_now() }
     }
 
     pub fn back_to_now(&mut self) {
@@ -779,6 +794,7 @@ impl State {
             return;
         }
         let text = match (&self.opened, &self.keeper, &self.root) {
+            (Some(opened), ..) if opened.is_of_team => None,
             (Some(opened), Some(keeper), Some(root)) => keeper.source(&opened.past.id, short(&file, root)),
             _ => fs::read_to_string(&file).ok(),
         };
@@ -865,7 +881,8 @@ impl State {
 
     /// All that an agent needs to go on from here.
     pub fn for_agent(&self) -> Option<String> {
-        let (test, root) = (self.selected()?, self.root.as_ref()?);
+        let test = self.selected()?;
+        let root = self.root.as_deref().unwrap_or(Path::new(""));
         let file = short(&test.listed.file, root).display();
         let mut said = format!("The test \"{}\" in {file}:{} fails.\n", test.listed.titles.join(" › "), test.listed.line);
         for error in &test.errors {

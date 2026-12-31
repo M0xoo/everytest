@@ -53,6 +53,8 @@ function* testsIn(suite) {
 }
 
 const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test.title].filter(Boolean);
+/** Whether given apart or written in a title, from the outside in. */
+const tagsOf = (test) => [...test.suite.path, test].flatMap(({ title, tags }) => [...(title.match(/@\S+/g) ?? []), ...tags]);
 /** What `Mask::read_env` in crates/protocol/src/mask.rs hides, for the names of folders. */
 const NAMES_A_SECRET = /(?:^|_)(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)$|(?:API_KEY|ACCESS_KEY|PRIVATE_KEY)$/i;
 const withoutSecrets = (title) => Object.entries(process.env)
@@ -147,7 +149,8 @@ async function collectAll({ projects, filters, ...given }) {
       declared[path] = count;
       for (const [index, test] of all.entries()) {
         const titles = titlesOf(test);
-        const full = [project.name, local, ...titles].join(' ');
+        const tags = tagsOf(test).filter((tag) => !titles.join(' ').includes(tag));
+        const full = [project.name, local, ...titles, ...tags].join(' ');
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
@@ -160,7 +163,7 @@ async function collectAll({ projects, filters, ...given }) {
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
-            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, tags, all_tags: tagsOf(test), line: test.line, column: test.column, only: isOnly(test), round,
             annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
@@ -233,7 +236,7 @@ class RunningTest {
     const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
       + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
-      title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
+      title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], tags: tagsOf(test), file, line: test.line, column: test.column,
       retry: attempt, repeatEachIndex: round, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
       annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, slug), snapshotSuffix: '',
       outputPath: (...parts) => {
@@ -264,6 +267,10 @@ class RunningTest {
 
   annotate(type, description) {
     this.annotations.push({ type, description });
+    this.obey(type, description);
+  }
+
+  obey(type, description) {
     if (type === 'skip' || type === 'fixme') throw new Skipped(description ?? '');
     if (type === 'fail') this.expected = 'failed';
     if (type === 'slow') this.setTimeout(this.limit * 3);
@@ -399,9 +406,9 @@ class TestRun {
   }
 
   #annotate(test) {
-    for (const { type, description } of [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations]) {
-      if (['skip', 'fixme', 'fail', 'slow'].includes(type)) this.running.annotate(type, description);
-    }
+    const given = [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations];
+    this.running.annotations.push(...given);
+    for (const { type, description } of given) this.running.obey(type, description);
   }
 
   /** Whether the answer to a condition is the same for all tests of its suite. */

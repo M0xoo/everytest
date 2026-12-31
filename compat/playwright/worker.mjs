@@ -104,7 +104,8 @@ function idOf(project, path, titles, round) {
 function optionPattern(option, text) {
   if (!text) return undefined;
   try {
-    return new RegExp(text);
+    const [, source, flags] = text.match(/^\/(.*)\/([gi]*)$/) ?? [, text, 'gi'];
+    return new RegExp(source, flags);
   } catch (error) {
     throw new Error(`${option} "${text}" is not a regular expression: ${error.message.split(': ').at(-1)}`);
   }
@@ -150,8 +151,8 @@ async function collectAll({ projects, filters, ...given }) {
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
-        if (grep && !grep.test(full)) continue;
-        if (grepInvert?.test(full)) continue;
+        if (grep && !matchesAny([grep], full)) continue;
+        if (grepInvert && matchesAny([grepInvert], full)) continue;
         const isIn = (listed) =>
           (listed.project ?? project.name) === project.name && listed.file === fromTests && listed.titles.every((title, at) => title === titles[at]);
         if (onlyListed && !onlyListed.some(isIn)) continue;

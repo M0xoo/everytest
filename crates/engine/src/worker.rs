@@ -613,6 +613,8 @@ impl Launcher {
     }
 
     fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
+        // Only this worker marks in what it prints where its tests begin and end.
+        let is_marked = script == "worker.mjs";
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script(script)?;
@@ -632,16 +634,17 @@ impl Launcher {
 
         let mut printing = JoinSet::new();
         let ((out_ends, out_ended), (err_ends, err_ended)) = (watch::channel(0), watch::channel(0));
+        let ended = is_marked.then_some([out_ended, err_ended]);
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
-            printing.spawn(forward(out, Output::Out, self.console.of(id), Some(out_ends)));
-            printing.spawn(forward(err, Output::Err, self.console.of(id), Some(err_ends)));
+            printing.spawn(forward(out, Output::Out, self.console.of(id), is_marked.then_some(out_ends)));
+            printing.spawn(forward(err, Output::Err, self.console.of(id), is_marked.then_some(err_ends)));
         }
         let (outbox, outgoing) = mpsc::unbounded_channel();
         let (plugins, inbox, replies) = (Arc::clone(&self.plugins), self.inbox.clone(), outbox.clone());
         let console = self.console.of(id);
         tokio::spawn(async move {
             if let Ok(stream) = door.accept().await {
-                serve(id, stream, outgoing, &replies, &plugins, &inbox, (&console, [out_ended, err_ended])).await;
+                serve(id, stream, outgoing, &replies, &plugins, &inbox, (&console, ended)).await;
             }
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
@@ -702,7 +705,7 @@ async fn serve(
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,
-    (console, ended): (&Console, [watch::Receiver<usize>; 2]),
+    (console, ended): (&Console, Option<[watch::Receiver<usize>; 2]>),
 ) {
     let writing = tokio::spawn(async move {
         let mut writer = BufWriter::new(writer);
@@ -727,7 +730,7 @@ async fn receive(
     plugins: &Plugins,
     inbox: &Inbox,
     console: &Console,
-    mut ended: [watch::Receiver<usize>; 2],
+    mut ended: Option<[watch::Receiver<usize>; 2]>,
 ) -> std::io::Result<()> {
     let mut ends = 0;
     let mut reader = BufReader::with_capacity(64 * 1024, reader);
@@ -737,12 +740,14 @@ async fn receive(
             // Calls go straight to the plugin; the run never sees them.
             FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
             // What was printed says itself which test it is of.
-            FromWorker::Begin { .. } => drop(inbox.send((id, Notice::Message(Box::new(message))))),
+            FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
             message => {
-                if matches!(message, FromWorker::End(_) | FromWorker::CarriedOn(_)) {
+                if let Some(ended) = &mut ended
+                    && matches!(message, FromWorker::End(_) | FromWorker::CarriedOn(_))
+                {
                     ends += 1;
                     let all = async {
-                        for ended in &mut ended {
+                        for ended in ended {
                             let _ = ended.wait_for(|count| *count >= ends).await;
                         }
                     };

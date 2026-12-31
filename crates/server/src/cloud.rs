@@ -81,8 +81,13 @@ pub async fn check(
                     eprintln!("  It goes on without this computer: {}", sending.page.unwrap_or_default());
                     return Ok(Ending::Lost);
                 }
-                (Some(State::Passed), Ok(Ending::Lost) | Err(_)) => Ok(Ending::Passed),
-                (Some(State::Failed), Ok(Ending::Lost) | Err(_)) => Ok(Ending::Failed),
+                (Some(state @ (State::Passed | State::Failed)), ended @ (Ok(Ending::Lost) | Err(_))) => {
+                    if let Err(error) = ended {
+                        eprintln!("  ! {error}");
+                    }
+                    eprintln!("  The tests ended without this computer: {}", sending.page.as_deref().unwrap_or_default());
+                    Ok(if state == State::Passed { Ending::Passed } else { Ending::Failed })
+                }
                 (_, ended) => ended,
             },
         },

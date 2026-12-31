@@ -33,6 +33,8 @@ export default defineConfig({
 
 Everything besides `plugin` is an option of your own. If `hello` lists them, EveryTest refuses any other and names the one that was meant. An installed one also works from the command line, without options: `everytest check --reporter=list,slack`.
 
+Call the option that says where your report goes `file` or `folder`. Then a run on [another machine](/docs/remote/) brings the report home, though Git ignores that place.
+
 EveryTest asks once whether it may run a program that a config names, and writes its version and checksum to `everytest.lock`. Commit that file: CI only runs what is in it. The question comes in a terminal, so a person has to run `everytest check` there once before a coding agent or a script can.
 
 ## The messages
@@ -74,11 +76,12 @@ You only get those that are among your `actions`. Tests never wait for you. A re
 | `step_ended` | A step is over | `test`, `step`, `duration`, `error` |
 | `request` | A page got an answer, or never will | `test`, `method`, `url`, `status`, `error`, `start`, `duration` |
 | `seen` | A test failed | `test`, `view` with `name` (`page` or that of a plugin), `title`, `url` and `lines`: what was on the screen, as text. If the test looked for something that was not there, `missing` is true and `similar` has what comes close |
-| `ended` | A try of a test is over | `test`, `attempt`, `status`, `is_failure`, `tries_again`, `duration`, `errors` with `message`, `file`, `line` and `snippet`, `page_errors`, `annotations` with `type` and `description`, `attachments` |
+| `ended` | A try of a test is over | `test`, `attempt`, `status`, `is_failure`, `is_aside`, `tries_again`, `duration`, `errors` with `message`, `file`, `line` and `snippet`, `page_errors`, `annotations` with `type` and `description`, `attachments` |
 | `printed` | Something is printed | `text`, `is_error`, and `test` if a test did |
 | `finished` | Last | `passed`, `duration`, `problem` if the tests could not run |
 
 - `status` is `passed`, `failed`, `timedOut`, `skipped`, or `interrupted` if the time of the whole run was up. A test marked with `test.fail()` has the status `failed` when all is well, so go by `is_failure`.
+- `is_aside` is there and true if the test failed and is [set aside](/docs/failures/). The run passes all the same, so `is_failure` is false then. The reason is in `annotations`.
 - A test that fails and is tried again has an `ended` for each try. `tries_again` is true for all but the last. Other tests can come in between.
 - What is not known is `null`, such as the `file` and `line` of some errors. `project` is an empty text if the config names none.
 - A test in `found` without any `ended` did not run.

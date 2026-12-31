@@ -94,7 +94,7 @@ For each worker EveryTest starts your program again. `open` then also gets `env`
 
 Some tools go on after a failure, in the same page and with the same variables. If `collect` answered `"goes_on": true`, run all tests, whatever fails. Then you also try again yourself: if a test fails and its `retries` is above 0, run it again at once, that many times or until it passes, each time with `began` and `ended`. EveryTest counts them, and a test that you do not try again has failed. If your program ends in the middle, the test that ran failed, and the others run in a new worker.
 
-If `keep` is true, you may leave a test that fails where it stopped, and say `"kept": true` in its `ended`. The same command again then asks for the action `carry_on`: read the file again, go on from there, and answer with `result`, which is like `ended`, and `saved`, the milliseconds that were not run again. If you cannot, answer with `problem`, which says why. If it stopped at the same step again, also say `"stuck": true`: if files of the app have changed, its [server](/docs/carry-on/) is started again, and you are asked again.
+If `keep` is true, you may leave a test that fails where it stopped, and say `"kept": true` in its `ended`. The same command again then asks for the action `carry_on`: read the file again, go on from there, and answer with `result`, which is like `ended`. If you cannot, answer with `problem`, which says why. If it stopped at the same step again, also say `"stuck": true`: if files of the app have changed, its [server](/docs/carry-on/) is started again, and you are asked again.
 
 ### Before the first test and after the last
 

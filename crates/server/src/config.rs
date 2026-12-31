@@ -123,8 +123,14 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `address` has to begin with https://, as people send their tokens there".into());
     }
-    if limits.longest == 0 {
-        return Err(": `longest` has to be at least 1 minute".into());
+    let none = [
+        ("longest", limits.longest == 0),
+        ("keep-runs", keep_runs == 0),
+        ("runs", limits.runs == Some(0)),
+        ("machines", limits.machines == Some(0)),
+    ];
+    if let Some((name, _)) = none.iter().find(|(_, is_none)| *is_none) {
+        return Err(format!(": `{name}` has to be at least 1"));
     }
     if let Some(tell) = &limits.tell
         && !is_safe(tell)
@@ -175,7 +181,10 @@ sign-in:
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
         assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
-        assert!(problem(format!("{TEXT}limits: {{ longest: 0 }}")).contains("longest"));
+        for name in ["longest", "runs", "machines"] {
+            assert!(problem(format!("{TEXT}limits: {{ {name}: 0 }}")).contains(name));
+        }
+        assert!(problem(format!("{TEXT}keep-runs: 0")).contains("keep-runs"));
         assert!(problem(format!("{TEXT}limits: {{ tell: \"http://acme.com/\" }}")).contains("tell"));
         assert!(problem(TEXT.replace("  github", "  Git/Hub")).contains("Git/Hub"));
     }

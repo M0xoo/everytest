@@ -13,11 +13,25 @@ const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
 const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
+/** A suite takes about a minute. One that stands still says where, and does not use up the time of the whole job. */
+const LIMIT = 5 * 60_000;
+
 async function run(command, args, cwd, env = {}) {
   const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env } });
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', text => (said += text));
-  const code = await new Promise(done => child.on('close', done));
+  const over = new Promise(done => child.on('close', done));
+  const limit = setTimeout(() => {
+    const running = execFileSync('ps', ['-axww', '-o', 'pid,ppid,etime,command'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n');
+    // Not the many processes that a browser has.
+    const ours = running.filter(line => /everytest|worker\.mjs|ssh/.test(line) && !line.includes('--type=')).map(line => line.slice(0, 300));
+    // The tests that are missing in what it said are those that did not end.
+    console.log(`stands still after ${LIMIT / 1000} s: ${command} ${args.join(' ')}\nwhat runs:\n${ours.join('\n')}\nwhat it said:\n${said}`);
+    child.kill();
+    process.exit(1);
+  }, LIMIT);
+  const code = await over;
+  clearTimeout(limit);
   return { said, code };
 }
 
@@ -44,6 +58,8 @@ function outcomes(report, project) {
             status,
             errors: inTime(errors.map(error => plain(error.message, project))),
             files: files.sort(),
+            // Where a test that ran out of time was in its work is chance.
+            late: errors.some(({ message }) => message?.includes('Test timeout of ')) ? attachments.flatMap(({ path }) => (path ? [`${relative(project, path).split('/').slice(0, 2).join('/')}/`] : [])) : undefined,
             stdout: plain(stdout.map(({ text }) => text).join(''), project),
             stderr: plain(stderr.map(({ text }) => text).join(''), project),
           });
@@ -113,7 +129,8 @@ function fetched(name, to) {
   const there = process.env.THERE?.split(' ') ?? ['ssh', machine.replace('ssh://', '')];
   const line = command => execFileSync(there[0], [...there.slice(1), `cd "$(ls -td ~/everytest/*/'${name}' | head -1)" && ${command}`], { maxBuffer: 1 << 30 });
   mkdirSync(to);
-  execFileSync('tar', ['-xf', '-', '-C', to], { input: line('tar -cf - --exclude=./node_modules .') });
+  // A Mac's tar leaves at the end of the archive, before it was given the padding that follows.
+  execFileSync('sh', ['-c', 'tar -xf - -C "$0" && cat > /dev/null', to], { input: line('tar -cf - --exclude=./node_modules .') });
   return line('pwd -P').toString().trim();
 }
 
@@ -149,7 +166,7 @@ async function checked(folder, all, side, on) {
   cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
   await run('git', ['init', '-q'], project);
   const began = performance.now();
-  const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
+  const { said, code } = await run(everytest, ['check', ...on, '--reporter=list,json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
   const seconds = ((performance.now() - began) / 1000).toFixed(1);
   const report = join(project, 'report.json');
   if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
@@ -182,6 +199,14 @@ for (const folder of folders) {
     console.log(`stays on the machine, as Git ignores it: ${name}`);
     back.set(name, left.get(name));
   }
+  const late = new Set();
+  for (const [name, { late: folders }] of [...here.found, ...there.found]) {
+    if (!folders) continue;
+    console.log(`ran out of time, so its files are not compared: ${name}`);
+    for (const folder of folders) late.add(folder);
+    for (const { found } of [here, there]) if (found.has(name)) Object.assign(found.get(name), { files: [], late: undefined });
+  }
+  for (const some of [mine, back, left]) for (const name of some.keys()) if ([...late].some(folder => name.startsWith(folder))) some.delete(name);
   const kinds = {
     run: differing(here.found, there.found, results),
     'file that came back': differing(mine, back, contents),

@@ -10,7 +10,8 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, find, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, settings,
+    to_json,
 };
 use serde::Deserialize;
 use tokio::{sync::RwLock, time::Instant};
@@ -62,6 +63,17 @@ impl Plugin for Desktop {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("app", "A program, or on a Mac a folder that ends in `.app`"),
+            ("args", "What it is started with"),
+            ("env", "Added to its environment"),
+            ("shown", "Whether its windows are on the screen"),
+            #[cfg(target_os = "linux")]
+            ("display", "What it shows its windows on: `x11` or `wayland`"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
             name: (*name).into(),
@@ -72,14 +84,14 @@ impl Plugin for Desktop {
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Session> {
+        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
+        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         #[cfg(target_os = "macos")]
         if !crate::ax::is_allowed() {
             return Err(PluginError::invalid(
                 "macOS does not let this terminal use other apps; allow it in System Settings › Privacy & Security › Accessibility",
             ));
         }
-        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         #[cfg(windows)]
         if options.shown {
             return Err(PluginError::invalid(

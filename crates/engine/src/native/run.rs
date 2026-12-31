@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, is_separator},
     rc::Rc,
     time::Duration,
 };
@@ -34,9 +34,9 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Event, Filter, event, formats,
+    Event, Filter, Listed, event, formats,
     plugins::Need,
-    report,
+    report::{self, relative},
     run::worker_count,
     worker,
     worker::{
@@ -66,8 +66,14 @@ pub async fn work(
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(Box::new(config)))),
-            ToWorker::Collect { projects, filters, grep, grep_invert, kept_back } => worker
-                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref(), &kept_back)
+            ToWorker::Collect { projects, filters, grep, grep_invert, only_listed, not_listed, kept_back } => worker
+                .collect(
+                    &projects,
+                    &filters,
+                    [grep.as_deref(), grep_invert.as_deref()],
+                    (only_listed.as_deref(), &not_listed),
+                    &kept_back,
+                )
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
@@ -202,7 +208,7 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
-        let config = config::settle(&config::replaced(&value, &start.overrides), root, &self.world.environment)?;
+        let config = config::settle(&config::replaced(&value, &start.overrides)?, root, &self.world.environment)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
         Ok(announced)
@@ -255,8 +261,8 @@ impl Worker {
         &self,
         projects: &BTreeSet<usize>,
         filters: &[Filter],
-        grep: Option<&str>,
-        grep_invert: Option<&str>,
+        [grep, grep_invert]: [Option<&str>; 2],
+        (only_listed, not_listed): (Option<&[Listed]>, &[Listed]),
         kept_back: &[PathBuf],
     ) -> Result<Collected, Refusal> {
         let config = self.config();
@@ -265,13 +271,16 @@ impl Worker {
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
+        let test_root = config.test_root();
+        let from_tests = |path: &Path| relative(path, &test_root).replace('\\', "/");
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
             let is_missing = |path: &&PathBuf| {
                 let shown = path.to_string_lossy();
                 files::would_take(&project.test_dir, project.respects_git_ignore, path)
-                    && project.matches.match_any(&shown)
-                    && !project.ignores.match_any(&shown)
+                    && project.matches.match_path(&shown)
+                    && !project.ignores.match_path(&shown)
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+                    && only_listed.is_none_or(|listed| listed.iter().any(|listed| listed.file == from_tests(path)))
                     && !path.exists()
                     && !errors.iter().any(|error| error.file == **path)
             };
@@ -286,10 +295,11 @@ impl Worker {
             paths.retain(|path| {
                 let shown = path.to_string_lossy();
                 let claimed = formats::translated(path);
-                let is_test = claimed.is_some() || project.matches.match_any(&shown);
+                let is_test = claimed.is_some() || project.matches.match_path(&shown);
                 !claimed.is_some_and(|claimed| claimed.imported)
-                    && (live.is_some() || is_test && !project.ignores.match_any(&shown))
+                    && (live.is_some() || is_test && !project.ignores.match_path(&shown))
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+                    && only_listed.is_none_or(|listed| listed.iter().any(|listed| listed.file == from_tests(path)))
             });
             let threads = worker_count(config.workers.as_deref()).unwrap_or(1);
             self.world.modules.read_ahead(&paths, threads);
@@ -334,6 +344,7 @@ impl Worker {
                 let is_wanted =
                     |line| wanted.is_empty() || wanted.iter().any(|filter| filter.line.is_none_or(|only| only == line));
                 let count = tests.len();
+                let listed_as = from_tests(&path);
                 for (at, (test, plugins)) in tests.into_iter().enumerate() {
                     let (titles, tags) = (test.titles(), test.untold_tags());
                     let place = [project.name.as_ref(), &*local];
@@ -342,9 +353,12 @@ impl Worker {
                     let is_left_out = |only: &Patterns, never: &Patterns| {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };
+                    let is_in = |listed: &Listed| listed.includes(project.name.as_ref(), &listed_as, &titles);
                     if !is_wanted(test.place.position.line)
                         || live.is_none() && is_left_out(&project.grep, &project.grep_invert)
                         || is_left_out(&grep, &grep_invert)
+                        || only_listed.is_some_and(|listed| !listed.iter().any(is_in))
+                        || not_listed.iter().any(is_in)
                     {
                         continue;
                     }
@@ -370,6 +384,7 @@ impl Worker {
                             retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
                             round,
                             plugins: plugins.clone(),
+                            aside: None,
                         };
                         chosen.push((described, test.is_chosen()));
                     }
@@ -582,7 +597,7 @@ impl Worker {
             // Without what is hidden, it could be the title of another test.
             shown += &format!(" {}", &hash(&title)[..5]);
         }
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&shown)), hash);
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace(is_separator, "-"), for_path(&shown)), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));
@@ -1003,8 +1018,7 @@ impl Attempt<'_> {
 
     /// Runs the test again from where it stopped.
     async fn carry_on(&mut self, index: TestIndex) -> CarriedOn {
-        let refused =
-            |problem: String| CarriedOn { problem: Some(problem), result: None, saved: 0.0, stuck: false, repeated: None };
+        let refused = |problem: String| CarriedOn { problem: Some(problem), result: None, stuck: false, repeated: None };
         if self.worker.live.is_some() {
             return self.step(index).await.unwrap_or_else(refused);
         }
@@ -1017,7 +1031,10 @@ impl Attempt<'_> {
             let connections = self.running.connections.borrow().clone();
             return refused(match connections.iter().find_map(|connection| connection.same_app(&self.worker.directory)) {
                 Some(app) if !has_changed => format!("neither the test nor {app} has changed. Did you build it?"),
-                _ => "it uses more than one page, or something that cannot be repeated".into(),
+                _ if before.uses_plugins.get() => {
+                    "the test uses a terminal, an app or another plugin, and only a page can be loaded again".into()
+                }
+                _ => "the test uses more than one page, and only one can be loaded again".into(),
             });
         };
         if self.worker.keep_after.is_none_or(|least| saved < least) {
@@ -1082,7 +1099,7 @@ impl Attempt<'_> {
         } else if journal.diverged.get() || journal.is_replaying() {
             Some("the test changed before the step it stopped at")
         } else if !self.errors.is_empty() && !is_ahead && !journal.has_got_there() {
-            Some("an earlier step fails now")
+            Some("an earlier step failed when it was done again")
         } else if !self.errors.is_empty() && !is_ahead {
             stuck = journal.is_stuck();
             Some("it stopped at the same step again")
@@ -1097,7 +1114,7 @@ impl Attempt<'_> {
         let is_kept = self.is_worth_keeping();
         self.leave_so_far().await;
         self.pause();
-        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved, stuck, repeated }
+        CarriedOn { problem: None, result: Some(self.result(index, is_kept)), stuck, repeated }
     }
 
     /// Does what the file of a live test says now, with the fixtures as the steps before left them.
@@ -1108,7 +1125,7 @@ impl Attempt<'_> {
             return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
         }
         modules.forget(&file);
-        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), saved: 0.0, stuck: false, repeated: None });
+        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), stuck: false, repeated: None });
         let test = match self.worker.load(&file).await {
             Ok(tests) => tests.first().cloned().ok_or("the file has no test")?,
             Err(refusal) => {

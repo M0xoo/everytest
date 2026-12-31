@@ -47,7 +47,7 @@ The `message` is what the user reads. Say in it what they can do. The `code` is 
 | `timeout` | Something took too long |
 | `internal` | Anything else |
 
-If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` always stops it: say that when trying again is no use, for example because the machine is gone for good.
+If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` or `start` always stops it: say that when trying again is no use, for example because the machine is gone for good.
 
 Requests can come before earlier ones are answered, and you may answer in any order. A request that takes long must not hold up the others.
 
@@ -167,7 +167,7 @@ sandbox:
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
 - says which options it has
 - refuses an action it does not know

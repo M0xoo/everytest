@@ -20,7 +20,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
     input::Held,
-    tab::{Reporter, State, Tab},
+    tab::{Frame, Reporter, State, Tab},
 };
 
 /// How long a page may stay busy once it is loaded.
@@ -170,17 +170,6 @@ impl Page {
         self.tab.cdp.send(None, method, params).await.map(drop)
     }
 
-    /// How the browser introduces itself.
-    pub async fn user_agent(&self) -> Result<String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Version {
-            user_agent: String,
-        }
-        let version: Version = self.tab.cdp.request(None, "Browser.getVersion", json!({})).await?;
-        Ok(version.user_agent)
-    }
-
     /// Opens another connection to the tab, or to the whole browser, for a test that speaks the browser's own protocol.
     pub async fn attach(&self, to_browser: bool) -> Result<String> {
         let cdp = &self.tab.cdp;
@@ -232,6 +221,9 @@ impl Page {
             r#type: String,
             browser_context_id: Option<String>,
         }
+        if self.tab.cdp.keeps_cache.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         *self.tab.reporter.lock().unwrap() = None;
         let targets: Targets = self.tab.cdp.request(None, "Target.getTargets", json!({})).await?;
         let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id == context.0;
@@ -256,9 +248,9 @@ impl Page {
             state.origins.clone()
         };
 
+        let cache = self.send("Network.clearBrowserCache", json!({}));
         let mut cleanup = vec![
             self.tab.cdp.send(None, "Storage.clearCookies", context.of(json!({}))),
-            self.send("Network.clearBrowserCache", json!({})),
             self.send("Page.resetNavigationHistory", json!({})),
             self.send("Emulation.clearDeviceMetricsOverride", json!({})),
         ];
@@ -269,6 +261,11 @@ impl Page {
                 .iter()
                 .map(|origin| self.send("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" }))),
         );
+        let Ok(emptied) = timeout_at(deadline, cache).await else {
+            self.tab.cdp.keeps_cache.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        emptied?;
         for reply in cleanup {
             timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
         }
@@ -288,7 +285,7 @@ impl Page {
         if self.is_opened.swap(false, Ordering::Relaxed) {
             self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
         }
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
@@ -337,8 +334,14 @@ impl Page {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             let began = Instant::now();
             // One that stays busy is taken as it is.
-            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, began + START_UP_TIMEOUT);
-            let _ = idle.await;
+            let idle = || self.inject_in::<()>(frame, "idle", RawValue::NULL, Instant::now() + START_UP_TIMEOUT);
+            let _ = idle().await;
+            // Often what brings it to life is asked for only once it has loaded.
+            let is_waiting = |state: &State| state.frames.get(frame).is_some_and(Frame::waits_for_scripts);
+            if is_waiting(&self.tab.state.borrow()) {
+                let _ = self.wait(Instant::now() + START_UP_TIMEOUT, String::new, |state| !is_waiting(state)).await;
+                let _ = idle().await;
+            }
             phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
         }
     }

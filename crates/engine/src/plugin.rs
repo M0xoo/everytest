@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fs, io, iter,
+    env, fs, io, iter, mem,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -26,7 +26,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Error, Result, hash};
+use crate::{Error, Result, Tied, hash};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -49,13 +49,35 @@ pub struct Plugin {
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
     crash: Arc<Notify>,
-    /// Whether it ended by itself, once nobody needs it any more.
-    ending: JoinHandle<bool>,
+    ending: Leaving,
+}
+
+/// Those that nobody needs any more and that may still have to end what they started.
+static LEAVING: Mutex<Vec<JoinHandle<bool>>> = Mutex::new(Vec::new());
+
+/// Whether a plugin ended by itself, once nobody needs it any more.
+struct Leaving(Option<JoinHandle<bool>>);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        let mut leaving = LEAVING.lock().unwrap();
+        leaving.retain(|plugin| !plugin.is_finished());
+        leaving.extend(self.0.take());
+    }
+}
+
+/// Waits for the plugins that nobody needs any more. They end with this process, whether they cleaned up or not.
+pub async fn farewell() {
+    let leaving = mem::take(&mut *LEAVING.lock().unwrap());
+    for plugin in leaving {
+        let _ = plugin.await;
+    }
 }
 
 /// What keeps a plugin going.
 pub enum Held {
-    Process(Child),
+    /// What it started ends with it, such as the `ssh` to a jump host.
+    Process(Child, Tied),
     /// Whoever is at its other end sees to the plugin there.
     Connection(Box<dyn Send>),
 }
@@ -176,7 +198,8 @@ impl Plugin {
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
-        Self::over(output, input, Held::Process(process), name).await
+        let tied = Tied::to(&process).map_err(|error| failed(format!("does not start: {error}")))?;
+        Self::over(output, input, Held::Process(process, tied), name).await
     }
 
     /// The plugin at the other end of `output` and `input`, which last as long as `held`.
@@ -202,7 +225,7 @@ impl Plugin {
             let ends = async {
                 serves.await;
                 match &mut held {
-                    Held::Process(process) => timeout(FAREWELL, process.wait()).await.is_ok(),
+                    Held::Process(process, _) => timeout(FAREWELL, process.wait()).await.is_ok(),
                     Held::Connection(_) => true,
                 }
             };
@@ -210,7 +233,7 @@ impl Plugin {
                 has_ended = ends => has_ended,
                 () = crashes.notified() => false,
             };
-            if let Held::Process(process) = &mut held
+            if let Held::Process(process, _) = &mut held
                 && !has_ended
             {
                 let _ = process.start_kill();
@@ -232,7 +255,7 @@ impl Plugin {
             waiting,
             next: AtomicU64::new(1),
             crash,
-            ending,
+            ending: Leaving(Some(ending)),
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
@@ -286,9 +309,10 @@ impl Plugin {
 
     /// Closes its stdin, and answers whether it ends by itself.
     pub async fn hang_up(self, patience: Duration) -> bool {
-        let Self { requests, crash, ending, .. } = self;
+        let Self { requests, crash, mut ending, .. } = self;
         drop(requests);
-        let has_ended = timeout(patience, ending).await.is_ok_and(|ended| ended.unwrap_or_default());
+        let Some(plugin) = &mut ending.0 else { return false };
+        let has_ended = timeout(patience, plugin).await.is_ok_and(|ended| ended.unwrap_or_default());
         crash.notify_one();
         has_ended
     }

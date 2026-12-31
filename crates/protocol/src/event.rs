@@ -87,9 +87,12 @@ pub enum Event {
         attempt: u32,
         /// As Playwright says it: `passed`, `failed`, `timedOut`, `skipped` or `interrupted`.
         status: String,
-        /// Whether that is a failure of the run. One that a test says should happen is none.
-        #[serde(default)]
-        is_failure: bool,
+        /// Whether that is a failure of the run. One that a test says should happen is none. Left out by older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_failure: Option<bool>,
+        /// Whether it failed, and the project says that this is fine for now.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_aside: bool,
         /// Whether the test is tried again after this, unless the run stops before that.
         #[serde(default)]
         tries_again: bool,
@@ -157,6 +160,12 @@ pub struct Run {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The first line of what its commit says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The address of the pull request that it tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     /// Who started it, or for whom.

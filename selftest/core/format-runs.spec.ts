@@ -142,6 +142,15 @@ test.describe('a file that goes on after a failure', () => {
     expect((await project.check('sums', '-j1', '--max-failures=2')).said).toMatch(/2 failed, 1 did not run/);
   });
 
+  test('does not count one that is set aside', async ({ project }) => {
+    set(project, '1 + 1 = 3\n2 + 2 = 5\n', ...GOES_ON);
+    project.write({
+      'tests/more.sums': '3 + 3 = 6\n',
+      'everytest.aside.json': JSON.stringify([{ test: 'tests/all.sums › sums › 1 + 1 = 3', why: 'The sum is wrong', until: '2999-01-01' }]),
+    });
+    expect((await project.check('sums', '-j1', '--max-failures=2')).said).toMatch(/1 failed, 1 failed but set aside, 1 passed/);
+  });
+
   test('runs the rest in a new worker when its program ends', async ({ project }) => {
     set(project, '1 + 1 = 3\n2 + 2 = 4\n3 + 3 = 6\n', ...GOES_ON, ["say('began', { index });", "say('began', { index }); if (index === 1) process.exit(0);"]);
     const { said } = await project.check('all.sums');
@@ -194,13 +203,13 @@ test('it carries on with a test that waits where it stopped', async ({ project }
     const { readFileSync } = await import('node:fs');
     const is_right = readFileSync(stopped, 'utf8').includes('= 2');
     const errors = is_right ? [] : [{ message: 'still wrong' }];
-    return { saved: 1200, result: { index: 0, status: is_right ? 'passed' : 'failed', errors, kept: true } };
+    return { result: { index: 0, status: is_right ? 'passed' : 'failed', errors, kept: true } };
   },`]);
   project.agree(TOOL);
   try {
     expect((await project.checkAgain('all.sums', '--continue', 'always')).said).toContain('that is 2');
     const waits = await project.checkAgain('all.sums', '--continue', 'always');
-    expect(waits.said).toContain('which saved 1.2s');
+    expect(waits.said).toContain('Carried on from where the test stopped:');
     expect(waits.said).toContain('still wrong');
     project.edit('tests/all.sums', '= 3', '= 2');
     const { said, exitCode } = await project.checkAgain('all.sums', '--continue', 'always');
@@ -222,7 +231,7 @@ test('the server of the app is started again when a kept test is stuck', async (
     ['  run,', `  run,
   async carry_on() {
     if (${ask} !== 'right') return { problem: 'the app is still wrong', stuck: true };
-    return { saved: 1200, result: { index: 0, status: 'passed' } };
+    return { result: { index: 0, status: 'passed' } };
   },`]);
   project.write({
     'app/word.txt': 'wrong',
@@ -242,7 +251,7 @@ createServer((_, response) => response.end(word)).listen(${port}, '127.0.0.1');
     expect((await project.checkAgain('all.sums', '--continue', 'always')).said).toContain('the app is wrong');
     project.edit('app/word.txt', 'wrong', 'right');
     const { said, exitCode } = await project.checkAgain('all.sums', '--continue', 'always');
-    expect(said).toMatch(/`node server\.mjs` is restarted[^]*which saved 1\.2s/);
+    expect(said).toMatch(/`node server\.mjs` is restarted[^]*Carried on from where the test stopped:/);
     expect(said).toContain('It passes from there on.');
     expect(exitCode).toBe(0);
   } finally {
@@ -253,7 +262,7 @@ createServer((_, response) => response.end(word)).listen(${port}, '127.0.0.1');
 test('a kept test that goes on failing after the app has changed starts over', async ({ project }) => {
   set(project, '1 + 1 = 3\n', ['steps: [', 'kept: keep, steps: ['], ['async function run({ file, tests }) {', 'async function run({ file, tests, keep }) {'],
     ['  run,', `  run,
-  carry_on: () => ({ saved: 1200, result: { index: 0, status: 'failed', errors: [{ message: 'still wrong' }], kept: true } }),`]);
+  carry_on: () => ({ result: { index: 0, status: 'failed', errors: [{ message: 'still wrong' }], kept: true } }),`]);
   const port = await freePort();
   project.write({
     'app/word.txt': 'wrong',
@@ -271,7 +280,7 @@ createServer((_, response) => response.end('up')).listen(${port}, '127.0.0.1');
     expect((await project.checkAgain('all.sums', '--continue', 'always')).said).toContain('that is 2');
     project.edit('app/word.txt', 'wrong', 'right');
     const { said, exitCode } = await project.checkAgain('all.sums', '--continue', 'always');
-    expect(said).toContain('Starting over: it fails further on, and the app has changed too.');
+    expect(said).toContain('Starting over: it failed further on, and the app has changed too.');
     expect(said).toContain('that is 2');
     expect(exitCode).toBe(1);
   } finally {

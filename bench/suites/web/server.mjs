@@ -1,7 +1,6 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join } from 'node:path';
-import { normalize } from 'node:path/posix';
+import { extname, join, normalize } from 'node:path';
 import { browserAt } from './browser.mjs';
 
 const app = join(import.meta.dirname, '../../todomvc/app');

@@ -213,7 +213,7 @@ pub fn detached(command: &mut Command) -> io::Result<Child> {
 }
 
 /// Starts a process that stays alive when this console or this SSH connection closes. It has a console of its own that nobody
-/// sees: without one, Windows makes a new one for each program it starts, which takes time and opens a window.
+/// sees: without one, Windows makes new ones for the programs it starts, which takes time.
 #[cfg(windows)]
 pub fn detached(command: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;

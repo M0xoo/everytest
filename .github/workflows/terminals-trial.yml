@@ -25,13 +25,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build it after and before
         run: |
-          cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal
+          cargo build --locked -p everytest -p everytest-chromium -p everytest-terminal
           mkdir after before judge
-          cp target/release/everytest*.exe after/; cp target/release/everytest*.exe before/; cp target/release/everytest*.exe judge/
+          cp target/debug/everytest*.exe after/; cp target/debug/everytest*.exe before/; cp target/debug/everytest*.exe judge/; printf x >> judge/everytest.exe
           sed -i 's/CREATE_NO_WINDOW: u32 = 0x0800_0000/CREATE_NO_WINDOW: u32 = 0x8/' crates/engine/src/session.rs
           git diff --stat crates
-          cargo build --release --locked -p everytest
-          cp target/release/everytest.exe before/
+          cargo build --locked -p everytest
+          cp target/debug/everytest.exe before/
           ! cmp before/everytest.exe after/everytest.exe
       - name: The new test
         run: |
@@ -39,10 +39,7 @@ jobs:
           export PATH="$PATH:/c/Program Files/Git/usr/bin" EVERYTEST_RUNNER="$PWD/judge/everytest.exe"
           for round in 1 2 3; do for build in after before; do
             echo "== $build, round $round"
-            EVERYTEST_UNDER_TEST="$PWD/$build/everytest.exe" node selftest/run.mjs core -- running -g window || true
+            EVERYTEST_UNDER_TEST="$PWD/$build/everytest.exe" node selftest/run.mjs core -- running -g "has a console" || true
           done; done
           echo "== after, all of running"
           EVERYTEST_UNDER_TEST="$PWD/after/everytest.exe" node selftest/run.mjs core -- running || true
-      - name: The time
-        run: |
-          for build in after before after before; do BUILD=$build/everytest.exe node bench/console.mjs; done

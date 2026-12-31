@@ -8,11 +8,11 @@ use std::{
     time::Duration,
 };
 
+use everytest_engine::plugin::Event;
 use everytest_protocol::{
     ErrorCode, PluginError,
     connection::{DATA, ENDED, KIND, SAID},
 };
-use everytest_remote::plugin::Event;
 use futures_util::{Stream, stream::unfold};
 use tokio::{
     sync::mpsc::{self, Sender, UnboundedReceiver},

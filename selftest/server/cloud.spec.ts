@@ -76,7 +76,9 @@ test('waits', async () => {
 
 /** The folder of the project on the machine of a run, once a test has begun there. */
 async function there(terminal: any, server: Server, id: string): Promise<string> {
-  const home = readFileSync(join(server.folder, `${id}-1.home`), 'utf8');
+  const file = join(server.folder, `${id}-1.home`);
+  await expect.poll(() => existsSync(file), { timeout: 20_000 }).toBe(true);
+  const home = readFileSync(file, 'utf8');
   let found = '';
   await expect
     .poll(async () => (found = (await terminal.exec(['find', home, '-name', 'begun', '-type', 'f'])).stdout.trim()), { timeout: 40_000 })
@@ -162,7 +164,6 @@ test('a run that is stopped loses its machine at once, and the command says why 
   const checking = shop.check(await keyFor(rosa, 'shop'));
   await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
   const { id } = await theRun(rosa);
-  await expect.poll(() => existsSync(join(cloud.folder, `${id}-1.home`)), { timeout: 20_000 }).toBe(true);
   await there(terminal, cloud, id);
   expect((await rosa.ask('POST', `/runs/${id}/stop`)).status).toBe(200);
   const { exitCode, stderr } = await checking;
@@ -178,7 +179,6 @@ test('a run goes on when the server is started again', async ({ shape, cloud, sh
   const checking = shop.check(await keyFor(rosa, 'shop'));
   await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
   const { id } = await theRun(rosa);
-  await expect.poll(() => existsSync(join(cloud.folder, `${id}-1.home`)), { timeout: 20_000 }).toBe(true);
   const folder = await there(terminal, cloud, id);
   await cloud.stop();
   await cloud.start();
@@ -191,32 +191,47 @@ test('a run goes on when the server is started again', async ({ shape, cloud, sh
   expect(await theRun(rosa)).toMatchObject({ state: 'passed', tests: 1 });
 });
 
-test('a connection that breaks before the first test began is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
+test('a connection that breaks before the first word from there is told of when it is back', async ({ cloud, shop, person, request, terminal }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
-  // Nothing comes back from there as long as the file is read.
-  shop.write({
-    'a.spec.ts': `import { test } from 'everytest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-if (process.env.EVERYTEST_ON) {
-  writeFileSync('begun', '');
-  while (!existsSync('go')) execFileSync('sleep', ['0.1']);
-}
-test('comes late', () => {});
-`,
-  });
+  shop.write({ 'a.spec.ts': WAITS });
+  writeFileSync(join(cloud.folder, 'mute'), '');
   const checking = shop.check(await keyFor(rosa, 'shop'));
   await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
   const { id } = await theRun(rosa);
-  await expect.poll(() => existsSync(join(cloud.folder, `${id}-1.home`)), { timeout: 20_000 }).toBe(true);
   const folder = await there(terminal, cloud, id);
   await cloud.stop();
+  rmSync(join(cloud.folder, 'mute'));
   await cloud.start();
   writeFileSync(join(folder, 'go'), '');
   const { exitCode, stdout, stderr } = await checking;
   expect(exitCode, stdout + stderr).toBe(0);
   expect(stderr).toMatch(/is lost.*connecting again…[^]*Connected again/);
+  expect(stdout.match(/1 passed/g)).toHaveLength(1);
 });
+
+for (const isLetGo of [false, true]) {
+  const title = isLetGo ? 'and whose machine is gone says where to read how it went' : 'still says how it went';
+  test(`a run that ends while the connection is lost ${title}`, async ({ cloud, shop, person, request, terminal }) => {
+    const rosa = await enter(cloud, person, request, 'rosa');
+    shop.write({ 'a.spec.ts': WAITS });
+    const checking = shop.check(await keyFor(rosa, 'shop'));
+    await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
+    const { id } = await theRun(rosa);
+    const folder = await there(terminal, cloud, id);
+    const signal = (name: string) => terminal.exec(['kill', name, readFileSync(join(shop.home, 'pid'), 'utf8').trim()]);
+    expect((await signal('-STOP')).exitCode).toBe(0);
+    await cloud.stop();
+    await cloud.start();
+    writeFileSync(join(folder, 'go'), '');
+    await expect.poll(async () => (await theRun(rosa)).state, { timeout: 20_000 }).toBe('passed');
+    if (isLetGo) expect((await rosa.ask('POST', `/runs/${id}/stop`)).status).toBe(200);
+    expect((await signal('-CONT')).exitCode).toBe(0);
+    const { exitCode, stdout, stderr } = await checking;
+    expect(exitCode, stdout + stderr).toBe(0);
+    if (isLetGo) expect(stderr).toContain(`The tests ended without this computer: ${cloud.address}/runs/${id}`);
+    else expect(stdout.match(/1 passed/g), stderr).toHaveLength(1);
+  });
+}
 
 test('only the key of its project gets onto the machine of a run', async ({ cloud, person, request }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
@@ -252,7 +267,6 @@ test('a run goes on when the computer that began it is gone', async ({ cloud, sh
   const checking = shop.check(await keyFor(rosa, 'shop'));
   await expect.poll(async () => (await theRun(rosa))?.state, { timeout: 20_000 }).toBe('running');
   const { id } = await theRun(rosa);
-  await expect.poll(() => existsSync(join(cloud.folder, `${id}-1.home`)), { timeout: 20_000 }).toBe(true);
   const folder = await there(terminal, cloud, id);
   await expect.poll(async () => (await theRun(rosa)).tests).toBe(1);
   await terminal.exec(['kill', '-9', readFileSync(join(shop.home, 'pid'), 'utf8').trim()]);

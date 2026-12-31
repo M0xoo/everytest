@@ -8,7 +8,7 @@ import { place } from './aws';
 
 export { expect };
 
-const everytest = process.env.EVERYTEST_UNDER_TEST!;
+export const everytest = process.env.EVERYTEST_UNDER_TEST!;
 if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
 
 export const SECRET = 'the-secret-of-the-stand-in';

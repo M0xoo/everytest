@@ -125,3 +125,26 @@ test('the page opens for somebody at the terminal, as in Playwright', async ({ p
   await check('always', 'GOOD=1 PLAYWRIGHT_HTML_OPEN=always');
   await expect.poll(() => project.read('opened')).toBe(`${page}\n${page}\n`);
 });
+
+test('our page passes the checks of every report', async ({ project }) => {
+  const { stdout, exitCode } = await project.run([everytest, 'plugin', 'check', 'html', 'outputFolder=out']);
+  expect(stdout).not.toContain('✗');
+  expect(exitCode).toBe(0);
+  expect(project.read('out/data/1')).toBe('hello');
+});
+
+test('a test set aside is neither among the failed nor among the passed', async ({ project, page }) => {
+  project.write({
+    'everytest.config.ts': `export default { reporter: 'html' };`,
+    'everytest.aside.json': JSON.stringify([{ test: 'shop.spec.ts › pays', why: 'The bank is slow', until: '2999-01-01' }]),
+    'shop.spec.ts': `import { test } from 'everytest';
+      test('pays', () => { throw new Error('no answer'); });
+      test('looks around', () => {});`,
+  });
+  expect((await project.check()).exitCode).toBe(0);
+  await page.goto(address(project));
+  await expect(page.locator('header')).toContainText('1 set aside, 1 passed');
+  await page.getByRole('button', { name: 'Set aside 1' }).click();
+  await expect(page.getByRole('main')).toContainText('no answer');
+  await expect(page.getByRole('main')).toContainText('The bank is slow');
+});

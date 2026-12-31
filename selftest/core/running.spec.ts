@@ -1,4 +1,6 @@
 // How tests share a browser and workers.
+import { execFileSync } from 'node:child_process';
+import { dirname } from 'node:path';
 import { everytest, expect, freePort, type Project, test } from '../project';
 
 /** The first test leaves what it can in its page. The second one looks for it, and both say which tab they had. */
@@ -318,6 +320,14 @@ test('many files are read ahead by several workers, and each stays itself', asyn
   project.edit('30.spec.ts', 'is 30.spec.ts', 'is changed');
   const changed = passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout);
   expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
+});
+
+test('a session opens no window', async ({ project }) => {
+  test.skip(process.platform !== 'win32', 'only Windows opens one for a program without a console');
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('one', async ({ page }) => { await page.goto('data:text/html,one'); });\n" });
+  expect((await project.checkAgain()).stdout).toContain('1 passed');
+  const open = `Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -like '${dirname(everytest)}\\*' } | ForEach-Object Name`;
+  expect(execFileSync('powershell', ['-NoProfile', '-Command', open], { encoding: 'utf8' }).trim()).toBe('');
 });
 
 test('a session sees where a name of the tsconfig leads now', async ({ project }) => {

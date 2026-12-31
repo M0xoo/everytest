@@ -134,7 +134,12 @@ async fn ask(address: &Path, options: &Options, show: impl Fn(Output)) -> Answer
 /// Runs in the session of `directory` without waiting for the end. What happens is written to `log`, a line for each
 /// [`Reply`]. `Ok(false)` when another run is using the session, or it
 /// is about to end.
-pub async fn run_afar(directory: &Path, options: Options, log: PathBuf) -> Result<bool> {
+pub async fn run_afar(directory: &Path, mut options: Options, log: PathBuf) -> Result<bool> {
+    // Tests see this computer as it is now, as the session may be older, and of the other one what it chose to tell.
+    let told = std::mem::take(&mut options.env);
+    options.env =
+        env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
+    options.env.extend(told);
     ensure(directory, true).await?;
     let gone = || Error::Setup("the background session did not start".into());
     let mut stream = socket::connect(&address(directory)?).await.map_err(|_| gone())?;
@@ -263,15 +268,23 @@ pub async fn stop(directory: Option<&Path>) -> Result<Stopped> {
     Ok(stopped)
 }
 
+/// Listens at `address`, unless another session does. Two that start at once would both find nobody there, and the second would
+/// take the address from the first.
+async fn listen(address: &Path) -> io::Result<Option<Listener>> {
+    let turn = File::create(address.with_extension("lock"))?;
+    turn.lock()?;
+    if socket::connect(address).await.is_ok() {
+        return Ok(None);
+    }
+    Listener::bind(address).map(Some)
+}
+
 /// Serves runs of `directory` until nobody has asked for one in a while.
 pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
     let address = address(&directory)?;
-    if socket::connect(&address).await.is_ok() {
-        return Ok(());
-    }
     let failed = || Error::io(format!("cannot listen on {}", address.display()));
     let engine = Engine::new(directory.clone())?;
-    let mut listener = Listener::bind(&address).map_err(failed())?;
+    let Some(mut listener) = listen(&address).await.map_err(failed())? else { return Ok(()) };
     // Whoever started it reads until here.
     hush().map_err(failed())?;
     let idle = if is_afar { IDLE_AFAR } else { IDLE };
@@ -421,7 +434,7 @@ async fn answer(
 
 /// Runs for another computer, which reads the log for as long as it is connected.
 async fn answer_afar(
-    mut options: Options,
+    options: Options,
     log: &Path,
     mut writer: impl AsyncWrite + Unpin,
     engine: &Mutex<Engine>,
@@ -440,11 +453,6 @@ async fn answer_afar(
     };
     let _ = write_frame(&mut writer, &Reply::Started {}).await;
     drop(writer);
-    // Tests see this computer, and of the other one what it chose to tell.
-    let told = std::mem::take(&mut options.env);
-    options.env =
-        env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
-    options.env.extend(told);
     let mut engine = engine.lock().await;
     let (sender, mut output) = mpsc::unbounded_channel();
     let write = tokio::spawn(async move {
@@ -536,6 +544,20 @@ fn cache() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_of_two_sessions_that_start_at_once_listens() {
+        let folder = folder().unwrap();
+        for round in 0..100 {
+            let address = folder.join(format!("two-{}-{round}", std::process::id()));
+            let [one, other] =
+                [address.clone(), address.clone()].map(|address| tokio::spawn(async move { listen(&address).await }));
+            let listening = [one.await.unwrap().unwrap(), other.await.unwrap().unwrap()];
+            assert_eq!(listening.iter().flatten().count(), 1, "round {round}");
+            let _ = fs::remove_file(&address);
+            let _ = fs::remove_file(address.with_extension("lock"));
+        }
+    }
 
     #[tokio::test]
     async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {

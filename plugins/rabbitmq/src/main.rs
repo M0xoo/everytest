@@ -5,7 +5,8 @@ mod server;
 use std::time::Duration;
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve, settings,
+    to_json,
 };
 use everytest_service_sdk::{Message, check, shown};
 use serde::Deserialize;
@@ -60,6 +61,13 @@ impl Plugin for Rabbitmq {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("server", "The address of a server, or an image to start one from"),
+            ("management", "Where the management plugin of that server is, if not at the usual port"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

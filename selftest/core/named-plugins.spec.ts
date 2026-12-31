@@ -1,7 +1,9 @@
 // The config can put any program in the place of a name, also of a plugin that comes with EveryTest.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { everytest, expect, Project, test } from '../project';
 
 const NOTES = './tools/notes.mjs';
@@ -136,6 +138,42 @@ for (const [what, from, to, said] of [
     project.write({ 'tools/notes.mjs': project.read('tools/notes.mjs').replace(from, () => to) });
     const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
     expect(checked.stdout).toContain(said);
+    expect(checked.exitCode).toBe(1);
+  });
+}
+
+for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0'], ['database', 'file=a.db', 'fresh=true']]) {
+  test(`our own ${name} passes the checks for all others`, async ({ project }) => {
+    const checked = await project.run([everytest, 'plugin', 'check', name, ...options]);
+    expect(checked.stdout).toContain('✓ says which options it has (');
+    expect(checked.said).not.toContain('✗');
+    expect(checked.exitCode).toBe(0);
+  });
+}
+
+/** What a plugin of ours answers to `hello` and to `open` with an option it does not have, which it refuses before it needs a device. */
+async function asked(name: string) {
+  const plugin = spawn(join(dirname(everytest), `everytest-${name}`), { stdio: ['pipe', 'pipe', 'ignore'] });
+  plugin.stdin.write('{"id":1,"method":"hello","params":{"protocol":1}}\n{"id":2,"method":"open","params":{"options":{"nonsense":1}}}\n');
+  const answers: Record<number, any> = {};
+  for await (const line of createInterface(plugin.stdout)) {
+    const answer = JSON.parse(line);
+    answers[answer.id] = answer;
+    if (answers[1] && answers[2]) break;
+  }
+  plugin.kill();
+  return { hello: answers[1].result, refusal: answers[2].error.message as string };
+}
+
+// The rest of `plugin check` needs a device, a window or a server for most of them.
+for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
+  test(`our own ${name} lists every option it takes`, async ({ project }) => {
+    const { hello, refusal } = await asked(name);
+    const taken = [...refusal.split('expected')[1].matchAll(/`(\w+)`/g)].map(([, option]) => option);
+    expect(taken.length).toBeGreaterThan(0);
+    expect((hello.options ?? []).map((option) => option.name).sort()).toEqual(taken.sort());
+    const checked = await project.run([everytest, 'plugin', 'check', name, 'nonsense=1']);
+    expect(checked.said).toContain(`the plugin ${name}: there is no option "nonsense"`);
     expect(checked.exitCode).toBe(1);
   });
 }

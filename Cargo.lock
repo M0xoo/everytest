@@ -1345,6 +1345,7 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
  "url",
+ "x509-cert",
 ]
 
 [[package]]

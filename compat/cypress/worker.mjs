@@ -79,14 +79,14 @@ const specOf = (file) => {
   const name = basename(file);
   return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
 };
-const givenFor = (file, resumed = null, { keepAfter = null, follows = false } = {}) => {
+const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isTriedOut = false } = {}) => {
   const { config, major, version } = project;
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
   if (major < 16) values.env = config.env;
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
   const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
-  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows };
+  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut };
 };
 
 const openTab = async (heard) => {
@@ -137,7 +137,7 @@ const selects = ({ file }, path) => {
 const UNREAD = 1e9;
 
 const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = grepInvert }) => {
-  const files = specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
+  const files = project.live ? [project.live] : specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
   const { support } = project;
   const tests = [];
   const errors = [];
@@ -201,6 +201,7 @@ const sinceBegin = (steps, began) =>
 const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
   const { support, config } = project;
   const spec = specOf(file);
+  const isTriedOut = mayKeep && file === project.live;
   const chosen = tests.map(({ index }) => index);
   const left = new Set(chosen);
   const begun = new Map();
@@ -234,7 +235,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     connection.send({ screen: { index, at, picture } });
   };
   const resultOf = (index, status, errors, steps, more) => {
-    const result = { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null, is_told: follow.steps, ...more };
+    const result = { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' || isTriedOut ? shown : null, is_told: follow.steps, ...more };
     shown = null;
     running = null;
     return result;
@@ -263,7 +264,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     begin(index);
   };
   const load = async (origin, resumed) => {
-    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed, { keepAfter: mayKeep ? project.keepAfter : null, follows: follow.steps }));
+    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed, { keepAfter: mayKeep && !isTriedOut ? project.keepAfter : null, follows: follow.steps, isTriedOut }));
     await tab.send('Runtime.evaluate', { expression: `__everytest_run(${JSON.stringify(chosen)})` });
   };
   const says = {
@@ -274,13 +275,16 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
       else end(index, status, errors, undefined, steps);
     },
     held: ({ index, errors, steps, outcome, isWorth }) => {
-      if (outcome) return answer(index, 'failed', errors, steps, outcome, isWorth);
-      end(index, 'failed', errors, undefined, steps, true);
+      if (isTriedOut) outcome = carried && { problem: null, stuck: false, repeated: null };
+      const status = errors.length ? 'failed' : 'passed';
+      if (outcome) return answer(index, status, errors, steps, outcome, isWorth);
+      end(index, status, errors, undefined, steps, true);
       stopped = { file, index, letGo, goOn };
       held.resolve();
     },
     again,
     secrets: ({ values }) => hide(values),
+    log: ({ text }) => isTriedOut && console.log(text),
     stepBegan: ({ start, ...step }) => {
       if (running !== null) connection.send({ step_began: { index: running, start: sinceItBegan(start), ...step } });
     },
@@ -372,7 +376,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
       carried = resolve;
       begun.set(chosen[0], performance.now());
       running = chosen[0];
-      tab.evaluate(`__everytest_carry_on(${chosen[0]}, ${hasTestChanged}, ${wanted.steps})`).then((problem) => problem && resolve({ problem }), reject);
+      tab.evaluate(isTriedOut ? `__everytest_try_next(${chosen[0]})` : `__everytest_carry_on(${chosen[0]}, ${hasTestChanged}, ${wanted.steps})`).then((problem) => problem && resolve({ problem }), reject);
     });
   const watching = follow.pictures ? setInterval(glance, 250) : null;
   const close = async () => {
@@ -424,6 +428,9 @@ const settings = new Map();
 const contentOf = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
 const withoutMap = (text) => text.replace(/^\/\/# sourceMappingURL=.*$/gm, '');
 
+/** Steps that are tried out and cannot be read. What was open stays so. */
+const notRead = (error) => ({ result: { index: stopped.index, status: 'failed', duration: 0, errors: [ownError(error)], steps: [], page_errors: [], kept: true } });
+
 const carryOn = async (follow) => {
   const { file, index } = stopped;
   const { support } = project;
@@ -435,13 +442,16 @@ const carryOn = async (follow) => {
   try {
     await bundle(files);
   } catch (error) {
+    if (file === project.live) return notRead(error);
     return { problem: `the test file no longer loads: ${error.message}` };
   }
   const now = files.map((path) => bundled.get(path));
-  const [old, text] = [before, now].map((all) => all.map((one) => withoutMap(one.text)));
-  if (support && old[0] !== text[0]) return { problem: `${relative(project.root, support)}, or a file it imports, changed` };
+  const [old, text] = [before, now].map((all) => all.map((one) => withoutMap(one?.text ?? '')));
+  if (support && file !== project.live && old[0] !== text[0]) return { problem: `${relative(project.root, support)}, or a file it imports, changed` };
   for (const one of now) tab.add(one.name, one.text);
   const read = JSON.parse(await tab.evaluate(`__everytest_read_again(${index}, ${JSON.stringify(now.map(({ name }) => `/__everytest/${name}`))})`));
+  if (read.error && file === project.live) return notRead(new Error(read.error));
+  if (file === project.live) return stopped.goOn(true, follow);
   if (read.error) return { problem: `the test file no longer loads: ${read.error}` };
   const hasTestChanged = old.at(-1) !== text.at(-1);
   // Hooks and helpers have already run as they were.
@@ -461,12 +471,12 @@ const commonFolder = () => {
 };
 
 const HANDLERS = {
-  async start({ config: path, overrides, keep_after: keepAfter, env, worker_index, parallel_index }) {
+  async start({ config: path, overrides, keep_after: keepAfter, live, env, worker_index, parallel_index }) {
     for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
     project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
-    project.keepAfter = keepAfter;
+    Object.assign(project, { keepAfter, live });
     for (const path of [project.config.configFile, join(project.root, 'cypress.env.json')]) if (path) settings.set(path, contentOf(path));
     project.headed = use?.headless === false;
     hide(textsIn(project.config.env).filter(([name]) => isSecret(name)).map(([, text]) => text));

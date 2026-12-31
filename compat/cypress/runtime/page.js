@@ -288,9 +288,11 @@ const isolate = async (test) => {
 };
 
 const endOfTest = async (test, errors) => {
-  if (!errors.length) return;
-  const missing = String(errors[0].message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
-  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture: setting('screenshotOnRunFailure') !== false }).catch(() => {});
+  if (errors.length) await showPage(test, errors, setting('screenshotOnRunFailure') !== false);
+};
+const showPage = async (test, [error], hasPicture) => {
+  const missing = error && String(error.message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
+  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture }).catch(() => {});
 };
 
 // --- commands about the page ---

@@ -81,11 +81,13 @@ test('a report hears of a command of a Cypress test before the next one', async 
 });
 `,
   });
-  lock(project);
-  const { said, exitCode } = await project.check('--config=cypress.config.js', `--reporter=list,${REPORT}`);
+  // One from the command line has to be installed.
+  project.program('bin/everytest-ours', `exec node '${project.at('tools/ours.mjs')}'`);
+  project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
+  const { said, exitCode } = await project.check('--config=cypress.config.js', '--reporter=list,ours');
   expect(said).toContain('1 passed');
   expect(exitCode).toBe(0);
-  expect(project.read('heard.txt').match(/cy\.wrap/g)).toHaveLength(1);
+  expect(project.read('heard.txt').match(/^cy\.wrap/gm)).toHaveLength(1);
 });
 
 test('a report that lies changes nothing', async ({ project }) => {

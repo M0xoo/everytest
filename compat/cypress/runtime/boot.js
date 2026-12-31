@@ -49,7 +49,7 @@ window.__everytest_forget = (spec) => {
 const ownCommands = new Map(commands);
 /** Reads the tests of the file anew, for one of them to be carried on. Answers its code of before and of now. */
 window.__everytest_read_again = async (index, scripts) => {
-  const before = numbered()[index].body;
+  const before = numbered()[index]?.body ?? '';
   window.__everytest_forget(Cypress.spec);
   commands.clear();
   for (const [name, definition] of ownCommands) commands.set(name, definition);
@@ -67,6 +67,7 @@ window.__everytest_carry_on = (index, hasTestChanged, isFollowed) => {
   new Run(new Set([index]), report).all().then(() => say('over'), (error) => say('broken', { errors: [told(toError(error))] }));
   return null;
 };
+window.__everytest_try_next = (index) => void tryNext(numbered()[index]).catch((error) => say('broken', { errors: [told(toError(error))] }));
 window.__everytest_let_go = () => journal.letGo();
 window.__everytest_run = async (chosen) => {
   const all = numbered();

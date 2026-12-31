@@ -655,7 +655,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
     let Read { mut config, mut idle, first } = read_config(crew, options).await?;
-    if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) {
+    let is_cypress = || runtime::is_cypress(&directory, options.config.as_deref());
+    if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) && !is_cypress() {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
     idle.push(first);

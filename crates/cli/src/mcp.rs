@@ -9,7 +9,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Again, Error, Filter, KEEP_AFTER, Options, Output, paths, plugin,
+    Again, Error, Filter, KEEP_AFTER, Options, Output, is_cypress, paths, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -192,6 +192,7 @@ struct Prove {
 #[serde(deny_unknown_fields)]
 struct TrySteps {
     /// The steps, as in the body of a test: `await page.goto('/'); await page.getByRole('link', { name: 'Sign in' }).click();`
+    /// In a Cypress project the body of an `it`: `cy.visit('/'); cy.contains('Sign in').click();`
     /// What it prints with console.log is in the answer. Variables do not last until the next call; the page does.
     code: String,
     /// The fixtures that the steps use, such as `page`, `terminal`, `android`, `ios` or one of the project's own. Stays as
@@ -277,7 +278,7 @@ struct Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Run the tests of a project, Playwright suites included, and answer how they went: for each failure the \
+        description = "Run the tests of a project, Playwright and Cypress suites included, and answer how they went: for each failure the \
                        step, the closest matches, errors in the page, and the page as text. Closes what try_steps has open.",
         annotations(title = "Run tests", open_world_hint = true)
     )]
@@ -517,11 +518,19 @@ impl Server {
     /// What this call goes on with: the same as the last one, unless something was changed that needs a fresh start.
     fn next(&self, last: Option<Live>, asked: &TrySteps) -> Outcome<Live> {
         let directory = folder(asked.directory.clone())?;
+        let is_cypress = is_cypress(&directory, None);
+        if is_cypress && (asked.fixtures.is_some() || asked.test_from.is_some() || asked.project.is_some()) {
+            return Err(Error::Setup("steps of a Cypress project use `cy`, without `fixtures`, `test_from` or `project`".into()));
+        }
         let last = last.filter(|last| last.directory == directory);
         let kept = last.clone().filter(|_| !asked.start_over);
         let number = self.files.fetch_add(1, Ordering::Relaxed);
         let mut next = Live {
-            file: directory.join(format!(".everytest/steps-{}-{number}.ts", process::id())),
+            file: directory.join(format!(
+                ".everytest/steps-{}-{number}{}",
+                process::id(),
+                if is_cypress { ".cy.ts" } else { ".ts" }
+            )),
             fixtures: asked.fixtures.clone().or(last.as_ref().map(|last| last.fixtures.clone())).unwrap_or(vec!["page".into()]),
             test_from: asked.test_from.clone().or(last.as_ref().and_then(|last| last.test_from.clone())),
             project: asked.project.clone().or(last.and_then(|last| last.project)),
@@ -565,6 +574,9 @@ part, and the actions after it are about that. `expect` waits until something is
 
 /// A test file with these steps.
 fn source(live: &Live, code: &str) -> String {
+    if live.file.to_string_lossy().ends_with(".cy.ts") {
+        return format!("it('steps', () => {{\n{code}\n}});\n");
+    }
     let import = match &live.test_from {
         Some(file) => format!(
             "import {{ expect }} from 'everytest';\nimport {{ test }} from {};",

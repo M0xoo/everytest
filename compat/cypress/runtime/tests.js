@@ -438,7 +438,12 @@ class Run {
           const error = await run(test, test.parent.ctx);
           if (error) {
             errors.push(error);
-            if (attempt >= retriesOf(test)) isHeld = await journal.hold(test, errors, state.steps);
+            if (!isTriedOut && attempt >= retriesOf(test)) isHeld = await journal.hold(test, errors, state.steps);
+          }
+          if (isTriedOut) {
+            await showSteps(test, errors);
+            await new Promise((resolve) => (journal.letGo = resolve));
+            isHeld = true;
           }
         }
       } catch (skipped) {
@@ -481,6 +486,29 @@ class Run {
     await endOfTest(test, errors);
     this.report.end(test, errors, ['failed'], state.steps);
   }
+}
+
+/** Whether the file has steps that somebody tries out, a few at a time, and the page stays open in between. */
+const isTriedOut = Boolean(window.__everytest_given.isTriedOut);
+const showSteps = async (test, errors) => {
+  await showPage(test, errors, false);
+  say('held', { index: test.index, errors: errors.map(told), steps: state.steps, outcome: null, isWorth: true });
+};
+/** Runs the next steps in the page as it is. */
+const tryNext = async (test) => {
+  test.attempt = 0;
+  state.test = test;
+  state.steps = [];
+  applySettings(settingsOf(test));
+  const error = await run(test, test.parent.ctx);
+  await showSteps(test, error ? [error] : []);
+};
+if (isTriedOut) {
+  const { log } = console;
+  console.log = (...given) => {
+    log.apply(console, given);
+    say('log', { text: given.map((one) => (typeof one === 'string' ? one : describeSubject(one))).join(' ') });
+  };
 }
 
 /** Whether nothing is left to run in `outer` once `inner` is over. */

@@ -199,7 +199,6 @@ pub struct Start {
     pub overrides: serde_json::Value,
     pub keep_after: Option<u32>,
     /// The file whose test is done step by step, whatever else the config selects.
-    #[serde(skip)]
     pub live: Option<PathBuf>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.

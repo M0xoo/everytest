@@ -162,6 +162,15 @@ sandbox:
 | `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
 
 - When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
+- If you list your options, list `from` as well, or EveryTest neither keeps nor asks for a machine.
+- `hello` can also have `about`: one line about your sandbox that people read before each run.
+
+It need not be a machine. A plugin whose `kinds` have `connection`, `sandbox` and `stays` gives each run a place in which files are still there the next time. The sandbox of a run without `machine` is such a plugin, called `folder`. For one of these:
+
+- EveryTest does not call `keep`. Each step of `setup` runs again only when it has to.
+- Set the variable `EVERYTEST_PLACE` for the program that you start, to a name with no `/` in it that no other run has at the time. EveryTest keeps the project's files apart by it. Give a run the same name as the last one if you can, as its setup is there.
+- After `close`, a failed test may go on waiting in it, for `everytest check` to carry on. Do not end what the program left running.
+- `start` also has `here`: the same program and its arguments, for those that start it on this computer without a shell.
 
 ## Check it
 
@@ -182,6 +191,14 @@ What comes after the plugin are its options, as in `machines.yml`. Numbers, `tru
 - tells the end of a program, after its last byte
 - ends the program when its session is closed
 - carries on a run after your plugin was killed three times
+
+Instead of the last two, for a sandbox it sees whether your plugin:
+
+- can start one on this computer
+- keeps two at once apart
+- begins as new each time, or, with `stays`, has the same files the next time
+- goes on from what it kept, without what was changed after that
+- leaves nothing running after `close`, and when it is killed
 
 ## Use it
 

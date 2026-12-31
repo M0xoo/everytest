@@ -48,7 +48,7 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
     }
     let mut problem = String::new();
     for script in &scripts {
-        match attempt(way, script, name, say).await? {
+        match attempt(way, script, act, name, say).await? {
             Ok(agent) => return Ok(agent),
             Err(said) => {
                 let is_other_shell =
@@ -70,6 +70,7 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
 async fn attempt(
     way: &Way,
     script: &str,
+    act: Act,
     name: &str,
     say: &(dyn Fn(String) + Sync),
 ) -> Attempt<std::result::Result<Agent, String>> {
@@ -79,7 +80,7 @@ async fn attempt(
     };
     let told = Told::default();
     let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
-    let started = patience.wait(way.start(script, told)).await;
+    let started = patience.wait(way.start(script, act.name(), told)).await;
     let mut stream = started.ok_or_else(|| silent(patience.told.text()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
     let mut other = String::new();

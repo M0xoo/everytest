@@ -5,6 +5,7 @@ mod fixture;
 mod format;
 mod machines;
 mod report;
+mod sandbox;
 mod secrets;
 mod sign_in;
 mod storage;
@@ -19,7 +20,7 @@ use std::{
 use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
-    connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
+    connection::{ENDED, Ended, KIND, SAID, SANDBOX, START, STAYS, Said, Start, Target},
     from_json,
     machines::KIND as MACHINES,
 };
@@ -36,7 +37,7 @@ use crate::{
     launch::{Agent, launch},
     machines::{Connection, Machine},
     plugin::{Plugin, locate},
-    stream::Way,
+    stream::{Way, is},
 };
 
 /// How long anything small may take.
@@ -302,7 +303,9 @@ async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Res
     let (session, _events) =
         opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
     plugin.tell(Method::Close, session);
-    let way = Way::Plugin { plugin: Arc::new(plugin), target };
+    let [is_sandbox, stays] = [SANDBOX, STAYS].map(|kind| is(&plugin, kind));
+    let can_keep = plugin.manifest.accepts([&client::FROM.to_owned()].into_iter()).is_ok();
+    let way = Way::Plugin { plugin: Arc::new(plugin), target: Arc::clone(&target), is_here: true };
     let machine = Machine {
         name: name.to_owned(),
         connection: Connection::Plugin { plugin: program.display().to_string(), options },
@@ -318,6 +321,9 @@ async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Res
         passed &= checked.is_ok();
         checked.is_ok()
     };
+    if is_sandbox && !tell("can start on this computer", sandbox::can_start(&way).await) {
+        return Ok(false);
+    }
     tell("refuses an action it does not know", unknown_action(&way).await);
     tell("says what a program complained of, and how it ended", endings(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {
@@ -329,6 +335,11 @@ async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Res
     tell("loses nothing when one side is slow", slow(&way).await);
     tell("goes on while a program never answers, and lets go of it", silent(&way).await);
     tell("tells the end of a program, after its last byte", the_end(&way).await);
+    if is_sandbox {
+        let mut checks = Checks { are_fine: true };
+        sandbox::examine(&mut checks, &sandbox::Rooms { program, name, target: &target }, stays, can_keep).await;
+        return Ok(passed && checks.are_fine);
+    }
     tell("ends the program when its session is closed", closes(&way).await);
     tell("carries on a run after it was killed three times", broken_run(machine).await);
     Ok(passed)
@@ -339,7 +350,7 @@ async fn act(way: &Way, act: Act) -> std::result::Result<Agent, String> {
 }
 
 async fn unknown_action(way: &Way) -> Checked {
-    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let Way::Plugin { plugin, target, .. } = way else { return Ok(String::new()) };
     let (session, _events) = plugin.open(&**target).await.map_err(|error| format!("`open` failed: {error}"))?;
     let asked = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
     plugin.tell(Method::Close, session);
@@ -357,7 +368,8 @@ async fn unknown_action(way: &Way) -> Checked {
 async fn ending(plugin: &Plugin, target: &Target, command: &str) -> std::result::Result<(String, Ended), String> {
     let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
     let (session, mut events) = opened.map_err(|error| format!("`open` failed: {error}"))?;
-    let started = plugin.ask(Method::Call, Some(session), Some(START), &Start { command: command.to_owned() }).await;
+    let started =
+        plugin.ask(Method::Call, Some(session), Some(START), &Start { command: command.to_owned(), here: Vec::new() }).await;
     started.map_err(|error| format!("`start` failed: {error}"))?;
     let heard = timeout(SOON, async {
         let mut said = String::new();
@@ -376,7 +388,7 @@ async fn ending(plugin: &Plugin, target: &Target, command: &str) -> std::result:
 }
 
 async fn endings(way: &Way) -> Checked {
-    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let Way::Plugin { plugin, target, .. } = way else { return Ok(String::new()) };
     let (said, ended) = ending(plugin, target, "echo not today >&2; exit 7").await?;
     if ended.code != Some(7) {
         // The shell of Windows prints all of it.

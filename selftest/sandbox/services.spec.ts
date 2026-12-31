@@ -1,6 +1,7 @@
 // A service of everytest.yml that a plugin starts, here one that somebody else wrote.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { expect, Shop, test as base } from './shop';
+import { everytest, expect, isRunning, test as base } from './shop';
 
 /** A store of words on a port of its own, which takes a moment to close. */
 const STORE = `import { createServer } from 'node:http'; import { appendFileSync } from 'node:fs'; import { createInterface } from 'node:readline';
@@ -97,6 +98,22 @@ test('ends when the test fails, and when it is not ready the reason is said', as
   expect(exitCode).toBe(1);
   expect(asked()).toHaveLength(2);
 });
+
+for (const signal of ['SIGINT', 'SIGKILL'] as const) {
+  test(`does not stay when the command gets ${signal}`, async ({ shop, project, asked }) => {
+    agree(project);
+    shop.edit('a.spec.ts', '  const { STORE_URL', '  await new Promise((done) => setTimeout(done, 60_000));\n  const { STORE_URL');
+    const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env, ...shop.env }).filter(([, value]) => value != null));
+    const running = spawn(everytest, ['check'], { cwd: shop.directory, env: env as any, stdio: 'ignore' });
+    const ended = new Promise((resolve) => running.on('exit', resolve));
+    await expect.poll(() => asked().length, { timeout: 30_000 }).toBe(1);
+    const store = Number(asked()[0].slice(5));
+    expect(isRunning(store)).toBe(true);
+    running.kill(signal);
+    await ended;
+    await expect.poll(() => isRunning(store), { timeout: 20_000 }).toBe(false);
+  });
+}
 
 test('a program of the project does not start before somebody agreed to it', async ({ shop, project, asked }) => {
   const { said, exitCode } = await shop.check();

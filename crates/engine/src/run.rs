@@ -1776,7 +1776,8 @@ impl Crew {
         stopping.join_all().await;
         let stopping: JoinSet<()> = self.servers.drain(..).map(Running::stop).collect();
         stopping.join_all().await;
-        self.services.clear();
+        let stopping: JoinSet<()> = self.services.drain(..).map(Served::stop).collect();
+        stopping.join_all().await;
     }
 }
 

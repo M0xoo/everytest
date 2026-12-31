@@ -23,10 +23,19 @@ use crate::{
 const ADDRESS: &str = "address";
 /// How long a server may take, which can be an image to download first.
 const PATIENCE: Duration = Duration::from_secs(600);
+/// How long it may take to end.
+const GOODBYE: Duration = Duration::from_secs(10);
 
 /// The server ends with the plugin.
 pub struct Served {
-    _plugin: Plugin,
+    plugin: Plugin,
+}
+
+impl Served {
+    /// Waits until the plugin has cleaned up: nothing of a run is there after it.
+    pub async fn stop(self) {
+        self.plugin.hang_up(GOODBYE).await;
+    }
 }
 
 /// Asks once for all programs that `ground` names and that did not come with EveryTest. CI goes by the lock file.
@@ -104,7 +113,7 @@ async fn serve(
         console.mask().add(password);
     }
     let places = parts.into_iter().map(|(part, value)| (format!("{{{name}.{part}}}"), value)).collect();
-    Ok((Served { _plugin: plugin }, places))
+    Ok((Served { plugin }, places))
 }
 
 fn read(name: &str, folder: &Path, program: &Path) -> Result<Vec<u8>> {

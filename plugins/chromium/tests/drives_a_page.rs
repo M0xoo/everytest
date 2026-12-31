@@ -1,7 +1,6 @@
 //! Drives the built plugin the way the engine does: over its own stdin and stdout.
 
 use std::{
-    collections::HashMap,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -238,7 +237,7 @@ fn a_click_waits_for_what_moves_in_a_page_that_is_slow_to_draw() {
     let browser = browser.split(' ').next().unwrap();
     let listed = Command::new("ps").args(["-A", "-ww", "-o", "pid=,ppid=,args="]).output().unwrap().stdout;
     let listed = String::from_utf8_lossy(&listed).into_owned();
-    let parents: HashMap<_, _> =
+    let parents: std::collections::HashMap<_, _> =
         listed.lines().map(|line| line.split_whitespace()).filter_map(|mut ids| Some((ids.next()?, ids.next()?))).collect();
     // On Linux another process of the browser starts it.
     let is_ours = |pid: &&str| std::iter::successors(Some(*pid), |pid| parents.get(pid).copied()).any(|pid| pid == browser);

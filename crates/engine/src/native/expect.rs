@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, wait},
@@ -291,6 +291,9 @@ pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
         (Value::Native(maker), Value::List(_)) => matches!(maker.name, "Array" | "Object"),
         (Value::Native(maker), Value::Regex(_)) => matches!(maker.name, "RegExp" | "Object"),
         (Value::Native(maker), Value::Promise(_)) => matches!(maker.name, "Promise" | "Object"),
+        (Value::Native(maker), Value::Host(_)) if let Some(remote) = value.as_host::<Remote>() => {
+            remote.kind == maker.name || maker.name == "Object" || remote.is_error && maker.name == "Error"
+        }
         (Value::Native(maker), Value::Host(host)) => host.kind() == maker.name || maker.name == "Object",
         (Value::Native(maker), value) if value.is_function() => matches!(maker.name, "Function" | "Object"),
         (Value::Native(maker), Value::Object(_)) => maker.name == "Object",

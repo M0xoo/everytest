@@ -122,6 +122,8 @@ struct World {
     tracers: Tracers,
     declaring: RefCell<Option<Rc<Suite>>>,
     test: RefCell<Option<Rc<RunningTest>>>,
+    /// What a hook has instead that runs when no test does.
+    hook: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
     table: RefCell<Option<Table>>,
     project: RefCell<Option<Rc<config::Project>>>,
@@ -175,6 +177,7 @@ impl World {
             tracers: Tracers::default(),
             declaring: RefCell::default(),
             test: RefCell::default(),
+            hook: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
             project: RefCell::default(),
@@ -220,8 +223,8 @@ impl World {
 
     /// Something went wrong where nothing waits for it, such as in a timer.
     fn blame(&self, stop: Stop) {
-        if let Some(test) = self.test() {
-            test.give_up(stop);
+        if let Some(running) = self.test().or_else(|| self.hook.borrow().clone()) {
+            running.give_up(stop);
         }
     }
 

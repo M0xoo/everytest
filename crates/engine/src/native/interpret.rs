@@ -655,7 +655,7 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
 }
 
 /// Whether every object has the member `name` in JavaScript.
-fn is_of_objects(name: &str) -> bool {
+pub fn is_of_objects(name: &str) -> bool {
     matches!(
         name,
         "constructor"

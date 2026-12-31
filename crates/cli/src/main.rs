@@ -47,7 +47,7 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 32 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 33 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Answer tests that were written for Appium, in any language, in its place
@@ -326,6 +326,9 @@ struct CheckArgs {
     /// When to keep a trace, whatever the config says
     #[arg(long, value_name = "WHEN", value_parser = TRACES)]
     trace: Option<String>,
+    /// The tsconfig for all files, instead of the nearest one of each
+    #[arg(long, value_name = "FILE")]
+    tsconfig: Option<PathBuf>,
     /// Only run test files that changed, or import something that did, since a commit; since the last one if nothing is said
     #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD")]
     only_changed: Option<String>,
@@ -431,6 +434,7 @@ impl CarryOn {
 }
 
 fn main() -> ExitCode {
+    let (command, again) = asked();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -439,7 +443,7 @@ fn main() -> ExitCode {
         }
     };
     let code = runtime.block_on(async {
-        let code = act().await;
+        let code = act(command, again).await;
         farewell().await;
         code
     });
@@ -448,11 +452,18 @@ fn main() -> ExitCode {
     code
 }
 
-async fn act() -> ExitCode {
-    let directory = env::current_dir().unwrap_or_default();
+/// Reads the command line. That takes more than half of the 1 MB of stack that Windows gives the first thread, as long as nothing is
+/// optimized, so it is over before anything else begins.
+fn asked() -> (Command, Again) {
     let given = Cli::command().get_matches();
-    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
-        Command::Check(args) => check(*args, again(&given)).await,
+    let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
+    (command, again(&given))
+}
+
+async fn act(command: Command, again: Again) -> ExitCode {
+    let directory = env::current_dir().unwrap_or_default();
+    let passed = match command {
+        Command::Check(args) => check(*args, again).await,
         Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
@@ -642,6 +653,9 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
+    if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
+        return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
+    }
     let mut options = options(args, again, &directory)?;
     let sandbox = prepare(&directory, &mut options)?;
     if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
@@ -681,7 +695,8 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
-            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await).await;
+            let show = |output: Output| output.print();
+            return shown_afar(Box::pin(server::check(proof, &directory, options, given, &show)).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
@@ -721,7 +736,8 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
 /// Runs, and does it again after somebody agreed to a plugin.
 async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
     loop {
-        match run().await {
+        // On the heap, as everything that waits for it would hold all of it too, and the stack is small on Windows.
+        match Box::pin(run()).await {
             Err(Error::Asks(question)) => question.ask()?,
             outcome => return outcome,
         }
@@ -772,7 +788,7 @@ async fn run_until(
         }
     });
     let outcome = tokio::select! {
-        outcome = engine.run(options, sender) => outcome,
+        outcome = Box::pin(engine.run(options, sender)) => outcome,
         () = stopped => {
             engine.abandon().await;
             // What is left of the run may still hold the other end.
@@ -833,6 +849,7 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
         let projects = names.iter().map(|name| json!({ "name": name, "use": { "browserName": name } }));
         all.insert("projects".to_owned(), projects.collect());
     }
+    all.extend(args.tsconfig.as_deref().map(|file| ("tsconfig".to_owned(), file.to_string_lossy().into())));
     all.into()
 }
 
@@ -859,17 +876,16 @@ fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
 
 /// The options that were given, for a command with the place of a test.
 fn again(given: &ArgMatches) -> Again {
+    let Some(given) = given.subcommand_matches("check") else { return Again::default() };
     let command = Cli::command();
-    let (Some(command), Some(given)) = (command.find_subcommand("check"), given.subcommand_matches("check")) else {
-        return Again::default();
-    };
+    let Some(command) = command.find_subcommand("check") else { return Again::default() };
     let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
     for option in command.get_arguments().filter(|option| is_given(option, given)) {
         match option.get_id().as_str() {
             // The place says which test, and the report which machine. One test has no order.
             "filters" | "grep" | "grep_invert" | "test_list" | "test_list_invert" | "last_failed" | "only_changed" | "on"
             | "shuffle" => {}
-            "config" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
+            "config" | "tsconfig" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
             // One test is in another part than it was among all, and a variable may be a secret.
             "shard" | "env" => again.others = None,
             _ => {

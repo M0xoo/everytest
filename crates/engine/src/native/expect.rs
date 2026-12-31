@@ -12,7 +12,6 @@ use super::{
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, wait},
-    network::is_meant,
     plugin::Subject,
     request::ApiResponse,
     snapshots,
@@ -721,7 +720,7 @@ impl Expectation {
         let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
         let work = retry(world, world.time_left(timeout), &pauses, async || {
             let url = page.url();
-            if is_meant(world, &accepts, &url).await? != self.not {
+            if super::network::is_meant(world, &accepts, &url).await? != self.not {
                 return Ok(());
             }
             let not = if self.not { "not " } else { "" };

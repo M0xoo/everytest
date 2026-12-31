@@ -143,6 +143,51 @@ impl IUIAutomationEventHandler_Impl for Begins_Impl {
     }
 }
 
+pub fn log(line: &str) {
+    use std::io::Write;
+    static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    let at = START.elapsed().as_millis();
+    if let Ok(mut file) = std::fs::File::options().create(true).append(true).open(std::env::temp_dir().join("looklog.txt")) {
+        let _ = writeln!(file, "{} {at} {line}", std::process::id());
+    }
+}
+
+/// What each property costs, once for each window that has more than 100 elements.
+pub fn probe(window: Window) {
+    static DONE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    let id = window.handle().0 as usize;
+    if DONE.lock().unwrap().contains(&id) {
+        return;
+    }
+    DONE.lock().unwrap().push(id);
+    let Ok(Automation { client, .. }) = automation() else { return };
+    let time = |name: &str, properties: &[UIA_PROPERTY_ID], full: bool| unsafe {
+        let request = client.CreateCacheRequest().unwrap();
+        request.SetTreeScope(TreeScope_Subtree).unwrap();
+        request.SetTreeFilter(&client.ControlViewCondition().unwrap()).unwrap();
+        if !full {
+            request.SetAutomationElementMode(AutomationElementMode_None).unwrap();
+        }
+        for property in properties {
+            request.AddProperty(*property).unwrap();
+        }
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let _ = client.ElementFromHandleBuildCache(window.handle(), &request);
+            best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        log(&format!("probe {name}: {best:.1} ms"));
+    };
+    time("none", &[], true);
+    time("none, no references", &[], false);
+    for property in PROPERTIES {
+        time(&format!("{}", property.0), &[*property], true);
+    }
+    time("all", PROPERTIES, true);
+    time("all, no references", PROPERTIES, false);
+}
+
 impl Node {
     /// A window with all that is in it.
     pub fn of(window: Window) -> Result<Option<Self>> {

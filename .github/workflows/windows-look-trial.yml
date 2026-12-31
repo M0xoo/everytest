@@ -1,0 +1,29 @@
+name: Windows look trial
+on:
+  push:
+    branches: [windows-look-trial]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - name: The two slow tests, with the time of each look
+        shell: bash
+        working-directory: examples/desktop/windows
+        run: |
+          log="$(cygpath "$TEMP")/looklog.txt"; code=0
+          for test in 'workbench.spec.ts -g chooses' 'order.spec.ts -g scrolls'; do
+            rm -f "$log"
+            ../../../target/release/everytest.exe check --no-session $test 2>&1 | grep -v '^$' || code=1
+            echo "=== $test"; cat "$log"
+          done
+          exit $code

@@ -601,10 +601,18 @@ impl Driver for App {
     async fn look(&self) -> Result<Screen> {
         let used = self.used.lock().unwrap().clone();
         let look = |windows: Vec<Window>, used: Option<Node>| {
+            let begin = std::time::Instant::now();
             let mut look = Look { used, windows, ..Look::default() };
             for window in look.windows.clone() {
-                match Node::of(window)? {
-                    Some(node) => look.take_in(node, None, None, 0),
+                let got = Node::of(window)?;
+                super::uia::log(&format!("  got {:.0?}", begin.elapsed()));
+                match got {
+                    Some(node) => {
+                        look.take_in(node, None, None, 0);
+                        if look.seen.len() > 60 {
+                            super::uia::probe(window);
+                        }
+                    }
                     None => return Ok(None),
                 }
                 // Of an app that is busy or about to end, only the frames of its windows can be seen.
@@ -612,6 +620,7 @@ impl Driver for App {
                     return Ok(None);
                 }
             }
+            super::uia::log(&format!("  walked {:.0?}, {} elements", begin.elapsed(), look.seen.len()));
             look.drop_twins();
             look.cover();
             let front = look.windows.iter().find(|window| window.is_enabled());
@@ -637,6 +646,7 @@ impl Driver for App {
     }
 
     async fn show(&self, element: usize) -> Result<bool> {
+        super::uia::log(&format!("show {element}"));
         let Seen { screen, nodes } = self.last_seen();
         let show = move || {
             let around = || std::iter::once(element).chain(screen.around(element));
@@ -649,10 +659,13 @@ impl Driver for App {
                 nodes[outer].scroll(wanted.x - from.x, wanted.y - from.y)
             })
         };
-        Ok(self.act(show).await?.unwrap_or(true))
+        let shown = self.act(show).await?;
+        super::uia::log(&format!("shown {shown:?}"));
+        Ok(shown.unwrap_or(true))
     }
 
     async fn touch(&self, finger: &Finger) -> Result<bool> {
+        super::uia::log(&format!("touch {:?}", finger.path));
         let [(from, _), rest @ ..] = &*finger.path else { return Ok(true) };
         if let Some((to, _)) = rest.last() {
             return self.scroll(*from, *to).await.map(|()| true);
@@ -696,7 +709,9 @@ impl Driver for App {
             Ok(None)
         };
         *self.used.lock().unwrap() = None;
-        if let Some(used) = self.act(touch).await? {
+        let touched = self.act(touch).await?;
+        super::uia::log("touched");
+        if let Some(used) = touched {
             *self.used.lock().unwrap() = used?;
         }
         Ok(true)

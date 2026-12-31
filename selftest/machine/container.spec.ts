@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { everytest, expect, Project, test as base } from '../project';
 
-const IMAGE = 'node:24-slim';
+// A build of a developer needs a glibc as new as that of its computer. Releases are static and need none.
+const IMAGE = 'node:24-trixie-slim';
 
 function whyNot() {
   try {

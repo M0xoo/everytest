@@ -65,3 +65,15 @@ for (const runtime of ['native', 'node']) {
     }
   });
 }
+
+test('a report that Playwright writes has a limit, too', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test } from '@playwright/test';\ntest('a', () => {});`,
+    'node_modules/@playwright/test/package.json': '{ "name": "@playwright/test", "version": "1.0.0" }',
+    'node_modules/@playwright/test/cli.js': `console.log('begins'); setInterval(() => {}, 1000);`,
+  });
+  const { said, exitCode } = await project.check('--reporter=perfetto', '--stage-timeout', '1500');
+  expect(said).toContain('1 passed');
+  expect(said).toContain('The perfetto report took longer than 1.5 s');
+  expect(exitCode).toBe(1);
+});

@@ -534,6 +534,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             );
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             report.again.clone_from(&options.again);
+            report.longest = crew.longest;
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test, 0, true));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -1127,6 +1128,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
     report.again.clone_from(&options.again);
+    report.longest = crew.longest;
     report.last_run = options.last_run(&crew.launcher.directory);
     let mut schedule = match &options.shuffle {
         None => Schedule::new(tests, &config.projects)?,
@@ -1535,7 +1537,7 @@ struct Hired {
 }
 
 /// What a worker does right now.
-struct Busy {
+pub struct Busy {
     what: String,
     since: Instant,
     /// Once it has to be done.
@@ -1544,7 +1546,7 @@ struct Busy {
 }
 
 #[derive(Debug, PartialEq)]
-enum Late {
+pub enum Late {
     Stuck(String),
     Long(String),
 }
@@ -1560,12 +1562,12 @@ impl Busy {
         Self { what: what.clone(), since, until: left.map(|left| since + Duration::from_millis(left)), is_told: false }
     }
 
-    fn without_limit(what: &str) -> Self {
+    pub fn without_limit(what: &str) -> Self {
         Self::new(&Doing { what: what.to_owned(), left: None })
     }
 
     /// What there is to say about the time it takes, once.
-    fn late(&mut self, longest: Option<Duration>) -> Option<Late> {
+    pub fn late(&mut self, longest: Option<Duration>) -> Option<Late> {
         /// Workers end what is late themselves, unless its code never waits.
         const NOTICES_WITHIN: Duration = Duration::from_secs(5);
         const LONG: Duration = Duration::from_secs(30);

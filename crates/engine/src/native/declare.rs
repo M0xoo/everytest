@@ -278,6 +278,10 @@ impl Host for TestFunction {
         "test"
     }
 
+    fn type_name(&self) -> &'static str {
+        "function"
+    }
+
     /// The next test or file must not be declared before a group is, whatever that waits for.
     fn takes_time(&self, method: &str) -> bool {
         method == "step" || self.path.starts_with("step")

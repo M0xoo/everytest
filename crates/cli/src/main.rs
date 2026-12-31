@@ -437,6 +437,7 @@ impl CarryOn {
 }
 
 fn main() -> ExitCode {
+    let (command, again) = asked();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -445,7 +446,7 @@ fn main() -> ExitCode {
         }
     };
     let code = runtime.block_on(async {
-        let code = act().await;
+        let code = act(command, again).await;
         farewell().await;
         code
     });
@@ -472,17 +473,22 @@ fn words(given: Vec<OsString>) -> Result<Vec<OsString>> {
     Ok(given[..2].iter().cloned().chain(meant.args).collect())
 }
 
-async fn act() -> ExitCode {
-    let given = match words(env::args_os().collect()) {
-        Ok(words) => Cli::command().get_matches_from(words),
-        Err(error) => {
-            eprintln!("  Error: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+/// Reads the command line. That takes more than half of the 1 MB of stack that Windows gives the first thread, as long as nothing is
+/// optimized, so it is over before anything else begins.
+fn asked() -> (Command, Again) {
+    let words = words(env::args_os().collect()).unwrap_or_else(|error| {
+        eprintln!("  Error: {error}");
+        std::process::exit(1)
+    });
+    let given = Cli::command().get_matches_from(words);
+    let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
+    (command, again(&given))
+}
+
+async fn act(command: Command, again: Again) -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
-    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
-        Command::Check(args) => check(*args, again(&given)).await,
+    let passed = match command {
+        Command::Check(args) => check(*args, again).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
@@ -713,7 +719,8 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
-            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await).await;
+            let show = |output: Output| output.print();
+            return shown_afar(Box::pin(server::check(proof, &directory, options, given, &show)).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
@@ -753,7 +760,8 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
 /// Runs, and does it again after somebody agreed to a plugin.
 async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
     loop {
-        match run().await {
+        // On the heap, as everything that waits for it would hold all of it too, and the stack is small on Windows.
+        match Box::pin(run()).await {
             Err(Error::Asks(question)) => question.ask()?,
             outcome => return outcome,
         }
@@ -804,7 +812,7 @@ async fn run_until(
         }
     });
     let outcome = tokio::select! {
-        outcome = engine.run(options, sender) => outcome,
+        outcome = Box::pin(engine.run(options, sender)) => outcome,
         () = stopped => {
             engine.abandon().await;
             // What is left of the run may still hold the other end.
@@ -893,10 +901,9 @@ fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
 
 /// The options that were given, for a command with the place of a test.
 fn again(given: &ArgMatches) -> Again {
+    let Some(given) = given.subcommand_matches("check") else { return Again::default() };
     let command = Cli::command();
-    let (Some(command), Some(given)) = (command.find_subcommand("check"), given.subcommand_matches("check")) else {
-        return Again::default();
-    };
+    let Some(command) = command.find_subcommand("check") else { return Again::default() };
     let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
     for option in command.get_arguments().filter(|option| is_given(option, given)) {
         match option.get_id().as_str() {

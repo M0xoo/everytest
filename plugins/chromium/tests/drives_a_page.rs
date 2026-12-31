@@ -222,6 +222,20 @@ fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
     );
 }
 
+/// Moves the button a little in each frame, and keeps the page busy for longer than it waits for a picture.
+const SLOWLY: &str = "let moves = 0; \
+     const step = () => { \
+       button.style.marginLeft = ++moves * 50 + 'px'; \
+       for (const end = performance.now() + 1100; performance.now() < end; ); \
+       if (moves < 4) requestAnimationFrame(step); else isMoving = false; \
+     }; \
+     requestAnimationFrame(step)";
+
+#[test]
+fn a_click_waits_for_what_moves_in_a_page_that_is_slow_to_draw() {
+    click_while("", SLOWLY);
+}
+
 #[test]
 fn a_click_waits_for_a_frame_that_a_script_moves() {
     let mut plugin = Plugin::start();

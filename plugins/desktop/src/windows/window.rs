@@ -288,6 +288,17 @@ impl Window {
         true
     }
 
+    /// Trial: asks QUIET=TIMESxMS times whether it answers, without posting anything.
+    pub fn lets_go(self) {
+        let Some((times, pause)) = option_env!("QUIET").and_then(|quiet| quiet.split_once('x')) else { return };
+        for _ in 0..times.parse().unwrap_or(0) {
+            if !self.answers() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(pause.parse().unwrap_or(0)));
+        }
+    }
+
     /// Waits for an app that is busy, which would otherwise do what it is told long after that was said to be done.
     pub fn listen(self) -> Result<()> {
         self.settle(LISTENS_WITHIN)

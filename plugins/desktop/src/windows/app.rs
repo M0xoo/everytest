@@ -553,6 +553,13 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
         let known = node.know();
         let window = window_around(&nodes[at..]).unwrap_or_default();
         let is_window = window.exists() && window == known.window;
+        let invoke = || {
+            let is_done = node.invoke();
+            if is_done {
+                window.lets_go();
+            }
+            is_done
+        };
         let is_done = match role(&known) {
             "button" | "checkbox" | "radio" if is_window && (window.is_kind("BUTTON") || window.is_from_forms()) => {
                 window.press_button().is_ok()
@@ -579,11 +586,11 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
                         opener.open(false);
                     }
                 }
-                is_done || node.invoke()
+                is_done || invoke()
             }
-            "menuitem" => node.open(true) || node.invoke() || node.toggle(),
-            "checkbox" | "switch" => node.toggle() || node.invoke(),
-            "button" | "link" | "columnheader" | "cell" => node.invoke() || node.toggle() || node.select() || node.open(true),
+            "menuitem" => node.open(true) || invoke() || node.toggle(),
+            "checkbox" | "switch" => node.toggle() || invoke(),
+            "button" | "link" | "columnheader" | "cell" => invoke() || node.toggle() || node.select() || node.open(true),
             "document" => focus(node),
             _ => false,
         };

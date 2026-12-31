@@ -1,0 +1,26 @@
+name: WPF click order trial
+on: { push: { branches: [wpf-click-order-trial] } }
+permissions: { contents: read }
+concurrency: { group: wpf-click-order-trial, cancel-in-progress: true }
+jobs:
+  turns:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    strategy: { fail-fast: false, matrix: { machine: [1, 2] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build main and two ways to wait
+        shell: bash
+        run: |
+          for quiet in 0x0 5x1 2x16; do
+            QUIET=$quiet cargo build --release --locked -p everytest -p everytest-desktop
+            mkdir -p "examples/desktop/windows/out/$quiet"
+            cp target/release/everytest*.exe "examples/desktop/windows/out/$quiet/"
+          done
+          test "$(sha256sum examples/desktop/windows/out/*/everytest-desktop.exe | cut -d' ' -f1 | tr -d '\\' | sort -u | wc -l)" = 3
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - run: node turns.mjs 14 0x0 5x1 2x16
+        working-directory: examples/desktop/windows

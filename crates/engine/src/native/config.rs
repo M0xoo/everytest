@@ -74,6 +74,7 @@ pub struct Project {
     pub grep_invert: Patterns,
     pub dependencies: Vec<String>,
     pub teardown: Option<String>,
+    pub workers: Option<String>,
     pub retries: u32,
     /// How often to run every test.
     pub rounds: u32,
@@ -117,7 +118,8 @@ impl Patterns {
     pub fn from_option(option: &str, text: Option<&str>) -> Flow<Self> {
         let pattern = text.map(|text| {
             let failed = |error| Stop::error(format!("{option} \"{text}\" is not a regular expression: {error}"));
-            Regex::new(text.into(), "".into()).map(Rc::new).map_err(failed)
+            let (source, flags) = written(text).unwrap_or((text, "gi"));
+            Regex::new(source.into(), flags.into()).map(Rc::new).map_err(failed)
         });
         Ok(Self(pattern.transpose()?.into_iter().collect()))
     }
@@ -133,6 +135,12 @@ impl Patterns {
     pub fn match_path(&self, path: &str) -> bool {
         in_either_spelling(path, |path| self.match_any(path))
     }
+}
+
+/// The source and the flags of a regular expression that is written as `/source/i`.
+fn written(text: &str) -> Option<(&str, &str)> {
+    let (source, flags) = text.strip_prefix('/')?.rsplit_once('/')?;
+    flags.bytes().all(|flag| matches!(flag, b'g' | b'i')).then_some((source, flags))
 }
 
 fn first_of(values: [Value; 2]) -> Value {
@@ -152,6 +160,18 @@ fn merged(below: &Value, above: &Value) -> Fields {
         }
     }
     fields
+}
+
+/// The tsconfig that a config names for all files.
+pub fn tsconfig(config: &Value, root: &Path) -> Flow<Option<PathBuf>> {
+    match config.field("tsconfig") {
+        Value::Undefined => Ok(None),
+        Value::Text(name) => {
+            let file = root.join(name.to_string());
+            if file.exists() { Ok(Some(file)) } else { Err(Stop::error("config.tsconfig does not exist")) }
+        }
+        _ => Err(Stop::error("config.tsconfig must be a string")),
+    }
 }
 
 /// The config with what the command line replaces in it, for every project.
@@ -263,6 +283,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             grep_invert: Patterns::read(&either("grepInvert"))?,
             dependencies: texts(project.field("dependencies")),
             teardown: project.field("teardown").as_text().map(ToString::to_string),
+            workers: workers(project),
             retries: whole(&either("retries")).unwrap_or(0),
             rounds: whole(&either("repeatEach")).unwrap_or(1),
             timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
@@ -307,7 +328,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     };
     Ok(Config {
         root: root.to_owned(),
-        workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
+        workers: workers(config),
         forbid_only: config.field("forbidOnly").is_true(),
         max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
         shard: config.field("shard").to_json().and_then(|shard| serde_json::from_value(shard).ok()),
@@ -324,6 +345,11 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     })
 }
 
+/// How many workers a config or one of its projects asks for.
+fn workers(asking: &Value) -> Option<String> {
+    Some(asking.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text())
+}
+
 impl Config {
     /// What the engine has to know about it.
     pub fn announce(&self) -> worker::Config {
@@ -333,6 +359,7 @@ impl Config {
                 name: project.name.clone(),
                 dependencies: project.dependencies.clone(),
                 teardown: project.teardown.clone(),
+                workers: project.workers.clone(),
                 browser: browser.as_text().map_or("chromium", |browser| browser).to_owned(),
             }
         });

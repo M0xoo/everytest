@@ -1,9 +1,10 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { freePort } from '../project';
+import { place } from './aws';
 
 export { expect };
 
@@ -12,11 +13,13 @@ if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the 
 
 export const SECRET = 'the-secret-of-the-stand-in';
 
-/** One server that goes on, or a new one for each request, as where only a function runs. */
-export type Shape = 'server' | 'calls';
+/** One server that goes on, a new one for each request, as where only a function runs, or one that keeps all in DynamoDB and S3. */
+export type Shape = 'server' | 'calls' | 'aws';
 
 export interface Server {
   folder: string;
+  /** What it finds in its environment. */
+  env: Record<string, string>;
   address: string;
   /** Where people sign in, and CI jobs get their tokens. */
   service: string;
@@ -26,8 +29,14 @@ export interface Server {
   twin(): Promise<{ address: string; process: ChildProcess }>;
 }
 
+/** What looks into the file of the storage has nothing to look at where that is DynamoDB. */
+export function onlyWithFile(folder: string) {
+  base.skip(!existsSync(join(folder, 'everytest.db')), 'what it knows is in no file here');
+}
+
 /** All that the store has on disk. A server that ends takes some of the files away, and what was in them is in the others then. */
 export function onDisk({ folder }: Server): string {
+  onlyWithFile(folder);
   for (let tries = 0; ; tries++) {
     const files = readdirSync(folder).filter(name => name.startsWith('everytest.db'));
     try {
@@ -76,11 +85,13 @@ export async function serve(shape: Shape, more = ''): Promise<Server & { end(): 
   const results = join(__dirname, '.everytest/servers');
   mkdirSync(results, { recursive: true });
   const folder = mkdtempSync(join(results, 'server-'));
+  const kept = shape === 'aws' ? await place() : undefined;
+  const env = { STAND_IN_SECRET: SECRET, ...kept?.env };
   const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
   writeFileSync(
     join(folder, 'server.yml'),
     `listen: 127.0.0.1:${await freePort()}
-storage: { plugin: storage, file: everytest.db }
+${kept?.storage ?? 'storage: { plugin: storage, file: everytest.db }'}
 sign-in:
   stand-in:
     plugin: oauth
@@ -96,16 +107,17 @@ sign-in:
     since: created_at
 ci:
   stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
-${more}`,
+${kept && !more.includes('files:') ? `${kept.files}\n` : ''}${more}`,
   );
   const command = shape === 'calls' ? ['node', join(__dirname, 'calls.mjs'), everytest] : [everytest, 'server'];
-  const start = () => started(command, folder, { STAND_IN_SECRET: SECRET });
+  const start = () => started(command, folder, env);
   let running = await start().catch(async error => {
     await ended(service.process);
     throw error;
   });
   return {
     folder,
+    env,
     address: running.address,
     service: service.address,
     stop: () => ended(running.process),
@@ -116,7 +128,7 @@ ${more}`,
     twin() {
       const config = readFileSync(join(folder, 'server.yml'), 'utf8');
       writeFileSync(join(folder, 'twin.yml'), config.replace(/listen: .*/, 'listen: 127.0.0.1:0'));
-      return started([everytest, 'server', 'twin.yml'], folder, { STAND_IN_SECRET: SECRET });
+      return started([everytest, 'server', 'twin.yml'], folder, env);
     },
     async end() {
       await ended(running.process);

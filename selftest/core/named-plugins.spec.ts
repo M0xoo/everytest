@@ -1,7 +1,7 @@
 // The config can put any program in the place of a name, also of a plugin that comes with EveryTest.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { everytest, expect, Project, test } from '../project';
@@ -168,6 +168,7 @@ async function asked(name: string) {
 // The rest of `plugin check` needs a device, a window or a server for most of them.
 for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
   test(`our own ${name} lists every option it takes`, async ({ project }) => {
+    test.skip(process.platform === 'win32' && name === 'ios', 'it is not built for Windows');
     const { hello, refusal } = await asked(name);
     const taken = [...refusal.split('expected')[1].matchAll(/`(\w+)`/g)].map(([, option]) => option);
     expect(taken.length).toBeGreaterThan(0);
@@ -185,7 +186,7 @@ test('plugin check waits for a plugin that has one device for all tests, and is 
   project.edit('tools/notes.mjs', 'close: ({ session }) =>', 'close: async ({ session }) => (session === 4 && await sleep(11_000),');
   project.edit('tools/notes.mjs', 'void sessions.delete(session),', 'void sessions.delete(session)),');
   const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
-  expect(checked.stdout).toContain('✓ keeps two tests apart (one after the other)');
+  expect(checked.stdout).toMatch(/✓ keeps two tests apart \(one after the other, `close` took 1\d\.\d s, and every test waits for that\)/);
   expect(checked.exitCode).toBe(0);
 });
 
@@ -193,7 +194,7 @@ test('plugin check waits for a plugin whose device takes long to start', async (
   await set(project);
   project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    if (id === 2) await sleep(11_000);');
   const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
-  expect(checked.stdout).toContain('✓ opens and closes');
+  expect(checked.stdout).toMatch(/✓ opens and closes \(`close` took \d+\.\d s\)/);
   expect(checked.exitCode).toBe(0);
 });
 
@@ -208,8 +209,8 @@ test('plugin check says which checks it could not see waiting', async ({ project
 
 test('the one from the path is found by its name', async ({ project }) => {
   await set(project);
-  project.write({ 'bin/everytest-notes': `#!/usr/bin/env node\n${project.read('tools/notes.mjs')}`, 'everytest.config.ts': 'export default {};\n' });
-  chmodSync(project.at('bin/everytest-notes'), 0o755);
+  project.program('bin/everytest-notes', `exec node '${project.at('tools/notes.mjs')}'`);
+  project.write({ 'everytest.config.ts': 'export default {};\n' });
   project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
   expect((await project.check()).exitCode).toBe(0);
 });

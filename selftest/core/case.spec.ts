@@ -1,5 +1,5 @@
 // Breaks a test in different ways, and reads what `everytest case` knows about it.
-import { everytest, expect, Project, test as base } from '../project';
+import { everytest, expect, Project, quoted, test as base } from '../project';
 
 const WHO = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com' };
 
@@ -76,15 +76,23 @@ test('the command to run it again is that of the run', async ({ work, project })
   await work.commit('dearer', { 'price.ts': 'export const price = () => 6;\n', 'own.config.ts': config });
   const { said } = await project.check('--config', 'own.config.ts', '--project', 'small phone');
   const { again } = await work.case();
-  expect(again).toBe("everytest check a.spec.ts:3 --config own.config.ts --project 'small phone'");
+  expect(again).toBe(`everytest check a.spec.ts:3 --config own.config.ts --project ${quoted('small phone')}`);
   expect(said).toContain(`Run it again: ${again}\n`);
 });
 
+test('looks for the cause with the config of the run', async ({ work, project }) => {
+  await work.commit('config', { 'own.config.ts': `export default { projects: [{ name: 'small phone' }] };\n` });
+  await project.check('--config', 'own.config.ts');
+  await work.commit('dearer', { 'price.ts': 'export const price = () => 6;\n' });
+  await project.check('--config', 'own.config.ts');
+  expect((await work.case('--why')).cause).toMatchObject({ is: 'commit', subject: 'dearer', files: ['price.ts'] });
+});
+
 test('tells what fails at random from what always fails', async ({ work, project }) => {
-  const folder = project.at('state');
+  const state = JSON.stringify(project.at('state'));
   await work.commit('random', {
     'price.ts': `import { appendFileSync, readFileSync } from 'node:fs';
-export const price = () => { appendFileSync('${folder}', 'x'); return readFileSync('${folder}', 'utf8').length % 2 ? 6 : 5; };\n`,
+export const price = () => { appendFileSync(${state}, 'x'); return readFileSync(${state}, 'utf8').length % 2 ? 6 : 5; };\n`,
     'a.spec.ts': `import { test, expect } from '@playwright/test';
 import { price } from './price';
 test('costs five', () => { expect(price()).toBe(5); });\n`,

@@ -35,7 +35,7 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
-use crate::formats;
+use crate::{formats, paths};
 
 /// The name under which a file that is no ES module, or JSON, exports all it is.
 const REQUIRED: &str = "module.exports";
@@ -174,16 +174,19 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The path of a file, whether it is a script, and the tsconfig for all files.
+type Reading = (PathBuf, bool, Option<PathBuf>);
+
 /// The files of a run, translated once for all its workers.
 #[derive(Default)]
 pub struct Translated {
-    files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+    files: Mutex<HashMap<Reading, Arc<File>>>,
     /// Those that were just read because a worker is about to ask for them.
     ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
 }
 
 impl Translated {
-    fn read_ahead(&self, paths: &[&PathBuf], threads: usize) {
+    fn read_ahead(&self, paths: &[&PathBuf], threads: usize, tsconfig: &Option<PathBuf>) {
         /// Fewer are read sooner than a thread starts.
         const EACH: usize = 16;
         let threads = threads.min(paths.len() / EACH);
@@ -192,7 +195,7 @@ impl Translated {
         }
         let next = AtomicUsize::new(0);
         let work = || {
-            let aliases = Aliases::default();
+            let aliases = Aliases::with(tsconfig.clone());
             while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if let Ok(file) = self.read(path, false, &aliases) {
                     self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
@@ -218,7 +221,7 @@ impl Translated {
             return Ok(file);
         }
         let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
-        let key = (path.to_owned(), is_script);
+        let key = (path.to_owned(), is_script, aliases.only());
         let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
         // A test may have written it anew.
         // What a plugin makes of it can change without it.
@@ -392,7 +395,7 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
-const MAESTRO: &str = include_str!("maestro.ts");
+const MAESTRO: &str = concat!(include_str!("maestro.ts"), include_str!("faker.ts"));
 const MAESTRO_FILE: &str = "/everytest/maestro.ts";
 
 /// Whether a file is a part of this program, which nobody wants to hear about.
@@ -433,7 +436,7 @@ pub fn complete(path: PathBuf) -> Option<PathBuf> {
     let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
-    fs::canonicalize(found).ok()
+    paths::canonical(&found).ok()
 }
 
 impl Modules {
@@ -444,7 +447,12 @@ impl Modules {
     /// Reads the files that will be asked for next, on this many threads. What is wrong with one is told when it is asked for.
     pub fn read_ahead(&self, paths: &[PathBuf], threads: usize) {
         let unread: Vec<_> = paths.iter().filter(|path| !self.files.borrow().contains_key(*path)).collect();
-        self.translated.read_ahead(&unread, threads);
+        self.translated.read_ahead(&unread, threads, &self.aliases.only());
+    }
+
+    /// Takes names from this tsconfig, in all files that are read from now on.
+    pub fn use_tsconfig(&self, file: PathBuf) {
+        self.aliases.set_only(file);
     }
 
     /// From now on files are read when they are asked for.

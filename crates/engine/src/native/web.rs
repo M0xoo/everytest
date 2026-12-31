@@ -203,6 +203,7 @@ impl Host for Bytes {
         let outcome = match &*method {
             "toString" => encode(&self.0, first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),
             "equals" => Ok(first.as_host::<Self>().is_some_and(|other| other.0 == self.0).into()),
+            "includes" if arguments.len() > 1 => Err(Stop::gap("includes() of a buffer with a second argument")),
             "includes" => Self::from(&first, &Value::Undefined)
                 .map(|part| (part.is_empty() || self.0.windows(part.len()).any(|here| here == part)).into()),
             "slice" | "subarray" => {

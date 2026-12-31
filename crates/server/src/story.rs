@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
-use everytest_protocol::event::{Event, Listed, Problem, Shown};
+use everytest_protocol::event::{Event, Listed, Problem, Seen, Shown};
 use regress::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,9 @@ pub struct Reason {
     pub picture: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// What the screen had then. It is not kept with the reason, only with the run.
+    #[serde(skip)]
+    pub seen: Option<Seen>,
 }
 
 impl Reason {
@@ -62,7 +65,7 @@ struct Try {
     /// Where the last step with this id is among them.
     places: HashMap<u64, usize>,
     shows: Option<Shown>,
-    similar: Vec<String>,
+    seen: Option<Seen>,
     errors: Vec<Problem>,
     has_ended: bool,
     is_failure: bool,
@@ -110,10 +113,16 @@ impl Try {
             step: blamed.map(|(at, ..)| at),
             title: blamed.map(|(_, step, _)| cut(&step.title, NAME)),
             error: cut(error.unwrap_or("The test failed, and nothing says why."), LONGEST),
-            similar: names(&self.similar),
+            similar: self.seen.as_ref().map(|seen| names(&seen.similar)).unwrap_or_default(),
             tests: 1,
             picture,
             text,
+            seen: self.seen.as_ref().map(|seen| Seen {
+                title: cut(&seen.title, NAME),
+                url: seen.url.as_deref().map(|url| cut(url, NAME)),
+                lines: seen.lines.iter().map(|line| cut(line, NAME)).collect(),
+                ..Seen::default()
+            }),
         }
     }
 }
@@ -180,7 +189,7 @@ impl Story {
             }
             Event::Seen { test, view } => {
                 if let Some(now) = self.tries.get_mut(&test) {
-                    now.similar = view.similar;
+                    now.seen = Some(view);
                 }
             }
             Event::Ended { test, status, is_failure, errors, .. } => {

@@ -734,3 +734,34 @@ describe('typing where the focus is inside or around', () => {
     });
   }
 });
+
+describe('how soon the next command comes', () => {
+  // The page needs 18 ms for what it does with an answer. Not every time counts: Cypress 16 is now and then quicker than that.
+  const rounds = (go) => {
+    let inTime = 0;
+    cy.intercept('/api/users').as('users');
+    show(`<button id="x">x</button><button id="y">y</button><script>
+      x.onclick = () => {
+        y.disabled = true;
+        had = false;
+        fetch('/api/users').then((one) => one.text()).then(() => { had = true; setTimeout(() => { y.disabled = false; }, 18); });
+      };
+    </script>`);
+    for (let at = 0; at < 9; at++) {
+      cy.get('#x').click();
+      go(() => { inTime += 1; });
+      cy.get('#y').should('be.enabled');
+    }
+    cy.then(() => { note('mostly in time', inTime > 4); });
+  };
+
+  it('after an answer', () => {
+    rounds((good) => cy.wait('@users').then(() => { if (!cy.$$('#y')[0].disabled) good(); }));
+  });
+  it('cy.focus after an assertion', () => {
+    rounds((good) => {
+      cy.window().should((win) => expect(win.had).to.equal(true));
+      cy.then(() => new Cypress.Promise((done) => done(cy.now('focus', cy.$$('#y')))).then(good, () => {}));
+    });
+  });
+});

@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     rc::{Rc, Weak},
     sync::Arc,
+    time::Duration,
 };
 
 use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, to_json};
@@ -19,7 +20,7 @@ use super::{
 use crate::{
     output::Console,
     plugins::Plugins,
-    worker::{Call, Outbox, WorkerId},
+    worker::{Call, Doing, FromWorker, Inbox, Notice, Outbox, WorkerId},
 };
 
 type Answer = Result<Option<Json>, PluginError>;
@@ -30,6 +31,7 @@ pub struct Line {
     pub plugins: Arc<Plugins>,
     pub worker: WorkerId,
     pub console: Console,
+    pub inbox: Inbox,
     /// Where answers and events arrive, for whoever reads them to hand them to [`Line::answer`] and [`Line::tell`].
     pub outbox: Outbox,
     pub next: Cell<u64>,
@@ -41,6 +43,13 @@ pub struct Line {
 }
 
 impl Line {
+    /// Tells the engine what the worker does from now on, and how long that may take.
+    pub fn doing(&self, what: String, left: Option<Duration>) {
+        let left = left.map(|left| left.as_millis() as u64);
+        let doing = FromWorker::Doing(Doing { what, left });
+        let _ = self.inbox.send((self.worker, Notice::Message(Box::new(doing))));
+    }
+
     pub async fn request(
         &self,
         world: &World,

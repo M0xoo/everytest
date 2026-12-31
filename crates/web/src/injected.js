@@ -793,15 +793,31 @@
     });
   }
 
-  /** Calls `then` when the page is about to be drawn, after what its scripts do for that. */
-  function beforeDrawing(then) {
+  const OUT_OF_SIGHT = 100;
+  const SLOW = self === top ? Infinity : 1000;
+
+  /** Calls `then` when the page is about to be drawn, after what its scripts do for that, or without the time of it at `limit`. */
+  function beforeDrawing(then, limit = self === top ? 1000 : OUT_OF_SIGHT) {
     let isOver = false;
-    const once = () => {
-      if (!isOver) then();
+    const once = (now) => {
+      if (!isOver) then(now);
       isOver = true;
     };
     requestAnimationFrame(once);
-    setTimeout(once, self === top ? 1000 : 100); // a frame of another site is not drawn while it is out of sight
+    if (limit < Infinity) setTimeout(once, limit);
+  }
+
+  /**
+   * Calls `then` with where `element` is in one picture and the next, until it answers that it has seen enough. A page that is slow
+   * to draw moves nothing meanwhile, so only pictures count. A frame has none while it is out of sight, so there time counts too.
+   */
+  function inPictures(element, then) {
+    const next = (before, limit) =>
+      beforeDrawing((now) => {
+        const place = placeOf(element);
+        if (!then(place, before)) next(place, now === undefined ? limit : SLOW);
+      }, limit);
+    next(undefined, self === top ? SLOW : OUT_OF_SIGHT);
   }
 
   /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
@@ -890,21 +906,20 @@
     if (known) return known.place === placeOf(element);
     const look = {};
     looks.set(element, look);
-    const compare = (before) =>
-      beforeDrawing(() => {
-        const place = placeOf(element);
-        if (place === before) {
-          look.place = place;
-          for (const wake of waiting) wake();
-          setTimeout(() => looks.delete(element));
-        } else if (before === undefined || waiting.size > 0) {
-          look.hasMoved = before !== undefined;
-          compare(place);
-        } else {
-          looks.delete(element);
-        }
-      });
-    compare();
+    inPictures(element, (place, before) => {
+      if (place === before) {
+        look.place = place;
+        for (const wake of waiting) wake();
+        setTimeout(() => looks.delete(element));
+        return true;
+      }
+      if (before === undefined || waiting.size > 0) {
+        look.hasMoved = before !== undefined;
+        return false;
+      }
+      looks.delete(element);
+      return true;
+    });
     return false;
   }
 
@@ -1029,8 +1044,7 @@
       here = place();
       hit = hitTest(here);
     }
-    const inPicture = () => new Promise((resolve) => beforeDrawing(() => resolve(placeOf(owner))));
-    const places = inPicture().then(async (first) => [first, await inPicture()]);
+    const places = new Promise((resolve) => inPictures(owner, (place, before) => before !== undefined && (resolve([before, place]), true)));
     if (isForeign) await settleFor(owner);
     const [first, second] = await places;
     if (first !== second || second !== placeOf(owner)) return { Err: `${describe(owner)} is still moving` };

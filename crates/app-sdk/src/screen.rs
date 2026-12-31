@@ -62,6 +62,8 @@ pub struct Element {
     /// Whether it hides what is typed.
     pub is_secret: bool,
     pub is_scrollable: bool,
+    /// The CSS selectors that fit it, of those the driver was asked about.
+    pub css: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -75,14 +77,22 @@ pub struct Screen {
     pub windows: Vec<Area>,
     /// Which of them is the keyboard, while there is one.
     pub keyboard: Option<usize>,
+    /// How large it is, where elements can be outside of it.
+    pub size: Option<Point>,
+    /// Whether the first of those that are alike is meant, instead of the one that can be pressed.
+    pub in_order: bool,
     /// What there is but did not say what is in it, for reports.
     pub silent: Vec<String>,
 }
 
 impl Screen {
-    /// From one end to the other.
+    /// From one end to the other. A list goes on where nobody sees it, but the screen does not.
     pub fn whole(&self) -> Option<Area> {
-        let areas = || self.elements.iter().filter(|element| !element.area.is_empty()).map(|element| element.area);
+        if let Some(Point { x: right, y: bottom }) = self.size {
+            return Some(Area { left: 0.0, top: 0.0, right, bottom });
+        }
+        let seen = |element: &&Element| element.is_visible && !element.area.is_empty();
+        let areas = || self.elements.iter().filter(seen).map(|element| element.area);
         let far = |side: fn(&Area) -> f64| areas().map(|area| side(&area)).max_by(f64::total_cmp);
         Some(Area { left: 0.0, top: 0.0, right: far(|area| area.right)?, bottom: far(|area| area.bottom)? })
     }
@@ -95,6 +105,12 @@ impl Screen {
             element = parent;
         }
         false
+    }
+
+    /// What keys go to. Every window has a focus of its own, and the system's buttons can have one too.
+    pub fn focused(&self) -> Option<&Element> {
+        let mut focused = self.elements.iter().filter(|element| element.is_focused);
+        focused.clone().find(|element| element.is_editable).or_else(|| focused.next())
     }
 
     pub fn around(&self, element: usize) -> impl Iterator<Item = usize> {
@@ -334,6 +350,26 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_ends_where_nothing_can_be_seen_any_more() {
+        let element = |window, top, bottom, is_visible| Element {
+            window,
+            area: Area { left: 0.0, top, right: 540.0, bottom },
+            is_visible,
+            ..Element::default()
+        };
+        // The bars of the system are in front of the app, and rows of its list are further down.
+        let elements = vec![
+            element(0, 1137.0, 1200.0, true),
+            element(1, 0.0, 128.0, true),
+            element(2, 0.0, 1200.0, true),
+            element(2, 2900.0, 3000.0, false),
+        ];
+        let whole = Area { left: 0.0, top: 0.0, right: 540.0, bottom: 1200.0 };
+        assert_eq!(Screen { elements, ..Screen::default() }.whole(), Some(whole));
+        assert_eq!(Screen::default().whole(), None);
+    }
+
+    #[test]
     fn finds_by_what_elements_say() {
         assert_eq!(found(&[("getByText", json!(["save"]))]), [2, 3]);
         assert_eq!(found(&[("getByText", json!(["Save", { "exact": true }]))]), [3]);
@@ -345,6 +381,16 @@ mod tests {
         assert_eq!(found(&[("getByRole", json!(["textbox", { "name": "your name" }]))]), [4]);
         assert_eq!(found(&[("getByTestId", json!(["save"]))]), [1]);
         assert_eq!(found(&[("getByRole", json!(["button"])), ("filter", json!([{ "hasText": "all" }]))]), [1]);
+    }
+
+    #[test]
+    fn sends_keys_to_the_field_and_not_to_the_button_before_it() {
+        let mut screen = screen();
+        assert!(screen.focused().is_none());
+        screen.elements[3].is_focused = true;
+        assert_eq!(screen.focused().unwrap().text, "Save");
+        screen.elements[4].is_focused = true;
+        assert_eq!(screen.focused().unwrap().text, "me");
     }
 
     #[test]

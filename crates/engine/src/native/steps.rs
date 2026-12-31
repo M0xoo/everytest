@@ -371,9 +371,57 @@ impl Drop for Turn<'_> {
             None => self.test.apart.set(self.test.apart.get() + spent),
         }
         self.test.slot.replace(before);
-        self.test.changed.notify_waiters();
+        self.test.has_changed();
     }
 }
+
+/// The limit of something that is not a test.
+pub struct Limit {
+    began: Instant,
+    time: Cell<Duration>,
+    exceeded: Box<dyn Fn(Duration) -> String>,
+}
+
+/// Does `work` for as long as `time`, which `test.setTimeout()` can change meanwhile. Zero is no limit.
+pub async fn within<T>(
+    world: &World,
+    time: Duration,
+    exceeded: impl Fn(Duration) -> String + 'static,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    const FOR_EVER: Duration = Duration::from_secs(24 * 60 * 60);
+    let limit = Rc::new(Limit { began: Instant::now(), time: Cell::new(time), exceeded: Box::new(exceeded) });
+    let before = world.limit.replace(Some(Rc::clone(&limit)));
+    limit.set(world, time);
+    let mut work = pin!(work);
+    let outcome = loop {
+        let time = limit.time.get();
+        let until = limit.began + if time.is_zero() { FOR_EVER } else { time };
+        tokio::select! {
+            biased;
+            outcome = &mut work => break outcome,
+            () = sleep_until(until) => {
+                if limit.time.get() == time && !time.is_zero() {
+                    break Err(Stop::error(format!("{}.", (limit.exceeded)(time))));
+                }
+            }
+        }
+    };
+    *world.limit.borrow_mut() = before;
+    world.line.doing("Cleaning up".to_owned(), None);
+    outcome
+}
+
+impl Limit {
+    pub fn set(&self, world: &World, time: Duration) {
+        self.time.set(time);
+        let left = (!time.is_zero()).then(|| time.saturating_sub(self.began.elapsed()));
+        world.line.doing(left.map(|_| (self.exceeded)(time)).unwrap_or_default(), left);
+    }
+}
+
+/// Hears which limit holds from now on, and what is left of it. `None` is no limit.
+type Told = Box<dyn Fn(String, Option<Duration>)>;
 
 pub struct RunningTest {
     /// What Playwright calls it.
@@ -381,7 +429,11 @@ pub struct RunningTest {
     pub info: Value,
     pub timeline: Rc<Timeline>,
     pub started: Instant,
+    /// When its clock began: with the test, and once more for what cleans up.
+    began: Cell<Instant>,
     limit: Cell<Duration>,
+    is_cleaning_up: Cell<bool>,
+    told: Told,
     slot: RefCell<Option<Slot>>,
     /// What the fixtures with time of their own took.
     apart: Cell<Duration>,
@@ -407,14 +459,17 @@ pub struct RunningTest {
 }
 
 impl RunningTest {
-    pub fn new(info: Value, limit: Duration) -> Rc<Self> {
+    pub fn new(info: Value, limit: Duration, told: impl Fn(String, Option<Duration>) + 'static) -> Rc<Self> {
         let started = Instant::now();
-        Rc::new(Self {
+        let running = Rc::new(Self {
             id: info.field("testId").to_text().to_string(),
             info,
             timeline: Timeline::new(started, 0),
             started,
+            began: Cell::new(started),
             limit: Cell::new(limit),
+            is_cleaning_up: Cell::default(),
+            told: Box::new(told),
             slot: RefCell::default(),
             apart: Cell::default(),
             changed: Notify::new(),
@@ -430,7 +485,16 @@ impl RunningTest {
             last_call: RefCell::default(),
             artifacts: Artifacts::default(),
             glanced: Cell::default(),
-        })
+        });
+        running.has_changed();
+        running
+    }
+
+    /// The clock is another one now, or something else had the word.
+    pub fn has_changed(&self) {
+        let left = self.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        (self.told)(left.map(|_| self.exceeded()).unwrap_or_default(), left);
+        self.changed.notify_waiters();
     }
 
     /// Changes what `test.info()` says.
@@ -464,19 +528,23 @@ impl RunningTest {
             self.limit.set(limit);
             self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
         }
-        self.changed.notify_waiters();
+        self.has_changed();
     }
 
-    /// Gives what cleans up its own time. The test still says how long it had itself.
+    /// Gives what cleans up its own time, whatever came before. The test still says how long it had itself.
     pub fn allow_clean_up(&self, time: Duration) {
-        self.limit.set(self.started.elapsed().saturating_sub(self.apart.get()) + time);
-        self.changed.notify_waiters();
+        self.is_cleaning_up.set(true);
+        self.began.set(Instant::now());
+        self.apart.take();
+        self.limit.set(time);
+        self.given_up.take();
+        self.has_changed();
     }
 
     fn deadline(&self) -> Option<Instant> {
         let (began, limit) = match &*self.slot.borrow() {
             Some(slot) => (slot.began, slot.limit),
-            None => (self.started + self.apart.get(), self.limit.get()),
+            None => (self.began.get() + self.apart.get(), self.limit.get()),
         };
         (!limit.is_zero()).then(|| began + limit)
     }
@@ -486,7 +554,7 @@ impl RunningTest {
         let began = Instant::now();
         let before = self.slot.replace(Some(Slot { name, began, limit }));
         let _turn = Turn { test: self, began, before };
-        self.changed.notify_waiters();
+        self.has_changed();
         work.await
     }
 
@@ -519,15 +587,19 @@ impl RunningTest {
 
     fn time_is_up(&self) -> Stop {
         let mut out_of_time = self.out_of_time.borrow_mut();
-        let stop = out_of_time.get_or_insert_with(|| {
-            if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
-                return Stop::error(format!("Fixture \"{name}\" timeout of {}ms exceeded during setup.", limit.as_millis()));
-            }
-            let limit = self.limit.get().as_millis();
-            let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
-            Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()))
-        });
-        stop.clone()
+        out_of_time.get_or_insert_with(|| Stop::error(format!("{}.", self.exceeded()))).clone()
+    }
+
+    fn exceeded(&self) -> String {
+        if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
+            return format!("Fixture \"{name}\" timeout of {}ms exceeded during setup", limit.as_millis());
+        }
+        let during = match &*self.setting_up.borrow() {
+            Some(name) => format!(" while setting up \"{name}\""),
+            None if self.is_cleaning_up.get() => " while cleaning up".to_owned(),
+            None => String::new(),
+        };
+        format!("Test timeout of {}ms exceeded{during}", self.limit.get().as_millis())
     }
 
     /// Does `work`, and notices when the test's time ends while it waits. One that is late without having waited is not
@@ -576,7 +648,7 @@ mod tests {
 
     #[tokio::test]
     async fn fixtures_with_time_of_their_own_take_none_of_the_test() {
-        let test = RunningTest::new(Value::default(), LIMIT);
+        let test = RunningTest::new(Value::default(), LIMIT, |_, _| {});
         let inner = test.apart("inner".into(), Duration::ZERO, sleep(LIMIT * 3));
         let outer = async {
             inner.await;
@@ -590,7 +662,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fixture_ends_at_its_own_limit_and_the_test_at_the_rest_of_its() {
-        let test = RunningTest::new(Value::default(), LIMIT * 2);
+        let test = RunningTest::new(Value::default(), LIMIT * 2, |_, _| {});
         let stop = tokio::select! {
             stop = test.over() => stop,
             () = test.apart("slow".into(), LIMIT, std::future::pending()) => unreachable!(),

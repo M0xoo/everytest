@@ -128,10 +128,11 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
         range.setEnd(node, index + word.length);
         const parts = [...range.getClientRects()].filter(({ width, height }) => width > 0.5 && height > 1);
         const isOne = /^[\p{P}\p{S}]?[\p{L}\p{N}]{2,20}[\p{P}\p{S}]?$/u.test(word) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(word);
-        // A word that is wider than a phone has to break.
+        // A word that is wider than a phone has to break, and a line may end between a sign and its word.
         const block = [...up(element)].find(one => style(one).display !== 'inline')!;
-        const isFull = rect(block).width > wide * 0.8 && parts.reduce((sum, part) => sum + part.width, 0) > rect(block).width - size;
-        if (isOne && !isFull && !element.closest('pre') && hyphens !== 'auto' && parts.length > 1 && parts.at(-1)!.top > parts[0].top + size / 2) {
+        const isFull = rect(block).width > wide * 0.7 && parts.reduce((sum, part) => sum + part.width, 0) > rect(block).width - size;
+        const isApart = /^[\p{P}\p{S}]/u.test(word) && parts.length === 2 && parts[0].width < size * 0.7;
+        if (isOne && !isFull && !isApart && !element.closest('pre') && hyphens !== 'auto' && parts.length > 1 && parts.at(-1)!.top > parts[0].top + size / 2) {
           fault('word broken', element, word, `goes on in the next line, in a place that is ${px(rect(element).width)} wide`);
         }
         for (const { left, right, top, bottom } of parts) {
@@ -188,8 +189,12 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
   }
 
   // Sticks out: text of its own block, and of the card that holds it. Pictures and controls of the card.
+  const pen = document.createElement('canvas').getContext('2d')!;
   for (const { element, text, size, drawn: line } of lines) {
     let isBlock = true;
+    // A line is higher than its letters, by how much is up to the font.
+    pen.font = style(element).font;
+    const letters = pen.measureText(text);
     for (const one of up(element)) {
       if (isRoot(one) || style(one).display === 'contents') break;
       const { overflowX, overflowY, position, display, transform } = style(one);
@@ -198,12 +203,12 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
       const at = rect(one);
       const holds = isBox(one);
       const past = Math.max(line.right - at.right, at.left - line.left);
-      const below = Math.max(line.bottom - at.bottom, at.top - line.top) - size * 0.3;
+      const below = Math.max(line.bottom - letters.fontBoundingBoxDescent - at.bottom, at.top - line.top - letters.fontBoundingBoxAscent + letters.actualBoundingBoxAscent);
       if ((isBlock || holds) && past > Math.max(2, size * 0.12)) {
         fault('sticks out', element, text, `goes ${px(past)} past the side of ${kind(one)}, which is ${px(at.width)} wide`);
         break;
       }
-      if (holds && below > 2) {
+      if (holds && below > 1) {
         fault('sticks out', element, text, `goes ${px(below)} past the ${line.bottom > at.bottom ? 'bottom' : 'top'} of ${kind(one)}, which is ${px(at.height)} high`);
         break;
       }

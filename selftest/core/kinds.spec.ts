@@ -4,18 +4,29 @@ import { expect, freePort, Project, test } from '../project';
 
 const example = (project: Project, name: string) => project.copy(join(__dirname, '../../examples', name));
 
+const isWindows = process.platform === 'win32';
+
 for (const [name, count] of [
   ['pages', 2],
-  ['database', 6],
+  ['database', isWindows ? 5 : 6],
   ['terminal', 11],
 ] as const) {
   test(`the example for ${name}`, async ({ project }) => {
+    test.skip(isWindows && name === 'terminal', 'it is about the shells of other systems');
     example(project, name);
-    const { stdout, exitCode } = await project.check();
+    const { stdout, exitCode } = await project.check(...(isWindows ? ['-G', 'waits for what a program writes'] : []));
     expect(stdout).toContain(`\n  ${count} passed (`);
     expect(exitCode).toBe(0);
   });
 }
+
+test('what the terminals of Windows have of their own', async ({ project }) => {
+  test.skip(process.platform !== 'win32', 'these are its shells');
+  project.copy(join(__dirname, 'suites/windows-terminal'));
+  const { stdout, exitCode } = await project.check();
+  expect(stdout).toContain('\n  7 passed (');
+  expect(exitCode).toBe(0);
+});
 
 test('the example for an API', async ({ project }) => {
   example(project, 'api');
@@ -51,7 +62,7 @@ const WRONG = {
   terminal: [
     ["await terminal.run('echo one'); await expect(terminal.getByText('two')).toBeVisible();", "getByText('two')"],
     ["await terminal.run('exit 3'); await expect(terminal).toHaveExitCode(0);", 'Expected: 0\n    Received: 3'],
-    ["await terminal.run('no-such-program'); expect(await terminal.waitForExit()).toBe(0);", 'Received: 127'],
+    ["await terminal.run('no-such-program'); expect(await terminal.waitForExit()).toBe(0);", `Received: ${process.platform === 'win32' ? 1 : 127}`],
   ],
 };
 

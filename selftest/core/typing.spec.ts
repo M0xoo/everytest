@@ -69,6 +69,7 @@ for (const runtime of [null, 'node']) {
 
 for (const [what, before, isShown] of [['shows', 'true', true], ['hides, where a password goes,', 'stty -echo', false]] as const) {
   test(`${what} what a program in a terminal does not read`, async ({ project }) => {
+    test.skip(process.platform === 'win32', 'Windows does not say whether a program shows what is typed');
     project.write({ 'a.spec.ts': typed(before) });
     project.env.GIVEN = given;
     const { said, exitCode } = await project.check();

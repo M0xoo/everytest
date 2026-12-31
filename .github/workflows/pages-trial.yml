@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -32,46 +32,12 @@ jobs:
           path: programs
           if-no-files-found: error
           retention-days: 7
-  measure:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-2025, suite: web }
-          - { os: ubuntu-24.04, suite: web }
-          - { os: ubuntu-24.04, suite: web-long }
-    name: rounds, ${{ matrix.os }}, ${{ matrix.suite }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: programs-${{ matrix.os }}
-          path: target/release
-      - run: chmod +x target/release/*
-      - run: node bench/measure.mjs "$SUITE" "target/release/everytest$([ "$RUNNER_OS" = Windows ] && echo .exe)" --rounds 10 --tools playwright --out results
-        env:
-          SUITE: ${{ matrix.suite }}
-          MACHINE: ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
-      - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: speed-${{ matrix.os }}-${{ matrix.suite }}
-          path: results
   app-time:
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04]
+        os: [windows-2025]
     name: app time, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -98,6 +64,7 @@ jobs:
           (cd short && npx playwright install --with-deps --only-shell chromium)
           node compat/time/relay.mjs install "$browsers"
           shell=$(find "$browsers"/chromium_headless_shell-* -name "chrome-headless-shell$suffix" -type f); echo "$shell"
+          if [ "$RUNNER_OS" = Windows ]; then node compat/time/relay.mjs serve & sleep 1; fi
           mkdir fx; EFFECTS=$here/fx node bench/suites/web/server.mjs & sleep 2
           unset CI GITHUB_ACTIONS
           record() { # which project, its folder, tool, round
@@ -120,3 +87,8 @@ jobs:
           run known compat/time/known 5 known
           run short short 10 ""
           run long long 5 ""
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: times-known
+          path: times/known

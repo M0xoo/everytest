@@ -5,7 +5,7 @@
 // everything the browser records, for looking at one test closely.
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, createWriteStream, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { Socket } from 'node:net';
+import { createServer, Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { NAMES } from './split.mjs';
@@ -44,8 +44,7 @@ function installOnWindows(browsers) {
       const program = join(browsers, browser, file);
       const real = program.replace(/\.exe$/, '.real.exe');
       if (!existsSync(real)) renameSync(program, real);
-      const env = { ...process.env, NODE: process.execPath, RELAY: import.meta.filename };
-      execFileSync('rustc', ['--edition', '2024', '-O', '-o', program, join(import.meta.dirname, 'relay.rs')], { env, stdio: 'inherit' });
+      execFileSync('rustc', ['--edition', '2024', '-O', '-o', program, join(import.meta.dirname, 'relay.rs')], { stdio: 'inherit' });
       console.log(program);
     }
   }
@@ -68,8 +67,10 @@ function messages(stream, take, end) {
   stream.on('error', end);
 }
 
-function relay(program, args) {
-  const name = join(process.env.TIME_FOLDER, `${Date.now()}-${process.pid}`);
+let count = 0;
+
+function relay(folder, program, args, fromTool, toTool, ended) {
+  const name = join(folder, `${Date.now()}-${process.pid}-${count++}`);
   const said = createWriteStream(`${name}.said`);
   const trace = createWriteStream(`${name}.trace`);
   const write = (stream, value) => stream.write(`${JSON.stringify(value)}\n`);
@@ -77,9 +78,6 @@ function relay(program, args) {
 
   const browser = spawn(program, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const [, , , toBrowser, fromBrowser] = browser.stdio;
-  // On Windows relay.rs has made them the first two.
-  const [reads, writes] = isWindows ? [0, 1] : [3, 4];
-  const [fromTool, toTool] = [new Socket({ fd: reads, writable: false }), new Socket({ fd: writes, readable: false })];
   for (const stream of [toBrowser, toTool]) stream.on('error', () => {});
   const zero = Buffer.from([0]);
   const pass = (stream, message) => {
@@ -138,11 +136,30 @@ function relay(program, args) {
   browser.on('exit', (code) => {
     said.end(() => trace.end(() => {
       writeFileSync(`${name}.done`, '');
-      process.exit(code ?? 1);
+      ended(code ?? 1);
     }));
   });
 }
 
+/** Records for relay.rs, which first says the folder, the program and its arguments. */
+function serve() {
+  createServer({ noDelay: true }, (tool) => {
+    tool.on('error', () => {});
+    let said = Buffer.alloc(0);
+    const begin = () => {
+      for (let part; (part = tool.read()); ) said = Buffer.concat([said, part]);
+      const end = said.indexOf(0);
+      if (end < 0) return;
+      tool.off('readable', begin);
+      if (end + 1 < said.length) tool.unshift(said.subarray(end + 1));
+      const [folder, program, ...args] = said.subarray(0, end).toString().split('\n');
+      relay(folder, program, args, tool, tool, () => tool.destroy());
+    };
+    tool.on('readable', begin);
+  }).listen(4412, '127.0.0.1');
+}
+
 const [first, ...rest] = process.argv.slice(2);
 if (first === 'install') install(rest[0] ?? process.env.PLAYWRIGHT_BROWSERS_PATH ?? (isWindows ? join(process.env.LOCALAPPDATA, 'ms-playwright') : join(homedir(), '.cache/ms-playwright')));
-else relay(first, rest);
+else if (first === 'serve') serve();
+else relay(process.env.TIME_FOLDER, first, rest, new Socket({ fd: 3, writable: false }), new Socket({ fd: 4, readable: false }), process.exit);

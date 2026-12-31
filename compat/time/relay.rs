@@ -1,8 +1,13 @@
-//! Stands in for the browser's program on Windows: starts relay.mjs with the two pipes of the tool as its input and output.
+//! Stands in for the browser's program on Windows, and passes on what the tool and `relay.mjs serve` say to each other.
+//! A tool may end its browser and all that this started at once, so what is still to be written down is not started here.
 use std::env;
-use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
-use std::process::{Command, Stdio, exit};
+use std::fs::File;
+use std::io::{self, Write};
+use std::net::{Shutdown, TcpStream};
+use std::os::windows::io::{FromRawHandle, RawHandle};
+use std::process::{Command, exit};
 use std::ptr;
+use std::thread;
 
 #[repr(C)]
 struct StartupInfo {
@@ -37,11 +42,11 @@ fn inherited() -> [usize; 2] {
     }
 }
 
-fn main() {
-    let real = env::current_exe().expect("our own path").with_extension("real.exe");
+fn main() -> io::Result<()> {
+    let real = env::current_exe()?.with_extension("real.exe");
     let mut args: Vec<_> = env::args().skip(1).collect();
     if !args.iter().any(|arg| arg.starts_with("--remote-debugging-")) {
-        exit(Command::new(real).args(args).status().ok().and_then(|status| status.code()).unwrap_or(1));
+        exit(Command::new(real).args(args).status()?.code().unwrap_or(1));
     }
     const PIPES: &str = "--remote-debugging-io-pipes=";
     let pipes = args.iter().position(|arg| arg.starts_with(PIPES)).map(|at| args.remove(at));
@@ -54,7 +59,19 @@ fn main() {
         None => inherited(),
     };
     // SAFETY: these are ours alone, open, and used nowhere else.
-    let [reads, writes] = ends.map(|end: usize| Stdio::from(unsafe { OwnedHandle::from_raw_handle(end as RawHandle) }));
-    let status = Command::new(env!("NODE")).arg(env!("RELAY")).arg(real).args(args).stdin(reads).stdout(writes).status();
-    exit(status.ok().and_then(|status| status.code()).unwrap_or(1));
+    let [mut from_tool, mut to_tool] = ends.map(|end: usize| unsafe { File::from_raw_handle(end as RawHandle) });
+
+    let mut recorder = TcpStream::connect(("127.0.0.1", 4412))?;
+    recorder.set_nodelay(true)?;
+    let folder = env::var("TIME_FOLDER").expect("TIME_FOLDER");
+    let first = [folder, real.to_string_lossy().into_owned()].into_iter().chain(args);
+    recorder.write_all((first.collect::<Vec<_>>().join("\n") + "\0").as_bytes())?;
+
+    let mut to_recorder = recorder.try_clone()?;
+    thread::spawn(move || {
+        let _ = io::copy(&mut from_tool, &mut to_recorder);
+        let _ = to_recorder.shutdown(Shutdown::Write);
+    });
+    let _ = io::copy(&mut recorder, &mut to_tool);
+    Ok(())
 }

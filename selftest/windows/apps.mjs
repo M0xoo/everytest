@@ -27,8 +27,8 @@ test.use({ desktopOptions: { app: 'Loses.exe' } });
 test('loses the process that uses its app', async ({ desktop }) => {
   await expect(desktop.getByTestId('summary')).toContainText('0 notes');
   await hear('is-open');
-  const ask = "(Get-CimInstance Win32_Process -Filter \\"Name='Loses.exe'\\").ParentProcessId";
-  process.kill(Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ask], { encoding: 'utf8' })));
+  const end = "Stop-Process -Force -ErrorAction Stop -Id (Get-CimInstance Win32_Process -Filter \\"Name='Loses.exe'\\").ParentProcessId";
+  execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', end]);
   say('has-ended');
   await desktop.getByRole('button', { name: 'Add' }).click();
 });

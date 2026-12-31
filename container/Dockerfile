@@ -12,3 +12,6 @@ WORKDIR /data
 VOLUME /data
 EXPOSE 4300
 CMD ["everytest", "server"]
+# Last, as they are new each time.
+ARG VERSION REVISION
+LABEL org.opencontainers.image.version=$VERSION org.opencontainers.image.revision=$REVISION

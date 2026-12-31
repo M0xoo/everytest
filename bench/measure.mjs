@@ -19,6 +19,8 @@ const rounds = Number(options.rounds);
 const wanted = options.tools?.split(',');
 const out = resolve(options.out);
 const SHARED = 'EveryTest, shared browser';
+/** The orders in which tests that share a browser have to end the same too. */
+const SEEDS = [1, 2, 3];
 mkdirSync(out, { recursive: true });
 
 /** EveryTest once more, with one browser context for all tests of a worker, so that they are not kept apart. */
@@ -27,7 +29,7 @@ const inSharedBrowser = (us) => ({
   name: SHARED,
   run(how) {
     const { command, env } = us.run(how);
-    return { command: [...command, '--isolate', 'false'], env };
+    return { command: [...command, '--isolate', 'false', ...(how.seed ? [`--shuffle=${how.seed}`] : [])], env };
   },
 });
 
@@ -90,6 +92,11 @@ for (let round = 0; round <= last; round++) { // the first one fills caches and 
   }
   console.log(`round ${round} of ${rounds} done after ${((Date.now() - began) / 60_000).toFixed(1)} min, load ${loadavg()[0].toFixed(1)}`);
 }
+for (const tool of tools.filter(({ name }) => name === SHARED)) {
+  for (const atOnce of AT_ONCE) {
+    for (const seed of SEEDS) keep(last + 1, tool, 'shuffled', atOnce, await run(tool, { atOnce, seed, isCounted: false }), suite.tests);
+  }
+}
 end();
 
 const commit = spawnSync('git', ['rev-parse', '--short=7', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).stdout.trim();
@@ -121,8 +128,9 @@ for (const tool of tools.filter((tool) => !tool.binary)) {
     /** What a row says of EveryTest, run as `name`. */
     const against = (name) => {
       const runs = of(name, mode, atOnce);
-      const isSame = (title) => [...theirs, ...runs].every((run) => run.verdicts[title] === true);
-      const seen = [inAll(tool.name, theirMode, theirAtOnce), inAll(name, mode, atOnce)];
+      const shuffled = mode === 'failure' ? [] : inAll(name, 'shuffled', atOnce);
+      const isSame = (title) => [...theirs, ...runs, ...shuffled].every((run) => run.verdicts[title] === true);
+      const seen = [inAll(tool.name, theirMode, theirAtOnce), [...inAll(name, mode, atOnce), ...shuffled]];
       return {
         same: [judged.filter(isSame).length * copies, judged.length * copies], effect: isSameEffect(...seen, `${tool.name} and ${name}, ${mode}, ${atOnce} at once`),
         ...(suite.isBrowserSeen && { browser: { tool: browserOf(seen[0]), everytest: browserOf(seen[1]) } }),
@@ -137,7 +145,7 @@ for (const tool of tools.filter((tool) => !tool.binary)) {
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
       ...ours, total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest }, app: null,
-      ...(suite.platform === 'web' && { shared: against(SHARED) }),
+      ...(suite.platform === 'web' && { shared: { ...against(SHARED), orders: mode === 'failure' ? null : SEEDS.length } }),
     };
     results.push({ id: rowId(row), ...row });
   }

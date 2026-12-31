@@ -49,7 +49,7 @@ It works in the folder it is started in. Every tool that runs something also tak
 
 | Tool | What it does |
 |---|---|
-| `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
+| `run_tests` | Runs tests and answers with the [failures](/docs/failures/). `on` names [another machine](/docs/remote/) to run them on |
 | `failure` | Says all that is [known about a failed test](/docs/prove/), and with `why` what broke it |
 | `prove` | Says whether a repaired test [still checks what it did before](/docs/prove/) |
 | `list_tests` | Lists tests with their files and lines |

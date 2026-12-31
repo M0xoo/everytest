@@ -19,7 +19,7 @@ use everytest_engine::{
     Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
     plugin::farewell,
     profile::{Profile, Run, compare, trace},
-    session, show,
+    services, session, show,
 };
 use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
@@ -623,9 +623,15 @@ impl Sandbox {
 /// Puts what `everytest.yml` asks for into `options`, and answers where. None without such a file.
 fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     // Looking for tests starts nothing.
-    let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
-    let Some(recipe) = recipe else { return Ok(None) };
+    let Some(recipe) = (if options.list { None } else { sandbox::find(directory)? }) else { return Ok(None) };
+    if !recipe.needs.is_empty() {
+        eprintln!("  ! `needs` of {} does nothing yet, so all tests run on the same machine", sandbox::FILE);
+    }
+    if recipe.is_empty() {
+        return Ok(None);
+    }
     options.ground = recipe.ground()?;
+    services::agree(&options.ground, &recipe.folder.join(sandbox::FILE))?;
     let given = recipe.secrets(&options.env)?;
     Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
 }

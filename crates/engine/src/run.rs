@@ -28,6 +28,7 @@ use crate::{
         Listed, changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, shuffle,
         waited_last, weighs_without_skipped,
     },
+    services::{self, Served},
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, Doing, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -288,6 +289,7 @@ impl Engine {
                 next: 0,
                 run: None,
                 servers: Vec::new(),
+                services: Vec::new(),
                 until: None,
                 longest: Some(STAGE_TIMEOUT),
             },
@@ -382,7 +384,9 @@ impl Engine {
             self.crew.let_go(kept).await;
         }
         let asked = options.clone();
-        options.ground.settle(&mut options.env)?;
+        let (services, known) = services::start(&options.ground, &options.env, &self.crew.launcher.console).await?;
+        self.crew.services = services;
+        options.ground.settle(known, &mut options.env)?;
         // Files may have come or gone, and with them where imports lead.
         self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run::new(&options));
@@ -423,7 +427,7 @@ impl Engine {
 
     /// What a run with these options would leave, going by the config alone.
     pub async fn would_leave(&mut self, mut options: Options) -> Result<Vec<PathBuf>> {
-        options.ground.settle(&mut options.env)?;
+        options.ground.settle(Vec::new(), &mut options.env)?;
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         self.crew.run = Some(Run::new(&options));
         let read = read_config(&mut self.crew, &options).await;
@@ -1536,6 +1540,7 @@ struct Crew {
     run: Option<Run>,
     /// What the current or kept run started.
     servers: Vec<Running>,
+    services: Vec<Served>,
     /// When what is not a test has to be done, and the limit that says so.
     until: Option<(Instant, Duration)>,
     /// How long anything may take that has no limit of its own.
@@ -1942,6 +1947,8 @@ impl Crew {
     async fn stop(&mut self) {
         self.leave(&self.workers.keys().copied().collect::<Vec<_>>()).await;
         let stopping: JoinSet<()> = self.servers.drain(..).map(Running::stop).collect();
+        stopping.join_all().await;
+        let stopping: JoinSet<()> = self.services.drain(..).map(Served::stop).collect();
         stopping.join_all().await;
     }
 }

@@ -22,6 +22,7 @@ mod runtime;
 mod schedule;
 mod secrets;
 mod selection;
+pub mod services;
 pub mod session;
 mod socket;
 pub mod trust;
@@ -34,7 +35,7 @@ use std::fmt::Write;
 use everytest_protocol::mask::Mask;
 
 pub use event::{Event, run as describe};
-pub use ground::{Ground, Server, Step, made};
+pub use ground::{Ground, Server, Service, Step, made};
 pub use native::is_script;
 pub use output::Output;
 pub use report::show::show;

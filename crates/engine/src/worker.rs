@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, phase, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -575,6 +575,11 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
+}
+
+/// Whether an action was over before the app answered it.
+pub fn is_unanswered(phases: &[Phase]) -> bool {
+    phases.iter().any(|phase| phase.detail.as_deref() == Some(phase::UNANSWERED))
 }
 
 impl FromWorker {

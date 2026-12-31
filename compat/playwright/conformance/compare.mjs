@@ -44,8 +44,9 @@ const visit = (suite, titles) => {
   for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
 };
 // Pictures look different on every system, so Playwright stores the ones that both compare with.
-run('node_modules/.bin/playwright', ['test', 'pictures', '--update-snapshots=missing']);
-const theirs = run('node_modules/.bin/playwright', ['test']);
+const playwright = ['node_modules/@playwright/test/cli.js', 'test'];
+run(process.execPath, [...playwright, 'pictures', '--update-snapshots=missing']);
+const theirs = run(process.execPath, playwright);
 for (const file of JSON.parse(theirs.stdout).suites) {
   visit(file, []);
   collect('playwright', file);

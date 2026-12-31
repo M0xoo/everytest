@@ -162,5 +162,5 @@ test('a test set aside is neither among the failed nor among the passed', async 
   await expect(page.locator('header')).toContainText('1 set aside, 1 passed');
   await page.getByRole('button', { name: 'Set aside 1' }).click();
   await expect(page.getByRole('main')).toContainText('no answer');
-  await expect(page.getByRole('main')).toContainText('The bank is slow');
+  await expect(page.getByRole('main')).toContainText('Set aside until 2999-01-01: The bank is slow');
 });

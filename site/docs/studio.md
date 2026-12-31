@@ -19,7 +19,9 @@ On a Mac, `studio/bundle.sh` makes an app of it.
 
 Pick a test and press `⌘R`. You see its screen as it changes, its steps in plain words, and a time line with the steps, the screen and the requests. Drag the yellow line to see how it looked at any moment.
 
-`Code` shows the same run in the test file: how long each line took, and where it stopped.
+`Code` shows the same run in the test file: how long each line took, and where it stopped. `Output` is what the whole run printed.
+
+A test that failed before it passed is `flaky`. One with `test.fail()` is right when it fails and wrong when it passes, as on the command line. One that is [set aside](/docs/failures/) says until when, and why.
 
 ## Open an earlier run
 

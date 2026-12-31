@@ -10,6 +10,7 @@ mod network;
 mod order;
 mod page;
 mod picture;
+mod process;
 mod scripts;
 mod settings;
 mod socket;

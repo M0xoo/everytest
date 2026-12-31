@@ -113,6 +113,9 @@ impl Run {
             line: error.location.as_ref().map(|at| at.line),
             snippet: error.snippet.clone(),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
         let attachment = |given: &Value| {
@@ -132,12 +135,12 @@ impl Run {
             test: test.id.clone(),
             attempt,
             status: self.status().to_owned(),
-            is_failure: self.result.status == Status::Failed && !test.is_aside(),
+            is_failure: Some(self.result.status == Status::Failed && !test.is_aside()),
             is_aside: self.result.status == Status::Failed && test.is_aside(),
             tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
             annotations: annotations.iter().filter_map(note).collect(),
             attachments: self.result.attachments.iter().filter_map(attachment).collect(),
@@ -534,14 +537,10 @@ impl<'a> Report<'a> {
             text += &outline(page);
         }
         text.extend(result.views.iter().map(sight));
-        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
-        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let place = format!("{}:{}", file.display(), test.line);
-        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
-        let finds = self.repeated(&self.again.finds);
-        let _ = write!(text, "\n    Run it again: everytest check {on}{place}{}", finds.as_deref().unwrap_or_default());
+        let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
-            let others = finds.and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            let others =
+                self.repeated(&self.again.finds).and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
             text.push_str(others.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
             text.push_str(if others.is_some() {
@@ -556,6 +555,15 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// What runs `test` again, from its start.
+    fn command(&self, test: &Test) -> String {
+        let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
+        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
+        format!("everytest check {on}{place}{}", self.repeated(&self.again.finds).unwrap_or_default())
     }
 
     /// Options for the command line, unless they would show a secret.
@@ -630,6 +638,9 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            /// The command that runs it again, if it failed.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            again: Option<String>,
             #[serde(flatten)]
             place: Option<Place>,
             /// The tries before the last one.
@@ -667,6 +678,8 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                again: matches!(entry.verdict(), Verdict::Failed | Verdict::SetAside | Verdict::Flaky)
+                    .then(|| self.cleaned(self.command(entry.test))),
                 place: entry.runs.last().map(place),
                 tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),

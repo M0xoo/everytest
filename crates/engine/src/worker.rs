@@ -85,6 +85,8 @@ pub enum FromWorker {
     NotCleanedUp {
         why: String,
     },
+    /// Values to hide from now on.
+    Secrets(Vec<String>),
     /// This worker cannot run what it was asked to, and another kind may.
     #[serde(skip)]
     Untranslatable {
@@ -802,6 +804,7 @@ async fn receive(
             FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
             // What was printed says itself which test it is of.
             FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
+            FromWorker::Secrets(values) => values.iter().for_each(|value| console.mask().add(value)),
             message => {
                 if let Some(ended) = &mut ended
                     && matches!(message, FromWorker::End(_) | FromWorker::CarriedOn(_))

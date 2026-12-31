@@ -1374,6 +1374,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_)
+            | FromWorker::Secrets(_)
             | FromWorker::Doing(_)
             | FromWorker::NotCleanedUp { .. }
             | FromWorker::Collected(_)

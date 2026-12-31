@@ -113,7 +113,10 @@ body:has(.side) { display: grid; grid-template-columns: 230px minmax(0, 1fr); gr
 .bar h1 { min-width: 0; }
 .bar > span { color: var(--soft); }
 .bar > span:not(.file), .bar > .tools:not(:has(.find)), .choice { flex: none; }
-.bar:has(.find) h1 { min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The choice of branches is as wide as the longest of them, unless there is no room. */
+.tools:has(.find), .tools select { min-width: 0; }
+.tools .find { flex: none; }
+.bar:has(.find) h1 { flex-shrink: 0; max-width: 40%; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar .how { margin-left: auto; }
 .tools { display: flex; gap: 10px; align-items: center; margin-left: auto; color: var(--soft); }
 .tools .button { color: var(--ink); }

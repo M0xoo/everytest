@@ -18,7 +18,7 @@ const test = base.extend<{ project: Project }>({
 const SHOP = `import { test, expect } from 'everytest';
 test('opens', async ({ page }) => { await page.setContent('<h1>Shop</h1>'); await expect(page.getByRole('heading')).toHaveText('Shop'); });
 for (const name of ['pays', 'pays with a card']) test(name, async ({ page }) => {
-  await page.setContent('<h1>Check out</h1><button>Pay now</button>');
+  await page.setContent('<h1>Check out</h1><button>Place your order</button>');
   await page.getByRole('button', { name: 'Place order' }).click({ timeout: 500 });
 });
 test('counts', async ({ page }) => {
@@ -59,7 +59,7 @@ test('the command of the first page sends a run, and every test that failed has 
     await expect.poll(() => page.locator('.shot img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     said.push((await page.locator('.why p').textContent())!.replace(/ shop\.spec\.ts:\d+$/, ''));
   }
-  const lost = 'No button is called “Place order”. The closest is the button “Pay now”.';
+  const lost = 'No button is called “Place order”. The closest is the button “Place your order”.';
   expect(said).toEqual([lost, lost, 'Expected “5”, got “4”.']);
   await looksGood(page, 'sent-run');
 });

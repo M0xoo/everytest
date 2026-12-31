@@ -1,0 +1,54 @@
+name: Cypress alone
+on:
+  push:
+    branches: [cypress-frames]
+permissions:
+  contents: read
+concurrency:
+  group: cypress-frames
+  cancel-in-progress: true
+jobs:
+  # Cypress projects: every test ends, says and sees the same in Cypress itself, with the same browser
+  cypress:
+    name: cypress (${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        include:
+          - { version: 16.7.0, browser: chrome }
+          - { version: 15.21.2, browser: chrome }
+          # with the Chrome of its time, as it cannot be used with one of today
+          - { version: 13.17.0, browser: 131.0.6778.264 }
+          - { version: 14.5.4, browser: 138.0.7204.183 }
+    defaults:
+      run:
+        working-directory: compat/cypress/conformance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          npm pkg set dependencies.cypress=${{ matrix.version }}
+          npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
+          npx cypress install
+      - if: matrix.browser != 'chrome'
+        run: |
+          curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
+          unzip -q chrome.zip
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        working-directory: ${{ runner.temp }}
+      - run: mkdir -p "$RUNNER_TEMP/alone" && for round in 1; do node run.mjs "$RUNNER_TEMP/alone/$round.json" cypress/e2e/given.cy.js; done
+        env:
+          BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          OUTPUT: ${{ runner.temp }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cypress-${{ matrix.version }}
+          path: ${{ runner.temp }}/alone
+          retention-days: 5

@@ -28,7 +28,7 @@ use tokio::{
 use crate::{
     agent::Act,
     files::{self, entry, ignored, is_as_named, is_private, kind_of, list, pack, place, scripts_that_stay, stays, unpack},
-    hash,
+    hash, keeper,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
     paths::Folders,
@@ -327,6 +327,8 @@ struct Run<'s> {
     is_ordered: bool,
     /// How many replies were shown.
     seen: usize,
+    /// Whether nobody was told yet that a lost connection is back.
+    is_lost: bool,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
     show: &'s (dyn Fn(Output) + Sync),
@@ -366,6 +368,7 @@ impl<'s> Run<'s> {
             tells: None,
             is_ordered: false,
             seen: 0,
+            is_lost: false,
             finished: None,
             heard: String::new(),
             show,
@@ -413,6 +416,7 @@ impl<'s> Run<'s> {
                 Err(Trouble::Lost(why)) => why,
             };
             let was_connected = self.link.take().is_some();
+            self.is_lost |= was_connected;
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
@@ -451,7 +455,7 @@ impl<'s> Run<'s> {
                 Trouble::Final(error) if self.seen > 0 || self.options.is_some() => Trouble::Lost(error.to_string()),
                 trouble => trouble,
             })?;
-            if self.seen > 0 {
+            if std::mem::take(&mut self.is_lost) {
                 eprintln!("  Connected again");
             }
             self.link = Some(link);
@@ -892,10 +896,18 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
+            let mut target = target(machine, &folder);
+            plugin
+                .manifest
+                .accepts(target.options.keys())
+                .map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
-            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target(machine, &folder)) })
+            // No run has begun yet, so nothing that is printed has a value in it.
+            let filled = keeper::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
+            filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
     }
 }

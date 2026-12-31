@@ -13,27 +13,8 @@ if ($What -like "heap*") {
   New-ItemProperty $options -Name GlobalFlag -Value 0x00001000 -PropertyType DWord -Force | Out-Null
 }
 
-# A plugin that reads what it freed: with the page heap this has to crash, and the heap has to say who freed it.
-$env:FREED = "1"
-$wrong = Start-Process "$release\everytest-desktop.exe" -PassThru -NoNewWindow -RedirectStandardOutput freed.txt -RedirectStandardError err.txt
-$null = $wrong.Handle
-if (-not $wrong.WaitForExit(60000)) { "the control did not end"; exit 1 }
-Remove-Item Env:FREED
-Get-Content freed.txt
-$address = (@(Get-Content freed.txt)[0] -replace "^0x", "")
-foreach ($try in 1..30) {
-  $dump = Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($dump) { break }
-  Start-Sleep 1
-}
-if (-not $dump) { "the control left no dump, code $($wrong.ExitCode)"; exit 1 }
-& $cdb -z $dump.FullName -lines -c "!ext.heap -p -a $address; q" *> stacks/control-freed.txt
-Remove-Item $dump.FullName
-Get-Content stacks/control-freed.txt | Select-String -NotMatch NatVis | Select-Object -Last 30 | ForEach-Object Line
-if ($What -like "heap*") {
-  if (Select-String -Path freed.txt -Pattern "alive" -Quiet) { "the page heap is not on"; exit 1 }
-  if (-not (Select-String -Path stacks/control-freed.txt -Pattern "everytest_desktop!" -Quiet)) { "the heap does not say who freed it"; exit 1 }
-}
+$env:GATE = ($What -replace "-.*", "")
+"GATE $env:GATE"
 
 function Start-One {
   if ($What -eq "stress") {
@@ -44,13 +25,14 @@ function Start-One {
 }
 
 $end = (Get-Date).AddMinutes($Minutes); $rounds = 0; $crashes = 0
-while ((Get-Date) -lt $end -and $crashes -lt 3) {
+while ((Get-Date) -lt $end -and $crashes -lt 6) {
   $rounds++
   $round = Start-One; $null = $round.Handle
   if ($rounds -eq 1) {
+    @('x uiautomationcore!*ComInvoker*', 'uf @!"uiautomationcore!MsaaPatternProxy<IAnnotationProvider>::Release"', 'uf @!"uiautomationcore!ComInvoker::Release"', 'uf @!"uiautomationcore!ComInvoker::AddRef"', 'q') | Set-Content code.txt
     Start-Sleep 4
     $plugin = Get-Process everytest-desktop | Select-Object -First 1
-    & $cdb -pv -p $plugin.Id -c "uf uiautomationcore!MsaaPatternProxy<IAnnotationProvider>::Release; uf uiautomationcore!UiaNode::~UiaNode; q" *> stacks/control-code.txt
+    & $cdb -pv -p $plugin.Id -cf code.txt *> stacks/control-code.txt
   }
   if (-not $round.WaitForExit(180000)) { "round $rounds took 3 minutes"; Stop-Process -Name everytest-desktop -Force; $round.WaitForExit(20000) | Out-Null }
   $said = Select-String -Path out.txt,err.txt -Pattern "passed|starts," | Select-Object -Last 1

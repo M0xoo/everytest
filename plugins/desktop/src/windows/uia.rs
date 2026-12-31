@@ -49,7 +49,41 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
 
 /// An element as it was when its window was looked at.
 #[derive(Clone)]
-pub struct Node(IUIAutomationElement);
+pub struct Node(std::mem::ManuallyDrop<IUIAutomationElement>);
+
+/// Trial: `apart` lets nothing go while a window is looked at, `one` also looks at one window at a time.
+fn way() -> &'static str {
+    static WAY: LazyLock<String> = LazyLock::new(|| std::env::var("GATE").unwrap_or_default());
+    &WAY
+}
+
+static GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+thread_local! {
+    static IS_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Does what looks at a window.
+pub fn looking<T>(work: impl FnOnce() -> T) -> T {
+    let (mut shared, mut alone) = (None, None);
+    match way() {
+        "apart" => shared = Some(GATE.read().unwrap()),
+        "one" => alone = Some(GATE.write().unwrap()),
+        _ => {}
+    }
+    IS_INSIDE.set(shared.is_some() || alone.is_some());
+    let done = work();
+    IS_INSIDE.set(false);
+    done
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _alone = (matches!(way(), "apart" | "one") && !IS_INSIDE.get()).then(|| GATE.write().unwrap());
+        // SAFETY: nobody has it any more.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.0) }
+    }
+}
 
 // SAFETY: all threads of this process share one apartment, in which every thread may use what another one got.
 unsafe impl Send for Node {}
@@ -124,27 +158,31 @@ macro_rules! element {
 }
 
 impl Node {
+    fn new(element: IUIAutomationElement) -> Self {
+        Self(std::mem::ManuallyDrop::new(element))
+    }
+
     /// A window with all that is in it.
     pub fn of(window: Window) -> Result<Option<Self>> {
         let Automation { client, everything } = automation()?;
         // A window can go away at any time.
-        Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self))
+        Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self::new))
     }
 
     pub fn is(&self, other: &Self) -> bool {
-        automation().is_ok_and(|all| element!(all.client.CompareElements(&self.0, &other.0)).is_ok_and(|is| is.as_bool()))
+        automation().is_ok_and(|all| element!(all.client.CompareElements(&*self.0, &*other.0)).is_ok_and(|is| is.as_bool()))
     }
 
     pub fn children(&self) -> Vec<Self> {
         let Ok(children) = element!(self.0.GetCachedChildren()) else { return Vec::new() };
         let count = element!(children.Length()).unwrap_or_default();
-        (0..count).filter_map(|child| element!(children.GetElement(child)).ok().map(Self)).collect()
+        (0..count).filter_map(|child| element!(children.GetElement(child)).ok().map(Self::new)).collect()
     }
 
     /// Itself with all that is in it by now.
     pub fn again(&self) -> Option<Self> {
         let everything = &automation().ok()?.everything;
-        element!(self.0.BuildUpdatedCache(everything)).ok().map(Self)
+        element!(self.0.BuildUpdatedCache(everything)).ok().map(Self::new)
     }
 
     fn property<T>(&self, property: UIA_PROPERTY_ID) -> Option<T>

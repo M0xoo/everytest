@@ -22,7 +22,7 @@ use super::{
     keys::Key,
     picture,
     process::Process,
-    uia::{Known, Node},
+    uia::{self, Known, Node},
     window::{Window, is_disabled, position},
 };
 use crate::{
@@ -619,7 +619,7 @@ impl Driver for App {
         };
         let Look { mut screen, seen, .. } = loop {
             let (windows, used) = (self.windows().await?, used.clone());
-            let seen: Result<Option<Look>> = blocking(move || look(windows, used)).await?;
+            let seen: Result<Option<Look>> = blocking(move || uia::looking(|| look(windows, used))).await?;
             if let Some(look) = seen? {
                 break look;
             }

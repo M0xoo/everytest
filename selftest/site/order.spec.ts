@@ -47,9 +47,10 @@ test('the order of the front page, in its plugin example', async ({ project }) =
 import { connect } from 'node:net';
 import { test as base, expect } from 'everytest';
 export const test = base.extend({ baseURL: async ({ redis }, use) => {
-  const { hostname, port, pathname } = new URL(await redis.address());
+  const { hostname, port, password, pathname } = new URL(await redis.address());
   const server = createServer((request, response) => {
-    if (request.url === '/order') connect(Number(port), hostname).end(\`SELECT \${pathname.slice(1) || 0}\\r\\nSET order:1042 placed\\r\\n\`);
+    const orders = [\`AUTH \${password}\`, \`SELECT \${pathname.slice(1)}\`, 'SET order:1042 placed', ''].join('\\r\\n');
+    if (request.url === '/order') connect(Number(port), hostname).resume().end(orders);
     response.setHeader('content-type', 'text/html').end('<button onclick="fetch(\\'/order\\')">Place order</button>');
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));

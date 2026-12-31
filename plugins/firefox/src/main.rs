@@ -289,6 +289,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ),
     ("release", "Forget an `object` that `evaluate` kept"),
     ("frame_element", "The element that shows the `frame`, kept in the page"),
+    ("node_element", "The element with the number `node` in `frame`, kept in the page"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
     ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
     ("add_init_script", "Run `source` in every new document"),
@@ -590,6 +591,15 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 frame: &'a str,
             }
             page.frame_element(from_borrowed::<Shown>(params)?.frame).await
+        }
+        "node_element" => {
+            #[derive(Deserialize)]
+            struct Numbered<'a> {
+                frame: &'a str,
+                node: i64,
+            }
+            let Numbered { frame, node } = from_borrowed(params)?;
+            page.node_element(frame, node).await
         }
         "release" | "content_frame" => {
             #[derive(Deserialize)]

@@ -275,8 +275,23 @@ impl Page {
         let parent = self.tab.state.borrow().frames.get(frame).and_then(|frame| frame.parent.clone());
         let parent = parent.ok_or_else(|| PluginError::closed("the frame was detached"))?;
         let owner = self.owner_of(&parent, frame).await?;
-        let kept = self.start(World::Page, &parent, "(element) => element", vec![owner], true, Instant::now() + GRACE).await?;
-        to_json(&self.keep(&parent, &kept.ok_or_else(navigated_away)?))
+        self.keep_element(&parent, owner).await
+    }
+
+    /// The element that an event gave the number `node`, kept in the document of `frame`.
+    pub async fn node_element(&self, frame: &str, node: i64) -> Result<Json> {
+        self.keep_element(frame, json!({ "sharedId": self.known(node)? })).await
+    }
+
+    async fn keep_element(&self, frame: &str, element: Value) -> Result<Json> {
+        let deadline = Instant::now() + GRACE;
+        let kept = self.start(World::Page, frame, "(element) => element", vec![element], true, deadline).await?;
+        to_json(&self.keep(frame, &kept.ok_or_else(navigated_away)?))
+    }
+
+    fn known(&self, node: i64) -> Result<String> {
+        let known = usize::try_from(node).ok().and_then(|node| self.tab.nodes.lock().unwrap().get(node).cloned());
+        known.ok_or_else(|| PluginError::invalid("no such element"))
     }
 
     /// The frame that `within` leads to, or the main one.
@@ -389,8 +404,7 @@ impl Page {
     /// The elements that `scope` finds, and their frame.
     async fn nodes(&self, scope: &Elements<'_>, deadline: Instant) -> Result<(String, Vec<String>)> {
         if let Some(node) = scope.node {
-            let known = usize::try_from(node).ok().and_then(|node| self.tab.nodes.lock().unwrap().get(node).cloned());
-            let known = known.ok_or_else(|| PluginError::invalid("no such element"))?;
+            let known = self.known(node)?;
             return Ok((scope.frame.map_or_else(|| self.root(), str::to_owned), vec![known]));
         }
         let target = scope.target.unwrap_or(RawValue::NULL);

@@ -1261,8 +1261,18 @@ impl Page {
         [&self.routes, &self.context.routes]
     }
 
-    pub async fn read_response<T: serde::de::DeserializeOwned>(self: &Rc<Self>, world: &World, id: &str) -> Flow<T> {
-        let body = self.ask(world, "response_body", params([("id", id.into())]), None).await;
+    pub async fn read_response<T: serde::de::DeserializeOwned>(
+        self: &Rc<Self>,
+        world: &World,
+        id: &str,
+        is_step: bool,
+    ) -> Flow<T> {
+        const ACTION: &str = "response_body";
+        if !is_step {
+            let body = self.tell_plugin(world, ACTION, json!({ "id": id })).await?;
+            return parsed(body.as_ref()).map_err(|error| failed("reading a response", &error));
+        }
+        let body = self.ask(world, ACTION, params([("id", id.into())]), None).await;
         body.and_then(|body| parsed(body.as_ref())).map_err(|error| failed("reading a response", &error))
     }
 

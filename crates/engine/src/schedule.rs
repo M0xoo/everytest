@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     Error, Result, formats,
+    run::worker_count,
     worker::{Project, Test, Turn, WorkerId},
 };
 
@@ -55,16 +56,19 @@ impl Queue {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes the next group for one of our own workers, whose last one is over and passed. Without one, that is still
-    /// to be reported with [`Schedule::finish`].
-    pub fn go_on(&self, worker: WorkerId) -> Option<Group> {
+    /// Takes the next group for one of our own workers, whose last one, of this project, is over and passed. Without a next
+    /// one, that is still to be reported with [`Schedule::finish`].
+    pub fn go_on(&self, worker: WorkerId, project: usize) -> Option<Group> {
         let Left { schedule, for_node, keeps_last } = &mut *self.left();
-        if *keeps_last && schedule.waiting(|_| true) <= 1 {
-            return None;
+        // The next one may need its place.
+        schedule.running[project].0 -= 1;
+        let is_ours = |file: &Path| !for_node.contains(file) && formats::run_by(file).is_none();
+        let may_go_on = !*keeps_last || schedule.waiting(|_| true) > 1;
+        let group = may_go_on.then(|| schedule.next(worker, is_ours)).flatten();
+        if group.is_none() {
+            schedule.running[project].0 += 1;
         }
-        let group = schedule.next(worker, |file| !for_node.contains(file) && formats::run_by(file).is_none())?;
-        schedule.finish(None);
-        Some(group)
+        group
     }
 
     /// Ends the run for workers that would go on.
@@ -81,7 +85,8 @@ pub struct Schedule {
     dependents: Vec<BTreeSet<usize>>,
     /// The projects that clean up after others.
     teardowns: BTreeSet<usize>,
-    running: usize,
+    /// How many groups of each project run, and how many may.
+    running: Vec<(usize, usize)>,
 }
 
 impl Schedule {
@@ -112,41 +117,51 @@ impl Schedule {
             phases[phase][position].tests.push(Turn { index: test.index, attempt: 0 });
         }
         let phases = phases.into_iter().filter(|phase| !phase.is_empty()).map(batches).collect();
-        Ok(Self { phases, dependents, teardowns, running: 0 })
+        let limits =
+            projects.iter().map(|project| project.workers.as_deref().map_or(Ok(usize::MAX), |asked| worker_count(Some(asked))));
+        let running = limits.map(|limit| Ok((0, limit?))).collect::<Result<_>>()?;
+        Ok(Self { phases, dependents, teardowns, running })
     }
 
     /// The most groups that could ever run at once.
     pub fn width(&self) -> usize {
-        self.phases.iter().map(|phase| phase.iter().map(|batch| batch.groups.len()).sum()).max().unwrap_or(0)
+        self.phases.iter().map(|phase| self.startable(phase, |_| true)).max().unwrap_or(0)
     }
 
     /// Takes a group for a worker from a file that `fits`; `None` when none can start now. Reading a file takes time, so a
     /// worker stays with the one it has, then takes one that nobody has, and only then helps another worker.
     pub fn next(&mut self, worker: WorkerId, fits: impl Fn(&Path) -> bool) -> Option<Group> {
         let phase = self.phases.front_mut()?;
-        let fitting = phase.iter().enumerate().filter(|(_, batch)| fits(batch.file()));
+        let running = &self.running;
+        let is_free = |batch: &Batch| running[batch.groups[0].project].0 < running[batch.groups[0].project].1;
+        let fitting = phase.iter().enumerate().filter(|(_, batch)| fits(batch.file()) && is_free(batch));
         let (index, _) =
             fitting.min_by_key(|(_, batch)| batch.reader.map_or(1, |reader| if reader == worker { 0 } else { 2 }))?;
         let batch = &mut phase[index];
         batch.reader.get_or_insert(worker);
-        let group = batch.groups.pop_front();
+        let group = batch.groups.pop_front()?;
         if batch.groups.is_empty() {
             phase.remove(index);
         }
-        self.running += 1;
-        group
+        self.running[group.project].0 += 1;
+        Some(group)
     }
 
     /// How many of the groups that can start now are from files like this.
     pub fn waiting(&self, is_like: impl Fn(&Path) -> bool) -> usize {
-        let like =
-            |phase: &VecDeque<Batch>| phase.iter().filter(|batch| is_like(batch.file())).map(|batch| batch.groups.len()).sum();
-        self.phases.front().map_or(0, like)
+        self.phases.front().map_or(0, |phase| self.startable(phase, is_like))
     }
 
-    /// Reports a taken group as over, with what still has to run because of it.
-    pub fn finish(&mut self, again: Option<Group>) {
-        self.running -= 1;
+    fn startable(&self, phase: &VecDeque<Batch>, is_like: impl Fn(&Path) -> bool) -> usize {
+        let mut waiting = vec![0; self.running.len()];
+        let like = phase.iter().filter(|batch| is_like(batch.file()));
+        like.flat_map(|batch| &batch.groups).for_each(|group| waiting[group.project] += 1);
+        waiting.into_iter().zip(&self.running).map(|(groups, (running, limit))| groups.min(limit - running)).sum()
+    }
+
+    /// Reports a taken group of a project as over, with what still has to run because of it.
+    pub fn finish(&mut self, project: usize, again: Option<Group>) {
+        self.running[project].0 -= 1;
         if let Some(phase) = self.phases.front_mut() {
             again.into_iter().for_each(|group| phase.push_front(Batch { groups: [group].into(), reader: None }));
         }
@@ -155,7 +170,7 @@ impl Schedule {
 
     /// Goes on to the next phase that has something to do once the current one is over.
     fn advance(&mut self) {
-        while self.running == 0 && self.phases.front().is_some_and(VecDeque::is_empty) {
+        while self.is_idle() && self.phases.front().is_some_and(VecDeque::is_empty) {
             self.phases.pop_front();
         }
     }
@@ -182,7 +197,11 @@ impl Schedule {
     }
 
     pub fn is_done(&self) -> bool {
-        self.running == 0 && self.is_last()
+        self.is_idle() && self.is_last()
+    }
+
+    fn is_idle(&self) -> bool {
+        self.running.iter().all(|(running, _)| *running == 0)
     }
 }
 
@@ -242,6 +261,7 @@ mod tests {
             dependencies: dependencies.iter().map(|&d| d.into()).collect(),
             teardown: None,
             browser: "chromium".into(),
+            workers: None,
         }
     }
 
@@ -257,8 +277,8 @@ mod tests {
         assert_eq!(schedule.next(0, |_| true).unwrap().tests, [0, 1].map(|index| Turn { index, attempt: 0 }));
         assert_eq!(schedule.next(0, |_| true).unwrap().file, PathBuf::from("b"));
         assert!(schedule.next(0, |_| true).is_none() && !schedule.is_done());
-        schedule.finish(None);
-        schedule.finish(None);
+        schedule.finish(0, None);
+        schedule.finish(0, None);
         assert!(schedule.is_done());
     }
 
@@ -286,9 +306,9 @@ mod tests {
         let setup = schedule.next(0, |_| true).unwrap();
         assert_eq!(setup.project, 1);
         assert!(schedule.next(0, |_| true).is_none());
-        schedule.finish(Some(Group { tests: vec![Turn { index: 0, attempt: 1 }], ..setup }));
+        schedule.finish(1, Some(Group { tests: vec![Turn { index: 0, attempt: 1 }], ..setup }));
         assert_eq!(schedule.next(0, |_| true).unwrap().tests[0].attempt, 1);
-        schedule.finish(None);
+        schedule.finish(1, None);
         assert_eq!(schedule.next(0, |_| true).unwrap().project, 0);
     }
 
@@ -300,12 +320,26 @@ mod tests {
         let mut schedule = Schedule::new(&tests, &projects).unwrap();
         let first = [schedule.next(0, |_| true).unwrap().project, schedule.next(0, |_| true).unwrap().project];
         assert_eq!(first, [0, 3]);
-        schedule.finish(None);
-        schedule.finish(None);
+        schedule.finish(0, None);
+        schedule.finish(3, None);
         schedule.abandon_dependents(0);
         assert_eq!(schedule.next(0, |_| true).unwrap().project, 1);
-        schedule.finish(None);
+        schedule.finish(1, None);
         assert!(schedule.next(0, |_| true).is_none() && schedule.is_done());
+    }
+
+    #[test]
+    fn keeps_to_the_workers_of_a_project() {
+        let projects = [Project { workers: Some("2".into()), ..project("few", &[]) }, project("many", &[])];
+        let tests: Vec<_> = (0..6).map(|index| test(index / 3, &index.to_string(), 0, &index.to_string())).collect();
+        let mut schedule = Schedule::new(&tests, &projects).unwrap();
+        assert_eq!((schedule.width(), schedule.waiting(|_| true)), (5, 5));
+        let started: Vec<_> = std::iter::from_fn(|| schedule.next(0, |_| true)).map(|group| group.project).collect();
+        assert_eq!((started, schedule.waiting(|_| true)), (vec![0, 0, 1, 1, 1], 0));
+        schedule.finish(1, None);
+        assert!(schedule.next(0, |_| true).is_none());
+        schedule.finish(0, None);
+        assert_eq!((schedule.waiting(|_| true), schedule.next(0, |_| true).unwrap().project), (1, 0));
     }
 
     #[test]
@@ -325,17 +359,17 @@ mod tests {
     fn a_worker_goes_on_until_the_phase_is_over() {
         let queue = queue(&[(0, "a"), (0, "a"), (0, "b"), (1, "c")], false);
         let start = |worker| queue.left().schedule.next(worker, |_| true).map(|group| group.file);
-        let go_on = |worker| queue.go_on(worker).map(|group| group.file);
+        let go_on = |worker| queue.go_on(worker, 0).map(|group| group.file);
         assert_eq!([start(1), start(2)], [Some("a".into()), Some("b".into())]);
         assert_eq!(go_on(1), Some("a".into()));
         // What waits for these has to wait for the other worker too.
         assert_eq!(go_on(1), None);
-        queue.left().schedule.finish(None);
+        queue.left().schedule.finish(0, None);
         assert_eq!(start(1), None);
-        queue.left().schedule.finish(None);
+        queue.left().schedule.finish(0, None);
         assert_eq!(start(1), Some("c".into()));
         assert!(!queue.left().schedule.is_done());
-        queue.left().schedule.finish(None);
+        queue.left().schedule.finish(1, None);
         assert!(queue.left().schedule.is_done());
     }
 
@@ -344,14 +378,31 @@ mod tests {
         let start = |queue: &Queue| queue.left().schedule.next(0, |_| true).unwrap();
         let for_node = queue(&[(0, "a"), (0, "node")], false);
         start(&for_node);
-        assert_eq!(for_node.go_on(0), None);
+        assert_eq!(for_node.go_on(0, 0), None);
         let kept = queue(&[(0, "a"), (0, "b"), (0, "c")], true);
         start(&kept);
-        assert_eq!(kept.go_on(0).unwrap().file, PathBuf::from("b"));
-        assert_eq!(kept.go_on(0), None);
+        assert_eq!(kept.go_on(0, 0).unwrap().file, PathBuf::from("b"));
+        assert_eq!(kept.go_on(0, 0), None);
         let closed = queue(&[(0, "a"), (0, "b")], false);
         start(&closed);
         closed.close();
-        assert_eq!(closed.go_on(0), None);
+        assert_eq!(closed.go_on(0, 0), None);
+    }
+    #[test]
+    fn a_worker_that_goes_on_keeps_to_the_workers_of_a_project() {
+        let projects = [Project { workers: Some("1".into()), ..project("few", &[]) }, project("many", &[])];
+        let tests = [test(0, "a", 0, "a"), test(0, "b", 0, "b"), test(1, "c", 0, "c"), test(1, "d", 0, "d")];
+        let queue = Queue::new(Schedule::new(&tests, &projects).unwrap(), HashSet::new(), false);
+        let start = |worker| queue.left().schedule.next(worker, |_| true).map(|group| group.file);
+        let go_on = |worker, project| queue.go_on(worker, project).map(|group| group.file);
+        assert_eq!([start(1), start(2)], [Some("a".into()), Some("c".into())]);
+        // The one place of the first project is taken, until its own worker is done.
+        assert_eq!(go_on(2, 1), Some("d".into()));
+        assert_eq!(go_on(2, 1), None);
+        assert_eq!(go_on(1, 0), Some("b".into()));
+        assert_eq!(go_on(1, 0), None);
+        queue.left().schedule.finish(0, None);
+        queue.left().schedule.finish(1, None);
+        assert!(queue.left().schedule.is_done());
     }
 }

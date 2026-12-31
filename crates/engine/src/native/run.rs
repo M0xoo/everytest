@@ -461,14 +461,14 @@ impl Worker {
     /// meantime.
     async fn run(
         &mut self,
-        Group { project, file, tests }: Group,
+        Group { project: place, file, tests }: Group,
         keep: bool,
         queue: &Queue,
         send: &Send,
         jobs: &mut mpsc::UnboundedReceiver<ToWorker>,
     ) -> ControlFlow<(), Option<Group>> {
         let file = &*file;
-        let project = Rc::clone(&self.config().projects[project]);
+        let project = Rc::clone(&self.config().projects[place]);
         *self.world.project.borrow_mut() = Some(Rc::clone(&project));
         let all = match self.load(file).await {
             Ok(all) => all,
@@ -564,7 +564,7 @@ impl Worker {
                 return ControlFlow::Continue(None);
             }
         }
-        let next = queue.go_on(self.world.line.worker);
+        let next = queue.go_on(self.world.line.worker, place);
         send(match &next {
             Some(group) => FromWorker::GoesOn(group.clone()),
             None => FromWorker::Done { remaining: Vec::new(), failed: false, kept: false },
@@ -1050,6 +1050,9 @@ impl Attempt<'_> {
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
         if let Some(page) = &mut self.page {
+            if let Some(unloaded) = &mut page.unloaded {
+                unloaded.asked = self.running.started.elapsed().as_secs_f64() * 1000.0 - unloaded.asked;
+            }
             let view = event::of_page(page);
             console.happened(|| Event::Seen { test: self.running.id.clone(), view });
         }

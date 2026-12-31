@@ -3,12 +3,12 @@
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ops::Range,
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use everytest_language::{Name, SYMBOL};
@@ -177,6 +177,9 @@ pub const METHODS: &[&str] = &[
     "tan",
     "test",
     "then",
+    "time",
+    "timeEnd",
+    "timeLog",
     "toArray",
     "toDateString",
     "toFixed",
@@ -962,7 +965,10 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             error
         }
         "Array" => array(&arguments)?,
-        "Date" => date::construct(&arguments),
+        "Date" => {
+            arguments.iter().try_for_each(|value| only_local(value, "the number"))?;
+            date::construct(&arguments)
+        }
         "Set" | "Map" | "WeakSet" | "WeakMap" => {
             let collection =
                 Collection { is_map: class.ends_with("Map"), is_weak: class.starts_with("Weak"), entries: RefCell::default() };
@@ -1026,12 +1032,21 @@ fn namespace(name: &'static str, call: Option<Value>, members: Vec<(&'static str
     Value::Native(Rc::new(Native { name, body: Box::new(body), members }))
 }
 
+/// A function that takes numbers, or what stands for one.
+fn counting(name: &'static str, compute: impl Fn(&[Value]) -> f64 + 'static) -> (&'static str, Value) {
+    let body = move |arguments: &[Value]| {
+        arguments.iter().try_for_each(|value| only_local(value, "the number"))?;
+        Ok(compute(arguments).into())
+    };
+    (name, Value::pure(name, body))
+}
+
 fn math(name: &'static str, compute: fn(f64) -> f64) -> (&'static str, Value) {
-    (name, Value::pure(name, move |arguments| Ok(compute(to_number(&argument(arguments, 0))).into())))
+    counting(name, move |arguments| compute(to_number(&argument(arguments, 0))))
 }
 
 fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'static str, Value) {
-    (name, Value::pure(name, move |arguments| Ok(arguments.iter().map(to_number).fold(start, pick).into())))
+    counting(name, move |arguments| arguments.iter().map(to_number).fold(start, pick))
 }
 
 fn fields_of(value: &Value) -> Flow<Vec<(Value, Value)>> {
@@ -1059,11 +1074,64 @@ fn round(value: f64) -> f64 {
 
 fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
-        let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
-        tell(&world, shown.collect::<Vec<_>>().join(" ") + "\n", is_error);
+        tell(&world, in_a_line(&arguments) + "\n", is_error);
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
+}
+
+fn in_a_line(values: &[Value]) -> String {
+    let shown = values.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+/// `console.time` and what belongs to it.
+fn stopwatches() -> [(&'static str, Value); 3] {
+    let running: Rc<RefCell<HashMap<String, Instant>>> = Rc::default();
+    ["time", "timeLog", "timeEnd"].map(|name| {
+        let running = Rc::clone(&running);
+        let body = move |world: Rc<World>, arguments: Vec<Value>| {
+            let label = match argument(&arguments, 0) {
+                Value::Undefined => "default".to_owned(),
+                label => to_text(&label).to_string(),
+            };
+            let mut running = running.borrow_mut();
+            let began = running.get(&label).copied();
+            let warn = |said| tell(&world, format!("(node:{}) Warning: {said} for console.{name}()\n", std::process::id()), true);
+            match (name, began) {
+                ("time", None) => drop(running.insert(label, Instant::now())),
+                ("time", Some(_)) => warn(format!("Label '{label}' already exists")),
+                (_, None) => warn(format!("No such label '{label}'")),
+                (_, Some(began)) => {
+                    let mut line = format!("{label}: {}", duration(began.elapsed()));
+                    if name == "timeEnd" {
+                        running.remove(&label);
+                    } else if let Some(more @ [_, ..]) = arguments.get(1..) {
+                        line = format!("{line} {}", in_a_line(more));
+                    }
+                    tell(&world, line + "\n", false);
+                }
+            }
+            std::future::ready(Ok(Value::Undefined))
+        };
+        (name, Value::native(name, body))
+    })
+}
+
+/// A duration as Node's console writes it.
+fn duration(duration: Duration) -> String {
+    let seconds = duration.as_secs_f64();
+    let (hours, minutes) = (duration.as_secs() / 3600, duration.as_secs() / 60 % 60);
+    let rest = seconds - (hours * 3600 + minutes * 60) as f64;
+    match (hours, minutes) {
+        (0, 0) if seconds < 1.0 => {
+            let shown = format!("{:.3}", seconds * 1000.0);
+            format!("{}ms", shown.trim_end_matches('0').trim_end_matches('.'))
+        }
+        (0, 0) => format!("{seconds:.3}s"),
+        (0, _) => format!("{minutes}:{rest:06.3} (m:ss.mmm)"),
+        _ => format!("{hours}:{minutes:02}:{rest:06.3} (h:mm:ss.mmm)"),
+    }
 }
 
 /// `process.stdout.write` and its like.
@@ -1344,7 +1412,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let numbers = vec![
         math("abs", f64::abs),
         math("ceil", f64::ceil),
-        ("clz32", Value::pure("clz32", |arguments| Ok(f64::from(bits(&argument(arguments, 0)).leading_zeros()).into()))),
+        counting("clz32", |arguments| bits(&argument(arguments, 0)).leading_zeros().into()),
         math("cos", f64::cos),
         math("exp", f64::exp),
         math("floor", f64::floor),
@@ -1358,12 +1426,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         extreme("hypot", 0.0, f64::hypot),
         extreme("max", f64::NEG_INFINITY, f64::max),
         extreme("min", f64::INFINITY, f64::min),
-        (
-            "pow",
-            Value::pure("pow", |arguments| {
-                Ok(to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1))).into())
-            }),
-        ),
+        counting("pow", |arguments| to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1)))),
         ("random", Value::native("random", |world, _| std::future::ready(Ok(world.random().into())))),
         ("PI", std::f64::consts::PI.into()),
     ];
@@ -1381,12 +1444,11 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         let make = Value::native(name, move |world, arguments| async move { construct(&world, name, arguments).await });
         (name, namespace(name, Some(make), Vec::new()))
     };
-    let float = Value::pure("parseFloat", |arguments| Ok(leading_number(&to_text(&argument(arguments, 0)), "+-.eE").into()));
-    let whole =
-        Value::pure("parseInt", |arguments| Ok(whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)).into()));
+    let float = counting("parseFloat", |arguments| leading_number(&to_text(&argument(arguments, 0)), "+-.eE"));
+    let whole = counting("parseInt", |arguments| whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)));
     let time = vec![
         ("now", Value::pure("now", |_| Ok(now().into()))),
-        ("UTC", Value::pure("UTC", |arguments| Ok(date::utc(arguments).into()))),
+        counting("UTC", date::utc),
         ("parse", Value::pure("parse", |arguments| Ok(date::parse(&argument(arguments, 0).to_text()).into()))),
     ];
     let (symbol, symbols) = Symbol::global();
@@ -1398,7 +1460,13 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("Math", namespace("Math", None, numbers)),
         (
             "Number",
-            namespace("Number", Some(Value::pure("Number", |arguments| Ok(to_number(&argument(arguments, 0)).into()))), number),
+            namespace(
+                "Number",
+                Some(Value::native("Number", |world, arguments| async move {
+                    Ok(super::bridge::number(&world, &argument(&arguments, 0)).await?.into())
+                })),
+                number,
+            ),
         ),
         (
             "String",
@@ -1418,12 +1486,15 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             namespace(
                 "console",
                 None,
-                vec![print("log", false), print("info", false), print("warn", true), print("error", true)],
+                [print("log", false), print("info", false), print("warn", true), print("error", true)]
+                    .into_iter()
+                    .chain(stopwatches())
+                    .collect(),
             ),
         ),
         ("navigator", Value::object(navigator().into_iter().map(|(name, value)| (Name::from(name), value)).collect())),
-        ("parseFloat", float),
-        ("parseInt", whole),
+        float,
+        whole,
         ("decodeURIComponent", decoder("decodeURIComponent", "")),
         ("decodeURI", decoder("decodeURI", ";/?:@&=+$,#")),
         (
@@ -1465,6 +1536,22 @@ mod tests {
 
     #[test]
     fn writes_times_like_javascript() {}
+
+    #[test]
+    fn writes_durations_like_node() {
+        for (milliseconds, written) in [
+            (0.0, "0ms"),
+            (0.133, "0.133ms"),
+            (100.0, "100ms"),
+            (999.9996, "1000ms"),
+            (1234.5, "1.234s"),
+            (60_000.0, "1:00.000 (m:ss.mmm)"),
+            (62_345.6, "1:02.346 (m:ss.mmm)"),
+            (3_723_004.2, "1:02:03.004 (h:mm:ss.mmm)"),
+        ] {
+            assert_eq!(duration(Duration::from_secs_f64(milliseconds / 1000.0)), written);
+        }
+    }
 
     #[test]
     fn reads_numbers_at_the_start_of_a_text() {

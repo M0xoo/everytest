@@ -193,6 +193,23 @@ fn a_click_waits_for_what_a_neighbor_pushes_away() {
 }
 
 #[test]
+fn a_click_waits_for_what_a_neighbor_with_a_shadow_root_pushes_away() {
+    click_while(
+        "<div></div>",
+        "const root = document.querySelector('div').attachShadow({ mode: 'open' }); \
+         root.innerHTML = '<p style=\"margin: 0; height: 0\"></p>'; \
+         for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame); \
+         const start = performance.now(); \
+         const step = () => { \
+           const part = Math.min((performance.now() - start) / 500, 1); \
+           root.firstChild.style.height = part * 200 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         step()",
+    );
+}
+
+#[test]
 fn a_click_waits_for_what_a_script_moves() {
     click_while(
         "",

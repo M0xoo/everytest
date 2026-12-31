@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
-          for one in before:d25708f6193b74fbeff3c66e195dd1f595e7badf after:886a913bbb9131faccdea7012b507ae759a3e74d; do
+          for one in before:935d7db59fd9298ae27293ca2fadfcae997dde39 after:fda1925590364f9cba1dd16edd816b323b688504; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked -p everytest -p everytest-chromium
             mkdir -p "built/${one%%:*}"
@@ -33,13 +33,16 @@ jobs:
   waku:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 175
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: waku-1, shard: '1/4' }
-          - { name: waku-2, shard: '2/4' }
+          - { name: waku-1, recipe: waku, shard: '1/4', node: 26.15.1, rounds: 6 }
+          - { name: waku-2, recipe: waku, shard: '2/4', node: 26.15.1, rounds: 6 }
+          - { name: waku-3, recipe: waku, shard: '3/4', node: 26.15.1, rounds: 6 }
+          - { name: waku-4, recipe: waku, shard: '4/4', node: 26.15.1, rounds: 6 }
+          - { name: documenso-api, recipe: documenso-api, shard: '', node: 24, rounds: 5 }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,11 +54,13 @@ jobs:
       - run: tar -xf built.tar
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26.15.1
-      - run: node trial/people.mjs trial/people/waku.json 6 built/after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+          node-version: ${{ matrix.node }}
+      - run: node trial/people.mjs "trial/people/$RECIPE.json" "$ROUNDS" built/after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
+          RECIPE: ${{ matrix.recipe }}
+          ROUNDS: ${{ matrix.rounds }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

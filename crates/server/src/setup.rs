@@ -16,6 +16,8 @@ use tokio::{
 };
 use url::Url;
 
+#[cfg(unix)]
+use crate::service;
 use crate::{
     config::{self, Config, is_safe},
     owner::{self, GOOD_FOR},
@@ -31,10 +33,31 @@ pub struct Answers {
     pub address: Option<String>,
     pub listen: Option<SocketAddr>,
     pub name: Option<String>,
+    /// Whether it starts with the computer.
+    pub service: bool,
 }
 
 /// Writes the file `config`, and shows how to go on.
 pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
+    if answers.service { write(&service_file()?, answers).await } else { write(config, answers).await }
+}
+
+/// The file of a server that starts with the computer, which has a folder of its own.
+#[cfg(unix)]
+fn service_file() -> Result<PathBuf> {
+    let config = service::config();
+    if !config.exists() {
+        service::prepare()?;
+    }
+    Ok(config)
+}
+
+#[cfg(not(unix))]
+fn service_file() -> Result<PathBuf> {
+    Err(Error::Setup("a service needs Linux with systemd. Leave --service out, and start the server yourself".into()))
+}
+
+async fn write(config: &Path, answers: Answers) -> Result<()> {
     if config.exists() {
         return Err(Error::Setup(format!(
             "{} is there already, and stays as it is. `{}` makes a new link for the owner",
@@ -70,6 +93,8 @@ pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
         Ok(()) => make_link(config, name).await,
         Err(error) => Err(error),
     };
+    #[cfg(unix)]
+    let link = link.and_then(|link| if answers.service { service::start().map(|()| link) } else { Ok(link) });
     // Nothing is left half done, so that the same command can be tried again.
     let link = link.inspect_err(|_| drop(fs::remove_file(config)))?;
 
@@ -78,7 +103,11 @@ pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
         let host = address.host_str().unwrap_or_default();
         println!("  ! {host} is not known on this computer. Give it an address in your DNS, or others cannot reach the server");
     }
-    println!("\n  Start the server, and leave it running:\n\n    {}\n", command("", config));
+    if answers.service {
+        println!("  the server runs, and starts with this computer. What it says: journalctl -u everytest\n");
+    } else {
+        println!("\n  Start the server, and leave it running:\n\n    {}\n", command("", config));
+    }
     show(&link);
     Ok(())
 }
@@ -156,8 +185,8 @@ fn ask(what: &str, usual: &str) -> Result<String> {
 }
 
 fn user() -> String {
-    let name = env::var("USER").or_else(|_| env::var("USERNAME")).ok();
-    name.filter(|name| !name.is_empty()).unwrap_or_else(|| "owner".into())
+    let name = ["SUDO_USER", "USER", "USERNAME"].iter().find_map(|name| env::var(name).ok().filter(|name| !name.is_empty()));
+    name.unwrap_or_else(|| "owner".into())
 }
 
 /// With an address for others, a proxy with the certificate is in front, on this computer.

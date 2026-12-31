@@ -26,11 +26,17 @@ const said = (error) =>
     .replace(/(\n\n|\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
     .trim() ?? null;
 
-function cypress() {
+function cypress(tries = 3) {
   const path = join(output, 'cypress.json');
   const { status, stderr } = spawnSync('node', ['run.mjs', path], { cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (!existsSync(path)) throw new Error(`Cypress did not finish (${status}): ${stderr}`);
   const { version, tests, seen, effects } = read(path);
+  // Then Cypress left out the rest of the file, so there is nothing to compare with.
+  if (tries > 1 && Object.values(tests).some(({ error }) => error?.includes('Renderer process just crashed'))) {
+    console.log("Cypress's own browser crashed: Cypress runs again");
+    rmSync(path);
+    return cypress(tries - 1);
+  }
   const ends = Object.entries(tests).map(([name, { state, error }]) => [name, { state: STATES[state] ?? state, error: said(error) }]);
   return { version, tests: new Map(ends), seen, effects };
 }

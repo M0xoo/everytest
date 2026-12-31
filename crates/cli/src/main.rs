@@ -146,6 +146,9 @@ enum ServerCommand {
         /// The file to write
         #[arg(default_value = "server.yml")]
         config: PathBuf,
+        /// Have it start with this computer, on Linux with systemd; its file is then in `/var/lib/everytest`
+        #[arg(long, conflicts_with = "config")]
+        service: bool,
         /// How others reach the server, such as `https://tests.acme.com`; asked for if it is missing
         #[arg(long, value_name = "URL")]
         address: Option<String>,
@@ -398,8 +401,8 @@ async fn act() -> ExitCode {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
         }
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
-        Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name }), .. } => {
-            server::setup(&config, server::Answers { address, listen, name }).await.map(|()| true)
+        Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
+            server::setup(&config, server::Answers { address, listen, name, service }).await.map(|()| true)
         }
         Command::Server { act: Some(ServerCommand::Link { config, name }), .. } => {
             server::link(&config, name).await.map(|()| true)

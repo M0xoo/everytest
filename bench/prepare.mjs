@@ -50,9 +50,9 @@ export async function prepare(called, choose) {
   const isLong = called.endsWith('-long');
   const name = called.replace(/-long$/, '');
   const source = join(import.meta.dirname, 'suites', name);
-  const { default: suite } = await import(join(source, 'suite.mjs'));
+  const { default: suite } = await import(`./suites/${name}/suite.mjs`);
   const copies = isLong ? suite.copies : 1;
-  const work = realpathSync(mkdtempSync(join(tmpdir(), 'bench-')));
+  const work = realpathSync.native(mkdtempSync(join(tmpdir(), 'bench-')));
   const effects = join(work, 'effects'); // where the apps, not the tools, write down what happened to them
   mkdirSync(effects);
   const tools = choose(suite.tools, suite);
@@ -144,7 +144,7 @@ export async function prepare(called, choose) {
       stopSessions();
       for (const server of servers) server.kill();
       suite.end?.();
-      rmSync(work, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true, maxRetries: 10 }); // Windows holds files of a program that just ended
     },
   };
   return bench;

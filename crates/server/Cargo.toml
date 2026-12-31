@@ -22,7 +22,11 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+x509-cert.workspace = true
 url = { workspace = true, features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

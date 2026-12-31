@@ -205,3 +205,18 @@ describe('aliases', () => {
     cy.wrap(1).as('test');
   });
 });
+
+describe('an element goes on wrapped', () => {
+  Cypress.Commands.add('sizeOf', { prevSubject: 'element' }, (subject) => cy.wrap([typeof subject.get, subject.length], { log: false }));
+  Cypress.Commands.add('focusOnIt', (selector) => new Cypress.Promise((done) => setTimeout(done, 10)).then(() => cy.now('focus', cy.$$(selector))));
+
+  it('from wrap and to a command', () => {
+    show('<p class="a">1</p><p class="a">2</p>');
+    cy.get('.a').then(($all) => { cy.wrap($all[0]).sizeOf().should('deep.equal', ['function', 1]); });
+  });
+
+  it('from a command that runs at once', () => {
+    show('<input id="a">');
+    cy.focusOnIt('#a').type('x').should('have.value', 'x');
+  });
+});

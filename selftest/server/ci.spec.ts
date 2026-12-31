@@ -113,7 +113,8 @@ test('a job gets into the accounts that allow its repository, and no others', as
 
   const { body } = await show(server, token, 'eve-allows/shop');
   expect((await use(server, body.key)).body).toMatchObject({ name: 'eve/own', account: 'eve-allows', project: 'shop' });
-  for (const path of ['/me', '/accounts/eve-allows/keys', '/accounts/eve-allows/runs']) expect((await use(server, body.key, path)).status).toBe(403);
+  for (const path of ['/me', '/accounts/eve-allows/keys', '/accounts/mia-allows/runs']) expect((await use(server, body.key, path)).status).toBe(403);
+  expect(await use(server, body.key, '/accounts/eve-allows/runs')).toMatchObject({ status: 200, body: { runs: [] } });
 });
 
 test('a repository that takes the name of an allowed one is refused', async ({ server, person, request }) => {

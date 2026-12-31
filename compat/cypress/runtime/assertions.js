@@ -93,7 +93,10 @@ const onElements = (name, check) => {
     }));
   }
 };
-const says = (assertion, holds, what, was = '') => {
+const says = (assertion, holds, what, was = '', mayBeNothing = false) => {
+  const object = flagOf(assertion, 'object');
+  // Of nothing neither this holds nor its opposite.
+  if (isJQuery(object) && !object.length && !mayBeNothing) throw new chai.AssertionError(`expected 'subject' ${flagOf(assertion, 'negate') ? 'not ' : ''}to ${what}`);
   assertion.assert(holds, `expected #{this} to ${what}${was}`, `expected #{this} not to ${what}`);
 };
 const BUT_WAS = (what, value) => `, but the ${what} was ${chai.util.inspect(value)}`;
@@ -158,8 +161,9 @@ onElements('descendants', function ($found, selector) {
 });
 
 const STATES = {
-  visible: ($found) => $found.toArray().every((element) => !whyHidden(element)),
-  hidden: ($found) => $found.toArray().every((element) => Boolean(whyHidden(element))),
+  // Of several, one is enough for each.
+  visible: ($found) => $found.is(':visible'),
+  hidden: ($found) => $found.is(':hidden'),
   selected: ($found) => $found.is(':selected'),
   checked: ($found) => $found.is(':checked'),
   enabled: ($found) => $found.is(':enabled'),
@@ -182,14 +186,14 @@ for (const [name, holds] of Object.entries(STATES)) {
 }
 const hiddenAmong = ($found) => {
   const hidden = $found.toArray().find((element) => whyHidden(element));
-  return hidden ? `\n\n${hiddenBecause(hidden)}` : '';
+  return hidden ? `\n\n${hiddenBecause(hidden, isModern() ? undefined : describeElements($found))}` : '';
 };
 
 Assertion.overwriteProperty('empty', (original) =>
   function () {
     const object = flagOf(this, 'object');
     if (!isJQuery(object) && !isElement(object)) return original.call(this);
-    says(this, $(object).is(':empty'), "be 'empty'");
+    says(this, $(object).is(':empty'), "be 'empty'", '', true);
   });
 
 Assertion.overwriteProperty('exist', (original) =>

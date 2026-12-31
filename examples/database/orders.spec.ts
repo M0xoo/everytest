@@ -42,7 +42,7 @@ test.describe('a file', () => {
   test.use({ databaseOptions: { file: 'shop.db', fresh: true, setup: ['schema.sql'] } });
 
   test('waits for what a program writes', async ({ database, terminal }) => {
-    await terminal.run(`sleep 0.3; sqlite3 shop.db "INSERT INTO customers (name) VALUES ('Cleo')"`);
+    await terminal.run(`sleep 0.3; sqlite3 -cmd '.timeout 2000' shop.db "INSERT INTO customers (name) VALUES ('Cleo')"`);
     await expect(database.table('customers')).toContainRow({ name: 'Cleo' });
     await expect(terminal).toHaveExitCode(0);
   });

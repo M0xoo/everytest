@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, Tied};
 use everytest_protocol::{
     ErrorCode, Method, PluginError, SessionId,
     connection::{DATA, Data, ENDED, Ended, SAID, START, Said, Start, Target, WRITE},
@@ -23,7 +23,7 @@ use tokio::{
 use crate::{
     client::{Attempt, Trouble},
     machines::{Connection, Machine},
-    plugin::{Event, Plugin},
+    plugin::{Event, Plugin, apart},
 };
 
 /// How much is on its way inside of this process.
@@ -63,8 +63,15 @@ pub struct Stream {
 
 /// Ends the program when it is dropped.
 pub enum Ends {
-    Process { _process: Child },
-    Session { plugin: Arc<Plugin>, session: SessionId },
+    /// What it started ends with it, but for the agent of this computer: its session goes on.
+    Process {
+        _tied: Option<Tied>,
+        _process: Child,
+    },
+    Session {
+        plugin: Arc<Plugin>,
+        session: SessionId,
+    },
 }
 
 impl Ends {
@@ -100,20 +107,20 @@ impl Way {
     /// Starts `command`, a line for the shell of the machine.
     pub async fn start(&self, command: &str) -> Attempt<Stream> {
         match self {
-            Self::Command(way) => Ok(through_process(shell(way, command), way)?),
+            Self::Command(way) => Ok(through_process(shell(way, command), way, true)?),
             Self::Here(variables) => {
                 let program = env::current_exe()
                     .map_err(|source| Error::Io { context: "cannot tell where EveryTest is".into(), source })?;
                 let mut agent = Command::new(program);
                 agent.arg("agent").env_clear().envs(variables);
-                Ok(through_process(agent, "everytest agent")?)
+                Ok(through_process(agent, "everytest agent", false)?)
             }
             Self::Plugin { plugin, target } => {
-                let failed = |error: PluginError| Error::Setup(error.message);
-                let (session, events) = plugin.open(&**target).await.map_err(|error| match error.code {
-                    ErrorCode::Invalid => Trouble::Refused(failed(error)),
-                    _ => Trouble::Final(failed(error)),
-                })?;
+                let failed = |error: PluginError| match error.code {
+                    ErrorCode::Invalid => Trouble::Refused(Error::Setup(error.message)),
+                    _ => Trouble::Final(Error::Setup(error.message)),
+                };
+                let (session, events) = plugin.open(&**target).await.map_err(failed)?;
                 let ends = Ends::Session { plugin: Arc::clone(plugin), session };
                 let start = Start { command: command.to_owned() };
                 plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(failed)?;
@@ -132,11 +139,12 @@ pub fn target(machine: &Machine, directory: &Path) -> Target {
     Target { directory: directory.to_owned(), options }
 }
 
-fn through_process(mut shell: Command, way: &str) -> Result<Stream> {
+fn through_process(mut shell: Command, way: &str, is_tied: bool) -> Result<Stream> {
     shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     apart(&mut shell);
     let failed = |source| Error::Io { context: format!("cannot run `{way}`"), source };
     let mut process = shell.spawn().map_err(failed)?;
+    let tied = if is_tied { Some(Tied::to(&process).map_err(failed)?) } else { None };
     let (Some(input), Some(output), Some(errors)) = (process.stdin.take(), process.stdout.take(), process.stderr.take()) else {
         return Err(Error::Setup(format!("`{way}` has no stdin or stdout")));
     };
@@ -148,15 +156,7 @@ fn through_process(mut shell: Command, way: &str) -> Result<Stream> {
             listener.add(&line);
         }
     });
-    Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { _process: process } })
-}
-
-/// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
-pub fn apart(command: &mut Command) {
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
+    Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { _tied: tied, _process: process } })
 }
 
 #[cfg(unix)]
@@ -212,5 +212,23 @@ async fn pass_on(mut leaves: DuplexStream, plugin: Arc<Plugin>, session: Session
         if plugin.ask(Method::Call, Some(session), Some(WRITE), &data).await.is_err() {
             break;
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn what_a_command_started_ends_with_it() {
+        let way = "ping -n 60 127.0.0.1 &rem";
+        let Stream { mut reader, writer, ends, .. } = through_process(shell(way, ""), way, true).unwrap();
+        reader.read_u8().await.unwrap();
+        drop((writer, ends));
+        timeout(Duration::from_secs(10), reader.read_to_end(&mut Vec::new())).await.expect("ping lives on").unwrap();
     }
 }

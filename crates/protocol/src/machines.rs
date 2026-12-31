@@ -32,6 +32,9 @@ pub struct Offer {
     pub start: f64,
     /// For each minute, at the highest load.
     pub minute: f64,
+    /// How many seconds are paid for at least, however soon one ends.
+    #[serde(default)]
+    pub least: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,8 +43,8 @@ pub struct Start {
     /// The server that wants it. Several can have machines in one place, and none ends those of another.
     pub owner: String,
     pub name: String,
-    /// After these it has to end by itself, even if nobody asks for it.
-    pub minutes: u32,
+    /// After so many it has to end by itself, even if nobody asks for it.
+    pub seconds: u32,
     #[serde(default)]
     pub wants: Wants,
 }

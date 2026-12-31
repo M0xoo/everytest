@@ -109,10 +109,18 @@ test('takes the preview unless told otherwise, and says so', () => {
   const { install } = user();
   const preview = install().all;
   assert.match(preview, /\/download\/preview/);
-  assert.match(preview, /^This is a preview\.\r?$/m);
+  assert.match(preview, /^This is a preview of commit 1234abcd of today\.\r?$/m);
   const latest = install({ EVERYTEST_VERSION: 'latest' }).all;
   assert.match(latest, /\/latest\/download/);
-  assert.doesNotMatch(latest, /preview/);
+  assert.doesNotMatch(latest, /This is a preview/);
+});
+
+test('takes a preview by its version only while it is the newest', () => {
+  const { install } = user();
+  assert.equal(install({ EVERYTEST_VERSION: '0.0.1-preview.1234abcd' }).status, 0);
+  const old = install({ EVERYTEST_VERSION: '0.0.1-preview.00000000' });
+  assert.match(old.all, /a newer preview took the place of 0\.0\.1-preview\.00000000/);
+  assert.notEqual(old.status, 0);
 });
 
 test('a download that was cut changes nothing', () => {

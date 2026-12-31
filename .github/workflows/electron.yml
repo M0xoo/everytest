@@ -9,6 +9,9 @@ on:
       - examples/electron/**
       - compat/playwright/electron/**
       - .github/workflows/electron.yml
+  schedule:
+    # main itself, every night: it is tested, and it saves the caches that pull requests read
+    - cron: '7 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,6 +35,8 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p everytest -p everytest-chromium
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
         working-directory: compat/playwright/electron

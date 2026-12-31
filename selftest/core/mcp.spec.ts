@@ -1,6 +1,6 @@
 // Talks to `everytest mcp` as a coding agent does: one JSON message per line, on its stdin and stdout.
 import { spawn } from 'node:child_process';
-import { chmodSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { everytest, expect, freePort, Project, test as base } from '../project';
 
@@ -92,16 +92,11 @@ class Client {
   }
 }
 
-const program = (project: Project, name: string, script: string) => {
-  project.write({ [`bin/everytest-${name}`]: `#!/bin/sh\n${script}\n` });
-  chmodSync(project.at(`bin/everytest-${name}`), 0o755);
-};
-
 const test = base.extend<{ stranger: Client; client: Client }>({
   stranger: async ({ project }, use) => {
     project.write(files(await freePort()));
-    program(project, 'odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
-    program(project, 'broken', 'exit 7');
+    project.program('bin/everytest-odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+    project.program('bin/everytest-broken', 'exit 7');
     project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
     const client = new Client(project);
     await use(client);
@@ -247,7 +242,7 @@ test("a stranger's plugin is there like ours", async ({ project, client }) => {
   const { text } = await client.try('console.log(await odd.greet());', { fixtures: ['odd'] });
   expect(text).toContain('hello');
   // One that is installed later is there without a new start.
-  program(project, 'notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+  project.program('bin/everytest-notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
   expect((await client.call('list_plugins')).text).toContain('- notes 1: ');
 });
 

@@ -181,7 +181,7 @@ terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- On Windows, terminals and iPhones.
+- iPhones on Windows.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

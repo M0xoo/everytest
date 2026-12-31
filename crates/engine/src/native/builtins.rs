@@ -1706,7 +1706,13 @@ fn math(name: &'static str, compute: fn(f64) -> f64) -> (&'static str, Value) {
 }
 
 fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'static str, Value) {
-    let pick = move |a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else { pick(a, b) };
+    // -0 is less than 0.
+    let of_zeros = move |a: f64, b: f64| if (pick(1.0, -1.0) > 0.0) == a.is_sign_negative() { b } else { a };
+    let pick = move |a: f64, b: f64| match (a, b) {
+        _ if a.is_nan() || b.is_nan() => f64::NAN,
+        (0.0, 0.0) => of_zeros(a, b),
+        _ => pick(a, b),
+    };
     (name, Value::pure(name, move |arguments| Ok(arguments.iter().map(to_number).fold(start, pick).into())))
 }
 

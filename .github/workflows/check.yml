@@ -40,7 +40,7 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
-      - name: Test with a disk that gets full
+      - name: Test with a disk that gets full, and a network that changes
         run: |
           truncate -s 3G "$RUNNER_TEMP/small.img"
           mkfs.ext4 -q "$RUNNER_TEMP/small.img"
@@ -293,5 +293,6 @@ jobs:
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android
+      - run: target/release/everytest plugin check android package=com.android.settings keepData=true
       - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
         working-directory: plugins/android/tests/permissions

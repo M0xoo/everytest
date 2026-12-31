@@ -272,6 +272,7 @@ test('events and failures that are too large for an entry are there as they came
 });
 
 test('what is left of a run whose removal broke off goes when the server starts again', async ({ shape, person, request }) => {
+  test.skip(shape === 'aws', 'it changes the file of SQLite');
   const own = await serve(shape);
   try {
     const rosa = await enter(own, person, request, 'rosa');

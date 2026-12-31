@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// How long a machine that others can stand in for may be away.
-const AWAY: Duration = Duration::from_secs(30);
+const AWAY: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(30) };
 
 /// The machines of a run.
 pub struct Machines {
@@ -64,7 +64,15 @@ struct Hand {
     got: Vec<usize>,
     open: Vec<usize>,
     away: Option<Instant>,
+    /// Whether it knows that nothing more comes.
+    is_closed: bool,
     is_gone: bool,
+}
+
+impl Hand {
+    fn takes_more(&self) -> bool {
+        !self.is_gone && !self.is_closed
+    }
 }
 
 /// What is known of a test.
@@ -104,7 +112,7 @@ struct Round<'r> {
     limit: usize,
     /// Whether so many tests failed that no more begin.
     is_full: bool,
-    /// Whether every machine knows that nothing more comes.
+    /// Whether all tests are done, and the last machine knows that nothing more comes.
     is_closed: bool,
     has_deadline: bool,
     /// The tries that no plugin knows of yet, as those want the files that a try names.
@@ -148,6 +156,7 @@ pub async fn run(
         got: Vec::new(),
         open: Vec::new(),
         away: None,
+        is_closed: false,
         is_gone: false,
     };
     let mut round = Round {
@@ -176,7 +185,7 @@ pub async fn run(
     while round.hands.iter().any(|hand| !hand.is_gone) {
         let since = round.hands.iter().filter(|hand| !hand.is_gone).filter_map(|hand| hand.away).min();
         // Without another machine there is nobody to go on, so it may come back for as long as it is tried.
-        let patience = since.filter(|_| round.hands.iter().any(|hand| !hand.is_gone && hand.away.is_none()));
+        let patience = since.filter(|_| round.hands.iter().any(|hand| hand.takes_more() && hand.away.is_none()));
         let next = match patience {
             Some(since) => timeout_at((since + AWAY).into(), news.recv()).await,
             None => Ok(news.recv().await),
@@ -228,13 +237,13 @@ impl Round<'_> {
                 self.pool.clear();
             }
             // One that never got ready is no loss, but what went wrong after its tests counts.
-            News::Over(Err(why)) if self.is_closed && self.hands[machine].workers.is_some() => {
+            News::Over(Err(why)) if self.hands[machine].is_closed && self.hands[machine].workers.is_some() => {
                 self.hands[machine].is_gone = true;
                 self.problems.push(format!("{}: {why}", self.hands[machine].name));
             }
             News::Over(Err(why)) => self.give_up(machine, &why),
             News::Over(Ok(())) => {
-                if self.is_closed || self.is_full {
+                if self.hands[machine].is_closed || self.is_full {
                     self.hands[machine].is_gone = true;
                 } else if self.has_deadline {
                     self.hands[machine].is_gone = true;
@@ -357,13 +366,10 @@ impl Round<'_> {
 
     /// Gives every machine enough to do: much at first, so that it never waits, and little in the end, so that all end together.
     fn hand_out(&mut self) {
-        if self.is_closed {
-            return;
-        }
-        let there = self.hands.iter().filter(|hand| !hand.is_gone).count();
+        let there = self.hands.iter().filter(|hand| hand.takes_more()).count();
         for machine in 0..self.hands.len() {
             let hand = &self.hands[machine];
-            let Some(workers) = hand.workers.filter(|_| !hand.is_gone && hand.away.is_none()) else { continue };
+            let Some(workers) = hand.workers.filter(|_| hand.takes_more() && hand.away.is_none()) else { continue };
             let enough = (workers * 2).max(self.pool.len() / (there * 2));
             let more = enough.saturating_sub(hand.open.len()).min(self.pool.len());
             let given: Vec<_> = self.pool.drain(..more).collect();
@@ -376,11 +382,25 @@ impl Round<'_> {
             self.hands[machine].open.extend(given);
             self.send(machine, lines);
         }
-        // One that is away may be lost with the files of its tests, and then somebody has to run them again.
-        let is_done = |hand: &Hand| hand.is_gone || hand.open.is_empty() && hand.away.is_none();
-        if self.pool.is_empty() && self.hands.iter().all(is_done) {
-            self.is_closed = true;
-            (0..self.hands.len()).for_each(|machine| self.send(machine, vec![None]));
+        if !self.pool.is_empty() || self.hands.iter().any(|hand| !hand.is_gone && !hand.open.is_empty()) {
+            return;
+        }
+        // Until the files of all others are here one stays, as it has to run the tests of those that are lost.
+        let mut there: Vec<_> = (0..self.hands.len()).filter(|machine| !self.hands[*machine].is_gone).collect();
+        if there.len() > 1 {
+            let can_stay = |machine: &usize| {
+                let hand = &self.hands[*machine];
+                hand.workers.is_some() && hand.takes_more() && hand.away.is_none()
+            };
+            let Some(stays) = there.iter().position(can_stay) else { return };
+            there.remove(stays);
+        } else {
+            self.is_closed = !there.is_empty();
+        }
+        for machine in there {
+            if !std::mem::replace(&mut self.hands[machine].is_closed, true) {
+                self.send(machine, vec![None]);
+            }
         }
     }
 
@@ -390,13 +410,7 @@ impl Round<'_> {
         self.hands[machine].is_gone = true;
         self.hands[machine].list = None;
         let name = self.hands[machine].name.clone();
-        let has_others = self.hands.iter().any(|hand| !hand.is_gone);
-        if self.is_closed {
-            let has_files = self.states.iter().any(|state| state.machine == Some(machine));
-            let left = if has_files { ". What its tests left stays there" } else { "" };
-            self.console.error_line(format_args!("  ! {name} is gone: {why}{left}"));
-            return;
-        }
+        let has_others = self.hands.iter().any(Hand::takes_more);
         if !has_others {
             self.problems.push(format!("{name}: {why}"));
             return;
@@ -539,8 +553,8 @@ mod tests {
                     say(News::Idle { workers: 1, lines: count, now: SystemTime::now() });
                     if does(machine, "rest").is_none() {
                         say(News::Away(true));
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        return say(News::Over(Err("it burned down".to_owned())));
+                        while lines.recv().await.is_some() {}
+                        return;
                     }
                 }
             });
@@ -590,15 +604,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn others_wait_for_one_that_is_away_after_its_tests() {
+    async fn one_stays_until_the_others_are_home() {
         // So few that each has its part at once.
         let mut tests = vec![test(1, "setup", "setup")];
         tests.extend((0..4).map(|index| test(0, &format!("t{index}"), &index.to_string())));
-        let does: Does = |machine, title| (machine == 1 || title != "rest").then_some(Status::Passed);
-        let (passed, said, did) = shared(tests, 0, does).await;
+        let does: Does = |machine, title| (machine == 0 || title != "rest").then_some(Status::Passed);
+        let shared = tokio::time::timeout(Duration::from_secs(20), shared(tests, 0, does));
+        let (passed, said, did) = shared.await.expect("it waits for a machine that is lost");
         assert!(passed && said.contains("5 passed"), "{said}");
-        assert!(said.contains("! m0 is gone: it burned down. The "), "{said}");
-        assert!((0..4).all(|index| did.contains(&(1, format!("t{index}")))));
+        assert!(said.contains("! m1 is gone: no connection for "), "{said}");
+        assert!((0..4).all(|index| did.contains(&(0, format!("t{index}")))));
     }
 
     #[tokio::test]

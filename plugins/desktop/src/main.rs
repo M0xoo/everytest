@@ -36,6 +36,8 @@ fn main() -> std::io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     keys::learn();
+    #[cfg(windows)]
+    windows::get_ready()?;
     // Trial: reads what it freed.
     if std::env::var_os("FREED").is_some() {
         let one = Box::into_raw(Box::new([7u64; 12]));
@@ -48,8 +50,6 @@ fn main() -> std::io::Result<()> {
         println!("alive: {}", read[0]);
         std::process::abort();
     }
-    #[cfg(windows)]
-    windows::get_ready()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     #[cfg(windows)]
     if let (Ok(state), Ok(app)) = (std::env::var("STATE"), std::env::var("APP")) {

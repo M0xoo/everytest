@@ -16,12 +16,17 @@ if ($What -like "heap*") {
 # A plugin that reads what it freed: with the page heap this has to crash, and the heap has to say who freed it.
 $env:FREED = "1"
 $wrong = Start-Process "$release\everytest-desktop.exe" -PassThru -NoNewWindow -RedirectStandardOutput freed.txt -RedirectStandardError err.txt
+$null = $wrong.Handle
 if (-not $wrong.WaitForExit(60000)) { "the control did not end"; exit 1 }
 Remove-Item Env:FREED
 Get-Content freed.txt
 $address = (@(Get-Content freed.txt)[0] -replace "^0x", "")
-$dump = Get-ChildItem C:\dumps -Filter *.dmp | Select-Object -First 1
-if (-not $dump) { "the control left no dump"; exit 1 }
+foreach ($try in 1..30) {
+  $dump = Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($dump) { break }
+  Start-Sleep 1
+}
+if (-not $dump) { "the control left no dump, code $($wrong.ExitCode)"; exit 1 }
 & $cdb -z $dump.FullName -lines -c "!ext.heap -p -a $address; q" *> stacks/control-freed.txt
 Remove-Item $dump.FullName
 Get-Content stacks/control-freed.txt | Select-String -NotMatch NatVis | Select-Object -Last 30 | ForEach-Object Line

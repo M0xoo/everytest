@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 15810df77c05a5564e6dc61f2508eced322ef1fc }
+          - { name: ours, commit: 88c23cfc9c540686915b1710af2300ee253d8dc2 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +41,7 @@ jobs:
       matrix:
         include:
           - { project: documenso-look, node: 24, shard: '', rounds: 1, only: 'look/look' }
+          - { project: documenso-ui, node: 24, shard: '', rounds: 5, only: 'documents/delete-documents teams/team-documents folders/team-account-folders admin/organisations/update-organisation-member-role envelope-editor-v2/envelope-field-groups' }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

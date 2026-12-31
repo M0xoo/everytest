@@ -223,7 +223,7 @@ With less than 320 MB free on its disk, the server takes no new runs and says wh
 
 ## Machines and limits
 
-The server can give a run a machine, take it back afterwards, and count the minutes. There is no plugin for a real cloud yet.
+The server can give a run a machine, take it back afterwards, and count the minutes. A plugin has the machines: `aws` has [those of AWS Lambda](#machines-of-aws-lambda), or you write one.
 
 With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on such a machine:
 
@@ -254,7 +254,35 @@ What a run can use at most is set aside before it begins, so runs that come at t
 
 A run can have several machines; for now `everytest check --on everytest` uses one. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
-Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Machines that the command reaches directly do not need that. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+
+### Machines of AWS Lambda
+
+> Made after AWS's documentation and tested with a stand-in, not with AWS itself yet. The recipe for the image is still to come.
+
+The plugin `aws` gives each machine of a run a MicroVM of its own, which ends with the run:
+
+```yaml server.yml
+machines:
+  plugin: aws
+  image: arn:aws:lambda:eu-north-1:123456789012:microvm-image:everytest
+  processor: arm64
+  memory: 4
+  start: 0.0041
+  minute: 0.0168
+  table: everytest
+  region: eu-north-1
+```
+
+| | |
+|---|---|
+| `image` | The MicroVM image that machines start from |
+| `image-version` | Which version of it, such as `"2.0"`; the newest that works if you leave it out |
+| `processor`, `memory` | What the image was made for: `arm64` or `x64`, and how many GB. A run that wants something else is told that there is none |
+| `start`, `minute` | What a start and a minute cost at most, in dollars, for the `budget`. AWS lets a machine use up to four times its size, and bills that |
+| `table` | A [DynamoDB table](#dynamodb-and-s3), which can be the one of the storage |
+
+The command connects to the machine itself, with a token of AWS that lets it in for five minutes and is good for this machine only; a connection that is open stays open. The server has to be allowed `lambda:RunMicrovm`, `lambda:GetMicrovm`, `lambda:TerminateMicrovm` and `lambda:CreateMicrovmAuthToken` besides what the table needs. The machines get no role, so nothing on them can use your account.
 
 ## Services to sign in with
 
@@ -299,6 +327,14 @@ You make both yourself, and nobody else needs to reach them:
 - The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing.
 - The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
 
+## Versions
+
+Your tests run with the EveryTest that starts them, also on a machine of the server. So a new version of the server changes nothing about them.
+
+A command says which version it is, and a server takes those of at least two releases before its own. One that is older is refused before a machine starts, and says how to update. If the server has something newer, the command says so and goes on. A command that is newer than the server works too; what the server does not know yet, it says.
+
+`GET /v1` answers the `version` of the server and the `oldest` command that it takes.
+
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/), [Write a way in for CI](/docs/write-a-ci/) and [Write a plugin for machines](/docs/write-a-machines-plugin/) say how. Ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/), [Write a way in for CI](/docs/write-a-ci/) and [Write a plugin for machines](/docs/write-a-machines-plugin/) say how. A plugin for machines either says how each is reached, or passes the bytes on itself, which needs one server that is always there. Ours use nothing else.

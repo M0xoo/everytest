@@ -124,8 +124,15 @@ These variables go in front of `sh`, for example `curl … | EVERYTEST_VERSION=0
 To remove it, run this, and delete the line that ends in `# everytest` from the file of your shell, such as `~/.zshrc`:
 
 ```sh
-everytest stop
+everytest stop --all
 rm -rf ~/.everytest ~/.cache/everytest
+```
+
+On Windows, run this in PowerShell, and delete the entry that ends in `.everytest\bin` from your `Path`, which you find in the Start menu under “Edit environment variables for your account”:
+
+```powershell
+everytest stop --all
+Remove-Item -Recurse -Force "$env:USERPROFILE\.everytest", "$env:USERPROFILE\.cache\everytest"
 ```
 
 ## Build it from source

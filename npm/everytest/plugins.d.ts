@@ -251,6 +251,8 @@ export type AndroidOptions = PhoneOptions & {
   package?: string;
   /** The screen to start with. */
   activity?: string;
+  /** Whether the app stays as it is when the test ends. */
+  leavesRunning?: boolean;
   /** Ports of this computer that are `localhost` on the device too. */
   ports?: number[];
 };

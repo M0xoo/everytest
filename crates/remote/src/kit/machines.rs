@@ -10,7 +10,7 @@ use everytest_protocol::{
     ErrorCode, Method, PluginError, SessionId,
     connection::Target,
     from_json,
-    machines::{LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
+    machines::{Find, LIST, List, OFFER, Offer, REACH, Reach, START, STOP, Start, Started, Stop, Stopped, Wants},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Map;
@@ -45,8 +45,6 @@ pub async fn examine(program: &Path, name: &str, target: &Target) -> Result<bool
     let mut checks = Checks { are_fine: true };
     checks.tell("says which options it has", options_of(&plugin.manifest));
     let is_way = plugin.manifest.kinds.iter().any(|kind| kind == KIND);
-    let missing = || "its `kinds` need \"connection\" too, for runs to get onto its machines".to_owned();
-    checks.tell("is a way to its machines", is_way.then(String::new).ok_or_else(missing));
     checks.tell("refuses an action it does not know", stranger(&plugin, target).await);
     checks.tell("works with an EveryTest that came later", later(&plugin).await);
     let session = match open(&plugin, target).await {
@@ -74,6 +72,7 @@ pub async fn examine(program: &Path, name: &str, target: &Target) -> Result<bool
     let is_on = started.is_ok();
     checks.tell("starts a machine", started);
     if is_on {
+        checks.tell("has a way to its machines", place.way(&first, is_way).await);
         let short = place.start(&second, SHORT).await;
         let began = Instant::now();
         checks.tell("starts it once, however often it is asked", place.once(&first).await);
@@ -108,8 +107,14 @@ pub async fn examine(program: &Path, name: &str, target: &Target) -> Result<bool
     for name in [second, format!("{owner}c")] {
         let _ = place.stop(&name).await;
     }
-    if is_on && is_way {
-        checks.tell("has no way to a machine that is gone", gone(&plugin, target, &first).await);
+    if is_on {
+        let alone = place.reach(&first).await;
+        let is_gone = match alone {
+            Ok(Some(_)) => Err(format!("`{REACH}` still says how to get to it")),
+            Ok(None) | Err(_) if is_way => gone(&plugin, target, &first).await,
+            Ok(None) | Err(_) => Ok(String::new()),
+        };
+        checks.tell("has no way to a machine that is gone", is_gone);
     }
     checks.tell("closes", close(&plugin, session).await);
     let ended = plugin.hang_up(super::SOON).await;
@@ -201,6 +206,30 @@ impl Place<'_> {
         };
         timeout(PATIENCE, is_on).await.map_err(|_| format!("it was not on after {} minutes", PATIENCE.as_secs() / 60))??;
         Ok(format!("{:.1} s", began.elapsed().as_secs_f64()))
+    }
+
+    /// How to get to a machine without the server, if the plugin has a way for that.
+    async fn reach(&self, name: &str) -> Answer<Option<Reach>> {
+        match self.call(REACH, &Find { owner: self.owner.into(), name: name.into() }).await? {
+            Err(error) if error.code == ErrorCode::Unsupported => Ok(None),
+            Err(error) => Err(format!("`{REACH}` failed: {error}")),
+            Ok(answer) => serde_json::from_str(&answer)
+                .map(Some)
+                .map_err(|error| format!("`{REACH}` was answered with something else than a `url` and `headers`: {error}")),
+        }
+    }
+
+    async fn way(&self, name: &str, is_way: bool) -> Checked {
+        match self.reach(name).await? {
+            Some(Reach { url, .. })
+                if ["https://", "http://127.0.0.1:", "http://localhost:"].iter().any(|safe| url.starts_with(safe)) =>
+            {
+                Ok("without the server".into())
+            }
+            Some(_) => Err(format!("the `url` of `{REACH}` has to begin with https://, or everyone on the way can read along")),
+            None if is_way => Ok("through the server".into()),
+            None => Err(format!("it needs an answer to `{REACH}`, or \"connection\" among its `kinds`")),
+        }
     }
 
     async fn once(&self, name: &str) -> Checked {

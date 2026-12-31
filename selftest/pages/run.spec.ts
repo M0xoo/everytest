@@ -1,5 +1,5 @@
 // A run: it opens on the first failure, shows a test again step by step, and what changes while it goes on.
-import { looksGood } from './looks';
+import { looksGood, SIZES } from './looks';
 import { expect, test } from './shop';
 
 const headline = page => page.getByRole('heading', { level: 1 });
@@ -279,6 +279,31 @@ test('goes on by itself, also when the connection breaks', async ({ pages, page 
   await pages.live('end');
   await expect(middle(page, 'All 14 tests passed')).toBeVisible();
   await expect(tests(page).getByRole('link')).toHaveCount(14);
+});
+
+test('says when the connection is lost, and goes on when it is back', async ({ pages, page }) => {
+  await pages.open('/runs/r_215');
+  await expect.poll(() => pages.live('look')).toBe(1);
+  const lost = page.getByRole('status').filter({ hasText: 'No connection to the server. Trying again.' });
+  const soFar = page.locator('.so-far');
+  await expect(soFar).toHaveText(/so far$/);
+  await page.route('**/runs/r_215/events*', route => route.abort());
+  await expect(lost).toHaveCount(0);
+  await pages.live('break');
+  await expect(lost).toBeVisible();
+  // Nothing on the page goes on as if somebody still told it.
+  const then = await soFar.textContent();
+  await page.waitForTimeout(1500);
+  await expect(soFar).toHaveText(then);
+  for (const [width, height] of SIZES) {
+    await page.setViewportSize({ width, height });
+    await looksGood(page, 'lost');
+  }
+  await page.unroute('**/runs/r_215/events*');
+  await expect(lost).toHaveCount(0);
+  await expect(soFar).not.toHaveText(then);
+  await pages.live('end');
+  await expect(middle(page, 'All 14 tests passed')).toBeVisible();
 });
 
 test('asks again when an answer is no longer than what there is to tell', async ({ pages, page }) => {

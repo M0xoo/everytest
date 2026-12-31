@@ -438,6 +438,7 @@ impl Sending {
         };
         let answer = request.send().await.map_err(unreachable)?;
         let status = answer.status();
+        let hint = self.server.versions.hear(address, &answer);
         let body = answer.bytes().await.map_err(unreachable)?;
         if status.is_success() {
             let odd = |error| Failed::Refused(format!("{address} does not answer like a server of EveryTest: {error}"));
@@ -445,7 +446,7 @@ impl Sending {
         }
         let refusal =
             serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
-        let refusal = format!("{address}: {refusal}");
+        let refusal = format!("{address}: {refusal}{hint}");
         Err(if status.is_client_error() { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
     }
 }

@@ -85,6 +85,13 @@ function selects({ file }, path) {
   }
 }
 
+const writes = [process.stdout, process.stderr].map((stream) => stream.write.bind(stream));
+
+/** What is printed reaches the engine another way than our messages. This says in it where the test `id` begins, or that one is over. */
+function mark(id = '') {
+  for (const write of writes) write(`\0${id}\0\n`);
+}
+
 const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
 
 /** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
@@ -516,13 +523,6 @@ class TestRun {
 
 // --- running a group ---
 
-async function runHook(hook, project, suites) {
-  const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
-  const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
-  const own = current.test;
-  const { requestDefaults, contextDefaults } = current;
-  Object.assign(current, defaultsOf(table));
-  const pool = new FixturePool('hook', workerPool);
 /** Between tests nothing else would end the hook, or hear of what fails where nothing waits. */
 async function alone(work, title, limit) {
   let timer;
@@ -538,6 +538,13 @@ async function alone(work, title, limit) {
   }
 }
 
+async function runHook(hook, project, suites) {
+  const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
+  const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
+  const own = current.test;
+  const { requestDefaults, contextDefaults } = current;
+  Object.assign(current, defaultsOf(table));
+  const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
     const work = record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
@@ -571,6 +578,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
     await leave(shared < 0 ? Math.min(open.length, path.length) : shared);
     for (const suite of path.slice(open.length)) open.push({ suite, entered: false, marks: [] });
 
+    mark(idOf(project, file, titlesOf(test), Math.floor(index / all.length)));
     current.connection.send({ begin: { index } });
     const run = new TestRun(test, file, project, attempt, Math.floor(index / all.length));
     await run.setUp(async () => {
@@ -589,6 +597,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
     await run.examine();
     if (run.isWorthKeeping) {
       stopped = { run, index, leave: () => leave(0) };
+      mark();
       current.connection.send({ end: { index, kept: true, ...run.result } });
       run.pause();
       return { remaining: [], failed: true, kept: true };
@@ -604,6 +613,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
         result.errors.push(...errors.map((error) => describeError(trimStack(error), file)));
       }
     }
+    mark();
     current.connection.send({ end: { index, ...result } });
     if (result.status === 'failed') {
       await workerPool.tearDown();
@@ -682,13 +692,16 @@ const HANDLERS = {
     try {
       outcome = await runGroup(group);
     } catch (error) {
+      mark();
       current.connection.send({ end: { index: group.tests[0].index, status: 'failed', duration: 0, errors: [describeError(error, group.file)], steps: [], page_errors: [] } });
       outcome = { remaining: group.tests.slice(1), failed: true };
     }
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...(await carryOn()) } });
+    const outcome = await carryOn();
+    mark();
+    current.connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...outcome } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {
@@ -732,6 +745,7 @@ const HANDLERS = {
 // Thrown where nothing waits for it, such as in a timer or a listener: the running test is to blame.
 process.on('uncaughtException', (error) => {
   if (current.test) return current.test.giveUp(error);
+  if (current.giveUpHook) return current.giveUpHook(error);
   console.error(error);
   process.exit(1);
 });
@@ -742,4 +756,3 @@ current.connection.onmessage = (message) => {
   const [[kind, payload]] = Object.entries(message);
   queue = queue.then(() => HANDLERS[kind](payload)).catch((error) => current.connection.send({ broken: describeError(error, process.cwd()) }));
 };
-  if (current.giveUpHook) return current.giveUpHook(error);

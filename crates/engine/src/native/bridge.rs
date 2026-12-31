@@ -182,8 +182,8 @@ impl Helper {
             .spawn()
             .map_err(|_| Stop::error(node::complaint(&program)))?;
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
-            tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
-            tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
+            tokio::task::spawn_local(forward(out, Output::Out, world.console.clone(), None));
+            tokio::task::spawn_local(forward(err, Output::Err, world.console.clone(), None));
         }
         let (reader, writer) = tokio::select! {
             accepted = door.accept() => accepted.map_err(failed("reach the helper"))?,

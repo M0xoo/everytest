@@ -3,12 +3,12 @@
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ops::Range,
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use everytest_language::{Name, SYMBOL};
@@ -171,6 +171,9 @@ pub const METHODS: &[&str] = &[
     "substring",
     "test",
     "then",
+    "time",
+    "timeEnd",
+    "timeLog",
     "toArray",
     "toDateString",
     "toFixed",
@@ -1010,11 +1013,64 @@ fn round(value: f64) -> f64 {
 
 fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
-        let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
-        tell(&world, shown.collect::<Vec<_>>().join(" ") + "\n", is_error);
+        tell(&world, in_a_line(&arguments) + "\n", is_error);
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
+}
+
+fn in_a_line(values: &[Value]) -> String {
+    let shown = values.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+/// `console.time` and what belongs to it.
+fn stopwatches() -> [(&'static str, Value); 3] {
+    let running: Rc<RefCell<HashMap<String, Instant>>> = Rc::default();
+    ["time", "timeLog", "timeEnd"].map(|name| {
+        let running = Rc::clone(&running);
+        let body = move |world: Rc<World>, arguments: Vec<Value>| {
+            let label = match argument(&arguments, 0) {
+                Value::Undefined => "default".to_owned(),
+                label => to_text(&label).to_string(),
+            };
+            let mut running = running.borrow_mut();
+            let began = running.get(&label).copied();
+            let warn = |said| tell(&world, format!("(node:{}) Warning: {said} for console.{name}()\n", std::process::id()), true);
+            match (name, began) {
+                ("time", None) => drop(running.insert(label, Instant::now())),
+                ("time", Some(_)) => warn(format!("Label '{label}' already exists")),
+                (_, None) => warn(format!("No such label '{label}'")),
+                (_, Some(began)) => {
+                    let mut line = format!("{label}: {}", duration(began.elapsed()));
+                    if name == "timeEnd" {
+                        running.remove(&label);
+                    } else if let Some(more @ [_, ..]) = arguments.get(1..) {
+                        line = format!("{line} {}", in_a_line(more));
+                    }
+                    tell(&world, line + "\n", false);
+                }
+            }
+            std::future::ready(Ok(Value::Undefined))
+        };
+        (name, Value::native(name, body))
+    })
+}
+
+/// A duration as Node's console writes it.
+fn duration(duration: Duration) -> String {
+    let seconds = duration.as_secs_f64();
+    let (hours, minutes) = (duration.as_secs() / 3600, duration.as_secs() / 60 % 60);
+    let rest = seconds - (hours * 3600 + minutes * 60) as f64;
+    match (hours, minutes) {
+        (0, 0) if seconds < 1.0 => {
+            let shown = format!("{:.3}", seconds * 1000.0);
+            format!("{}ms", shown.trim_end_matches('0').trim_end_matches('.'))
+        }
+        (0, 0) => format!("{seconds:.3}s"),
+        (0, _) => format!("{minutes}:{rest:06.3} (m:ss.mmm)"),
+        _ => format!("{hours}:{minutes:02}:{rest:06.3} (h:mm:ss.mmm)"),
+    }
 }
 
 /// `process.stdout.write` and its like.
@@ -1364,7 +1420,10 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             namespace(
                 "console",
                 None,
-                vec![print("log", false), print("info", false), print("warn", true), print("error", true)],
+                [print("log", false), print("info", false), print("warn", true), print("error", true)]
+                    .into_iter()
+                    .chain(stopwatches())
+                    .collect(),
             ),
         ),
         ("navigator", Value::object(navigator().into_iter().map(|(name, value)| (Name::from(name), value)).collect())),
@@ -1411,6 +1470,22 @@ mod tests {
 
     #[test]
     fn writes_times_like_javascript() {}
+
+    #[test]
+    fn writes_durations_like_node() {
+        for (milliseconds, written) in [
+            (0.0, "0ms"),
+            (0.133, "0.133ms"),
+            (100.0, "100ms"),
+            (999.9996, "1000ms"),
+            (1234.5, "1.234s"),
+            (60_000.0, "1:00.000 (m:ss.mmm)"),
+            (62_345.6, "1:02.346 (m:ss.mmm)"),
+            (3_723_004.2, "1:02:03.004 (h:mm:ss.mmm)"),
+        ] {
+            assert_eq!(duration(Duration::from_secs_f64(milliseconds / 1000.0)), written);
+        }
+    }
 
     #[test]
     fn reads_numbers_at_the_start_of_a_text() {

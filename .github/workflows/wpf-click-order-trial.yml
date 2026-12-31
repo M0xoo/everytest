@@ -1,0 +1,38 @@
+name: WPF click mend trial
+on: { push: { branches: [wpf-click-mend-trial] } }
+permissions: { contents: read }
+concurrency: { group: wpf-click-mend-trial, cancel-in-progress: true }
+jobs:
+  turns:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { kind: [restless, quiet, session] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build main and the mend
+        shell: bash
+        run: |
+          out="$PWD/examples/desktop/windows/out"; mkdir -p "$out/main" "$out/mend"
+          cargo build --release --locked -p everytest -p everytest-desktop
+          cp target/release/everytest*.exe "$out/mend/"
+          git checkout -q "$(git merge-base HEAD origin/main)" -- plugins Cargo.toml Cargo.lock
+          cargo build --release --locked -p everytest -p everytest-desktop
+          cp target/release/everytest*.exe "$out/main/"
+          git checkout -q HEAD -- .
+          ! cmp -s "$out/main/everytest-desktop.exe" "$out/mend/everytest-desktop.exe"
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - name: The examples with the mend
+        if: ${{ !cancelled() && matrix.kind == 'quiet' }}
+        run: out/mend/everytest.exe check --no-session order.spec.ts workbench.spec.ts notes.spec.ts
+        working-directory: examples/desktop/windows
+      - name: The new test is red without it
+        if: ${{ !cancelled() && matrix.kind == 'quiet' }}
+        shell: bash
+        run: if out/main/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts; then exit 1; fi
+        working-directory: examples/desktop/windows
+      - run: node turns.mjs ${{ matrix.kind }} ${{ matrix.kind == 'session' && 28 || 12 }} main mend
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop/windows

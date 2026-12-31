@@ -5,6 +5,7 @@ use everytest_language::{
     MethodKind, Module, Name, Parameter, Pattern, Position, SYMBOL, Stmt, StmtKind, Unary,
 };
 use oxc_ast::ast;
+use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
@@ -47,11 +48,14 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
         is_for_page: false,
         variables: Vec::new(),
         referred: Vec::new(),
+        fixed: HashSet::new(),
+        assigned: HashSet::new(),
         private: 0,
     };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
     translator.declare_variables(&[], &mut module.body);
+    translator.keep_constants(program);
     // An import that is only used as a type is none at all.
     module.imports.append(&mut translator.imports);
     module.imports.retain(|import| translator.used.contains(&import.local));
@@ -77,6 +81,10 @@ struct Translator<'s> {
     used: HashSet<Name>,
     /// The same, one for each time.
     referred: Vec<Name>,
+    /// Names something declares with `const` or `using`.
+    fixed: HashSet<Name>,
+    /// Names something assigns to.
+    assigned: HashSet<Name>,
     /// How many classes with private members the code is in.
     private: usize,
     /// The function that is being translated uses something only a page has.
@@ -198,6 +206,21 @@ impl Translator<'_> {
             self.out.globals.push((Arc::clone(&name), self.at(span)));
         }
         name
+    }
+
+    /// Leaves it to Node to refuse a new value for a constant.
+    fn keep_constants(&mut self, program: &ast::Program) {
+        if self.fixed.is_disjoint(&self.assigned) {
+            return;
+        }
+        // The names alone do not say whether it is the same variable.
+        let known = SemanticBuilder::new().build(program).semantic;
+        let scoping = known.scoping();
+        for symbol in scoping.symbol_ids().filter(|symbol| scoping.symbol_flags(*symbol).is_const_variable()) {
+            for reference in scoping.get_resolved_references(symbol).filter(|reference| reference.is_write()) {
+                self.obstacle(known.reference_span(reference), "a new value for a constant");
+            }
+        }
     }
 
     // --- statements ---
@@ -433,9 +456,7 @@ impl Translator<'_> {
             ast::Statement::LabeledStatement(labeled) => {
                 let mut body = self.body(&labeled.body);
                 // Going on with the next turn of a loop is leaving this one.
-                if let Some(StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. }) =
-                    body.last_mut().map(|statement| &mut statement.kind)
-                {
+                if let Some(body) = turn_of(&mut body) {
                     let label = next_turn(&labeled.label.name);
                     *body = vec![Stmt { at, kind: StmtKind::Labeled { label, body: std::mem::take(body) } }];
                 }
@@ -452,7 +473,12 @@ impl Translator<'_> {
     fn counting_loop(&mut self, statement: &ast::ForStatement, at: Position, out: &mut Block) {
         let mut block = Block::new();
         match &statement.init {
-            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => self.variables(declaration, &mut block),
+            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => {
+                if declaration.kind.is_using() {
+                    self.obstacle(declaration.span, "`using` in the head of a loop");
+                }
+                self.variables(declaration, &mut block);
+            }
             Some(other) => {
                 let value = other.as_expression().map(|value| self.expression(value));
                 block.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(value) }));
@@ -473,6 +499,10 @@ impl Translator<'_> {
         let value = Expr { at, kind: ExprKind::Name(Arc::clone(&item)) };
         let kind = if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
             let pattern = self.pattern(&declaration.declarations[0].id);
+            self.fix(declaration.kind, &pattern);
+            if declaration.kind.is_using() {
+                self.obstacle(declaration.span, "`using` in the head of a loop");
+            }
             if !declaration.kind.is_var() {
                 return (pattern, self.body(body));
             }
@@ -537,6 +567,7 @@ impl Translator<'_> {
         for variable in &declaration.declarations {
             let at = self.at(variable.span);
             let pattern = self.pattern(&variable.id);
+            self.fix(declaration.kind, &pattern);
             let value = variable.init.as_ref().map(|value| self.expression(value));
             if !declaration.kind.is_var() {
                 out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
@@ -544,6 +575,14 @@ impl Translator<'_> {
             }
             self.keep_variables(&pattern, variable.id.span());
             out.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(Expr { at, kind: assign(pattern, at, value) }) }));
+        }
+    }
+
+    fn fix(&mut self, kind: ast::VariableDeclarationKind, pattern: &Pattern) {
+        if kind.is_const() || kind.is_using() {
+            let mut found = Vec::new();
+            names(pattern, &mut found);
+            self.fixed.extend(found);
         }
     }
 
@@ -1101,7 +1140,10 @@ impl Translator<'_> {
     fn target(&mut self, target: &ast::SimpleAssignmentTarget) -> Option<Expr> {
         match target {
             ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(name) => {
-                Some(Expr { at: self.at(name.span), kind: ExprKind::Name(self.refer(&name.name, name.span)) })
+                let at = self.at(name.span);
+                let name = self.refer(&name.name, name.span);
+                self.assigned.insert(Arc::clone(&name));
+                Some(Expr { at, kind: ExprKind::Name(name) })
             }
             other => match other.as_member_expression() {
                 Some(found) => Some(self.member(found)),
@@ -1130,6 +1172,7 @@ impl Translator<'_> {
                     match property {
                         ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(field) => {
                             let name = self.refer(&field.binding.name, field.binding.span);
+                            self.assigned.insert(Arc::clone(&name));
                             let expr = Expr { at: self.at(field.binding.span), kind: ExprKind::Name(Arc::clone(&name)) };
                             let default = field.init.as_ref().map(|default| self.expression(default));
                             fields.push((name, Parameter { pattern: made_up(expr, targets), default }));
@@ -1391,6 +1434,15 @@ impl Translator<'_> {
 
 /// What texts cannot hold here.
 const HALF: &str = "a text with half of a character";
+
+/// What each turn of the loop does that `block` ends with. What a loop declares, and its other labels, are around it.
+fn turn_of(block: &mut Block) -> Option<&mut Block> {
+    match &mut block.last_mut()?.kind {
+        StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. } => Some(body),
+        StmtKind::Block(inner) | StmtKind::Labeled { body: inner, .. } => turn_of(inner),
+        _ => None,
+    }
+}
 
 /// The label of a single turn of a loop that has a label.
 fn next_turn(label: &str) -> Name {

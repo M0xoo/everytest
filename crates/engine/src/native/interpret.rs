@@ -452,9 +452,11 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
         value.statics.fields.borrow_mut().insert(Arc::clone(&method.name), closure(&method.function, &inner));
     }
     let made = decorate(world, &value).await?;
+    let of_class = Scope::inside(&inner);
+    of_class.declare(&THIS.into(), Value::Class(Rc::clone(&value)));
     for field in class.fields.iter().filter(|field| field.is_static) {
         let initial = match &field.value {
-            Some(initial) => evaluate(world, initial, &inner).await?,
+            Some(initial) => evaluate(world, initial, &of_class).await?,
             None => Value::Undefined,
         };
         value.statics.fields.borrow_mut().insert(Arc::clone(&field.name), initial);
@@ -983,12 +985,23 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         }
         ExprKind::YieldAll(value) => {
             let mut steps = Steps::over(world, evaluate(world, value, scope).await?).await?;
-            while let Some(value) = steps.next(world).await? {
-                meeting(scope)?.hand_over(value).await?;
+            loop {
+                match steps.step(world).await? {
+                    Ok(value) => meeting(scope)?.hand_over(value).await?,
+                    Err(returned) => break returned,
+                };
             }
-            Value::Undefined
         }
-        ExprKind::Function(function) => closure(function, scope),
+        ExprKind::Function(function) => match &function.name {
+            // It sees itself, whatever becomes of its name outside.
+            Some(name) => {
+                let inner = Scope::inside(scope);
+                let itself = closure(function, &inner);
+                inner.declare(name, itself.clone());
+                itself
+            }
+            None => closure(function, scope),
+        },
         ExprKind::Class(class) => define_class(world, class, scope).await?,
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
         ExprKind::Gap(what) => return Err(Stop::gap(what)),

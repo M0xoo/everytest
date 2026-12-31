@@ -287,25 +287,29 @@ impl Steps {
     }
 
     pub async fn next(&mut self, world: &Rc<World>) -> Flow<Option<Value>> {
+        self.step(world).await.map(Result::ok)
+    }
+
+    /// What is next, or at the end what the generator returned.
+    pub async fn step(&mut self, world: &Rc<World>) -> Flow<Result<Value, Value>> {
         match self {
-            Self::Known(items) => Ok(items.next()),
+            Self::Known(items) => Ok(items.next().ok_or(Value::Undefined)),
             Self::Asked(steps) => {
-                let next = Self::ask(world, steps).await;
-                if !matches!(next, Ok(Some(_))) {
+                let step = Self::ask(world, steps).await;
+                if !matches!(step, Ok(Ok(_))) {
                     // It has ended, and is neither asked again nor told to.
                     *self = Self::Known(Box::new(std::iter::empty()));
                 }
-                next
+                step
             }
         }
     }
 
-    async fn ask(world: &Rc<World>, steps: &Value) -> Flow<Option<Value>> {
+    async fn ask(world: &Rc<World>, steps: &Value) -> Flow<Result<Value, Value>> {
         let step = wait(call_member(world, steps, &"next".into(), Vec::new()).await?).await?;
-        if member(world, &step, "done").await?.is_true() {
-            return Ok(None);
-        }
-        member(world, &step, "value").await.map(Some)
+        let is_done = member(world, &step, "done").await?.is_true();
+        let value = member(world, &step, "value").await?;
+        Ok(if is_done { Err(value) } else { Ok(value) })
     }
 
     /// Nobody wants the rest.

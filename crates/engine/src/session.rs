@@ -212,11 +212,12 @@ pub fn detached(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Starts a process that stays alive when this console or this SSH connection closes.
+/// Starts a process that stays alive when this console or this SSH connection closes. It has a console of its own that nobody
+/// sees: without one, Windows makes new ones for the programs it starts, which takes time.
 #[cfg(windows)]
 pub fn detached(command: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -230,7 +231,7 @@ pub fn detached(command: &mut Command) -> io::Result<Child> {
         // SAFETY: only says that new processes do not get these. Rust makes copies for those that should.
         unsafe { SetHandleInformation(GetStdHandle(which as u32), HANDLE_FLAG_INHERIT, 0) };
     }
-    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
         // Some jobs let nobody leave, such as those around the steps of a GitHub runner. It ends with the job then.
         Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => command.creation_flags(flags).spawn(),

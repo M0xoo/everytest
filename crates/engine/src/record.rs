@@ -338,7 +338,8 @@ mod tests {
         waiting.lock_shared().unwrap();
         make_room(&runs, 20).unwrap();
         assert_eq!(left(), [true; 4]);
-        drop(waiting);
+        // Closing it is not enough while another test starts a program, which has the file too for a moment.
+        waiting.unlock().unwrap();
         make_room(&runs, 20).unwrap();
         assert_eq!(left(), [false, true, true, true]);
         make_room(&runs, 5).unwrap();

@@ -23,7 +23,7 @@ use tokio::{
 use crate::{
     client::{Attempt, Trouble},
     machines::{Connection, Machine},
-    plugin::{Event, Plugin},
+    plugin::{Event, Plugin, apart},
 };
 
 /// How much is on its way inside of this process.
@@ -109,11 +109,11 @@ impl Way {
                 Ok(through_process(agent, "everytest agent")?)
             }
             Self::Plugin { plugin, target } => {
-                let failed = |error: PluginError| Error::Setup(error.message);
-                let (session, events) = plugin.open(&**target).await.map_err(|error| match error.code {
-                    ErrorCode::Invalid => Trouble::Refused(failed(error)),
-                    _ => Trouble::Final(failed(error)),
-                })?;
+                let failed = |error: PluginError| match error.code {
+                    ErrorCode::Invalid => Trouble::Refused(Error::Setup(error.message)),
+                    _ => Trouble::Final(Error::Setup(error.message)),
+                };
+                let (session, events) = plugin.open(&**target).await.map_err(failed)?;
                 let ends = Ends::Session { plugin: Arc::clone(plugin), session };
                 let start = Start { command: command.to_owned() };
                 plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(failed)?;
@@ -149,14 +149,6 @@ fn through_process(mut shell: Command, way: &str) -> Result<Stream> {
         }
     });
     Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { _process: process } })
-}
-
-/// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
-pub fn apart(command: &mut Command) {
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
 }
 
 #[cfg(unix)]

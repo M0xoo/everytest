@@ -35,7 +35,12 @@ export function begin(folder, name, command) {
 function connect(session, name, command) {
   const program = begin(folder, name, command);
   programs.set(session, program);
-  program.stdout.on('data', data => say({ session, event: 'data', data: { data: data.toString('base64') } }));
+  let isMute = false;
+  program.stdout.on('data', data => {
+    // From the first word of a run on, nothing comes back over this connection.
+    if (existsSync(file('mute')) && data.includes('{"reply":')) isMute = true;
+    if (!isMute) say({ session, event: 'data', data: { data: data.toString('base64') } });
+  });
   program.stderr.on('data', data => say({ session, event: 'said', data: { text: String(data) } }));
   program.stdin.on('error', () => {});
   program.on('close', code => say({ session, event: 'ended', data: { code } }));

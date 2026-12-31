@@ -64,14 +64,11 @@ struct Try {
     shows: Option<Shown>,
     similar: Vec<String>,
     errors: Vec<Problem>,
-    status: String,
+    has_ended: bool,
+    is_failure: bool,
 }
 
 impl Try {
-    fn has_failed(&self) -> bool {
-        has_failed(&self.status)
-    }
-
     /// For each step the one inside of it that failed first, or itself.
     fn blamed(&self) -> Vec<Option<&Step>> {
         let mut blamed = vec![None; self.steps.len()];
@@ -118,10 +115,6 @@ impl Try {
             text,
         }
     }
-}
-
-pub fn has_failed(status: &str) -> bool {
-    matches!(status, "failed" | "timedOut")
 }
 
 fn cut(text: &str, longest: usize) -> String {
@@ -184,9 +177,9 @@ impl Story {
                     now.similar = view.similar;
                 }
             }
-            Event::Ended { test, status, errors, .. } => {
+            Event::Ended { test, is_failure, errors, .. } => {
                 let now = self.tries.entry(test).or_default();
-                now.status = status;
+                (now.has_ended, now.is_failure) = (true, is_failure);
                 now.errors = errors;
             }
             _ => {}
@@ -198,11 +191,11 @@ impl Story {
     }
 
     pub fn done(&self) -> usize {
-        self.tries.values().filter(|now| !now.status.is_empty()).count()
+        self.tries.values().filter(|now| now.has_ended).count()
     }
 
     pub fn failed(&self) -> usize {
-        self.tries.values().filter(|now| now.has_failed()).count()
+        self.tries.values().filter(|now| now.is_failure).count()
     }
 
     /// Why tests failed, in the order of the tests.
@@ -210,7 +203,7 @@ impl Story {
         let mut reasons: Vec<Reason> = Vec::new();
         let mut known = HashMap::new();
         for test in &self.listed {
-            let Some(now) = self.tries.get(&test.id).filter(|now| now.has_failed()) else { continue };
+            let Some(now) = self.tries.get(&test.id).filter(|now| now.is_failure) else { continue };
             let reason = now.reason(test);
             let at = *known.entry(reason.essence()).or_insert(reasons.len());
             match reasons.get_mut(at) {
@@ -252,7 +245,7 @@ mod tests {
 
     fn ended(test: &str, status: &str, error: Option<&str>) -> Value {
         let errors: Vec<_> = error.into_iter().map(|message| json!({ "message": message })).collect();
-        json!({ "event": "ended", "test": test, "status": status, "duration": 1, "kept": false, "errors": errors, "page_errors": [] })
+        json!({ "event": "ended", "test": test, "status": status, "is_failure": status != "passed", "duration": 1, "kept": false, "errors": errors, "page_errors": [] })
     }
 
     #[test]

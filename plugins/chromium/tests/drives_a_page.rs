@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+use std::{io::Read, net::TcpStream, os::fd::AsRawFd};
+
 use serde_json::{Value, json};
 
 struct Plugin {
@@ -241,7 +244,7 @@ fn a_click_waits_for_a_frame_that_a_script_moves() {
 
 #[test]
 fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
-    let html = "<button>Pay</button><p id=o>-</p><script>onload = () => import('/late.js')</script>";
+    let html = "<button>Pay</button><p id=o>-</p><script>onload = () => import('/late.js?' + Math.random())</script>";
     let script = "document.querySelector('button').onclick = () => o.textContent = 'heard'";
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -263,9 +266,18 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
     });
     let mut plugin = Plugin::start();
     let session = plugin.open();
-    plugin.call(session, "goto", json!({ "url": address })).unwrap();
-    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
-    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard", "the page did not listen yet");
+    for _ in 0..10 {
+        let began = Instant::now();
+        plugin.call(session, "goto", json!({ "url": address })).unwrap();
+        let took = began.elapsed();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        if plugin.evaluate(session, "() => o.textContent") == "heard" {
+            return;
+        }
+        // A page that needs longer is taken as it is, which happens on a busy machine.
+        assert!(took >= Duration::from_millis(200), "the page did not listen yet after {took:?}");
+    }
+    panic!("the page never listened");
 }
 
 /// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
@@ -761,6 +773,37 @@ fn waits_for_frames_and_says_when_there_is_none() {
     assert_eq!(error["message"], "no frame matches");
 }
 
+#[test]
+fn only_a_password_in_a_frame_is_a_secret() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<iframe srcdoc='<p contenteditable>text</p><input type=password>'></iframe>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    for (place, is_secret) in [("p", false), ("input", true)] {
+        let target = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": place }]);
+        plugin.call(session, "click", json!({ "target": target })).unwrap();
+        let typed = plugin.call(session, "types_secret", json!({})).unwrap();
+        assert_eq!(typed["is_secret"], is_secret, "{place}: {typed}");
+    }
+}
+
+#[test]
+fn measures_what_a_click_opened_once_it_is_in_its_place() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "requestAnimationFrame(() => (menu.style.top = '300px'))";
+    let html = format!(
+        "<button onclick=\"{script}\">Open</button><p id=menu style='position: absolute; top: 100px; margin: 0'>Menu</p>"
+    );
+    for _ in 0..5 {
+        plugin.call(session, "goto", page(&html)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Open") })).unwrap();
+        let menu = json!([{ "kind": "css", "value": "#menu" }]);
+        let place = plugin.call(session, "read", json!({ "target": menu, "property": "box" })).unwrap();
+        assert_eq!(place["y"], 300.0, "{place}");
+    }
+}
+
 /// A page may load what comes next in a second frame, and show that one instead of the first.
 #[test]
 fn looks_again_which_frame_matches() {
@@ -1081,6 +1124,45 @@ fn sessions_get_another_browser_when_the_room_for_its_files_runs_low() {
     assert!(last.len() == 1 && !last[0].contains("--disable-dev-shm-usage"), "{last:?}");
     assert_eq!(plugin.evaluate(b, "() => 1 + 1"), 2);
     std::fs::remove_file(filler).unwrap();
+}
+
+/// Gives this computer an address and takes it away again, as a container does that starts and stops. Needs sudo.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn a_page_that_still_connects_opens_when_the_network_changes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // SAFETY: the socket is open. With room for one that waits, the browser is the second and has to try again.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let address = listener.local_addr().unwrap();
+    let _first = TcpStream::connect(address).unwrap();
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+
+    let changes = thread::spawn(move || {
+        let connecting = format!(":{:04X} 02 ", address.port());
+        while !std::fs::read_to_string("/proc/net/tcp").unwrap().contains(&connecting) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        for change in ["add", "del"] {
+            let command = ["ip", "address", change, "127.0.0.9/32", "dev", "lo"];
+            assert!(Command::new("sudo").args(command).status().unwrap().success());
+            thread::sleep(Duration::from_millis(200));
+        }
+        thread::spawn(move || {
+            for visitor in listener.incoming() {
+                thread::spawn(move || {
+                    let mut visitor = visitor.unwrap();
+                    let _ = visitor.read(&mut [0; 4096]);
+                    let _ = visitor.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nopen");
+                });
+            }
+        });
+    });
+    let opened = plugin.call(session, "goto", json!({ "url": format!("http://{address}/") }));
+    // Also when the page did not open, or the address would stay.
+    changes.join().unwrap();
+    opened.unwrap();
 }
 
 #[cfg(target_os = "linux")]

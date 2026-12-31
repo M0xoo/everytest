@@ -11,7 +11,7 @@ use hyper::{
     body::{Bytes, Frame, Incoming},
     header::{
         AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN,
-        REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+        REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -35,6 +35,7 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    versions::{self, OLDEST, OWN, VERSION},
     web,
 };
 
@@ -46,8 +47,8 @@ const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl Refused {
@@ -181,6 +182,7 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
+    answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
     answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
@@ -208,6 +210,9 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             return Ok(page);
         }
     }
+    if path != ABOUT {
+        versions::check(request.headers().get(USER_AGENT).and_then(|agent| agent.to_str().ok()))?;
+    }
     if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
         return Ok(by_link(accounts, request.method(), secret).await.unwrap_or_else(|refused| {
             // A person reads it, and not a program.
@@ -222,7 +227,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             let on = accounts.on.clone();
             let minutes =
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
+            Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),

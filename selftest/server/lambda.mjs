@@ -15,10 +15,11 @@ const machines = new Map();
 const asked = new Map();
 const no = (status, message) => ({ status, body: { message } });
 
-function run({ clientToken, imageIdentifier, maximumDurationInSeconds, ingressNetworkConnectors }) {
+function run({ clientToken, imageIdentifier, imageVersion, maximumDurationInSeconds, ingressNetworkConnectors }) {
   if (asked.has(clientToken)) return { status: 200, body: machines.get(asked.get(clientToken)) };
   if (existsSync(join(folder, 'broken'))) return no(402, 'there are too many machines');
   if (!imageIdentifier.endsWith(':microvm-image:tests')) return no(404, 'there is no such image');
+  if (imageVersion && imageVersion !== '2.0') return no(404, `there is no version ${imageVersion}`);
   if (!ingressNetworkConnectors[0].endsWith(':HTTP_INGRESS')) return no(400, 'nobody would get in');
   const name = clientToken.split('/')[1];
   const microvmId = `microvm-${randomBytes(4).toString('hex')}`;

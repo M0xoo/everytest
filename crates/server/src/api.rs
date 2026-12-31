@@ -29,6 +29,9 @@ pub const CLOCK: &str = "/v1/clock";
 #[serde(rename_all = "camelCase")]
 pub struct About {
     pub version: String,
+    /// The oldest command that it takes.
+    #[serde(default)]
+    pub oldest: String,
     /// What `--on` calls this server.
     pub on: String,
     pub sign_in: Vec<Way>,

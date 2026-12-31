@@ -144,7 +144,7 @@ static id onMain(id (^ask)(void)) {
         _film = nil;
         return [film base64EncodedStringWithOptions:0] ?: NSNull.null;
     }
-    if ([@[ @"appearance", @"appear", @"move", @"open" ] containsObject:what]) {
+    if ([@[ @"appearance", @"appear", @"move", @"open", @"forget" ] containsObject:what]) {
         return onMain(^{
           return [self change:asked];
         });
@@ -167,6 +167,18 @@ static id onMain(id (^ask)(void)) {
         CLLocation *place = [[CLLocation alloc] initWithLatitude:[asked[@"latitude"] doubleValue]
                                                        longitude:[asked[@"longitude"] doubleValue]];
         phone.location = [[XCUILocation alloc] initWithLocation:place];
+        return @YES;
+    }
+    if ([what isEqual:@"forget"]) {
+        XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:asked[@"app"]];
+        for (NSNumber *resource in @[
+                 @(XCUIProtectedResourceContacts), @(XCUIProtectedResourceCalendar), @(XCUIProtectedResourceReminders),
+                 @(XCUIProtectedResourcePhotos), @(XCUIProtectedResourceMicrophone), @(XCUIProtectedResourceCamera),
+                 @(XCUIProtectedResourceMediaLibrary), @(XCUIProtectedResourceHomeKit), @(XCUIProtectedResourceBluetooth),
+                 @(XCUIProtectedResourceLocation), @(XCUIProtectedResourceUserTracking)
+             ]) {
+            [app resetAuthorizationStatusForResource:resource.integerValue];
+        }
         return @YES;
     }
     [phone.system openURL:[NSURL URLWithString:asked[@"url"]]];

@@ -410,6 +410,10 @@ impl Device {
                 phone.uninstall(&bundle).await?;
             }
             phone.install(path, &bundle, is_first).await?;
+            if clean {
+                // The system may not have forgotten yet what an earlier installation was given.
+                self.ask(json!({ "do": "forget", "app": bundle })).await?;
+            }
         } else {
             if clean {
                 // The only way to be rid of all it stored; what the system keeps for it in memory goes too.

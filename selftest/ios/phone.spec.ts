@@ -63,7 +63,7 @@ test('dark mode and a turn are undone', async ({ phone }) => {
 test('a run that is killed leaves nothing behind either', async ({ phone }) => {
   const [before, since] = [apps(), now()];
   phone.write({ 'a.spec.ts': spec("await ios.setColorScheme('dark');\nawait new Promise((resolve) => setTimeout(resolve, 100_000));"), 'everytest.config.ts': config({}) });
-  const isDark = `/usr/bin/xcrun simctl ${LOG.map((part) => `'${part}'`).join(' ')} --start '${since}' | grep -q 'mode to: 2'`;
+  const isDark = `/usr/bin/xcrun simctl ${LOG.map((part) => `'${part}'`).join(' ')} --start '${since}' 2> /dev/null | grep -q 'mode to: 2'`;
   const { said } = await phone.run(['bash', '-c', `${everytest} check --no-session > run.log 2>&1 & run=$!
     for i in $(seq 200); do ${isDark} && break; sleep 1; done
     ${isDark} || cat run.log

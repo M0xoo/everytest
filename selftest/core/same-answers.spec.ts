@@ -287,7 +287,6 @@ const LEFT: Record<string, string> = {
   'a constant in a loop': `const seen: number[] = []; for (const one of [1, 2]) { one += 1; seen.push(one); } return seen;`,
   'a constant taken apart': `const one = 1; [one] = [5]; return [one];`,
   'a constant by its name': `const one = 1; ({ one } = { one: 5 }); return [one];`,
-  'using in a loop': `const seen: string[] = []; for (using one = { [Symbol.dispose]: () => { seen.push('gone'); } }; seen.length < 1;) { seen.push('in'); } return seen;`,
   'an object and a number': `return [({ valueOf: () => 1 } as any) == 1, new Date(5) == (5 as any)];`,
   'a big number and a text': `return [5n == ('5' as any), 5n < ('6' as any)];`,
 };

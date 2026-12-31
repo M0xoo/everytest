@@ -364,6 +364,9 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
                 }
                 class = here.parent.as_ref();
             }
+            if matches!(name, "apply" | "bind" | "call" | "length" | "prototype") || super::interpret::is_of_objects(name) {
+                return Err(Stop::gap(format_args!("reading {name} of a class")));
+            }
             Value::Undefined
         }
         (Value::Function(closure), "name") if let Some(name) = &closure.function.name => Value::Text(Arc::clone(name)),

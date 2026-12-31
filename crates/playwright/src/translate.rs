@@ -696,6 +696,12 @@ impl Translator<'_> {
                     };
                     let name = self.declare(&name);
                     let Some(function) = self.function(&method.value) else { continue };
+                    if method.kind == ast::MethodDefinitionKind::Constructor
+                        && class.heritage.is_some()
+                        && !method.span.source_text(self.lines.source).contains("super(")
+                    {
+                        self.obstacle(method.span, "a constructor without super()");
+                    }
                     let decorators = self.decorators(&method.decorators);
                     let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
                     match method.kind {

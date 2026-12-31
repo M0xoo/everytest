@@ -134,6 +134,8 @@ test('answers', () => {
   var seen = 'outside';
   const scoped = (look = () => seen) => { var seen = 'inside'; return [look(), seen]; };
   answers['defaults'] = scoped();
+  class Made { static get twice() { return (one: number) => one * 2; } }
+  answers['static'] = [Made.twice(4)];
   for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
 });`;
 
@@ -150,7 +152,7 @@ for (const [title, spec, count] of [
   ['texts and lists are searched from where the test says', SPEC, 10],
   ['numbers, texts and patterns give the same answers', MORE, 10],
   ['a var is there in the whole function, and a method belongs to no object', WHOLE, 7],
-  ['taking apart, counting and generators', LANGUAGE, 6],
+  ['taking apart, counting and generators', LANGUAGE, 7],
 ] as const) {
   test(`${title}, in Rust as in Node`, async ({ project }) => {
     project.write({ 'a.spec.ts': spec });

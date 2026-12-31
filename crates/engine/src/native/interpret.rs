@@ -552,7 +552,11 @@ fn construct<'a>(
                     initialize(world, class, this).await?;
                 }
                 let this = Some(Value::Object(Rc::clone(this)));
-                run_function(world, constructor, &class.scope, this, Some(class), arguments).await.map(drop)
+
+                match run_function(world, constructor, &class.scope, this, Some(class), arguments).await? {
+                    Value::Undefined => Ok(()),
+                    _ => Err(Stop::gap("a constructor that returns something")),
+                }
             }
             (None, Some(parent)) => {
                 construct(world, parent, this, arguments).await?;
@@ -658,7 +662,9 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
             return Ok(Value::Class(Rc::clone(class)));
         }
         let Some((owner, function, is_getter)) = own.class.as_ref().and_then(|class| inherited(class, name)) else {
-            return if is_of_objects(name) {
+            return if own.class.is_some() && name.starts_with('#') {
+                Err(Stop::gap("a private member of another class"))
+            } else if is_of_objects(name) {
                 Err(Stop::gap(format_args!("reading {name} of an object")))
             } else {
                 Ok(Value::Undefined)
@@ -698,7 +704,7 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
 }
 
 /// Whether every object has the member `name` in JavaScript.
-fn is_of_objects(name: &str) -> bool {
+pub fn is_of_objects(name: &str) -> bool {
     matches!(
         name,
         "constructor"
@@ -777,7 +783,8 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                     }
                     class = here.parent.as_ref();
                 }
-                Err(Stop::type_error(format!("{name} is not a function")))
+                let function = member(world, object, name).await?;
+                call(world, &function, Some(object.clone()), arguments).await
             }
             Value::Native(native) if native.members.contains_key(name) => {
                 call(world, &native.members[name], None, arguments).await

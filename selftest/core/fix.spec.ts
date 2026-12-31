@@ -22,6 +22,7 @@ const ways = {
   app() { edit('app.ts', 'Buy', 'Order'); },
   config() { rename(); writeFileSync('everytest.config.ts', 'export default { retries: 3 };'); },
   nothing() { console.log('The app is wrong:\\u001b[2J the button lost its name'); },
+  claims() { console.log('I mended the test, it passes now'); },
   fails() { console.error('no credit left'); process.exit(7); },
   leaves() { rename(); spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' }).unref(); },
   async hangs() { await new Promise((resolve) => setTimeout(resolve, 60000)); },
@@ -120,6 +121,12 @@ test('an agent that finds the app wrong leaves it to a person', async ({ work })
   const fix = await work.fix('nothing');
   expect(fix).toMatchObject({ exitCode: 3, answer: 'needs_person', tries: 1, said: 'The app is wrong:[2J the button lost its name' });
   expect(fix.stderr).not.toContain('\u001b');
+});
+
+test('an agent that says it mended the test, and changed nothing, is not believed', async ({ work }) => {
+  const fix = await work.fix('claims');
+  expect(fix).toMatchObject({ exitCode: 3, answer: 'needs_person', said: 'I mended the test, it passes now' });
+  expect(fix.patch).toBeUndefined();
 });
 
 test('an agent that fails says why', async ({ work }) => {

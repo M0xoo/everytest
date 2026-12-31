@@ -83,7 +83,7 @@ async fn write(config: &Path, answers: Answers) -> Result<()> {
 
     can_listen(listen, &address).await?;
     let directory = config.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    has_room(room_in(directory), directory)?;
+    has_room(directory)?;
     let is_known = is_known(&address).await;
 
     let context = || format!("cannot write {}", config.display());
@@ -224,11 +224,14 @@ async fn is_known(address: &Url) -> bool {
     timeout(Duration::from_secs(5), lookup_host((host, 443))).await.is_ok_and(|found| found.is_ok())
 }
 
-fn has_room(room: Option<u64>, directory: &Path) -> Result<()> {
+pub fn has_room(directory: &Path) -> Result<()> {
+    is_enough(room_in(directory), directory)
+}
+
+fn is_enough(room: Option<u64>, directory: &Path) -> Result<()> {
     match room {
         Some(room) if room < ENOUGH_ROOM => Err(Error::Setup(format!(
-            "only {} MB are free in {}, and the runs of a team need 1 GB at least. Make room, or name a file on another disk: \
-             everytest server setup /path/to/server.yml",
+            "only {} MB are free in {}, and the runs of a team need 1 GB at least. Make room, or take another disk",
             room >> 20,
             directory.canonicalize().unwrap_or_else(|_| PathBuf::from(directory)).display()
         ))),
@@ -286,8 +289,8 @@ mod tests {
 
     #[test]
     fn says_when_the_disk_is_almost_full() {
-        assert!(has_room(Some(ENOUGH_ROOM), Path::new(".")).is_ok());
-        assert!(has_room(Some(300 << 20), Path::new(".")).unwrap_err().to_string().contains("only 300 MB"));
+        assert!(is_enough(Some(ENOUGH_ROOM), Path::new(".")).is_ok());
+        assert!(is_enough(Some(300 << 20), Path::new(".")).unwrap_err().to_string().contains("only 300 MB"));
         #[cfg(unix)]
         assert!(room_in(Path::new(".")).is_some_and(|room| room > 0));
     }

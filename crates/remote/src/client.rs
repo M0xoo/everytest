@@ -27,7 +27,9 @@ use tokio::{
 
 use crate::{
     agent::Act,
-    files::{self, entry, ignored, is_as_named, is_private, kind_of, list, pack, place, scripts_that_stay, stays, unpack},
+    files::{
+        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
+    },
     hash, keeper,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
@@ -35,7 +37,7 @@ use crate::{
     plugin::{Plugin, content, is_ours, locate},
     stream::{Ends, Way, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Kind, Left, Order, Project, Tells, receive},
+    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -53,6 +55,10 @@ const MANY: usize = 200;
 const NAMED: usize = 10;
 /// How long the config may take to be read here once a run is over there.
 const READING: Duration = Duration::from_secs(10);
+/// How long the next piece of a file may take that a run left.
+const ARRIVING: Duration = Duration::from_secs(120);
+/// How much a run may leave: a machine could fill the disk.
+const ALL: u64 = 32 << 30;
 /// How much of what a run prints is searched for hints.
 const HEARD: usize = 1 << 20;
 
@@ -149,6 +155,13 @@ impl From<Error> for Trouble {
 
 pub type Attempt<T> = std::result::Result<T, Trouble>;
 
+/// Takes what a run prints.
+pub type Show<'a> = dyn Fn(Output) + Sync + 'a;
+
+fn tell(show: &Show<'_>, text: String) {
+    show(Output::Err(text + "\n"));
+}
+
 /// Runs tests on the machine that `address` means, and hands what they print to `show`. `on` is what the user calls it, for the
 /// commands that a report proposes. `given` are variables that go there too.
 pub async fn check(
@@ -158,20 +171,23 @@ pub async fn check(
     options: Options,
     given: Variables,
     tells: Option<Tells>,
-    show: &(dyn Fn(Output) + Sync),
+    show: &Show<'_>,
 ) -> Result<Ending> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
     run.tells = tells;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
+    if let Some(file) = &run.file {
+        agree_to_commands(&place.machines, file)?;
+    }
     let mut problems = Vec::new();
     let has_choice = place.machines.len() > 1;
     for machine in place.machines {
         match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
             Ok(link) => {
                 if has_choice {
-                    problems.iter().for_each(|problem| eprintln!("  ! {problem}"));
-                    eprintln!("  Running on {}", machine.name);
+                    problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
+                    tell(show, format!("  Running on {}", machine.name));
                 }
                 run.machine = Some(machine);
                 run.link = Some(link);
@@ -191,7 +207,7 @@ pub async fn check(
 
 /// Runs tests on this computer in a folder of their own, which no other run uses at that time. They see the variables in
 /// `given`, and of all others only those that programs cannot do without.
-pub async fn check_here(directory: &Path, options: Options, given: Variables, show: &(dyn Fn(Output) + Sync)) -> Result<Ending> {
+pub async fn check_here(directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
     const NAME: &str = "this computer";
     show(Output::Err("  Sandbox: a folder of its own on this computer. Tests can still read your other files.\n".to_owned()));
     let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
@@ -238,7 +254,7 @@ fn is_told(name: &str) -> bool {
 }
 
 /// Shows the last run of `directory` on another machine from its beginning, and goes on with it if it is not over.
-pub async fn attach(directory: &Path, show: &(dyn Fn(Output) + Sync)) -> Result<Ending> {
+pub async fn attach(directory: &Path, show: &Show<'_>) -> Result<Ending> {
     let none = || Error::Setup("no run on another machine was started in this folder".into());
     let begun = begun_file(directory).and_then(|file| fs::read(file).ok()).ok_or_else(none)?;
     let begun: Begun = serde_json::from_slice(&begun).map_err(|_| none())?;
@@ -259,7 +275,7 @@ pub async fn check_breaking(
     machine: Machine,
     directory: &Path,
     options: Options,
-    show: &(dyn Fn(Output) + Sync),
+    show: &Show<'_>,
     breaks: &'static [usize],
 ) -> Result<Ending> {
     let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
@@ -278,6 +294,12 @@ fn new_name() -> String {
 fn begun_file(directory: &Path) -> Option<PathBuf> {
     let directory = directory.canonicalize().ok()?;
     Some(cache()?.join("remote").join(&hash(directory.to_string_lossy().as_bytes())[..16]).with_extension("json"))
+}
+
+/// Tells a project from others. In CI every job may have a new computer, so there it is the address of the repository.
+fn origin(root: &Path) -> Result<String> {
+    let address = env::var_os("CI").and_then(|_| files::address(root));
+    address.map_or_else(|| Ok(format!("{} {}", computer()?, root.display())), Ok)
 }
 
 /// Tells this computer from others, for machines that several use.
@@ -331,19 +353,19 @@ struct Run<'s> {
     is_lost: bool,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
-    show: &'s (dyn Fn(Output) + Sync),
+    show: &'s Show<'s>,
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
 }
 
 impl<'s> Run<'s> {
-    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s (dyn Fn(Output) + Sync)) -> Result<Self> {
+    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s Show<'s>) -> Result<Self> {
         let failed = |source| Error::Io { context: format!("cannot open {}", directory.display()), source };
         let directory = directory.canonicalize().map_err(failed)?;
         let root = files::root(&directory);
         let inside = directory.strip_prefix(&root).unwrap_or(Path::new(""));
         let project = Project {
-            key: hash(format!("{} {}", computer()?, root.display()).as_bytes())[..12].to_owned(),
+            key: hash(origin(&root)?.as_bytes())[..12].to_owned(),
             name: root.file_name().map_or_else(|| "project".to_owned(), |name| name.to_string_lossy().into_owned()),
             directory: inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
             is_bound: false,
@@ -385,6 +407,7 @@ impl<'s> Run<'s> {
     }
 
     async fn finish(mut self) -> Result<Ending> {
+        let show = self.show;
         self.read_leaves();
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
@@ -396,9 +419,12 @@ impl<'s> Run<'s> {
                 _ = signal::ctrl_c() => false,
             };
             if !stopped {
-                eprintln!(
-                    "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
-                    self.machine_name()
+                tell(
+                    show,
+                    format!(
+                        "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
+                        self.machine_name()
+                    ),
                 );
             }
         }
@@ -407,6 +433,7 @@ impl<'s> Run<'s> {
 
     /// Goes on with it, however often the connection is lost.
     async fn persist(&mut self) -> Result<Ending> {
+        let show = self.show;
         let mut lost_at: Option<Instant> = None;
         let mut told = 0;
         loop {
@@ -420,7 +447,7 @@ impl<'s> Run<'s> {
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
-                eprintln!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…");
+                tell(show, format!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…"));
                 (lost_at, told) = (None, 0);
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
@@ -429,15 +456,18 @@ impl<'s> Run<'s> {
                 if !self.is_ordered {
                     return Err(Error::Setup(problem));
                 }
-                eprintln!("  ! {problem}. The run may go on there: `everytest attach` picks it up");
+                tell(show, format!("  ! {problem}. The run may go on there: `everytest attach` picks it up"));
                 return Ok(Ending::Lost);
             }
             let minutes = since.elapsed().as_secs() / 60;
             if minutes > told {
                 told = minutes;
-                eprintln!(
-                    "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
-                    PERSISTENCE.as_secs() / 60
+                tell(
+                    show,
+                    format!(
+                        "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
+                        PERSISTENCE.as_secs() / 60
+                    ),
                 );
             }
             if !was_connected {
@@ -447,6 +477,7 @@ impl<'s> Run<'s> {
     }
 
     async fn go_on(&mut self) -> Attempt<Ending> {
+        let show = self.show;
         if self.link.is_none() {
             let machine = self.machine.as_ref().ok_or_else(|| Error::Setup("there is no machine".into()))?;
             let link = Link::open(machine, self.file.as_deref(), &self.project, &self.root).await;
@@ -456,7 +487,7 @@ impl<'s> Run<'s> {
                 trouble => trouble,
             })?;
             if std::mem::take(&mut self.is_lost) {
-                eprintln!("  Connected again");
+                tell(show, "  Connected again".to_owned());
             }
             self.link = Some(link);
         }
@@ -493,6 +524,7 @@ impl<'s> Run<'s> {
     }
 
     async fn send_files(&mut self) -> Attempt<()> {
+        let show = self.show;
         let root = self.root.clone();
         let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));
         let (mut listing, scripts) = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
@@ -501,7 +533,7 @@ impl<'s> Run<'s> {
         }
         let secrets = listing.secrets;
         for path in &listing.unnamed {
-            eprintln!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it");
+            tell(show, format!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it"));
         }
         if self.options.as_ref().is_some_and(|options| options.last_failed) {
             listing.entries.extend(self.last_runs());
@@ -516,8 +548,11 @@ impl<'s> Run<'s> {
             match link.next().await? {
                 (Answer::Wants(wants), _) => break wants,
                 (Answer::Waits {}, _) => {
-                    eprintln!(
-                        "  Waiting for another run of this project on {name}; `everytest attach` shows it, and Ctrl-C only ends the waiting"
+                    tell(
+                        show,
+                        format!(
+                            "  Waiting for another run of this project on {name}; `everytest attach` shows it, and ending this only ends the waiting"
+                        ),
                     );
                 }
                 _ => {}
@@ -525,19 +560,28 @@ impl<'s> Run<'s> {
         };
         let there = link.folders.away(&root);
         if !secrets.is_empty() {
-            eprintln!(
-                "  ! Not sent, as they look like secrets and are not in Git: {}. If tests need one, copy it to {there} on {name}",
-                some(&secrets)
+            tell(
+                show,
+                format!(
+                    "  ! Not sent, as they look like secrets and are not in Git: {}. If tests need one, copy it to {there} on {name}",
+                    some(&secrets)
+                ),
             );
         }
         if wants.len() >= MANY {
-            eprintln!("  Sending {} files to {name}", wants.len());
+            tell(show, format!("  Sending {} files to {name}", wants.len()));
         }
         for index in wants {
             let Some(entry) = entries.get(index) else { continue };
-            let packed = pack(&root, &entry.path);
-            let packed = packed.map_err(|source| Error::Io { context: format!("cannot read {}", entry.path), source })?;
-            link.send(&Order::Content { index, bytes: packed.len() }, &packed).await?;
+            let failed = |source| Error::Io { context: format!("cannot read {}", entry.path), source };
+            let mut pieces = Pieces::of(&root, &entry.path).map_err(failed)?;
+            loop {
+                let (packed, is_more) = pieces.next().map_err(failed)?;
+                link.send(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
+                if !is_more {
+                    break;
+                }
+            }
         }
         Ok(())
     }
@@ -635,13 +679,13 @@ impl<'s> Run<'s> {
     /// Whether a file from there may be written: it is new, as it was sent, or from an earlier run.
     fn is_free(&self, path: &str, left: Left) -> bool {
         if !is_as_named(&self.root.join(path)) {
-            eprintln!("  ! Not brought back from {}: {path} has another name here", self.machine_name());
+            tell(self.show, format!("  ! Not brought back from {}: {path} has another name here", self.machine_name()));
             return false;
         }
         let was = self.sent.get(path);
         let is_free = (left != Left::Changed && was.is_none()) || self.here(path).as_ref() == was;
         if !is_free {
-            eprintln!("  ! {path} was changed here and by the tests; yours was kept");
+            tell(self.show, format!("  ! {path} was changed here and by the tests; yours was kept"));
         }
         is_free
     }
@@ -703,6 +747,7 @@ impl<'s> Run<'s> {
 
     /// Fetches what the run left: reports, traces and pictures, and files that tests changed.
     async fn bring_home(&mut self) -> Attempt<()> {
+        let show = self.show;
         let order = Order::Results { run: self.name.clone() };
         self.link()?.send(&order, &[]).await?;
         let results = loop {
@@ -715,7 +760,7 @@ impl<'s> Run<'s> {
         let (mut changed, mut others) = (Vec::new(), Vec::new());
         for result in &results {
             if let Err(error) = place(&self.root, &result.path) {
-                eprintln!("  ! Not brought back from {}: {error}", self.machine_name());
+                tell(show, format!("  ! Not brought back from {}: {error}", self.machine_name()));
                 continue;
             }
             match kind_of(&root.join(&result.path), &leaves) {
@@ -729,9 +774,12 @@ impl<'s> Run<'s> {
         });
         let stay: Vec<_> = stay.iter().filter(|result| result.left != Left::Changed).map(|result| result.path.clone()).collect();
         if !stay.is_empty() {
-            eprintln!(
-                "  ! Not brought back, as Git ignores them and the config here names no such place for results: {}",
-                some(&stay)
+            tell(
+                show,
+                format!(
+                    "  ! Not brought back, as Git ignores them and the config here names no such place for results: {}",
+                    some(&stay)
+                ),
             );
         }
         let mut wanted = HashMap::new();
@@ -742,25 +790,67 @@ impl<'s> Run<'s> {
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
         self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
+        let mut arriving: Option<(String, Draft)> = None;
+        let (mut came, mut size) = (Instant::now(), 0);
         while !wanted.is_empty() {
-            let (Answer::Content { path, .. }, bytes) = self.link()?.next().await? else { continue };
-            let Some(left) = wanted.remove(&path) else { continue };
-            let Ok(mut content) = unpack(&bytes) else { continue };
-            if left == Left::Report
-                && let Ok(text) = std::str::from_utf8(&content)
-            {
-                content = self.link()?.folders.file_home(text).into_bytes();
+            let answer = timeout_at(came + ARRIVING, self.link()?.next()).await;
+            let Ok(answer) = answer else {
+                let name = self.machine_name();
+                return Err(Error::Setup(format!(
+                    "{name} said what the run left, and does not send it: {}",
+                    some(&wanted.into_keys().collect::<Vec<_>>())
+                ))
+                .into());
+            };
+            let (Answer::Content { path, bytes: length, is_more }, bytes) = answer? else { continue };
+            let Some(left) = wanted.get(&path).copied() else { continue };
+            came = Instant::now();
+            if !is_more || length == 0 {
+                wanted.remove(&path);
             }
+            let begun = arriving.take().filter(|(of, _)| *of == path).map(|(_, draft)| draft);
+            if length == 0 {
+                continue;
+            }
+            let before = begun.as_ref().map_or(0, Draft::size);
+            let draft =
+                begun.map_or_else(|| Draft::new(&self.root, &path), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
+            let mut draft = match draft {
+                Ok(draft) => draft,
+                Err(error) => {
+                    tell(show, format!("  ! cannot write {path}: {error}"));
+                    wanted.remove(&path);
+                    continue;
+                }
+            };
+            size += draft.size() - before;
+            if size > ALL {
+                let name = self.machine_name();
+                return Err(
+                    Error::Setup(format!("{name} sends more than {} GB of results, so the rest stays there", ALL >> 30)).into()
+                );
+            }
+            if is_more {
+                arriving = Some((path, draft));
+                continue;
+            }
+            let folders = &self.link()?.folders;
+            let ready = if left == Left::Report { draft.rewrite(|text| folders.file_home(text)) } else { Ok(()) };
+            let hash = ready.and_then(|()| draft.hash());
+            // It may have taken a while, so this is the last thing before.
             if !self.is_free(&path, left) {
                 continue;
             }
-            let is_program = matches!(entry(&self.root, path.clone()), Ok(Some(entry)) if entry.kind == Kind::Program);
-            if let Err(error) = files::write(&self.root, &path, if is_program { Kind::Program } else { Kind::File }, &content) {
-                eprintln!("  ! cannot write {path}: {error}");
-                continue;
-            }
+            let written = hash.and_then(|hash| draft.put(kind_here(&self.root.join(&path))).map(|()| hash));
+            let hash = match written {
+                Ok(hash) => hash,
+                Err(error) => {
+                    tell(show, format!("  ! cannot write {path}: {error}"));
+                    continue;
+                }
+            };
             if left == Left::Changed || self.sent.contains_key(&path) {
-                self.sent.insert(path.clone(), hash(&content));
+                self.sent.insert(path.clone(), hash);
                 is_known = false;
             }
             if left == Left::Changed {
@@ -769,7 +859,10 @@ impl<'s> Run<'s> {
         }
         if !brought.is_empty() {
             brought.sort();
-            eprintln!("  Tests on {} changed files, and so they are changed here: {}", self.machine_name(), some(&brought));
+            tell(
+                show,
+                format!("  Tests on {} changed files, and so they are changed here: {}", self.machine_name(), some(&brought)),
+            );
         }
         if !is_known {
             let begun = begun_file(&self.directory).and_then(|file| serde_json::from_slice::<Begun>(&fs::read(file).ok()?).ok());
@@ -782,6 +875,7 @@ impl<'s> Run<'s> {
 
     /// Says what tests may have missed there, if it looks as if they did.
     fn give_hints(&mut self) -> Attempt<()> {
+        let show = self.show;
         if self.options.is_none() {
             return Ok(());
         }
@@ -792,35 +886,57 @@ impl<'s> Run<'s> {
         let is_named = |path: &str| names(&self.heard, path);
         let stays = stays(&self.root);
         for path in stays.iter().filter(|path| !path.ends_with('/') && is_named(path)) {
-            eprintln!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}");
+            tell(
+                show,
+                format!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}"),
+            );
         }
         if let Some(packages) = stays.iter().find(|path| path.ends_with("node_modules/"))
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
             if self.is_here() {
-                eprintln!(
+                tell(
+                    show,
                     "  ! Packages are not copied into the sandbox; `setup` in everytest.yml can install them, like `run: npm ci`"
+                        .to_owned(),
                 );
                 return Ok(());
             }
-            eprintln!(
-                "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+            tell(
+                show,
+                format!(
+                    "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+                ),
             );
         }
         if self.heard.contains("cannot start Node") {
-            eprintln!("  ! Node is not on {name}, or the login shell there does not find it");
+            tell(show, format!("  ! Node is not on {name}, or the login shell there does not find it"));
+        }
+        if self.heard.contains("this needs Node.js") {
+            tell(
+                show,
+                format!(
+                    "  ! That is Node on {name}. EVERYTEST_NODE is not sent: set it there, in the profile of the login shell, or install a newer one"
+                ),
+            );
         }
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
             if self.is_here() {
-                eprintln!(
-                    "  ! The project reads {missing}, which the sandbox does not have. `secrets` in everytest.yml lets it in"
+                tell(
+                    show,
+                    format!(
+                        "  ! The project reads {missing}, which the sandbox does not have. `secrets` in everytest.yml lets it in"
+                    ),
                 );
             } else {
-                eprintln!(
-                    "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+                tell(
+                    show,
+                    format!(
+                        "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+                    ),
                 );
             }
         }
@@ -844,6 +960,20 @@ impl<'s> Run<'s> {
         }
         used
     }
+}
+
+/// Asks for the commands of all machines at once: another one may answer the next time, and in CI nobody can be asked.
+fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
+    if env::var_os("CI").is_some() {
+        return Ok(());
+    }
+    let commands = machines.iter().filter_map(|machine| match &machine.connection {
+        Connection::Command(command) => Some(Named { name: command, content: command.as_bytes(), by }),
+        Connection::Plugin { .. } | Connection::Here(_) => None,
+    });
+    let commands: Vec<_> = commands.collect();
+    trust::agree_to_all(&commands)?;
+    commands.iter().try_for_each(|command| trust::lock(command, None))
 }
 
 /// The first of these names, and how many more there are.
@@ -915,7 +1045,7 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
 /// A connection to an agent.
 struct Link {
     writer: Box<dyn AsyncWrite + Send + Unpin>,
-    arrives: mpsc::UnboundedReceiver<(Answer, Vec<u8>)>,
+    arrives: mpsc::Receiver<(Answer, Vec<u8>)>,
     /// When anything came last.
     heard: Arc<Mutex<Instant>>,
     reading: JoinHandle<()>,
@@ -945,14 +1075,17 @@ impl Link {
         let say = |text: String| eprintln!("  {text}");
         let Agent { reader, stream, hello } = launch::launch(way, name, is_windows, Act::Serve, &say).await?;
         let heard = Arc::new(Mutex::new(Instant::now()));
-        let (sender, arrives) = mpsc::unbounded_channel();
+        let (sender, arrives) = mpsc::channel(16);
         let mut reader = BufReader::with_capacity(PIECE, Heard { reader, at: Arc::clone(&heard) });
+        let still_heard = Arc::clone(&heard);
         let reading = tokio::spawn(async move {
             let mut line = String::new();
             while let Ok(Some(answer)) = receive::<Answer>(&mut reader, &mut line).await {
-                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).is_err() {
+                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).await.is_err() {
                     break;
                 }
+                // While there was no room, nobody listened.
+                *still_heard.lock().unwrap() = Instant::now();
             }
         });
         let mut link = Self {

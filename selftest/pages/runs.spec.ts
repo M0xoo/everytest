@@ -12,6 +12,9 @@ test('a row says how a run went, on which commit, and when', async ({ pages, pag
   await expect(rows(page).nth(1)).toContainText(/Say what the button does\s+shop-web\s+#215 · a41c9e2.*10 of 14.*fix-agent/);
   await expect(rows(page).nth(2)).toContainText(/checkout-words.*4 failed.*9 passed.*1 skipped.*Mara.*22\.0s.*9 min ago/);
   await expect(rows(page).nth(2).getByRole('img', { name: 'Failed' })).toBeVisible();
+  // Each heading stands above what it names.
+  const lefts = (row: string) => page.locator(row).first().locator(':scope > *').evaluateAll(cells => cells.slice(1, 5).map(cell => Math.round(cell.getBoundingClientRect().left)));
+  expect(await lefts('.run.columns')).toEqual(await lefts('a.run'));
   // Nobody said what this one is about.
   await expect(rows(page).nth(3)).toContainText('Run 213');
   await page.getByRole('button', { name: 'Earlier runs' }).click();

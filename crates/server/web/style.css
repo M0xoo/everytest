@@ -160,7 +160,9 @@ a.run:hover { background: var(--stage); }
 .run:is(.empty, .stopped, .refused) .state { color: var(--warn); }
 .run .numbers > * + * { margin-left: 8px; }
 .run .numbers b { color: var(--red); }
-.run.columns { min-height: 30px; font-size: 12px; color: var(--soft); }
+/* The size is that of the words only: the widths are in em, and have to be those of the rows. */
+.run.columns { min-height: 30px; color: var(--soft); }
+.columns > * { font-size: 12px; }
 .flat > .button { margin: 12px 10px 0; }
 
 /* a run */
@@ -386,7 +388,8 @@ body:has(.alone) { display: grid; place-items: center; }
   .ticks span:nth-child(even) { display: none; }
   .table li { grid-template-columns: minmax(0, 1fr) auto; }
   .table button { grid-row: 1; }
-  .table .link, .choice button, .tools select, .tools .find { min-height: 40px; }
+  .table .link, .choice button, .tools select, .tools .find input { min-height: 40px; }
+  .tools .find .icon { top: 12px; }
   .table .link { padding-inline: 8px; margin-right: -8px; }
   .rest-of { grid-column: 1; }
   .fill label, .fill :is(input, select), .fill .button { width: 100%; }

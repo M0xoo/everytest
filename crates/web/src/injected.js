@@ -826,23 +826,35 @@
   /** The elements being looked at, with where they stood still. */
   const looks = new WeakMap();
 
-  /** How often the page changed, and whether it did since the last picture. What a script moves changes it for each one. */
-  let changes = 0;
+  /** Whether the page changed since the last picture, and how often of its own accord: what a script moves does for each one. */
   let isCalm = true;
+  let stirs = 0;
   function change() {
-    changes++;
+    if (!isAnswering) stirs++;
     if (!isCalm) return;
     isCalm = false;
     const look = (before) =>
       whenDrawn(() => {
-        if (changes !== before) return look(changes);
+        if (stirs !== before) return look(stirs);
         isCalm = true;
         for (const wake of waiting) wake();
       });
-    look(changes);
+    look(stirs);
   }
+
+  /** What changes in the same turn as an input is the answer to it. */
+  let isAnswering = false;
+  const turn = new MessageChannel();
+  turn.port1.onmessage = () => (isAnswering = false);
+  function answer({ type }) {
+    if (!isAnswering) turn.port2.postMessage(null);
+    isAnswering = true;
+    if (type !== 'pointermove') change();
+  }
+  const INPUT_EVENTS = ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'change', 'focusin', 'focusout'];
+  for (const name of INPUT_EVENTS) addEventListener(name, answer, true);
+  for (const name of WAKE_EVENTS) if (!INPUT_EVENTS.includes(name)) addEventListener(name, change, true);
   new MutationObserver(change).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
-  for (const name of [...WAKE_EVENTS, 'click', 'keydown']) addEventListener(name, change, true);
 
   /** Whether nothing on the page can be moving. Changes in a shadow root are not told, and animations change nothing. */
   function isAtRest() {

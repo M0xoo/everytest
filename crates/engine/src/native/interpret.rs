@@ -15,6 +15,7 @@ use super::{
     browser, builtins,
     events::Blame,
     iterators::{Generator, Meeting, Steps},
+    plugin::Subject,
     proxies::Proxy,
     value::{ClassValue, Closure, Decorated, Fields, Flow, Host, Local, Native, Object, Promise, Scope, Stop, Thrown, Value},
     web::Address,
@@ -37,7 +38,15 @@ const MEETING: &str = "yield";
 /// Calls any value that can be called. Whatever it began and did not wait for is a promise.
 pub fn call(world: &Rc<World>, callee: &Value, this: Option<Value>, arguments: Vec<Value>) -> Local<Flow<Value>> {
     match callee {
-        Value::Function(closure) => begin(world, &closure.function, &closure.scope, this, None, arguments),
+        Value::Function(closure) => begin(world, &closure.function, &closure.scope, this, closure.class.clone(), arguments),
+        Value::Native(native)
+            if let Some(owner) = native.members.get(OWNER)
+                && owner.type_name() != "function"
+                && owner.as_host::<Subject>().is_none()
+                && !this.is_some_and(|this| this.is_identical(owner)) =>
+        {
+            Box::pin(std::future::ready(Err(Stop::gap("a method without the object it belongs to"))))
+        }
         Value::Native(native) => (native.body)(Rc::clone(world), arguments),
         Value::Host(host) => Rc::clone(host).call(Rc::clone(world), "".into(), arguments),
         other => {
@@ -76,7 +85,11 @@ pub async fn call_and_wait(world: &Rc<World>, callee: &Value, arguments: Vec<Val
         && !closure.function.is_generator
     {
         // Nothing overlaps with it, so there is no need for a promise.
-        return finish(world, run_function(world, &closure.function, &closure.scope, None, None, arguments).await?).await;
+        return finish(
+            world,
+            run_function(world, &closure.function, &closure.scope, None, closure.class.as_ref(), arguments).await?,
+        )
+        .await;
     }
     finish(world, call(world, callee, None, arguments).await?).await
 }
@@ -245,7 +258,7 @@ pub fn hoist(block: &[Stmt], scope: &Rc<Scope>) {
 }
 
 fn closure(function: &Arc<Function>, scope: &Rc<Scope>) -> Value {
-    Value::Function(Rc::new(Closure { function: Arc::clone(function), scope: Rc::clone(scope) }))
+    Value::Function(Rc::new(Closure { function: Arc::clone(function), scope: Rc::clone(scope), class: None }))
 }
 
 async fn block(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<()> {
@@ -628,7 +641,11 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         if is_getter {
             return begin_method(world, &function, owner, Some(object.clone()), Vec::new()).await;
         }
-        return Ok(bound(object, name));
+        let decorated = owner.decorated.methods.borrow().get(name).cloned();
+        return Ok(decorated.unwrap_or_else(|| {
+            let scope = Rc::clone(&owner.scope);
+            Value::Function(Rc::new(Closure { function, scope, class: Some(owner) }))
+        }));
     }
     if let Some(remote) = object.as_host::<Remote>() {
         return remote.member(world, name).await;
@@ -1156,7 +1173,7 @@ async fn evaluate_call(
         *world.calling.borrow_mut() = Some(scope.place(callee.at));
         return match (&function, function.as_host::<Remote>()) {
             (Value::Function(closure), _) if awaited => {
-                run_function(world, &closure.function, &closure.scope, None, None, arguments).await
+                run_function(world, &closure.function, &closure.scope, None, closure.class.as_ref(), arguments).await
             }
             (_, Some(remote)) if awaited => {
                 let title = if let ExprKind::Name(name) = &callee.kind { name } else { "function" };

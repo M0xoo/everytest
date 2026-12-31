@@ -202,6 +202,8 @@ impl Object {
 pub struct Closure {
     pub function: Arc<Function>,
     pub scope: Rc<Scope>,
+    /// The class it is a method of, if it was taken from an object.
+    pub class: Option<Rc<ClassValue>>,
 }
 
 /// What decorators made of the parts of a class that belong to its objects.
@@ -617,7 +619,9 @@ impl Value {
             (Self::Regex(a), Self::Regex(b)) => Rc::ptr_eq(a, b),
             (Self::List(a), Self::List(b)) => Rc::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
-            (Self::Function(a), Self::Function(b)) => Rc::ptr_eq(a, b),
+            (Self::Function(a), Self::Function(b)) => {
+                Rc::ptr_eq(a, b) || a.class.is_some() && Arc::ptr_eq(&a.function, &b.function) && Rc::ptr_eq(&a.scope, &b.scope)
+            }
             (Self::Class(a), Self::Class(b)) => Rc::ptr_eq(a, b),
             (Self::Native(a), Self::Native(b)) => Rc::ptr_eq(a, b),
             (Self::Error(a), Self::Error(b)) => Rc::ptr_eq(a, b),

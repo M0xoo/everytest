@@ -58,6 +58,57 @@ test('answers', () => {
   for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + show(answer));
 });`;
 
+const WHOLE = `import { test, expect } from '@playwright/test';
+const answers: Record<string, unknown> = {};
+
+function sum(list: number[], start) {
+  if (!list.length) var nothing = true;
+  for (var i = 0, total = start; i < list.length; i++) var last = (total += list[i]);
+  var start;
+  return [nothing, i, total, last, start];
+}
+
+function named(fields: { a?: number; b?: number }) {
+  before();
+  var { a, b = a } = fields;
+  function before() { a = 7; }
+  var later = () => a;
+  a = 9;
+  return [a, b, later()];
+}
+
+function loops() {
+  const seen = [];
+  var item = 'first', at, key;
+  for (var item of ['x', 'y']) seen.push(() => item);
+  for (at of [1, 2]) if (at === 2) break;
+  outer: for (key in { k: 1, l: 2 }) for (;;) continue outer;
+  return [item, seen.map((one) => one()), at, key];
+}
+
+class Counter {
+  count = 1;
+  own() { return this === undefined ? 'nothing' : this.count; }
+  static make() { return new Counter(); }
+}
+
+test('answers', () => {
+  answers['before its line'] = [typeof late, late];
+  var late = 1;
+  answers['sum'] = sum([1, 2], 5);
+  answers['taken apart'] = named({ a: 1 });
+  answers['loops'] = loops();
+  const counter = Counter.make();
+  const { own } = counter;
+  answers['taken'] = [own(), own.call({ count: 3 }), own === counter.own, own === new Counter().own, counter.own()];
+  const other = { count: 5, own: counter.own };
+  answers['given'] = [other.own(), [1].map(counter.own)[0]];
+  const { soft } = expect;
+  soft(1).toBe(1);
+  answers['kinds'] = [typeof test, typeof expect, typeof own];
+  for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
+});`;
+
 const answers = async (project: Project, runtime: string) => {
   project.env.EVERYTEST_RUNTIME = runtime;
   const { said, exitCode } = await project.check();
@@ -70,6 +121,7 @@ const answers = async (project: Project, runtime: string) => {
 for (const [title, spec, count] of [
   ['texts and lists are searched from where the test says', SPEC, 10],
   ['numbers, texts and patterns give the same answers', MORE, 10],
+  ['a var is there in the whole function, and a method belongs to no object', WHOLE, 7],
 ] as const) {
   test(`${title}, in Rust as in Node`, async ({ project }) => {
     project.write({ 'a.spec.ts': spec });

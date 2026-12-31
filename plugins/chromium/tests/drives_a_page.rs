@@ -193,21 +193,41 @@ fn a_click_waits_for_what_a_neighbor_pushes_away() {
 }
 
 #[test]
-fn a_click_waits_for_what_a_timer_moves_after_the_last_click() {
+fn a_click_waits_for_what_the_last_click_moves() {
+    let ways = [
+        (
+            "a timer",
+            "let moves = 0; const moving = setInterval(() => { \
+               menu.style.marginLeft = `${++moves}px`; \
+               if (moves === 60) { clearInterval(moving); isMoving = false; } \
+             }, 8)",
+        ),
+        (
+            "a script",
+            "let start; const step = (now) => { \
+               start ??= now; const part = Math.min((now - start) / 500, 1); \
+               menu.style.marginLeft = part * 300 + 'px'; \
+               if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+             }; requestAnimationFrame(step)",
+        ),
+        (
+            "a style",
+            "menu.style.transition = 'margin-left 500ms linear'; menu.getBoundingClientRect(); menu.style.marginLeft = '300px'; \
+             menu.ontransitionend = () => (isMoving = false)",
+        ),
+    ];
     let mut plugin = Plugin::start();
     let session = plugin.open();
-    let html = "<button id=begin>Begin</button><div><button id=pay onclick=\"o.textContent=isMoving\">Pay</button></div><p id=o>-</p> \
-        <script>begin.onclick = () => { \
-          globalThis.isMoving = true; let moves = 0; \
-          const moving = setInterval(() => { \
-            pay.style.marginLeft = `${++moves}px`; \
-            if (moves === 60) { clearInterval(moving); isMoving = false; } \
-          }, 8); \
-        }</script>";
-    plugin.call(session, "goto", page(html)).unwrap();
-    plugin.call(session, "click", json!({ "target": role("button", "Begin") })).unwrap();
-    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
-    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+    for (what, begin) in ways {
+        let html = format!(
+            "<button id=begin>Begin</button><div id=menu><button onclick=\"o.textContent=isMoving\">Pay</button></div><p id=o>-</p> \
+             <script>begin.onclick = () => {{ globalThis.isMoving = true; {begin}; }}</script>"
+        );
+        plugin.call(session, "goto", page(&html)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Begin") })).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "{what} was still moving it");
+    }
 }
 
 #[test]

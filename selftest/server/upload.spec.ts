@@ -19,6 +19,8 @@ test('what waits for a slow server goes up in requests that it takes', async ({ 
     let size = 0;
     for await (const bytes of request) size += bytes.length;
     if (request.url!.includes('/events')) return response.end('{"state":"running"}');
+    // A server from before machines could be reached without it.
+    if (request.url!.endsWith('/reach')) return response.writeHead(404).end('{"error":"there is nothing at this address"}');
     if (request.url!.endsWith('/shells')) return response.write('{"shell":"one"}\n');
     sizes.push(size);
     await isLetGo;

@@ -90,7 +90,7 @@ test('a sandbox that is still starting is cleaned up after Ctrl-C', async ({ sho
   await expect.poll(() => project.has('seen/asked') && asked().at(-1), { timeout: 30_000 }).toBe('start');
   running.kill('SIGINT');
   await ended;
-  await expect.poll(() => asked().at(-1)).toBe('cleaned up');
+  expect(asked().at(-1)).toBe('cleaned up');
 });
 
 test('a sandbox that ends in the middle ends the run, and fails no test', async ({ shop }) => {

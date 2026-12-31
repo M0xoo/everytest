@@ -14,7 +14,7 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, Events, Forecast, Json, Plugin, PluginError, Result, SessionId, from_json, phases::note, to_json,
+    Action, Events, Forecast, Json, Plugin, PluginError, Result, SessionId, Setting, from_json, phases::note, to_json,
 };
 use everytest_protocol::{Message, Method, Request};
 use serde_json::value::RawValue;
@@ -47,6 +47,10 @@ impl Plugin for Copies {
 
     fn actions(&self) -> Vec<Action> {
         Desktop.actions()
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Desktop.options()
     }
 
     async fn prepare(&self, forecast: Forecast) -> Result<()> {

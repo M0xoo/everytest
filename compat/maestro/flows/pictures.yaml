@@ -1,0 +1,19 @@
+appId: com.android.settings
+---
+- launchApp
+- assertVisible: "Network & internet"
+- takeScreenshot: before
+- assertScreenshot: before
+- takeScreenshot:
+    path: row
+    cropOn:
+      text: "Network & internet"
+- assertScreenshot:
+    path: row
+    thresholdPercentage: 99
+    cropOn: "Network & internet"
+- tapOn: "Network & internet"
+- assertVisible: "Internet"
+- assertScreenshot:
+    path: before.png
+    thresholdPercentage: 5

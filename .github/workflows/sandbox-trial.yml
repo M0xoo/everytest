@@ -10,7 +10,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,9 +24,14 @@ jobs:
         id: built
       - run: |
           set +e; mkdir /tmp/one && cd /tmp/one; bad=0
-          for which in "container image=node:24-trixie-slim"; do /tmp/after/everytest plugin check $which; is=$?; echo "CHECK $which: $is"; bad=$((bad+is)); done
+          for which in vm folder "container image=node:24-trixie-slim"; do /tmp/after/everytest plugin check $which; is=$?; echo "CHECK $which: $is"; bad=$((bad+is)); done
           sleep 5; echo "LEFT:"; pgrep -af "firecracker|everytest-vm|everytest-folder|everytest-container" || echo nothing; docker ps -a
           [ $bad = 0 ]
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs machine -- container.spec.ts
+      - run: node selftest/run.mjs sandbox machine remote
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-vm -p everytest-container -p everytest-folder -p everytest-plugin-sdk -p everytest-remote -p everytest-engine -p everytest-server
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      # Red is right here: without the mend, the test has to fail.
+      - run: git checkout origin/main -- plugins/sandbox/src/main.rs && ! node selftest/run.mjs machine -- limits.spec.ts -g 'waits for another one'
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

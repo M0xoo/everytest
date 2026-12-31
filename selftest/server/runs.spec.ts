@@ -279,7 +279,7 @@ test('what is left of a run whose removal broke off goes when the server starts 
     const key = await keyFor(rosa, 'rosa', 'shop');
     const run = await ran(own, key, 'broken-off', { pays: 'broken-off-mark' });
     const change = (sql: string) =>
-      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec(process.argv[2])", join(own.folder, 'everytest.db'), sql]);
+      execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec('PRAGMA busy_timeout = 5000; ' + process.argv[2])", join(own.folder, 'everytest.db'), sql]);
     // It ends as if the server did, after the run itself and before its events.
     change("CREATE TRIGGER broken BEFORE DELETE ON entries WHEN old.key LIKE 'events/%' BEGIN SELECT RAISE(ABORT, 'broken off'); END");
     expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(500);

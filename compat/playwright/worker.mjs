@@ -523,9 +523,25 @@ async function runHook(hook, project, suites) {
   const { requestDefaults, contextDefaults } = current;
   Object.assign(current, defaultsOf(table));
   const pool = new FixturePool('hook', workerPool);
+/** Between tests nothing else would end the hook, or hear of what fails where nothing waits. */
+async function alone(work, title, limit) {
+  let timer;
+  const over = new Promise((_, reject) => {
+    current.giveUpHook = reject;
+    if (limit) timer = setTimeout(() => reject(new Error(`"${title.replace(/ hook$/, '')}" hook timeout of ${limit}ms exceeded.`)), limit);
+  });
+  try {
+    await Promise.race([work, over]);
+  } finally {
+    clearTimeout(timer);
+    current.giveUpHook = null;
+  }
+}
+
   let errors;
   try {
-    await record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+    const work = record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+    await (own ? work : alone(work, hook.title, project.timeout));
   } finally {
     errors = await pool.tearDown();
     Object.assign(current, { requestDefaults, contextDefaults });
@@ -726,3 +742,4 @@ current.connection.onmessage = (message) => {
   const [[kind, payload]] = Object.entries(message);
   queue = queue.then(() => HANDLERS[kind](payload)).catch((error) => current.connection.send({ broken: describeError(error, process.cwd()) }));
 };
+  if (current.giveUpHook) return current.giveUpHook(error);

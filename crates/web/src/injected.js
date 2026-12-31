@@ -536,11 +536,17 @@
   }
 
   const DISABLEABLE = new Set(['BUTTON', 'SELECT', 'INPUT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
+  const ARIA_DISABLEABLE = new Set([
+    'application', 'button', 'checkbox', 'columnheader', 'combobox', 'composite', 'grid', 'gridcell', 'group', 'input', 'link', 'listbox', 'menu', 'menubar',
+    'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'scrollbar', 'searchbox', 'select', 'separator',
+    'slider', 'spinbutton', 'switch', 'tab', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
+  ]);
   function isDisabled(element) {
-    if (DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    if (element.nodeName !== 'FIELDSET' && DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    if (!ARIA_DISABLEABLE.has(roleOf(element))) return false;
     for (let node = element; node; node = parentOf(node)) {
-      const value = node.getAttribute('aria-disabled');
-      if (value) return value === 'true';
+      const value = node.getAttribute('aria-disabled')?.toLowerCase();
+      if (value === 'true' || value === 'false') return value === 'true';
     }
     return false;
   }

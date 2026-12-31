@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 const lines = readFileSync(process.env.PROFILE!, 'utf8').split('\n');
 const escaped = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 // On a phone: how the run went, and where its time went, without the words in the last column.
-const table = lines.findIndex((line) => line.startsWith('  Where the '));
-const short = [lines[0], '', ...lines.slice(table, lines.indexOf('', table)).map((line) => line.slice(0, 37))];
+const table = lines.slice(lines.findIndex((line) => line.startsWith('  Where the ')));
+const short = [lines[0], '', ...table.slice(0, table.indexOf('')).map((line) => line.slice(0, 37))];
 const sizes = [
   { name: 'profiler-run', viewport: { width: 1280, height: 800 }, rows: lines.slice(0, 34), font: '15px/21px', padding: '30px 36px' },
   { name: 'profiler-run-phone', viewport: { width: 390, height: 520 }, rows: short, font: '14px/27px', padding: '24px 18px' },

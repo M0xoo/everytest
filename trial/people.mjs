@@ -74,7 +74,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
         spent[tool].push(last?.duration ?? 0);
       }
       if (test.status === 'expected' || test.status === 'skipped') continue;
-      const said = (last?.errors ?? []).map(({ message }) => (message ?? '').replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 500)).join(' || ');
+      const said = (last?.errors ?? []).map(({ message }) => (message ?? '').replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 3000)).join(' || ');
       console.log(`WRONG ${round} ${tool} ${name}: ${verdict} ${Math.round(last?.duration ?? 0)} ms at line ${last?.errors?.map(({ location }) => location?.line).join(',')} ${said}`);
     }
     for (const { message } of json.errors ?? []) console.log(`ERROR ${round} ${tool} ${(message ?? '').replace(/\s+/g, ' ').slice(0, 500)}`);

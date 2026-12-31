@@ -94,6 +94,16 @@ def written(driver):
     focused(driver)
 
 
+def on_another_page(driver):
+    """Android shows the keyboard again on the way back if it was there, so it has to be gone and not just on its way."""
+    if "Details" in driver.current_activity:
+        return
+    time.sleep(2)
+    if driver.is_keyboard_shown():
+        driver.hide_keyboard()
+    by_id(driver, "next").click()
+
+
 def asked(driver):
     by_id(driver, "ask").click()
     WebDriverWait(driver, 20).until(expected.alert_is_present())
@@ -184,7 +194,7 @@ COMMANDS = {
     "press_keycode": (focused, lambda driver: driver.press_keycode(29)),
     "press_keycode with shift": (focused, lambda driver: driver.press_keycode(29, 1)),
     "press_keycode home": (nothing, lambda driver: driver.press_keycode(3)),
-    "back": (lambda driver: by_id(driver, "next").click() if "Details" not in driver.current_activity else None, lambda driver: driver.back()),
+    "back": (on_another_page, lambda driver: driver.back()),
     "hide_keyboard": (focused, lambda driver: driver.hide_keyboard()),
     "type": (focused, and_waits(mobile("type", text="Rye"))),
     "type what has no keys": (focused, and_waits(mobile("type", text="süß €1"))),

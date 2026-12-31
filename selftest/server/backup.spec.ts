@@ -19,7 +19,7 @@ test.skip(({ shape }) => shape === 'calls', 'the storage is the same');
 
 /** Changes what the file has, past the server. */
 function change(file: string, sql: string) {
-  execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec(process.argv[2])", file, sql]);
+  execFileSync('node', ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1], { timeout: 5000 }).exec(process.argv[2])", file, sql]);
 }
 
 test('a backup from a server that goes on brings everything back', async ({ own, act, person, request }) => {

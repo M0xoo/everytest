@@ -21,7 +21,7 @@ everytest check --grep "places an order"
 | `--list` | Print the tests without running them |
 | `--project <name>` | Only these projects and what they depend on |
 | `--shard 2/5` | Only one part of all tests, to spread them over machines |
-| `--grep-invert <text>` | Leave out tests with this in their title. Both take regular expressions |
+| `--grep-invert <text>` | Leave out tests with this in their title. Both take regular expressions, and capitals make no difference. `/Order/` minds them |
 | `--test-list <file>` | Only the tests in this file, one a line: `[project] › tests/login.spec.ts › title`. Project and title may be left out. `--test-list-invert` leaves them out |
 
 ## Choose how they run

@@ -118,7 +118,8 @@ impl Patterns {
     pub fn from_option(option: &str, text: Option<&str>) -> Flow<Self> {
         let pattern = text.map(|text| {
             let failed = |error| Stop::error(format!("{option} \"{text}\" is not a regular expression: {error}"));
-            Regex::new(text.into(), "".into()).map(Rc::new).map_err(failed)
+            let (source, flags) = written(text).unwrap_or((text, "gi"));
+            Regex::new(source.into(), flags.into()).map(Rc::new).map_err(failed)
         });
         Ok(Self(pattern.transpose()?.into_iter().collect()))
     }
@@ -134,6 +135,12 @@ impl Patterns {
     pub fn match_path(&self, path: &str) -> bool {
         in_either_spelling(path, |path| self.match_any(path))
     }
+}
+
+/// The source and the flags of a regular expression that is written as `/source/i`.
+fn written(text: &str) -> Option<(&str, &str)> {
+    let (source, flags) = text.strip_prefix('/')?.rsplit_once('/')?;
+    flags.bytes().all(|flag| matches!(flag, b'g' | b'i')).then_some((source, flags))
 }
 
 fn first_of(values: [Value; 2]) -> Value {

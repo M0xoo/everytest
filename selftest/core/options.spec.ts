@@ -63,6 +63,16 @@ const COMMANDS: (string | string[])[] = [
   '--browser=chromium second',
 ];
 
+/** What chooses tests by their titles. */
+const PATTERNS = [
+  '--grep=QUICK',
+  '--grep-invert=Quick second',
+  '--grep=/quick/',
+  '--grep-invert=/QUICK/ second',
+  '--grep=/QUICK/gi',
+  '--grep=quick/',
+];
+
 /** What is run in a suite without projects, where every test writes down that it ran. */
 const IN_ORDER = [
   '-j1',
@@ -131,6 +141,11 @@ for (const given of COMMANDS) {
 }
 
 for (const runtime of ['native', 'node']) {
+  for (const command of PATTERNS) {
+    test(`patterns, in ${runtime === 'node' ? 'Node' : 'Rust'}: everytest check ${command}`, async ({ project }) => {
+      expect(await outcome(project, [command], { EVERYTEST_RUNTIME: runtime })).toMatchSnapshot(file(command));
+    });
+  }
   for (const command of NAMED) {
     test(`names, in ${runtime === 'node' ? 'Node' : 'Rust'}: everytest check ${command}`, async ({ project }) => {
       rmSync(project.at('tests'), { recursive: true });

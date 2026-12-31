@@ -565,7 +565,23 @@ impl Worker {
         let pool = Pool::new(Life::Hook, Some(Rc::clone(&self.pool)));
         let before = self.world.table.replace(Some(Rc::clone(&table)));
         let work = spend(&self.world, phase::CODE, Some(title), pool.call(&self.world, &hook.body, &table, &info));
-        let outcome = record(&self.world, || title.to_owned(), "hook", work).await;
+        let work = record(&self.world, || title.to_owned(), "hook", work);
+        // Between tests nothing else would end it, or hear of what fails where nothing waits.
+        let alone = self.world.test().is_none().then(|| RunningTest::new(info.clone(), project.timeout));
+        let outcome = if let Some(alone) = alone {
+            *self.world.hook.borrow_mut() = Some(Rc::clone(&alone));
+            let outcome = tokio::select! {
+                biased;
+                outcome = alone.watch(work, &self.world.is_looping) => outcome,
+                reason = alone.over() => Err(reason),
+            };
+            *self.world.hook.borrow_mut() = None;
+            let (name, limit) = (title.trim_end_matches(" hook"), project.timeout.as_millis());
+            let is_late = alone.take_out_of_time().is_some();
+            if is_late { Err(Stop::error(format!("\"{name}\" hook timeout of {limit}ms exceeded."))) } else { outcome }
+        } else {
+            work.await
+        };
         let errors = pool.tear_down(&self.world).await;
         *self.world.table.borrow_mut() = before;
         outcome?;

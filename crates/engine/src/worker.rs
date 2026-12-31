@@ -446,6 +446,9 @@ pub struct TestResult {
     /// Trying again would say nothing.
     #[serde(default)]
     pub is_final: bool,
+    /// Its worker tries it again itself.
+    #[serde(default, skip_serializing)]
+    pub tries_again: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,

@@ -68,6 +68,8 @@ pub struct Report<'a> {
     pub workers: usize,
     /// The options of the command that a failure names.
     pub again: Again,
+    /// The config that was asked for.
+    pub config_file: Option<PathBuf>,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
     /// Another file for what failed, as Playwright writes it.
@@ -277,6 +279,7 @@ impl<'a> Report<'a> {
             done: 0,
             workers: 1,
             again: Again::default(),
+            config_file: None,
             stopped: None,
             last_run: None,
             longest: None,
@@ -669,6 +672,9 @@ impl<'a> Report<'a> {
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
+            /// Its config, from the folder that this is kept for.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            config: Option<&'a Path>,
             totals: &'a Totals,
             duration_ms: u128,
             workers: usize,
@@ -736,9 +742,9 @@ impl<'a> Report<'a> {
         let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
-        let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
-                .map_err(std::io::Error::other);
+        let config = self.config_file.as_deref().and_then(Path::file_name).map(Path::new);
+        let file = File { config, totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests };
+        let content = serde_json::to_vec(&file).map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))

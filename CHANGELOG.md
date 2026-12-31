@@ -24,7 +24,21 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of what an app sends through Kafka, with a broker without topics for every test.
 - Tests of the mails an app sends, with a mail server for every test that delivers nothing.
 - Tests of the files an app keeps in S3 or a server that speaks like it, with a bucket for every test.
-- Maestro's flows run as they are, on Android.
+- Flows of Maestro, on Android, on the web and in iPhone simulators. Compared with Maestro 2.14.0 from outside both tools, these
+  commands leave the same behind:
+  - on Android 16: `addMedia`, `back`, `clearState`, `copyTextFrom`, `eraseText`, `hideKeyboard`, `inputText`, the `inputRandom`
+    commands, `killApp`, `launchApp` with `arguments` and `permissions`, `longPressOn`, `openLink`, `pasteText`, `pressKey`,
+    `scrollUntilVisible`, `setAirplaneMode`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`,
+    `startRecording`, `stopApp`, `takeScreenshot`, `tapOn`, `toggleAirplaneMode`, `toggleDarkMode` and `travel`; `scroll` and
+    `swipe` as well, except right after the app starts, when Maestro's finger moves nothing
+  - on the web: `clearState`, `copyTextFrom`, `eraseText`, `inputText`, the `inputRandom` commands, `launchApp`, `longPressOn`,
+    `pasteText`, `pressKey`, `setClipboard`, `startRecording`, `takeScreenshot` with `cropOn` and `tapOn`
+  - on an iPhone: `addMedia`, `clearKeychain`, `clearState`, `copyTextFrom`, `doubleTapOn`, `eraseText`, `hideKeyboard`, `inputText`,
+    the `inputRandom` commands, `killApp`, `launchApp` with `arguments` and `permissions`, `longPressOn`, `openLink`, `pasteText`,
+    `pressKey`, `scroll`, `scrollUntilVisible`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`,
+    `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
+
+  The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
 - `everytest server setup` writes `server.yml`, checks the computer, and gives its owner a link to sign in with. No other service is needed

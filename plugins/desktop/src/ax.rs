@@ -568,27 +568,21 @@ impl Mouse {
     /// What an app hands over with a picture under the pointer, macOS drops at once wherever that is, as no button is
     /// really held. So such a drag begins over at the end of the way, and nothing on the way gets it.
     pub fn drag(&self, path: &[(Point, Duration)]) {
-        log(&format!("drag, {} points", path.len()));
         let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return };
         self.wake();
-        log("  awake");
         self.send(LEFT_DOWN, *from, 1);
         let began = Instant::now();
         for (point, at) in &path[1..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
             self.send(LEFT_DRAGGED, *point, 1);
-            let sent = Instant::now();
-            let begins = self.begins_to_hand_over();
-            log(&format!("  point answered {begins} after {:.0?}", sent.elapsed()));
-            if begins {
-                self.wait_for_drop();
-                log("  first picture gone");
+            if self.begins_to_hand_over() {
+                // It may still wait for the pointer to move, and otherwise begins over there.
                 if point != to {
                     self.send(LEFT_DRAGGED, *to, 1);
-                    let again = self.begins_to_hand_over();
-                    log(&format!("  begins again {again}"));
+                }
+                self.wait_for_drop();
+                if self.begins_to_hand_over() {
                     self.wait_for_drop();
-                    log("  second picture gone");
                 }
                 break;
             }
@@ -619,15 +613,6 @@ impl Mouse {
         while self.hands_over() && Instant::now() < end {
             thread::sleep(Duration::from_millis(5));
         }
-    }
-}
-
-pub fn log(line: &str) {
-    use std::io::Write;
-    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-    let at = START.elapsed().as_millis();
-    if let Ok(mut file) = std::fs::File::options().create(true).append(true).open("/tmp/draglog.txt") {
-        let _ = writeln!(file, "{} {at} {line}", std::process::id());
     }
 }
 

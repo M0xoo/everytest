@@ -16,9 +16,19 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - run: app/build.sh
         working-directory: examples/desktop
-      - name: Two drags, with the time of each phase
+      - name: The examples, three rounds, and the drags six more times
         working-directory: examples/desktop
         run: |
-          code=0; ../../target/release/everytest check --no-session --workers=1 --repeat-each=2 shown.spec.ts -g 'drags|context menu' || code=$?
-          cat /tmp/draglog.txt
-          exit $code
+          for round in 1 2 3; do ../../target/release/everytest check --no-session > said 2>&1 || bad=1; grep -vE '^ *$' said; grep -qE '[0-9]+ passed' said || bad=1; done
+          ../../target/release/everytest check --no-session --workers=1 --repeat-each=6 shown.spec.ts -g drags || bad=1
+          test -z "${bad:-}"
+      - name: Without the mends the new tests fail
+        if: ${{ !cancelled() }}
+        run: |
+          git fetch -q --depth=1 origin 46ef563f8af62029f7aec620da671f967efc6b72
+          git checkout -q FETCH_HEAD -- plugins crates Cargo.toml Cargo.lock
+          cargo build --release --locked -p everytest -p everytest-desktop
+          cd examples/desktop
+          code=0; ../../target/release/everytest check --no-session shown.spec.ts workbench.spec.ts > said 2>&1 || code=$?
+          grep -E '✓|✗|passed|failed|Expected|Received' said
+          test $code = 1

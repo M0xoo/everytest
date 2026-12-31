@@ -178,7 +178,7 @@ impl JsHandle {
             (None, None) if kept.is_undefined => Value::Undefined,
             (None, None) => Value::Null,
         };
-        let shown = kept.shown.unwrap_or_else(|| value.to_text());
+        let shown = kept.shown.unwrap_or_else(|| value.label());
         let shown = if kept.is_element { format!("JSHandle@{shown}") } else { shown };
         Ok(Rc::new(Self {
             page: Rc::clone(page),
@@ -322,7 +322,7 @@ impl Host for JsHandle {
                     id.map_or(Value::Null, |id| Value::Host(Frame::of(&self.page, Some(&id))))
                 }
                 "$" | "$$" | "$eval" | "$$eval" | "waitForSelector" => {
-                    let shown = first.to_text();
+                    let shown = first.label();
                     let mut parts: Vec<Part> = selector::parse(&shown, &world.selectors)?;
                     if &*method == "$eval" || &*method == "waitForSelector" {
                         parts.push(json!({ "kind": "nth", "index": 0 }));

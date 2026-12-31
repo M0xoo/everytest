@@ -36,6 +36,7 @@ const MORE = `import { test } from 'everytest';
 const show = (value: unknown) => JSON.stringify(value, (_, part) => (typeof part === 'number' && !Number.isFinite(part) ? String(part) : part));
 const answers: Record<string, unknown> = {
   'Math.max': [Math.max(1, NaN), Math.min(NaN, 1), Math.max(), Math.max(1, undefined as any), Math.min(2, '1' as any)],
+  'hypot': [Math.hypot(3, 4), Math.hypot(1, 2, 3), Math.hypot(NaN, Infinity), Math.hypot(0.1, 0.2, 0.3), Math.hypot()],
   'power': [1 ** NaN, Math.pow(1, Infinity), 2 ** 10],
   'lengths': ['é😀a'.length, '😀'.charCodeAt(1), 'a😀b'.slice(3), 'a😀b'.indexOf('b'), '😀'.padStart(4, '-'), '😀b'.at(-1)],
   'toFixed': [(1.005).toFixed(2), (2.5).toFixed(0), (1e21).toFixed(2), (-0.5).toFixed(0), (1.45).toFixed(1)],
@@ -68,7 +69,7 @@ const answers = async (project: Project, runtime: string) => {
 
 for (const [title, spec, count] of [
   ['texts and lists are searched from where the test says', SPEC, 10],
-  ['numbers, texts and patterns give the same answers', MORE, 9],
+  ['numbers, texts and patterns give the same answers', MORE, 10],
 ] as const) {
   test(`${title}, in Rust as in Node`, async ({ project }) => {
     project.write({ 'a.spec.ts': spec });

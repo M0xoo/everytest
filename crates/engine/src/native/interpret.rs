@@ -750,7 +750,9 @@ fn call_as(world: &Rc<World>, function: &Value, name: &str, arguments: &[Value])
     let (this, given) = arguments.split_first().map_or((None, &[][..]), |(this, given)| (Some(this.clone()), given));
     let given = given.to_vec();
     if let (Value::Native(native), Some(this), "call" | "apply" | "bind") = (function, &this, name)
-        && native.members.get(OWNER).is_some_and(|owner| !this.is_nothing() && !this.is_identical(owner))
+        && !this.is_nothing()
+        && (native.members.get(OWNER).is_some_and(|owner| !this.is_identical(owner))
+            || native.name == "from" && !matches!(this, Value::Native(made) if made.name == "Array"))
     {
         return Some(Box::pin(std::future::ready(Err(Stop::gap("a method on another object than its own")))));
     }
@@ -807,6 +809,8 @@ pub async fn set_member(world: &Rc<World>, object: &Value, key: &Value, value: V
                         items.has_gaps.set(true);
                     }
                     items.borrow_mut().resize(length, Value::Undefined);
+                } else if matches!(key, Value::Number(_)) || &*key.to_key() == "constructor" {
+                    return Err(Stop::gap(format_args!("setting {} of a list", key.to_text())));
                 } else {
                     items.members.borrow_mut().insert(key.to_key(), value);
                 }

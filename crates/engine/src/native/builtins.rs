@@ -215,6 +215,10 @@ pub fn regex(source: Name, flags: Name) -> Flow<Value> {
     }) {
         return Err(Stop::gap("a regular expression with two groups of one name"));
     }
+    // Some take these for the start and the end of the text, which JavaScript does not know.
+    if flags.contains(['u', 'v']) && ["\\A", "\\Z", "\\z"].iter().any(|bound| source.contains(bound)) {
+        return Err(Stop::gap("such a regular expression"));
+    }
     let compiled = Regex::new(Arc::clone(&source), Arc::clone(&flags));
     let compiled = compiled
         .map_err(|error| Stop::named("SyntaxError", format!("Invalid regular expression: /{source}/{flags}: {error}")))?;
@@ -1592,6 +1596,29 @@ fn namespace(name: &'static str, call: Option<Value>, members: Vec<(&'static str
     Value::Native(Rc::new(Native { name, body: Box::new(body), members }))
 }
 
+/// `Math.hypot(…)`, rounded as in Node.
+fn hypotenuse(sides: &[f64]) -> f64 {
+    if sides.iter().any(|side| side.is_infinite()) {
+        return f64::INFINITY;
+    }
+    if sides.iter().any(|side| side.is_nan()) {
+        return f64::NAN;
+    }
+    let longest = sides.iter().fold(0.0, |longest: f64, side| longest.max(side.abs()));
+    if longest == 0.0 {
+        return 0.0;
+    }
+    let (mut sum, mut lost) = (0.0, 0.0);
+    for side in sides {
+        let part = side.abs() / longest;
+        let summand = part * part - lost;
+        let preliminary = sum + summand;
+        lost = preliminary - sum - summand;
+        sum = preliminary;
+    }
+    sum.sqrt() * longest
+}
+
 /// `base ** exponent`, which is not a number where other languages say 1.
 pub fn power(base: f64, exponent: f64) -> f64 {
     if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() { f64::NAN } else { base.powf(exponent) }
@@ -1672,6 +1699,15 @@ fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_firs
             Value::List(items) => key.parse::<usize>().ok().and_then(|at| items.borrow().get(at).cloned()).unwrap_or_default(),
             other => other.field(&key),
         };
+        let says_its_json = match &itself {
+            Value::Object(object) => object.has("toJSON"),
+            Value::List(list) => list.members.borrow().contains_key("toJSON"),
+            Value::Host(_) => itself.type_name() == "object",
+            _ => false,
+        };
+        if says_its_json && !inner_first {
+            return Err(Stop::gap("changing the parts of a value with toJSON()"));
+        }
         let own = |value| call(&world, &change, Some(holder.clone()), vec![Value::Text(Arc::clone(&key)), value]);
         let mut value = if inner_first { itself } else { own(itself).await? };
         let part =
@@ -1985,6 +2021,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
                         }
                         Steps::Known(Box::new(std::iter::repeat_n(Value::Undefined, length)))
                     }
+                    Value::Object(object) if !object.has(ITERATOR) => return Ok(Value::list([])),
                     Value::Bool(_) | Value::Number(_) => return Ok(Value::list([])),
                     _ => Steps::over(&world, given).await?,
                 };
@@ -2015,6 +2052,9 @@ pub fn globals() -> Vec<(&'static str, Value)> {
                 let value = argument(&arguments, 0);
                 only_local(&value, "the JSON")?;
                 let change = argument(&arguments, 1);
+                if matches!(change, Value::Host(_)) {
+                    return Err(Stop::gap("such a second argument of JSON.stringify()"));
+                }
                 if !change.is_function() {
                     check_for_json(&value, &mut Vec::new())?;
                 }
@@ -2070,7 +2110,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         math("sqrt", f64::sqrt),
         math("tan", f64::tan),
         math("trunc", f64::trunc),
-        extreme("hypot", 0.0, f64::hypot),
+        ("hypot", Value::pure("hypot", |arguments| Ok(hypotenuse(&arguments.iter().map(to_number).collect::<Vec<_>>()).into()))),
         extreme("max", f64::NEG_INFINITY, f64::max),
         extreme("min", f64::INFINITY, f64::min),
         (

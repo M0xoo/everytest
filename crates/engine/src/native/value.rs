@@ -531,6 +531,14 @@ impl Value {
         }
     }
 
+    /// Its text where nothing depends on it, such as in the title of a step.
+    pub fn label(&self) -> String {
+        let count = MISSED.with_borrow(Vec::len);
+        let text = self.to_text();
+        MISSED.with_borrow_mut(|missed| missed.truncate(count));
+        text
+    }
+
     /// What it is inside a template or next to a `+`.
     pub fn to_text(&self) -> String {
         match self {

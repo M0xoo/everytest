@@ -1,3 +1,6 @@
+.open{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:48px;align-items:end;padding-top:clamp(20px,4.6vh,52px)}
+.open p{font-size:1.17rem;color:var(--soft);max-width:35ch;text-wrap:pretty}.open .act{margin-top:22px}
+@media(max-width:860px){.open{grid-template-columns:minmax(0,1fr);gap:18px;padding-top:18px}.open p{font-size:1.09rem}.open .act{margin-top:18px}}
 :root{--them:#757d89;--dock-soft:#aeb5bf;--dock-them:#8d96a3}
 :root[data-theme=dark]{--them:#8d96a3}
 .compare [hidden]{display:none}

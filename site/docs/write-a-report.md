@@ -33,6 +33,8 @@ export default defineConfig({
 
 Everything besides `plugin` is an option of your own. If `hello` lists them, EveryTest refuses any other and names the one that was meant. An installed one also works from the command line, without options: `everytest check --reporter=list,slack`.
 
+Call the option that says where your report goes `file` or `folder`. Then a run on [another machine](/docs/remote/) brings the report home, though Git ignores that place.
+
 EveryTest asks once whether it may run a program that a config names, and writes its version and checksum to `everytest.lock`. Commit that file: CI only runs what is in it. The question comes in a terminal, so a person has to run `everytest check` there once before a coding agent or a script can.
 
 ## The messages

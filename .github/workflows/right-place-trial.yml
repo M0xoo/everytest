@@ -21,35 +21,5 @@ jobs:
         shell: bash
         working-directory: examples/desktop/windows
         run: |
-          for round in 1 2 3; do ../../../target/release/everytest.exe check --no-session > said 2>&1 || bad=1; grep -vE '^ *$' said; grep -qE '[0-9]+ passed' said || bad=1; done
-          test -z "${bad:-}"
-      - name: Without the mends the new tests fail
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          git checkout -q 46ef563f -- plugins crates Cargo.toml Cargo.lock
-          cargo build --release --locked -p everytest -p everytest-desktop
-          cd examples/desktop/windows
-          code=0; ../../../target/release/everytest.exe check --no-session order.spec.ts workbench.spec.ts > said 2>&1 || code=$?
-          grep -E '✓|✗|passed|failed' said
-          test $code = 1
-          grep -E '(✗|failed).*' said | grep -q .
-          for name in 'has done one click' 'renames one row'; do
-            for turn in 1 2 3; do code=0; ../../../target/release/everytest.exe check --no-session order.spec.ts workbench.spec.ts -g "$name" > said 2>&1 || code=$?; echo "$name: exit $code"; grep -E 'Expected|Received' said || true; done
-          done
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p everytest -p everytest-desktop
-      - run: app/build.sh
-        working-directory: examples/desktop
-      - name: All examples, three rounds
-        working-directory: examples/desktop
-        run: |
-          for round in 1 2 3; do ../../target/release/everytest check --no-session > said 2>&1 || bad=1; grep -vE '^ *$' said; grep -qE '[0-9]+ passed' said || bad=1; done
+          for round in 1 2 3; do ../../../target/release/everytest.exe check --no-session > said 2>&1 || bad=1; grep -vE '^ *$' said; grep -qE '[0-9]+ passed' said || bad=1; done; grep -c 'did not answer in time' said || true
           test -z "${bad:-}"

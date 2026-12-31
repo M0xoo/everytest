@@ -37,7 +37,7 @@ const ENDS_WITHIN: Duration = Duration::from_secs(15);
 /// Who gets the answer to a request.
 enum Caller {
     Engine,
-    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing>, console: Console },
+    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Box<Typing>>, console: Console },
 }
 
 /// What a worker in Node says about a call that types. Ours take care of that themselves.
@@ -320,7 +320,7 @@ impl Plugin {
     }
 
     fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: &Console) {
-        let typing = Typing::of(&call, console);
+        let typing = Typing::of(&call, console).map(Box::new);
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
             return reply(outbox, call.id, Err(failure.clone()), Vec::new());

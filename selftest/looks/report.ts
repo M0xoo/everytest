@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Page } from 'everytest';
 import { WORDS } from './words';
 
-const PAGE = readFileSync(join(__dirname, '../../crates/engine/src/report/html/page.html'), 'utf8');
+const PAGE = readFileSync(join(__dirname, '../../plugins/html/src/page.html'), 'utf8');
 const texts = Object.values(WORDS);
 const SCREEN = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1024"><rect width="1440" height="1024" fill="#f3f0e8"/></svg>')}`;
 
@@ -23,6 +23,7 @@ const one = (id: string, text: string, verdict: string, runs = [tried(text, verd
 const TESTS = texts.flatMap((text, at) => [
   one(`failed-${at}`, text, 'failed', [tried(text, 'failed', [picture('screenshot'), picture(text), file(text)])]),
   one(`missing-${at}`, text, 'flaky', [tried(text, 'failed', [picture('screenshot', 'data/gone.png')]), tried(text, 'passed')]),
+  one(`set_aside-${at}`, text, 'set_aside'),
   one(`passed-${at}`, text, 'passed'),
   one(`skipped-${at}`, text, 'skipped', []),
 ]);
@@ -32,7 +33,7 @@ const RUNS: Record<string, { tests: object[]; at?: string }> = {
   'one test': { tests: [one('one', 'pays', 'passed')], at: 'one' },
   '1000 tests': { tests: Array.from({ length: 1000 }, (_, at) => one(`t${at}`, `adds mug ${at}`, at % 40 ? 'passed' : 'failed')) },
   'the list': { tests: TESTS, at: '' },
-  ...Object.fromEntries(texts.flatMap((_, at) => ['failed', 'missing', 'skipped'].map(verdict => [`${verdict}, ${Object.keys(WORDS)[at]}`, { tests: TESTS, at: `${verdict}-${at}` }]))),
+  ...Object.fromEntries(texts.flatMap((_, at) => ['failed', 'missing', 'set_aside', 'skipped'].map(verdict => [`${verdict}, ${Object.keys(WORDS)[at]}`, { tests: TESTS, at: `${verdict}-${at}` }]))),
 };
 export const STATES = Object.keys(RUNS);
 

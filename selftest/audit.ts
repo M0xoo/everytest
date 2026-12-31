@@ -363,10 +363,14 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
     const only = changed.length === 1 && focused[around.indexOf(ring)].slice(3).join() === without[around.indexOf(ring)].slice(3).join();
     if (!only) continue;
     const now = getComputedStyle(ring);
-    const best = now.outlineStyle === 'auto' ? 21 : Math.max(0, ...behind(ring.parentElement ?? ring).map(under => contrast(over(rgba(now.outlineColor), under), under)));
+    ring.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    const own = ring.getBoundingClientRect();
+    const stack = document.elementsFromPoint(own.left + own.width / 2, own.top + own.height / 2);
+    // It can lie on something that it is not in.
+    const below = stack.slice(stack.indexOf(ring) + 1).find(one => !ring.contains(one)) ?? ring.parentElement ?? ring;
+    const best = now.outlineStyle === 'auto' ? 21 : Math.max(0, ...behind(below).map(under => contrast(over(rgba(now.outlineColor), under), under)));
     if (best < 3) fault('focus is not seen', element, name(element), `its outline has a contrast of ${best.toFixed(2)}, and needs 3`);
     const reach = parseFloat(now.outlineOffset) + 1;
-    const own = ring.getBoundingClientRect();
     const box = { left: own.left - reach, right: own.right + reach, top: own.top - reach, bottom: own.bottom + reach };
     for (const one of up(ring.parentElement)) {
       if (isRoot(one) || style(one).overflowX === 'visible') continue;

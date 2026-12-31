@@ -187,7 +187,7 @@ and `doubleTapOn` clicks twice, which is no double click for the page, as with M
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- On Windows, web pages, terminals and iPhones: there are only desktop apps and tests without an app yet.
+- On Windows, terminals and iPhones.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

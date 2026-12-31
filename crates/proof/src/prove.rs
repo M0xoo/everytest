@@ -93,6 +93,34 @@ pub struct Outcome {
     error: Option<String>,
     /// The longest that a line of a file took, in milliseconds. Line 0 is the whole test.
     times: BTreeMap<(PathBuf, u32), f64>,
+    /// The steps in which it was when its time was over.
+    hung: Vec<String>,
+}
+
+impl Outcome {
+    /// Whether it failed each time, and each time because it did not get past `step`.
+    pub fn hangs_at(&self, step: &str) -> bool {
+        self.passed == 0 && self.failed > 0 && self.hung.len() == self.failed as usize && self.hung.iter().all(|at| at == step)
+    }
+}
+
+/// How a test failed whose time was over.
+#[derive(Debug)]
+pub struct Hang {
+    /// The step that did not end.
+    pub step: String,
+    /// How long the test had, and how long it took to get to that step, in milliseconds.
+    pub limit: f64,
+    pub before: f64,
+}
+
+impl Hang {
+    pub fn of(test: &Value) -> Option<Self> {
+        let limit = test["errors"][0]["message"].as_str()?.strip_prefix("Test timeout of ")?.split("ms").next()?.parse().ok()?;
+        let step = test["steps"].as_array()?.iter().rfind(|step| !step["error"].is_null())?;
+        let before = test["duration"].as_f64()? - step["duration"].as_f64()?;
+        Some(Self { step: step["title"].as_str()?.to_owned(), limit, before })
+    }
 }
 
 pub fn prove(asked: &Asked) -> Result<Proof> {
@@ -256,11 +284,26 @@ impl Runner {
 
     /// Runs what `filters` name in `copy`. Answers the tests by their identity.
     pub fn run(&self, copy: &Copy, place: &Place, filters: &[String], times: u32) -> Result<BTreeMap<String, Outcome>> {
+        self.run_within(None, copy, place, filters, times)
+    }
+
+    /// The same, where a test may take `limit` milliseconds instead of what the config says.
+    pub fn run_within(
+        &self,
+        limit: Option<u32>,
+        copy: &Copy,
+        place: &Place,
+        filters: &[String],
+        times: u32,
+    ) -> Result<BTreeMap<String, Outcome>> {
         let directory = copy.root.join(&place.directory);
         let last = copy.root.join(&place.root).join(".everytest/last-run.json");
         let _ = fs::remove_file(&last);
         let mut command = self.command(&directory);
         command.args(["--no-session", "--continue", "never", "--record", "false", "--reporter", "dot", "--retries", "0"]);
+        if let Some(limit) = limit {
+            command.args(["--timeout", &limit.to_string()]);
+        }
         command.args(["--repeat-each", &times.to_string()]).args(filters);
         let output = command.output().map_err(|source| Error::Io { context: "cannot run everytest".into(), source })?;
         let read = fs::read(&last).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
@@ -280,6 +323,7 @@ impl Runner {
             let error =
                 test["errors"][0]["message"].as_str().and_then(|error| error.lines().find(|line| !line.trim().is_empty()));
             outcome.error = outcome.error.take().or(error.map(|error| error.trim().to_owned()));
+            outcome.hung.extend(Hang::of(test).map(|hang| hang.step));
             let whole = test["duration"].as_f64().unwrap_or_default();
             longest(&mut outcome.times, (PathBuf::new(), 0), whole);
             steps(&test["steps"], &copy.root, &mut outcome.times);

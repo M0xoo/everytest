@@ -73,6 +73,16 @@ test.describe('not started', () => {
   test('leaves its permissions unused', async ({ ios }) => {
     expect(await ios.colorScheme()).toBe('light');
   });
+
+  test('loses its permissions unused', async ({ ios }) => {
+    await ios.allow('org.everytest.shopping', { camera: 'deny', photos: 'deny' });
+  });
+
+  test('has what another test took from it', async ({ ios }) => {
+    await ios.launch();
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
+  });
 });
 
 test.describe('asked for permissions', () => {

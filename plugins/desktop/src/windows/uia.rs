@@ -325,6 +325,10 @@ impl Node {
         (asked && self.has_focus()) || (element!(self.0.SetFocus()).is_ok() && self.has_focus())
     }
 
+    pub fn can_take_focus(&self) -> bool {
+        element!(self.0.CurrentIsKeyboardFocusable()).is_ok_and(|can| can.as_bool())
+    }
+
     pub fn has_focus(&self) -> bool {
         element!(self.0.CurrentHasKeyboardFocus()).is_ok_and(|has| has.as_bool())
     }

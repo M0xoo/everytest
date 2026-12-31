@@ -566,7 +566,7 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
         // Controls that WPF draws get the focus with the mouse, and keys then go to them.
         let takes_focus =
             matches!(role(&known), "option" | "row" | "treeitem" | "tab" | "radio" | "checkbox" | "switch" | "button");
-        if takes_focus && window.is_from_wpf() {
+        if takes_focus && window.is_from_wpf() && node.can_take_focus() {
             focus(node);
         }
         let is_done = match role(&known) {

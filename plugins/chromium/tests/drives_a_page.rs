@@ -130,6 +130,17 @@ fn scripts_styles_and_the_title_are_no_text() {
 }
 
 #[test]
+fn waits_for_a_text_while_the_document_is_empty() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>sold</p>")).unwrap();
+    let empty = "() => { const all = document.documentElement; all.remove(); setTimeout(() => document.append(all), 300) }";
+    plugin.evaluate(session, empty);
+    let target = json!([{ "kind": "text", "value": "sold" }]);
+    plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
+}
+
+#[test]
 fn explains_why_a_click_cannot_happen() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

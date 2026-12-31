@@ -60,6 +60,7 @@ for (let round = 0; round <= last; round++) {
     const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 50 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;
     for (const [said, times] of Object.entries(Object.groupBy([...stderr.matchAll(/Node goes on with.*\n((?: {4}.*\n)+)/g)].map(([, why]) => why.trim()), (why) => why))) console.log(`NODE ${round} ${tool} ${times.length} x ${said.replace(/\s+/g, ' ')}`);
+    for (const [said] of stderr.matchAll(/^Node runs .*\n(?: +.*\n)*/gm)) console.log(`WHOLE ${round} ${tool} ${said}`);
     if (!existsSync(report)) {
       console.log(`ROUND ${round} ${tool}: no report, ended with ${status}\n${(stdout + stderr).slice(-3000)}`);
       continue;

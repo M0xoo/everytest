@@ -25,7 +25,7 @@ const report = {
   end: (test, errors, attempts, steps) => say('end', { index: test.index, errors: errors.map(told), attempts, steps }),
   skip: (test) => say('skip', { index: test.index }),
   leave: (test) => say('leave', { index: test.index }),
-  again: (test, errors) => say('again', { index: test.index, titles: test.titlePath(), errors: errors.map(told) }),
+  again: (test, errors, steps) => say('again', { index: test.index, errors: errors.map(told), steps }),
 };
 
 const suitesOf = ({ parent }) => (parent.root ? [] : [...suitesOf(parent), { title: parent.title, written: parent.written.stack }]);

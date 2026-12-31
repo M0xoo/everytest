@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [ports]
+        suite: [many, few, kept]
     name: ${{ matrix.suite }}
     runs-on: windows-2025
     timeout-minutes: 120
@@ -34,4 +34,6 @@ jobs:
           run-id: 52968768683
           github-token: ${{ github.token }}
       - run: node bench/ports.mjs
+        env:
+          SUITE: ${{ matrix.suite }}
         timeout-minutes: 30

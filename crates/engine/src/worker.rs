@@ -28,6 +28,7 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
+    selection::Listed,
     web_server::WebServer,
 };
 
@@ -111,6 +112,8 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        only_listed: Option<Vec<Listed>>,
+        not_listed: Vec<Listed>,
         /// Scripts that are not here, but on the computer that started the run.
         kept_back: Vec<PathBuf>,
     },

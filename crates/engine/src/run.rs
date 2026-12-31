@@ -1846,8 +1846,12 @@ impl Crew {
                 },
             };
             match next? {
-                (from, Notice::Exited) if from == worker => return Err(Error::Setup("the worker stopped unexpectedly".into())),
-                (from, Notice::Exited) => drop(self.workers.remove(&from)),
+                (from, Notice::Exited) => {
+                    self.workers.remove(&from);
+                    if from == worker {
+                        return Err(Error::Setup("the worker stopped unexpectedly".into()));
+                    }
+                }
                 (from, Notice::Stuck(why)) => {
                     self.abort(from);
                     if from == worker {

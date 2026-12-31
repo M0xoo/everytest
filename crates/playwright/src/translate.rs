@@ -214,7 +214,7 @@ impl Translator<'_> {
             return;
         }
         // The names alone do not say whether it is the same variable.
-        let known = SemanticBuilder::new().build(program).semantic;
+        let known = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
         let scoping = known.scoping();
         for symbol in scoping.symbol_ids().filter(|symbol| scoping.symbol_flags(*symbol).is_const_variable()) {
             for reference in scoping.get_resolved_references(symbol).filter(|reference| reference.is_write()) {

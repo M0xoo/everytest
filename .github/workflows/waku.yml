@@ -20,7 +20,7 @@ jobs:
           for one in after:20fc7019edfde65f3ff43027af8e855b5cad8626; do
             git checkout -qf "${one#*:}"
             sed -i 's/{first} (and {} more)", more.len()/{first} ;; {}", more.join(" ;; ")/; s/const SHOWN: usize = 5;/const SHOWN: usize = 500;/' crates/engine/src/run.rs
-            test "$(git diff --numstat | cut -f1)" = 2
+            test "$(git diff --numstat | cut -f1)" = 3
             cargo build --release --locked -p everytest -p everytest-chromium
             git checkout -q .
             mkdir -p "built/${one%%:*}"

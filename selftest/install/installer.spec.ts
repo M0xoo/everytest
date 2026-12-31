@@ -7,7 +7,7 @@ const read = (home, file: string) => readFileSync(join(home.path, file), 'utf8')
 
 test('installs, and the first test runs', async ({ home }) => {
   const { stdout, exitCode } = await home.install();
-  expect(stdout).toMatch(/Installed everytest \d+\.\d+\.\d+ in .*\/\.everytest\/bin/);
+  expect(stdout).toMatch(/Installed everytest \d+\.\d+\.\d+\S* in .*\/\.everytest\/bin/);
   expect(exitCode).toBe(0);
   const programs = readdirSync(join(home.path, '.everytest/bin')).sort();
   expect(programs.slice(0, 1)).toEqual(['everytest']);
@@ -89,7 +89,7 @@ test('takes the preview unless told otherwise, and says so', async ({ home }) =>
   expect(preview.stdout).toMatch(/^This is a preview of commit 1234abcd of today\.$/m);
   const latest = await home.install({ EVERYTEST_VERSION: 'latest' });
   expect(latest.stdout).toContain('/latest/download');
-  expect(latest.stdout).not.toContain('preview');
+  expect(latest.stdout).not.toContain('This is a preview');
 });
 
 test('takes a preview by its version only while it is the newest', async ({ home }) => {

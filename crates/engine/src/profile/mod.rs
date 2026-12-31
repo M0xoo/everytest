@@ -45,6 +45,9 @@ struct Ran {
     worker: usize,
     #[serde(default)]
     began: f64,
+    /// Its tries that failed before the last one.
+    #[serde(default)]
+    tried: Vec<Tried>,
     #[serde(default)]
     verdict: String,
     /// Missing for a test that did not run.
@@ -53,6 +56,13 @@ struct Ran {
     phases: Vec<Phase>,
     #[serde(default)]
     steps: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+struct Tried {
+    worker: usize,
+    began: f64,
+    duration: f64,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +138,10 @@ pub struct Profile {
     pub ms: f64,
     /// How long its tests took, one after another.
     pub tests_ms: f64,
+    /// How long the tries took that failed and were run again. Nothing else here has a part of it.
+    pub tried_ms: f64,
+    /// Tests that did not say what any of their time went on.
+    pub silent: usize,
     pub tests: usize,
     pub workers: usize,
     /// The part of the workers' time in which a test ran, from 0 to 1.
@@ -172,9 +186,13 @@ pub struct Repeated {
 /// What the run waited for at its end.
 #[derive(Debug, Serialize)]
 pub struct End {
+    /// The test that ended last.
     pub title: String,
     pub ms: f64,
-    /// How long no other test ran any more.
+    /// Its file, if several tests of it ran one after another at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// How long no other worker had a test any more.
     pub alone_ms: f64,
 }
 
@@ -243,6 +261,19 @@ impl Run {
 }
 
 impl Ran {
+    /// Its project and its file.
+    fn file(&self) -> &str {
+        self.id.match_indices(" › ").nth(1).map_or(&self.id, |(at, _)| &self.id[..at])
+    }
+
+    /// Whether it says nothing of what its time went on.
+    fn is_silent(&self) -> bool {
+        fn has_phases(step: &Step) -> bool {
+            !step.phases.is_empty() || step.steps.iter().any(has_phases)
+        }
+        self.duration.is_some_and(|ms| ms >= 1.0) && self.phases.is_empty() && !self.steps.iter().any(has_phases)
+    }
+
     /// Gives every moment of the test to one phase.
     fn segments(&self) -> Vec<Segment<'_>> {
         fn add<'a>(steps: &'a [Step], into: &mut Vec<(Option<&'a Step>, &'a Phase)>) {
@@ -493,15 +524,24 @@ impl Profile {
         again_and_again.sort_by(|a, b| b.ms.total_cmp(&a.ms).then_with(|| a.what.cmp(&b.what)));
         again_and_again.truncate(MOST);
         let workers = run.workers();
+        let tries = || run.tests.iter().flat_map(|test| &test.tried);
+        let tried_ms = tries().map(|tried| tried.duration).sum::<f64>();
         #[expect(clippy::cast_precision_loss, reason = "nobody has that many workers")]
         let available = run.duration_ms * workers as f64;
         Self {
             ms: run.duration_ms,
             tests_ms: ms(tests_ms),
+            tried_ms,
+            silent: run.ran().filter(|(test, _)| test.is_silent()).count(),
             tests: count,
             workers,
-            busy: if available > 0.0 { (ms(tests_ms) / available).min(1.0) } else { 0.0 },
-            before_ms: run.ran().map(|(test, _)| test.began).reduce(f64::min).unwrap_or_default(),
+            busy: if available > 0.0 { ((ms(tests_ms) + tried_ms) / available).min(1.0) } else { 0.0 },
+            before_ms: run
+                .ran()
+                .map(|(test, _)| test.began)
+                .chain(tries().map(|tried| tried.began))
+                .reduce(f64::min)
+                .unwrap_or_default(),
             owners,
             phases,
             slowest_tests: slowest_tests.collect(),
@@ -523,14 +563,24 @@ fn set_ups<'a>(phases: &'a [Phase], steps: &'a [Step], into: &mut HashMap<&'a st
     steps.iter().for_each(|step| set_ups(&step.phases, &step.steps, into));
 }
 
-/// The test that ended last, if others ran next to it.
+/// What ran at the end when the other workers were done, if there were any.
 fn end(run: &Run) -> Option<End> {
     let over = |test: &Ran, duration| test.began + ms(duration);
     let (last, duration) = run.ran().max_by(|(a, a_took), (b, b_took)| over(a, *a_took).total_cmp(&over(b, *b_took)))?;
-    let others = run.ran().filter(|(test, _)| test.worker != last.worker);
-    let before = others.map(|(test, duration)| over(test, duration)).reduce(f64::max)?;
-    let alone = over(last, duration) - before.max(last.began);
-    Some(End { title: last.title.clone(), ms: ms(duration), alone_ms: ms(tenths(alone)) })
+    let others = run.ran().filter(|(test, _)| test.worker != last.worker).map(|(test, duration)| over(test, duration));
+    let tries = run.tests.iter().flat_map(|test| &test.tried).filter(|tried| tried.worker != last.worker);
+    let before = others.chain(tries.map(|tried| tried.began + tried.duration)).reduce(f64::max)?;
+    let end = over(last, duration);
+    let of_file = || run.ran().filter(|(test, _)| test.file() == last.file());
+    // Tests that several workers took did not wait for each other.
+    let is_together = of_file().all(|(test, _)| test.worker == last.worker);
+    let began = of_file().filter(|(test, duration)| over(test, *duration) > before).map(|(test, _)| test.began);
+    let first = began.reduce(f64::min).filter(|_| is_together).unwrap_or(last.began);
+    let alone = end - before.max(first);
+    // One that ended a moment after the others is none of them.
+    let is_file = first < last.began && last.began - before >= alone * 0.1;
+    let file = || last.file().split(" › ").last().unwrap_or_default().to_owned();
+    Some(End { title: last.title.clone(), ms: ms(duration), file: is_file.then(file), alone_ms: ms(tenths(alone)) })
 }
 
 #[cfg(test)]
@@ -611,7 +661,7 @@ mod tests {
             test("c", 0, 600, 2400, json!([])),
         ])));
         let end = profile.end.as_ref().unwrap();
-        assert_eq!((end.title.as_str(), end.alone_ms), ("c", 2000.0));
+        assert_eq!((end.title.as_str(), end.file.as_deref(), end.alone_ms), ("c", None, 2000.0));
         let [Repeated { what, times: 2, ms: 800.0 }] = &profile.again_and_again[..] else { panic!("{profile:?}") };
         assert_eq!(what, "fixture \"account\"");
         assert!((profile.busy - 3800.0 / 6000.0).abs() < 1e-9);

@@ -106,6 +106,8 @@ async function collectAll({ projects, filters, ...given }) {
   const { config } = current;
   const grep = optionPattern('--grep', given.grep);
   const grepInvert = optionPattern('--grep-invert', given.grepInvert);
+  const { onlyListed, notListed } = given;
+  const isListed = (path) => !onlyListed || onlyListed.some(({ file }) => file === relative(config.testDir, path).replaceAll('\\', '/'));
   const tests = [];
   const errors = [];
   const declared = {};
@@ -114,13 +116,16 @@ async function collectAll({ projects, filters, ...given }) {
     // Those that Git ignores were not sent to where this runs.
     for (const path of given.keptBack) {
       const isWanted = wouldTake(project.testDir, project.respectGitIgnore, path) && matchesAny(project.testMatch, path)
-        && !matchesAny(project.testIgnore, path) && (!filters.length || filters.some((filter) => selects(filter, path)));
+        && !matchesAny(project.testIgnore, path) && (!filters.length || filters.some((filter) => selects(filter, path)))
+        && isListed(path);
       if (isWanted && !existsSync(path) && !errors.some((error) => error.file === path)) errors.push({ file: path, message: KEPT_BACK });
     }
     for (const path of [...walk(project.testDir, project.respectGitIgnore)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
       if (filters.length && !filters.some((filter) => selects(filter, path))) continue;
+      const fromTests = relative(config.testDir, path).replaceAll('\\', '/');
+      if (!isListed(path)) continue;
       let suite;
       try {
         suite = await loadFile(path);
@@ -139,6 +144,10 @@ async function collectAll({ projects, filters, ...given }) {
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
         if (grep && !grep.test(full)) continue;
         if (grepInvert?.test(full)) continue;
+        const isIn = (listed) =>
+          (listed.project ?? project.name) === project.name && listed.file === fromTests && listed.titles.every((title, at) => title === titles[at]);
+        if (onlyListed && !onlyListed.some(isIn)) continue;
+        if (notListed.some(isIn)) continue;
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
@@ -432,7 +441,7 @@ class TestRun {
   async carryOn(test, testChanged, saved) {
     const before = this.journal;
     const resume = before.resumeAt(testChanged);
-    if (!resume) return 'it uses more than one page';
+    if (!resume) return 'the test uses more than one page, and only one can be loaded again';
     const kept = before.entries.slice(0, resume.keep);
     if (kept.some((entry) => entry.end === undefined)) return 'a step it did not wait for is still running';
     // Going on for longer than it takes to get here again would be slower than starting over.
@@ -466,7 +475,7 @@ class TestRun {
     clearTimeout(timer);
     if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step failed when it was done again';
     return undefined;
   }
 
@@ -478,7 +487,7 @@ class TestRun {
 
   #describe(errors, status) {
     return {
-      status, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
+      status, expected: this.running.expected, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
       steps: this.running.steps, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
     };
   }
@@ -502,8 +511,7 @@ class TestRun {
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
       status = failed && !isOutOfTime(errors[0]) ? 'passed' : 'failed';
-      if (status === 'passed') errors.length = 0;
-      else if (!failed) errors.push(new Error('Expected to fail, but passed'));
+      if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
   }
@@ -641,7 +649,7 @@ async function carryOn() {
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved, repeated };
+  return { result: { index, kept, ...result }, repeated };
 }
 
 // --- the engine's side ---
@@ -672,7 +680,7 @@ const HANDLERS = {
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, stuck: false, repeated: null, ...(await carryOn()) } });
+    current.connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {
@@ -704,6 +712,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),

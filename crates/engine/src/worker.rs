@@ -1,7 +1,7 @@
 //! A Node process that loads test files and runs the tests it is told to.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::PathBuf,
     process::Stdio,
@@ -21,12 +21,14 @@ use tokio::{
 
 use crate::{
     Error, Filter, Result,
+    aside::Aside,
     door::{self, Door},
     event::Area,
-    native, node,
+    format_worker, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
+    selection::Listed,
     web_server::WebServer,
 };
 
@@ -59,6 +61,9 @@ pub struct Call {
 pub enum FromWorker {
     Call(Call),
     Ready(Box<Config>),
+    /// The same from a worker that does not read the config.
+    #[serde(skip)]
+    Up,
     Collected(Collected),
     Begin {
         index: TestIndex,
@@ -107,6 +112,8 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        only_listed: Option<Vec<Listed>>,
+        not_listed: Vec<Listed>,
         /// Scripts that are not here, but on the computer that started the run.
         kept_back: Vec<PathBuf>,
     },
@@ -114,6 +121,9 @@ pub enum ToWorker {
         project: usize,
         file: PathBuf,
         tests: Vec<Turn>,
+        /// Milliseconds that each of them may take, or 0, and how often it is tried again, for a worker that cannot know.
+        #[serde(skip)]
+        limits: Vec<(u64, u32)>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
     },
@@ -194,6 +204,15 @@ pub struct Config {
     /// Which reports to give, as the config says it.
     #[serde(default)]
     pub reporter: serde_json::Value,
+    /// Programs that are plugins by these names.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, String>,
+    /// Plugins that know other formats of test files, each as a report is named.
+    #[serde(default)]
+    pub formats: serde_json::Value,
+    /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
+    #[serde(default)]
+    pub secrets: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,
@@ -298,6 +317,16 @@ pub struct Test {
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
+    /// What the project says of it, which no worker knows.
+    #[serde(skip)]
+    pub aside: Option<Aside>,
+}
+
+impl Test {
+    /// Whether it may fail without failing the run.
+    pub fn is_aside(&self) -> bool {
+        self.aside.as_ref().is_some_and(|aside| !aside.is_over)
+    }
 }
 
 fn passed() -> String {
@@ -357,8 +386,6 @@ pub struct CarriedOn {
     /// Why it says nothing about the test, which has to run from the start.
     pub problem: Option<String>,
     pub result: Option<TestResult>,
-    /// Milliseconds of steps that were not run again.
-    pub saved: f64,
     /// Whether it stopped at the same step, and can be tried once more.
     pub stuck: bool,
     /// How many steps were done again, if the app was taken for the one that changed.
@@ -546,6 +573,8 @@ pub enum Runtime {
     Native,
     /// Node, for all others.
     Node,
+    /// The plugin that knows their format, by its place among the formats of the run.
+    Format(usize),
 }
 
 pub struct Worker {
@@ -567,6 +596,12 @@ impl Launcher {
     pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
             return self.launch_node(id, script);
+        }
+        if let Runtime::Format(at) = runtime {
+            let runner = formats::runner(at).ok_or_else(|| Error::Setup("the plugin of a format is gone".into()))?;
+            let (plugins, inbox) = (Arc::clone(&self.plugins), self.inbox.clone());
+            let (outbox, done) = format_worker::launch(id, runner, plugins, inbox, self.console.of(id));
+            return Ok(Worker { outbox, body: Body::Thread(done) });
         }
         let (outbox, done) = native::launch(
             id,

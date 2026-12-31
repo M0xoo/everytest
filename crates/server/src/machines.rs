@@ -26,7 +26,7 @@ use crate::{
     api::{Bounds, Role, Share, State, Use},
     config::Chosen,
     http::Refused,
-    limits::{Going, Left, Month, Part, Spent, Used, left, millionths, minutes, most},
+    limits::{Going, Left, Month, Part, Spent, Used, lasts, left, length, millionths, minutes, most, seconds},
     runs::{Kept, Known, SILENCE, clock},
     secret::random,
     shells::Shells,
@@ -77,7 +77,7 @@ impl Machines {
     }
 
     async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<bool, PluginError> {
-        let start = Start { owner: self.owner.clone(), name, minutes: going.minutes, wants };
+        let start = Start { owner: self.owner.clone(), name, seconds: going.seconds, wants };
         Ok(self.opened.ask::<Started>(START, &start).await?.is_on)
     }
 
@@ -200,7 +200,8 @@ impl Accounts {
         for (name, going, is_over) in self.take(month).await? {
             if is_over { over.push((name, going)) } else { off.push((name, going)) }
         }
-        let (ended, started) = tokio::join!(self.end_all(machines, month, over, None), self.start_all(machines, month, off));
+        let (ended, started) =
+            tokio::join!(self.end_all(machines, month, over, None, None), self.start_all(machines, month, off));
         ended.and(started)
     }
 
@@ -257,9 +258,9 @@ impl Accounts {
                     going.failed += 1;
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
-                        why = Some(format!("there is no such machine: {error}"));
+                        why = Some((format!("there is no such machine: {error}"), Some(0)));
                     } else if going.failed >= FAILS {
-                        why = Some("no machine could be started, which is not your fault. Try again".into());
+                        why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
                     }
                 }
             }
@@ -275,7 +276,8 @@ impl Accounts {
         }
         self.note(month, kept).await?;
         for (name, going, why) in given_up {
-            self.end_all(machines, month, vec![(name, going)], Some(why)).await?;
+            let (why, cost) = why;
+            self.end_all(machines, month, vec![(name, going)], Some(&why), cost).await?;
         }
         Ok(())
     }
@@ -298,20 +300,22 @@ impl Accounts {
         Ok(())
     }
 
-    /// Ends machines and counts what they were used. `why` says why they never came.
+    /// Ends machines and counts what they were used. `why` says why they never came. `known` is what each cost, if the plugin
+    /// does not have to say it.
     async fn end_all(
         &self,
         machines: &Machines,
         month: Month,
         all: Vec<(String, Going)>,
-        why: Option<String>,
+        why: Option<&str>,
+        known: Option<u64>,
     ) -> Result<(), PluginError> {
         let ended = join_all(all.iter().map(|(name, _)| machines.stop(name.clone()))).await;
         let mut problem = None;
         // One after the other, as all of them write the same entry.
         for ((name, going), ended) in all.iter().zip(ended) {
             match ended {
-                Ok(cost) => self.settle(machines, month, name, going, cost, why.as_deref()).await?,
+                Ok(cost) => self.settle(machines, month, name, going, known.or(cost), why).await?,
                 Err(error) => problem = Some(error),
             }
         }
@@ -335,11 +339,14 @@ impl Accounts {
             }
             let known = self.known(&going.run).await?;
             let took = match known.as_ref().map(|known| (&known.run.value, known.run.value.state())) {
-                _ if !going.is_on => 0,
-                Some((run, State::Passed | State::Failed)) => minutes(going.since, run.heard).min(going.minutes),
-                _ => minutes(going.since, clock()).min(going.minutes),
+                Some((run, State::Passed | State::Failed)) => seconds(going.since, run.heard),
+                _ => seconds(going.since, clock()),
             };
-            spent.cost += cost.unwrap_or_else(|| most(&machines.offer, took));
+            let counted = |took: u32| if going.is_on { took.max(machines.offer.least).min(going.seconds) } else { 0 };
+            // It was on until now, also while it waited for somebody to fetch what the tests left there.
+            let was_on = counted(seconds(going.since, clock()));
+            let took = counted(took);
+            spent.cost += cost.unwrap_or_else(|| most(&machines.offer, was_on));
             let news = spent.news(self.limits.budget, false);
             spent.told = news.unwrap_or(spent.told);
             let (used_version, mut used) = self.used(going.used.clone()).await?;
@@ -476,23 +483,26 @@ impl Accounts {
         let mut fewer = None;
         let bounds = [(self.limits.runs, format!("{account} may have")), (self.limits.machines, "this server has".into())];
         for (most, who) in bounds {
-            if let Some(most) = most.map(|most| most.max(1)).filter(|most| *most < count) {
+            if let Some(most) = most.filter(|most| *most < count) {
                 (count, fewer) = (most, Some(format!("{who} {most} at once")));
             }
         }
-        let mut granted = self.limits.longest.saturating_mul(u32::try_from(count).unwrap_or(u32::MAX));
+        // Less than a minute is not worth a start.
+        let least = machines.offer.least.max(60);
+        let longest = self.limits.longest.saturating_mul(60).max(least);
+        let mut granted = longest.saturating_mul(u32::try_from(count).unwrap_or(u32::MAX));
         let who = [
-            (of, (used.minutes, held), account.to_owned()),
+            (of, (used.seconds, held), account.to_owned()),
             (project_limit, its_project, format!("the project {}", run.project)),
             (key_limit, its_key, "this key".to_owned()),
         ];
         for (limit, taken, who) in who {
-            match left(limit, taken, granted) {
-                Left::Some(minutes) => granted = minutes,
+            match left(limit.map(|limit| limit.saturating_mul(60)), taken, granted, least) {
+                Left::Some(seconds) => granted = seconds,
                 Left::Later => return wait(format!("the last minutes of {who} are set aside for runs that go on"), false),
                 Left::Nothing => {
                     let more = self.more(is_proven).filter(|_| who == account).unwrap_or_default();
-                    let (taken, limit) = (taken.0, limit.unwrap_or_default());
+                    let (taken, limit) = (minutes(taken.0), limit.unwrap_or_default());
                     return refuse(
                         format!("{who} has used {taken} of {limit} minutes this month. {again}. {instead}{more}"),
                         false,
@@ -501,17 +511,16 @@ impl Accounts {
             }
         }
         let before = self.used(used_key(&purse, month.before())).await?.1;
-        if let Some(most) = self.limits.runs.filter(|most| used.held.len() + before.held.len() + count > (*most).max(1)) {
+        if let Some(most) = self.limits.runs.filter(|most| used.held.len() + before.held.len() + count > *most) {
             return wait(format!("{account} has as many machines as it may have at once, which is {most}"), false);
         }
         let on = spent.going.len() + self.spent(month.before()).await?.1.going.len();
-        if self.limits.machines.is_some_and(|most| on + count > most.max(1)) {
+        if self.limits.machines.is_some_and(|most| on + count > most) {
             return wait("all machines are busy".into(), true);
         }
-        // Each has at least a minute.
-        let minutes_left = usize::try_from(granted).unwrap_or(usize::MAX);
-        if minutes_left < count {
-            (count, fewer) = (minutes_left, Some(format!("only {granted} min were left this month")));
+        let enough = usize::try_from(granted / least).unwrap_or(usize::MAX);
+        if enough < count {
+            (count, fewer) = (enough, Some(format!("only {} were left this month", length(granted))));
         }
         let mut each = granted / u32::try_from(count).unwrap_or(u32::MAX);
         let mut cost = most(&machines.offer, each);
@@ -519,10 +528,14 @@ impl Accounts {
             let rest = budget.saturating_sub(spent.cost);
             while cost * count as u64 > rest && count > 1 {
                 (count, fewer) = (count - 1, Some("the budget of this server is almost used".into()));
-                each = self.limits.longest.min(granted / u32::try_from(count).unwrap_or(u32::MAX));
+                each = longest.min(granted / u32::try_from(count).unwrap_or(u32::MAX));
                 cost = most(&machines.offer, each);
             }
             if cost > rest {
+                each = lasts(&machines.offer, rest);
+                cost = most(&machines.offer, each);
+            }
+            if each < least {
                 let why =
                     format!("this server has used its budget for {}. It starts again on 1 {}", month.name(), month.next().name());
                 return refuse(format!("{why}. {instead}"), true);
@@ -532,14 +545,14 @@ impl Accounts {
             }
         }
         let machine = |number| {
-            let part = Part { key: run.key.clone(), by: run.by.clone(), project: run.project.clone(), minutes: each };
+            let part = Part { key: run.key.clone(), by: run.by.clone(), project: run.project.clone(), seconds: each };
             let name = format!("{}-{number}", run.id);
             used.held.insert(name.clone(), part);
             let going = Going {
                 run: run.id.clone(),
                 used: key.clone(),
                 since: clock(),
-                minutes: each,
+                seconds: each,
                 most: cost,
                 is_on: false,
                 failed: 0,
@@ -557,7 +570,10 @@ impl Accounts {
         let most =
             self.limits.minutes.filter(|most| !is_proven && self.limits.start_minutes.is_some_and(|start| start < *most))?;
         let ways: Vec<_> = self.ways.values().map(|(way, _)| way.name.as_str()).collect();
-        Some(format!(". With an account at {} that is at least 30 days old it is {most} minutes", ways.join(" or ")))
+        Some(format!(
+            ". With an account at {} that is at least 30 days old, or 30 days after you first came here, it is {most} minutes",
+            ways.join(" or ")
+        ))
     }
 
     /// Tells whoever looks after this server how much of the budget is used.
@@ -583,18 +599,18 @@ impl Accounts {
     pub async fn minutes(&self, account: &str) -> Result<(u32, Option<u32>), PluginError> {
         let Some((purse, is_proven)) = self.purse(account).await? else { return Ok((0, None)) };
         let used = self.used(used_key(&purse, Month::at(now()))).await?.1;
-        Ok((used.minutes, self.limits.of(is_proven)))
+        Ok((minutes(used.seconds), self.limits.of(is_proven)))
     }
 
     /// The minutes that each key of an account used in this month.
     pub async fn minutes_of_keys(&self, account: &str) -> Result<BTreeMap<String, u32>, PluginError> {
-        let mut minutes = BTreeMap::new();
+        let mut used = BTreeMap::new();
         if let Some((purse, _)) = self.purse(account).await? {
             for part in self.used(used_key(&purse, Month::at(now()))).await?.1.parts {
-                *minutes.entry(part.key.unwrap_or_default()).or_default() += part.minutes;
+                *used.entry(part.key.unwrap_or_default()).or_default() += part.seconds;
             }
         }
-        Ok(minutes)
+        Ok(used.into_iter().map(|(key, seconds)| (key, minutes(seconds))).collect())
     }
 
     pub async fn usage(&self, me: &str, account: &str) -> Result<Use, Refused> {
@@ -605,14 +621,17 @@ impl Accounts {
         let month = Month::at(now());
         let used = self.used(used_key(&purse, month)).await?.1;
         let mut by: Vec<Share> = Vec::new();
-        for Part { by: who, project, minutes, .. } in used.parts {
+        for Part { by: who, project, seconds, .. } in used.parts {
             let at = by.iter().position(|share| share.by.name == who.name && share.by.kind == who.kind).unwrap_or_else(|| {
                 by.push(Share { by: who, projects: BTreeMap::new() });
                 by.len() - 1
             });
-            *by[at].projects.entry(project).or_default() += minutes;
+            *by[at].projects.entry(project).or_default() += seconds;
         }
         by.sort_by_key(|share| std::cmp::Reverse(share.projects.values().sum::<u32>()));
+        for time in by.iter_mut().flat_map(|share| share.projects.values_mut()) {
+            *time = minutes(*time);
+        }
         let bounds = self.machines.as_ref().map(|machines| Bounds {
             runs: self.limits.runs,
             minutes: self.limits.longest,
@@ -621,7 +640,7 @@ impl Accounts {
             days: self.keep_runs,
         });
         Ok(Use {
-            used: used.minutes,
+            used: minutes(used.seconds),
             of: self.limits.of(is_proven),
             renews: milliseconds(month.next().begins()),
             by,

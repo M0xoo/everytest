@@ -20,7 +20,7 @@ use std::{
 
 use everytest_protocol::phase;
 use reporters::{Format, Screen};
-pub use reporters::{Reporters, places};
+pub use reporters::{Reporters, places, with_added};
 use serde::Serialize;
 use serde_json::Value;
 pub use told::{Chosen, Known, Told};

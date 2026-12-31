@@ -155,7 +155,7 @@ impl Device {
     }
 
     /// Asks the helper, which is started when there is none.
-    async fn ask(&self, message: Value) -> Result<Value> {
+    pub async fn ask(&self, message: Value) -> Result<Value> {
         let mut helper = self.helper.lock().await;
         let mut running = match helper.take() {
             Some(running) => running,
@@ -286,6 +286,17 @@ impl Device {
     }
 
     /// Installs an app unless the device has exactly that, and answers its package.
+    /// Has [`install`](Self::install) look again when someone else may have removed the app.
+    pub async fn look_again(&self, file: &Path) -> Result<()> {
+        let mut installed = self.installed.lock().await;
+        if let Some((package, _)) = installed.get(file)
+            && self.adb.run(&format!("pm path {package}")).await?.code != 0
+        {
+            installed.remove(file);
+        }
+        Ok(())
+    }
+
     pub async fn install(&self, file: &Path) -> Result<String> {
         let content = tokio::fs::read(file).await;
         let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;

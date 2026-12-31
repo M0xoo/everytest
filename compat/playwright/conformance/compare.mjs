@@ -72,8 +72,11 @@ const onlyNative =
 // Playwright looks by the clock and types without waiting for the drawing. If it looks in the few milliseconds between an element
 // and its drawing, it fails here and passes when it tries again.
 // So does a check that nobody waits for, if its page closes before its first look.
+// And so does a click in a tab in the background, which may draw too little for it to see that the button stands still.
+const mayBeFlaky = ['late.spec.ts', 'front.spec.ts › clicks in a tab in the background'];
 const isByChance = (name) =>
-  verdicts.get(name) === 'passed' && ((name.startsWith('late.spec.ts') && reference.get(name) === 'flaky') || name.startsWith('not-awaited.spec.ts'));
+  verdicts.get(name) === 'passed' &&
+  ((mayBeFlaky.some((start) => name.startsWith(start)) && reference.get(name) === 'flaky') || name.startsWith('not-awaited.spec.ts'));
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((start) => name.startsWith(start))) continue;

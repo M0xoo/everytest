@@ -20,7 +20,7 @@ use everytest_protocol::{
     storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, Read, Restore, WRITE, Write},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::{
     sync::{Mutex, mpsc::UnboundedReceiver},
     time::timeout,

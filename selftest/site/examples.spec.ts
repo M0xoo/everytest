@@ -134,13 +134,13 @@ test('places an order', async ({ page }) => {
 
 for (const file of FILES) {
   const lines = blocks(file).filter((block) => block.lang === 'sh').flatMap((block) => block.code.split('\n'));
-  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test|profile)\b/.test(line));
+  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test|profile|appium)\b/.test(line));
   if (commands.length > 0) {
     test(`the commands of ${file}`, async ({ shop }) => {
       shop.write('it.spec.ts', "import { test } from 'everytest'; test('it', () => {});");
       const known = (await shop.run(['everytest', '--help'])).said;
       for (const command of commands) {
-        const given = command.match(/everytest ((?:check|stop|mcp|test|profile)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
+        const given = command.match(/everytest ((?:check|stop|mcp|test|profile|appium)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
         if (given[0] === 'profile') {
@@ -160,7 +160,7 @@ for (const file of FILES) {
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
   let help = '';
-  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile'], ['prove'], ['case'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
+  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile'], ['prove'], ['case'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore'], ['appium']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
   const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--strip-components', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];

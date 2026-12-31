@@ -21,7 +21,9 @@
   ] },
   { "title": "Coming from", "pages": [
     "playwright",
-    "cypress"
+    "cypress",
+    "maestro",
+    "appium"
   ] },
   { "title": "Run and fix", "pages": [
     "command-line",

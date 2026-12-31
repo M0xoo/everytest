@@ -46,6 +46,7 @@ function settle(config, root) {
     grepInvert: [project.grepInvert ?? config.grepInvert ?? []].flat(),
     dependencies: project.dependencies ?? [],
     teardown: project.teardown ?? null,
+    workers: project.workers,
     retries: project.retries ?? config.retries ?? 0,
     repeatEach: project.repeatEach ?? config.repeatEach ?? 1,
     timeout: project.timeout ?? config.timeout ?? 30_000,

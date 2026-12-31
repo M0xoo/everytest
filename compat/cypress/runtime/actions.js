@@ -248,8 +248,8 @@ const focusOn = (element) => {
   element.removeEventListener('focus', hear, { capture: true });
   return isHeard;
 };
-/** What is pressed and cannot have the focus, as something that is hidden by then, is told that it got it. */
-const focusByPress = (element) => {
+/** What cannot have the focus, as something that is hidden by then, is told that it got it. */
+const focusOrSay = (element) => {
   const { activeElement, body } = element.ownerDocument;
   if (focusOn(element)) return;
   if (activeElement !== body) activeElement?.blur();
@@ -285,7 +285,7 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
       } else {
         // It is said again when the page gave it the focus for this press.
         if (activeElement === focusable && had !== focusable) sayMoved(focusable, 'focus', 'focusin');
-        focusByPress(focusable);
+        focusOrSay(focusable);
       }
       hasFocus = true;
       placeCaret(element, activeElement);
@@ -469,22 +469,20 @@ action('select', async function (subject, wanted, options = {}) {
 
 // --- focus, forms, scrolling and single events ---
 
-action('focus', async function (subject, options = {}) {
+action('focus', async function (subject) {
   this.limit = Infinity;
   if (subject.length > 1) stop(`\`cy.focus()\` can only be called on a single element. Your subject contained ${subject.length} elements.`);
-  if (!isFocusable(subject[0])) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(subject[0])}\``);
-  await retry(() => {
-    const [element] = this.ask();
-    if (isDisabled(element)) stop(failure(this, `this element is \`disabled\`:\n\n\`${shortHtml(element)}\``));
-    const isThere = element.getRootNode().activeElement === element;
-    const isHeard = focusOn(element);
-    // It is said again of what has the focus already.
-    if (isThere) {
-      leave(element);
-      sayMoved(element, 'focus', 'focusin');
-    }
-    if (!isHeard && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
-  }, options.timeout ?? setting('defaultCommandTimeout'));
+  const [element] = subject;
+  const isWhole = ['body', 'html'].includes(nameOf(element));
+  if (!isFocusable(element) || element.matches(':is(input, button, select, textarea)[disabled]:not([tabindex], [contenteditable])')) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(element)}\``);
+  const isThere = element.getRootNode().activeElement === element;
+  if (isWhole) focusOn(element);
+  else focusOrSay(element);
+  // It is said again of what has the focus already.
+  if (isThere) {
+    leave(element);
+    sayMoved(element, 'focus', 'focusin');
+  }
   await settle();
 }, { subject: ['element', 'window'] });
 

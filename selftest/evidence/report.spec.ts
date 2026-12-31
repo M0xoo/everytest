@@ -81,6 +81,22 @@ test('tests can be found, on a phone too', async ({ made, page }) => {
   await expect(page.getByRole('main')).toBeHidden();
 });
 
+test('the page looks for files where the config or the variable says', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': `export default { reporter: [['html', { attachmentsBaseURL: 'https://files.test/config/' }]] };`,
+    'one.spec.ts': `import { test } from 'everytest';
+      test('attaches', async ({}, info) => { await info.attach('notes', { body: 'by hand', contentType: 'text/plain' }); });`,
+  });
+  const page = async (env = {}) => {
+    const run = await project.run([everytest, 'check', '--no-session'], { PLAYWRIGHT_HTML_OUTPUT_DIR: 'mine', ...env });
+    expect(run.exitCode).toBe(0);
+    return project.read('mine/index.html');
+  };
+  expect(await page()).toContain('"https://files.test/config/1"');
+  expect(await page({ PLAYWRIGHT_HTML_ATTACHMENTS_BASE_URL: 'https://files.test/' })).toContain('"https://files.test/1"');
+  expect(project.read('mine/data/1')).toBe('by hand');
+});
+
 test('a run replaces the files of the one before, and leaves others alone', async ({ project }) => {
   project.write({
     'one.spec.ts': `import { test } from 'everytest';

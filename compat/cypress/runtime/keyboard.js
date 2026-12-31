@@ -341,12 +341,14 @@ const typed = async (command, subject, text, options) => {
   }
   const isWhole = ['body', 'html'].includes(nameOf(first));
   const { document: doc } = page;
-  if (!isWhole && activeOf(doc) !== first && !(editableHost(first) && editableHost(first).contains(activeOf(doc)))) {
-    const { element, target, point } = await ready(command, options, undefined, { mayBeReadonly: false });
+  const isFocused = (element) => activeOf(doc) === element || Boolean(editableHost(element)?.contains(activeOf(doc)));
+  // A page may give it the focus while it is waited for.
+  const { element, target, point } = isWhole ? {} : await ready(command, options, undefined, { mayBeReadonly: false });
+  if (element && !isFocused(element)) {
     moveTo(options.force ? element : target, point);
     let isTold = false;
     press(options.force ? element : target, point, { isForced: Boolean(options.force), onFocus: (hasFocus) => { isTold = hasFocus; } });
-    if (options.force && !isTold && !isDisabled(element)) focusByPress(element);
+    if (options.force && !isTold && !isDisabled(element)) focusOrSay(element);
     // The keys go to what has the focus now, whatever that is.
     if (!options.force && [null, doc.body].includes(activeOf(doc))) {
       if (isTextField(first) || first.isContentEditable) stop(`\`cy.type()\` failed because it targeted a disabled element.\n\nThe element typed into was:\n\n  > ${shortHtml(first)}\n\nEnsure the element does not have an attribute named \`disabled\` before typing into it.`);
@@ -356,7 +358,7 @@ const typed = async (command, subject, text, options) => {
     if (field && isTextField(field) && !carets.has(field)) setCaret(field, field.value.length);
     await page.nextFrame();
     await breathe();
-  } else if (!isWhole) await ready(command, options, undefined, { mayBeReadonly: false });
+  }
   const now = isWhole ? null : command.ask()[0];
   if (now) rememberField(isTextField(now) ? now : activeOf(doc));
   if (pattern) {

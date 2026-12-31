@@ -105,6 +105,21 @@ test('a long test at the end', async ({ project }) => {
   expect(about(found, 'last-test', 1500).evidence).toContain('long');
 });
 
+test('a file whose tests run one after another while nothing else is left', async ({ project }) => {
+  const pause = (ms: number) => `async () => { await new Promise((done) => setTimeout(done, ${ms})); }`;
+  project.write({
+    'everytest.config.ts': 'export default {};',
+    'long.spec.ts': `import { test } from 'everytest';\n${times(4, pause(700))}`,
+    'short.spec.ts': `import { test } from 'everytest';\n${times(1, pause(100))}`,
+  });
+  expect((await project.check('-j2')).exitCode).toBe(0);
+  const told = JSON.parse((await project.run([everytest, 'profile', '--json'])).stdout);
+  expect(told.end.file).toBe('long.spec.ts');
+  const finding = about(told.findings, 'last-test', 1350);
+  expect(finding.evidence).toContain('the tests of long.spec.ts ran one after another');
+  expect(finding.change).toContain('--fully-parallel');
+});
+
 test('one worker on a computer that has room for more', async ({ project }) => {
   const processors = cpus().length;
   test.skip(processors < 4, 'half of the processors are not more than one worker');

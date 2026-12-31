@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Error, Filter, KEEP_AFTER, Options, Output, plugin,
+    Again, Error, Filter, KEEP_AFTER, Options, Output, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -248,6 +248,10 @@ impl Server {
         let mut options = Options {
             filters: filters(&asked.tests),
             grep: asked.grep,
+            again: Again {
+                finds: asked.projects.iter().flat_map(|name| ["--project".to_owned(), name.clone()]).collect(),
+                others: None,
+            },
             projects: asked.projects,
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,
@@ -293,8 +297,9 @@ impl Server {
 
     #[tool(
         description = "Say what the time of the last run went on, as JSON and without running anything again: whose time it was \
-                       (the app's, the tests', EveryTest's), the slowest tests and actions with their lines and reasons, what is \
-                       set up again and again, and which test held up the end.",
+                       (the app's, the tests', EveryTest's), and in `findings` what to change to make the run faster, with the line \
+                       and the time it would save. Also the slowest tests and actions with their lines and reasons, what is set up \
+                       again and again, and what held up the end.",
         annotations(title = "Profile a run", read_only_hint = true)
     )]
     async fn profile_run(&self, Parameters(asked): Parameters<ProfileRun>) -> CallToolResult {

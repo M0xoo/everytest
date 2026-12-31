@@ -311,7 +311,7 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
         }
     }
     let _ = fs::remove_file(&address);
-    let_go(&engine).await;
+    end(&engine).await;
     Ok(())
 }
 
@@ -345,10 +345,11 @@ pub fn create_private(folder: &Path) -> io::Result<()> {
     builder.recursive(true).create(folder)
 }
 
-/// Cleans up after a kept test, unless a run is going on. Right after one the engine is busy for a moment.
-async fn let_go(engine: &Mutex<Engine>) {
+/// Ends what the engine keeps, unless a run is going on. Right after one the engine is busy for a moment.
+async fn end(engine: &Mutex<Engine>) {
     if let Ok(mut engine) = timeout(Duration::from_secs(1), engine.lock()).await {
         engine.let_go().await;
+        engine.end().await;
     }
 }
 
@@ -386,7 +387,9 @@ async fn answer(
             // Only a run that goes on hears this. It stops its servers before it gives the turn away.
             turn.halted.notify_waiters();
             let _taken = timeout(Duration::from_secs(8), turn.taken.lock()).await;
-            let_go(engine).await;
+            end(engine).await;
+            // Only the end of this process hangs up. Until then Windows lets nobody delete its folder.
+            std::mem::forget((reader, writer));
             return false;
         }
         Ok(None) | Err(_) => return true,

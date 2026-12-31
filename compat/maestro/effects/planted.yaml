@@ -1,0 +1,26 @@
+# Bugs of the kind that say they passed and do it by half. `effects.py plant` puts them into maestro.ts for a build of its own,
+# where each is only on when PLANTED has its name. The effect that it is for then has to come out different.
+- name: only-the-first-time
+  effect: media
+  old: "await this.app.addMedia(files.map((file) => resolve(this.folder, file)));"
+  new: "if (!this.shared.hasAdded) await this.app.addMedia(files.map((file) => resolve(this.folder, file))); this.shared.hasAdded = true;"
+- name: beside-it
+  effect: tap
+  old: 'await target.tapAt({ ...place, held, times, apart: Math.max(Number(delay), this.platform === "web" ? TAPS_APART : 0) }, patience(given));'
+  new: 'await target.tapAt({ x: 0.5, y: 4, held, times, apart: Math.max(Number(delay), this.platform === "web" ? TAPS_APART : 0) }, patience(given));'
+- name: all-but-the-end
+  effect: type
+  old: "await this.app.type(String(text));"
+  new: "await this.app.type(String(text).slice(0, -1));"
+- name: how-many-is-ignored
+  effect: erase-some
+  old: "await this.app.eraseText(Number(charactersToErase));"
+  new: "await this.app.eraseText(50);"
+- name: arguments-are-ignored
+  effect: arguments
+  old: "await this.app.launch({ package: appId, clear: isTrue(clearState), permissions, arguments: values, stop });"
+  new: "await this.app.launch({ package: appId, clear: isTrue(clearState), permissions, stop });"
+- name: sides-swapped
+  effect: place
+  old: "await this.app.setLocation({ latitude: Number(latitude), longitude: Number(longitude) });"
+  new: "await this.app.setLocation({ latitude: Number(longitude), longitude: Number(latitude) });"

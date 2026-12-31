@@ -8,6 +8,7 @@ use std::{
 
 use everytest_engine::{Error, Ground, Result, Server, Step};
 use everytest_maestro::yaml::{self, Kind, Node};
+use serde_json::{Map, Value};
 
 pub const FILE: &str = "everytest.yml";
 
@@ -16,6 +17,8 @@ pub const FILE: &str = "everytest.yml";
 pub struct Recipe {
     /// Where the file is; commands run there.
     pub folder: PathBuf,
+    /// What starts a machine for each run. Without it, a run gets a folder of its own.
+    pub machine: Option<Machine>,
     pub setup: Vec<Setup>,
     pub services: Vec<Service>,
     pub app: Option<App>,
@@ -23,6 +26,13 @@ pub struct Recipe {
     /// The names of variables that tests and the app get from whoever starts the run.
     pub secrets: Vec<String>,
     pub needs: Vec<Need>,
+}
+
+/// A plugin for sandboxes, and what it is told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Machine {
+    pub plugin: String,
+    pub options: Map<String, Value>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -285,6 +295,7 @@ impl Reader<'_> {
     fn sandbox(&mut self, node: &Node, recipe: &mut Recipe) {
         for (name, value) in self.fields(node, "`sandbox`", SANDBOX, EXAMPLE) {
             match name {
+                "machine" => recipe.machine = self.machine(value),
                 "setup" => {
                     let steps = if let Kind::List(steps) = &value.kind { steps.as_slice() } else { std::slice::from_ref(value) };
                     recipe.setup = steps.iter().filter_map(|step| self.setup(step)).collect();
@@ -332,6 +343,25 @@ impl Reader<'_> {
                 );
             }
         }
+    }
+
+    fn machine(&mut self, node: &Node) -> Option<Machine> {
+        const EXAMPLE: &str = "machine: { plugin: vm, memory: 4096 }";
+        if node.entries().is_empty() {
+            return Some(Machine { plugin: self.text(node, "`machine`", "machine: vm")?, options: Map::new() });
+        }
+        let (mut plugin, mut options) = (None, Map::new());
+        for (key, name, value) in self.entries(node, "`machine`", EXAMPLE) {
+            match name {
+                "plugin" => plugin = Some(self.text(value, "`plugin`", "plugin: vm")?),
+                "from" => self.wrong(key, "`from` is for EveryTest itself, which keeps what `setup` made; take it out"),
+                _ => drop(options.insert(name.to_owned(), value.value(&str::to_owned))),
+            }
+        }
+        if plugin.is_none() {
+            self.wrong(node, format!("`machine` needs `plugin`, which starts it, like `{EXAMPLE}`"));
+        }
+        Some(Machine { plugin: plugin?, options })
     }
 
     fn setup(&mut self, node: &Node) -> Option<Setup> {
@@ -458,7 +488,7 @@ impl Reader<'_> {
     }
 }
 
-const SANDBOX: &[&str] = &["setup", "services", "app", "env", "secrets"];
+const SANDBOX: &[&str] = &["machine", "setup", "services", "app", "env", "secrets"];
 const APP: &str = "app:\n  run: npm run dev\n  ready: http://localhost:3000";
 const EXAMPLE: &str = "sandbox:\n  setup: { run: npm ci, when: [package-lock.json] }\n  app: { run: npm run dev, ready: \"http://localhost:3000\" }";
 
@@ -547,6 +577,7 @@ mod tests {
         let folder = project("all");
         let text = r#"
 sandbox:
+  machine: { plugin: vm, memory: 4096, network: [example.com], may-leave: "5" }
   setup:
     run: npm ci
     when: [package-lock.json]
@@ -565,6 +596,10 @@ needs:
         let app = |run: &str, ready: &str| App { run: run.to_owned(), ready: ready.to_owned(), within: 60_000 };
         let expected = Recipe {
             folder: folder.clone(),
+            machine: Some(Machine {
+                plugin: "vm".to_owned(),
+                options: serde_json::from_str(r#"{ "memory": 4096, "network": ["example.com"], "may-leave": "5" }"#).unwrap(),
+            }),
             setup: vec![Setup { run: "npm ci".to_owned(), when: When::Changed(vec!["package-lock.json".to_owned()]) }],
             services: vec![
                 Service::Plugin {
@@ -584,6 +619,8 @@ needs:
             ],
         };
         assert_eq!(read(text, &folder).unwrap(), expected);
+        let short = read("sandbox: { machine: vm }", &folder).unwrap();
+        assert_eq!(short.machine, Some(Machine { plugin: "vm".to_owned(), options: Map::new() }));
         assert_eq!(read("", &folder).unwrap(), Recipe { folder: folder.clone(), ..Recipe::default() });
         fs::remove_dir_all(folder).unwrap();
     }
@@ -618,6 +655,8 @@ needs:
         assert!(problems("text", "sandbox:\n  setup: npm ci")[0].starts_with("2: `setup` has to be like\n\n      setup:\n"));
         assert!(problems("ready", "sandbox:\n  app: { run: x, ready: 3000 }")[0].contains("not `3000`"));
         assert_eq!(problems("twice", "sandbox:\n  env: { A: 1, A: 2 }"), ["2: `A` is there twice; keep one of them"]);
+        assert!(problems("machine", "sandbox:\n  machine: { memory: 4096 }")[0].starts_with("2: `machine` needs `plugin`"));
+        assert!(problems("from", "sandbox:\n  machine: { plugin: vm, from: a }")[0].contains("take it out"));
         assert!(problems("syntax", "sandbox:\n  app: { run: x\n")[0].contains(": "));
     }
 

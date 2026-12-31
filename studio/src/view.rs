@@ -4,6 +4,7 @@ use jiff::ZonedDateTime;
 use rune::{Cx, El, ScrollSpec, col, el, row, text, text_input};
 
 use crate::{
+    board,
     model::{Status, Test, short},
     panel,
     past::{End, Past},
@@ -14,8 +15,8 @@ use crate::{
     words,
 };
 
-const SIDE: f32 = 236.0;
-const EDGE: f32 = 8.0;
+pub const SIDE: f32 = 236.0;
+pub const EDGE: f32 = 8.0;
 pub const TOP: f32 = 44.0;
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -23,7 +24,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let lights = cx.titlebar_inset();
     let whole = row().w_full().h_full().fill(paint.window);
-    if state.root.is_none() {
+    if state.team.is_shown {
+        return board::view(state, paint, whole, (width, height), lights);
+    }
+    if state.root.is_none() && state.opened.is_none() {
         return whole.child(welcome(state, paint));
     }
     let side = if state.hides_side { 0.0 } else { SIDE };
@@ -65,7 +69,12 @@ fn welcome(state: &State, paint: Paint) -> El {
                 .wrap(),
         )
         .child(el().h(10.0))
-        .child(row().child(button(paint, "open", "Open a folder", Some(Icon::Folder), "⌘O", true, State::ask_for_folder)));
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(paint, "open", "Open a folder", Some(Icon::Folder), "⌘O", true, State::ask_for_folder))
+                .child(button(paint, "team", "Runs of the team", Some(Icon::List), "", false, |state, _| state.show_team())),
+        );
     if !state.recent.is_empty() {
         inside = inside.child(el().h(14.0)).child(label("Opened before", SMALL, paint.faint));
     }
@@ -96,6 +105,26 @@ fn welcome(state: &State, paint: Paint) -> El {
         );
     }
     col().w_full().h_full().window_drag().center().child(inside)
+}
+
+/// Whose runs the window is about.
+pub fn switch(paint: Paint, is_team: bool) -> El {
+    let part = |key: &str, name: &str, is_on: bool, on: fn(&mut State)| {
+        let part = press(key, name, move |state, _| on(state)).checked(is_on).grow(1.0).h(24.0).center().radius(5.0);
+        let part = if is_on { part.fill(paint.raised).border(1.0, paint.line) } else { part };
+        part.child(label(name, BODY, if is_on { paint.ink } else { paint.soft }).a11y_hidden())
+    };
+    row()
+        .key("whose")
+        .h(28.0)
+        .mx(8.0)
+        .mb(6.0)
+        .padding(2.0)
+        .shrink()
+        .radius(7.0)
+        .fill(paint.up)
+        .child(part("mine", "Mine", !is_team, State::show_mine))
+        .child(part("team", "Team", is_team, State::show_team))
 }
 
 fn runs_on(test: &Test) -> Icon {
@@ -225,6 +254,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .h(height)
         .shrink()
         .child(top)
+        .child(switch(paint, false))
         .child(find)
         .child(el().h(4.0).shrink())
         .child(list)
@@ -439,7 +469,8 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);
-    if let Some(Opened { past, .. }) = &state.opened {
+    if let Some(Opened { past, is_of_team, .. }) = &state.opened {
+        let back = if *is_of_team { "Back to the team" } else { "Back to now" };
         let day = past.day(ZonedDateTime::now().date());
         let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
         let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
@@ -449,18 +480,20 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
         return bar
             .child(inside)
             .child(
-                press("now", "Back to now", |state, _| state.back_to_now())
+                press("now", back, |state, _| state.leave_run())
                     .h(26.0)
                     .px(10.0)
                     .shrink()
                     .center()
                     .radius(6.0)
                     .hover_fill(paint.up)
-                    .child(label("Back to now", BODY, paint.soft).a11y_hidden()),
+                    .child(label(back, BODY, paint.soft).a11y_hidden()),
             )
             .child(el().w(6.0).shrink())
             .child(if state.can_run_again() {
                 button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+            } else if *is_of_team {
+                el()
             } else {
                 label("Not in the project any more", BODY, paint.faint).shrink()
             });

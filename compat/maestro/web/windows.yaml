@@ -1,0 +1,5 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- tapOn: "Other window"
+- assertVisible: "The second one"

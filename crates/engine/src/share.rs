@@ -376,7 +376,9 @@ impl Round<'_> {
             self.hands[machine].open.extend(given);
             self.send(machine, lines);
         }
-        if self.pool.is_empty() && self.hands.iter().all(|hand| hand.is_gone || hand.open.is_empty()) {
+        // One that is away may be lost with the files of its tests, and then somebody has to run them again.
+        let is_done = |hand: &Hand| hand.is_gone || hand.open.is_empty() && hand.away.is_none();
+        if self.pool.is_empty() && self.hands.iter().all(is_done) {
             self.is_closed = true;
             (0..self.hands.len()).for_each(|machine| self.send(machine, vec![None]));
         }
@@ -535,6 +537,11 @@ mod tests {
                         }
                     }
                     say(News::Idle { workers: 1, lines: count, now: SystemTime::now() });
+                    if does(machine, "rest").is_none() {
+                        say(News::Away(true));
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        return say(News::Over(Err("it burned down".to_owned())));
+                    }
                 }
             });
         }
@@ -580,6 +587,18 @@ mod tests {
         assert!(passed && said.contains("23 passed"), "{said}");
         assert!(said.contains("! m0 is gone: it burned down. The "), "{said}");
         assert!((0..22).all(|index| did.contains(&(1, format!("t{index}")))));
+    }
+
+    #[tokio::test]
+    async fn others_wait_for_one_that_is_away_after_its_tests() {
+        // So few that each has its part at once.
+        let mut tests = vec![test(1, "setup", "setup")];
+        tests.extend((0..4).map(|index| test(0, &format!("t{index}"), &index.to_string())));
+        let does: Does = |machine, title| (machine == 1 || title != "rest").then_some(Status::Passed);
+        let (passed, said, did) = shared(tests, 0, does).await;
+        assert!(passed && said.contains("5 passed"), "{said}");
+        assert!(said.contains("! m0 is gone: it burned down. The "), "{said}");
+        assert!((0..4).all(|index| did.contains(&(1, format!("t{index}")))));
     }
 
     #[tokio::test]

@@ -83,7 +83,9 @@ struct Entry<'a> {
 
 /// Whether a test's first error says that its time was up.
 pub fn is_out_of_time(message: &str) -> bool {
-    message.starts_with("Test timeout of ") || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
+    message.starts_with("Test timeout of ")
+        || message.starts_with("Fixture \"") && message.contains("\" timeout of ")
+        || message.starts_with('"') && message.contains("\" hook timeout of ")
 }
 
 /// A test that ran once.

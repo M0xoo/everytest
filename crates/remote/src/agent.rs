@@ -8,24 +8,28 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader as Lines, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, made, parts::Line, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, session, session::Reply};
 use tokio::{
-    io::BufReader,
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
     sync::mpsc,
     task::spawn_blocking,
-    time::{interval, sleep},
+    time::{interval, sleep, timeout},
 };
 
 use crate::{
     files::{Draft, Pieces, compare, left},
+    plugin::{apart, is_ours, locate},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
+/// How long a plugin may take to end what it started once the connection is gone.
+const FAREWELL: Duration = Duration::from_secs(10);
 /// How often it says that it is there.
 const PULSE: Duration = Duration::from_secs(2);
 /// How often it looks for news of a run.
@@ -72,9 +76,7 @@ impl Home {
         // First, so that nobody takes this one for unused.
         File::create(base.join(USED)).map_err(failed)?;
         forget_unused(&home.join("everytest"), UNUSED);
-        let root = root.canonicalize().map_err(failed)?;
-        #[cfg(windows)]
-        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = paths::canonical(&root).map_err(failed)?;
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
         Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })
@@ -157,12 +159,14 @@ pub enum Act {
     Leave,
     /// Says whether another one of these is still running.
     Alone,
+    /// Starts a plugin that came with EveryTest, and passes on what goes to it and comes from it.
+    Plugin,
 }
 
 impl Act {
     /// How many bytes [`Act::Leave`] writes.
     pub const LAST_WORDS: usize = 300_000;
-    const ALL: [Self; 5] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone];
+    const ALL: [Self; 6] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::Plugin];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -171,6 +175,7 @@ impl Act {
             Self::Silence => "silence",
             Self::Leave => "leave",
             Self::Alone => "alone",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -181,6 +186,9 @@ pub async fn act(name: &str) -> Result<()> {
     let act = act.ok_or_else(|| Error::Setup(format!("there is no agent \"{name}\"")))?;
     if act == Act::Serve {
         return serve().await;
+    }
+    if act == Act::Plugin {
+        return pass_on().await;
     }
     println!("{GREETING}{{\"variables\":[]}}");
     let (mut stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
@@ -203,7 +211,7 @@ pub async fn act(name: &str) -> Result<()> {
         Act::Silence => {
             let _ = std::io::copy(&mut stdin, &mut std::io::sink());
         }
-        Act::Echo | Act::Serve => {
+        Act::Echo | Act::Serve | Act::Plugin => {
             let mut buffer = vec![0; 64 * 1024];
             while let Ok(count @ 1..) = std::io::Read::read(&mut stdin, &mut buffer) {
                 stdout.write_all(&buffer[..count]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -211,6 +219,54 @@ pub async fn act(name: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Passes everything between the other side and the plugin that it names in its first line, until one of them hangs up.
+async fn pass_on() -> Result<()> {
+    let failed = |source| Error::Io { context: "the connection is gone".to_owned(), source };
+    println!("{GREETING}{{\"variables\":[]}}");
+    let (mut stdin, mut stdout) = (BufReader::new(tokio::io::stdin()), tokio::io::stdout());
+    let mut name = String::new();
+    stdin.read_line(&mut name).await.map_err(failed)?;
+    let started = beside_us(name.trim());
+    let mut answer = serde_json::to_vec(&started.as_ref().err()).unwrap_or_default();
+    answer.push(b'\n');
+    stdout.write_all(&answer).await.map_err(failed)?;
+    stdout.flush().await.map_err(failed)?;
+    let Ok(mut plugin) = started else { return Ok(()) };
+    let (Some(mut input), Some(mut output)) = (plugin.stdin.take(), plugin.stdout.take()) else { return Ok(()) };
+    let there = async move {
+        let _ = tokio::io::copy_buf(&mut stdin, &mut input).await;
+    };
+    let back = async {
+        let mut piece = vec![0; 64 * 1024];
+        while let Ok(count @ 1..) = output.read(&mut piece).await {
+            if stdout.write_all(&piece[..count]).await.is_err() || stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::pin!(back);
+    tokio::select! {
+        () = &mut back => {}
+        // Its machine has to end before it does, and it hears that nobody is there any more.
+        () = there => {
+            let _ = timeout(FAREWELL, back).await;
+        }
+    }
+    let _ = timeout(FAREWELL, plugin.wait()).await;
+    // Someone may still hold the other end of stdin, and reading from it cannot be given up.
+    std::process::exit(0)
+}
+
+/// Starts the plugin `name`, or says why not. Only one that came with EveryTest: nobody agreed to run another one here.
+fn beside_us(name: &str) -> std::result::Result<Child, String> {
+    let program = locate(name, Path::new(".")).filter(|program| is_ours(program));
+    let program = program.ok_or_else(|| format!("no plugin `{name}` came with EveryTest"))?;
+    let mut command = Command::new(program);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+    apart(&mut command);
+    command.spawn().map_err(|error| format!("the plugin `{name}` does not start: {error}"))
 }
 
 /// Does what the other side orders, over stdin and stdout, until it hangs up.
@@ -440,7 +496,7 @@ fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
         begun => begun?,
     };
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = std::process::Command::new(env::current_exe()?);
     let mut process = session::detached(command.arg("tell").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))?;
     let telling = serde_json::to_vec(&Telling { tells, log })?;
     process.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(&telling))

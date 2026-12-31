@@ -127,6 +127,9 @@ pub struct Options {
     /// What has to be there before them.
     #[serde(default)]
     pub ground: Ground,
+    /// Whether the steps of `ground` are all there is to do.
+    #[serde(default)]
+    pub only_set_up: bool,
     pub color: bool,
     /// Whether somebody is at the terminal, to open a report for.
     #[serde(default)]
@@ -386,6 +389,7 @@ impl Engine {
             None => options.ground.set_up(&options.env, &self.crew.launcher.console).await,
         };
         let outcome = match is_set_up {
+            Ok(()) if options.only_set_up => Ok(Outcome::Finished(true)),
             Ok(()) => run(&mut self.crew, options, waited).await,
             Err(error) => Err(error),
         };

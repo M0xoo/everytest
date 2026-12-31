@@ -12,6 +12,7 @@ mod native;
 mod node;
 mod output;
 pub mod parts;
+pub mod paths;
 pub mod plugin;
 mod plugins;
 pub mod profile;

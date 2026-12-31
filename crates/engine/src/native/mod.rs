@@ -92,7 +92,7 @@ use line::Line;
 use modules::Modules;
 use steps::RunningTest;
 use tracing::Tracers;
-use value::{Fields, Place, Scope, Stop, Value};
+use value::{Place, Scope, Stop, Value};
 
 /// How deep the functions of a test can call each other depends on this.
 const STACK: usize = 64 * 1024 * 1024;
@@ -122,6 +122,8 @@ struct World {
     tracers: Tracers,
     declaring: RefCell<Option<Rc<Suite>>>,
     test: RefCell<Option<Rc<RunningTest>>>,
+    /// What a hook has instead that runs when no test does.
+    hook: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
     table: RefCell<Option<Table>>,
     project: RefCell<Option<Rc<config::Project>>>,
@@ -152,7 +154,7 @@ impl World {
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
         }
-        let environment = Value::object(Fields::new());
+        let environment = Value::Object(Rc::new(value::Object { ignores_case: cfg!(windows), ..value::Object::default() }));
         globals.declare(&"process".into(), process::process(&directory, environment.clone()));
         Rc::new(Self {
             directory,
@@ -174,6 +176,7 @@ impl World {
             tracers: Tracers::default(),
             declaring: RefCell::default(),
             test: RefCell::default(),
+            hook: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
             project: RefCell::default(),
@@ -219,8 +222,8 @@ impl World {
 
     /// Something went wrong where nothing waits for it, such as in a timer.
     fn blame(&self, stop: Stop) {
-        if let Some(test) = self.test() {
-            test.give_up(stop);
+        if let Some(running) = self.test().or_else(|| self.hook.borrow().clone()) {
+            running.give_up(stop);
         }
     }
 

@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn options_of_cypress() {
         assert_eq!(args("--spec a.cy.js,b/{c,d}.cy.js"), ["--cypress", r#"{"spec":["a.cy.js","b/{c,d}.cy.js"]}"#]);
-        assert_eq!(args("-e a=1,b=2 -c video=false"), ["--cypress", r#"{"config":"video=false","env":"a=1,b=2"}"#]);
+        assert_eq!(args("-e a=1,b=2 -c video=false"), ["--cypress", r#"{"env":"a=1,b=2","config":"video=false"}"#]);
         assert_eq!(args("--config-file cypress.config.js --headless -b chrome"), ["--config", "cypress.config.js"]);
         assert_eq!(args("--reporter spec -q"), ["--reporter", "list", "-q"]);
         assert_eq!(args("-x a=1"), ["--cypress", r#"{"expose":"a=1"}"#]);

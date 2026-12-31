@@ -12,7 +12,6 @@ use std::{
 use everytest_protocol::Json;
 use everytest_protocol::event::RUNS;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
@@ -26,8 +25,8 @@ use crate::{
     schedule::{Group, Schedule},
     secrets::Secrets,
     selection::{
-        changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, waited_last,
-        weighs_without_skipped,
+        Listed, changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, shuffle,
+        waited_last, weighs_without_skipped,
     },
     web_server::{Running, WebServer},
     worker::{
@@ -53,8 +52,16 @@ pub struct Filter {
 impl Filter {
     /// Whether it is about this file. It is a part of its path, or a regular expression for one.
     pub fn matches(&self, path: &str) -> bool {
-        path.contains(&self.file) || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
+        in_either_spelling(path, |path| {
+            path.contains(&self.file)
+                || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
+        })
     }
+}
+
+/// Whether a path is meant. Windows knows two ways to write one.
+pub fn in_either_spelling(path: &str, means: impl Fn(&str) -> bool) -> bool {
+    means(path) || cfg!(windows) && means(&path.replace('\\', "/"))
 }
 
 impl From<&str> for Filter {
@@ -75,11 +82,23 @@ pub struct Options {
     pub filters: Vec<Filter>,
     pub grep: Option<String>,
     pub grep_invert: Option<String>,
+    /// Only the tests that a list names.
+    #[serde(default)]
+    pub only_listed: Option<Vec<Listed>>,
+    /// Those of a list are left out.
+    #[serde(default)]
+    pub not_listed: Vec<Listed>,
     pub projects: Vec<String>,
     /// Whether projects run without those they depend on.
     pub no_deps: bool,
     /// Only what failed last time.
     pub last_failed: bool,
+    /// Where the last failures are, as Playwright writes them, instead of in our own file.
+    #[serde(default)]
+    pub last_run: Option<PathBuf>,
+    /// The seed of a random order.
+    #[serde(default)]
+    pub shuffle: Option<String>,
     /// Only what changed since this commit.
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
@@ -117,31 +136,39 @@ pub struct Options {
     /// Whether to tell which folder that is.
     #[serde(default)]
     pub tells_where: bool,
+    #[serde(default)]
+    pub again: Again,
+}
+
+/// What a command needs beside the place of a test to run it again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    /// The options without which the test is not found there.
+    pub finds: Vec<String>,
+    /// All others, to ask for the same. `None` if no command can.
+    pub others: Option<Vec<String>>,
 }
 
 impl Options {
     /// The same, for all tests.
     fn anywhere(&self) -> Self {
-        Self { filters: Vec::new(), grep: None, grep_invert: None, last_failed: false, only_changed: None, ..self.clone() }
+        Self {
+            filters: Vec::new(),
+            grep: None,
+            grep_invert: None,
+            only_listed: None,
+            not_listed: Vec::new(),
+            last_failed: false,
+            only_changed: None,
+            shuffle: None,
+            ..self.clone()
+        }
     }
 
-    /// Whether they only choose tests, so that a command with the place of a test asks for the same.
-    fn is_plain(&self) -> bool {
-        let plain = Self {
-            overrides: json!({}),
-            keep_after: if self.keeps_always() { self.keep_after } else { Some(KEEP_AFTER) },
-            env: self.env.clone(),
-            color: self.color,
-            interactive: self.interactive,
-            record: true,
-            ..Self::default()
-        };
-        self.anywhere() == plain
-    }
-
-    /// Whether a test waits however soon it stopped.
-    fn keeps_always(&self) -> bool {
-        self.keep_after == Some(0)
+    /// The file for the last failures that somebody named, seen from the folder the command runs in.
+    fn last_run(&self, directory: &Path) -> Option<PathBuf> {
+        let from_env = || self.env.get("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE").filter(|file| !file.is_empty()).map(PathBuf::from);
+        self.last_run.clone().or_else(from_env).map(|file| directory.join(file))
     }
 }
 
@@ -203,6 +230,7 @@ impl Kept {
             options.color = false;
             options.interactive = false;
             options.kept_back = Vec::new();
+            options.again = Again::default();
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -400,6 +428,11 @@ impl Engine {
         self.crew.stop().await;
     }
 
+    /// Has the plugins end, and says which of them did not by themselves.
+    pub async fn end(&mut self) -> Vec<String> {
+        self.crew.launcher.plugins.end().await
+    }
+
     /// Lets a kept test clean up after itself.
     pub async fn let_go(&mut self) {
         if let Some(kept) = self.kept.take() {
@@ -492,8 +525,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
                 kept.config.shard,
             );
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
-            report.is_plain = options.is_plain();
-            report.keeps_always = options.keeps_always();
+            report.again.clone_from(&options.again);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test, 0, true));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -553,6 +585,8 @@ struct Wanted {
     filters: Vec<Filter>,
     grep: Option<String>,
     grep_invert: Option<String>,
+    only_listed: Option<Vec<Listed>>,
+    not_listed: Vec<Listed>,
     kept_back: Vec<PathBuf>,
 }
 
@@ -653,6 +687,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
+        only_listed: options.only_listed.clone(),
+        not_listed: options.not_listed.clone(),
         kept_back: options.kept_back.clone(),
     };
     let mut tests = finder.select(wanted, &config, options, &console).await?;
@@ -691,7 +727,9 @@ fn empty(folder: &Path, config: &Config, directory: &Path, console: &Console) ->
         found => found.map_err(failed())?.file_type(),
     };
     if !kind.is_dir() {
-        return fs::remove_file(folder).map_err(failed());
+        // Windows deletes a link to a folder as it does a folder.
+        let gone = fs::remove_file(folder).or_else(|error| fs::remove_dir(folder).map_err(|_| error));
+        return gone.map_err(failed());
     }
     let folder = fs::canonicalize(folder).map_err(failed())?;
     let test_folders = config.described["projects"].as_array().into_iter().flatten();
@@ -723,7 +761,11 @@ impl Finder<'_> {
     /// The tests this run can and should execute.
     async fn select(&mut self, wanted: Wanted, config: &Config, options: &Options, console: &Console) -> Result<Vec<Test>> {
         let projects = &config.projects;
-        let is_all = wanted.filters.is_empty() && wanted.grep.is_none() && wanted.grep_invert.is_none();
+        let is_all = wanted.filters.is_empty()
+            && wanted.grep.is_none()
+            && wanted.grep_invert.is_none()
+            && wanted.only_listed.is_none()
+            && wanted.not_listed.is_empty();
         let asked_for = wanted.projects.clone();
         let collected = self.find(wanted.clone()).await?;
         if collected.has_only && config.forbid_only {
@@ -740,10 +782,6 @@ impl Finder<'_> {
             tests.iter_mut().for_each(|test| test.retries = 0);
         }
         let found = tests.len();
-        if options.last_failed {
-            let failed = failed_last(&config.root).ok_or_else(|| Error::Setup("there is no last run to go by".into()))?;
-            keep_failed(&mut tests, &failed, projects, &config.root);
-        }
         if let Some(reference) = &options.only_changed {
             let changed = options.changed.clone().map_or_else(|| changed_since(reference, &config.root), Ok)?;
             keep_changed(&mut tests, &changed);
@@ -758,6 +796,15 @@ impl Finder<'_> {
             tests.retain(|test| !everywhere.contains(&test.project));
             keep_shard(&mut tests, shard, weighs_without_skipped(&config.root))?;
         }
+        if options.last_failed {
+            let file = options.last_run(&self.crew.launcher.directory).unwrap_or_else(|| config.root.join(LAST_RUN));
+            match failed_last(&file) {
+                Some(failed) => keep_failed(&mut tests, &failed, projects, &config.root),
+                None => {
+                    console.error_line(format_args!("  ! There is no last run in {}, so nothing is left out", file.display()))
+                }
+            }
+        }
         divide(&mut tests, workers);
         is_all &= tests.len() == found;
 
@@ -768,14 +815,26 @@ impl Finder<'_> {
         if !needed.is_empty() && !(is_all && needed.is_subset(&asked_for)) {
             tests.retain(|test| !needed.contains(&test.project));
             let kept_back = options.kept_back.clone();
-            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None, kept_back };
+            let all = Wanted {
+                projects: needed.clone(),
+                filters: Vec::new(),
+                grep: None,
+                grep_invert: None,
+                only_listed: None,
+                not_listed: Vec::new(),
+                kept_back,
+            };
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
             tests.sort_by(|a, b| (a.project, a.file.as_os_str()).cmp(&(b.project, b.file.as_os_str())));
         }
         tests.retain(is_wanted);
-        let is_fine = options.pass_with_no_tests || options.only_changed.is_some() || config.shard.is_some();
+        let is_fine = options.pass_with_no_tests
+            || options.only_changed.is_some()
+            || options.only_listed.is_some()
+            || !options.not_listed.is_empty()
+            || config.shard.is_some();
         if tests.is_empty() && !is_fine {
             return Err(Error::Setup(self.nothing_found(wanted, config).await?));
         }
@@ -1055,9 +1114,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
-    report.is_plain = options.is_plain();
-    report.keeps_always = options.keeps_always();
-    let mut schedule = Schedule::new(tests, &config.projects)?;
+    report.again.clone_from(&options.again);
+    report.last_run = options.last_run(&crew.launcher.directory);
+    let mut schedule = match &options.shuffle {
+        None => Schedule::new(tests, &config.projects)?,
+        Some(seed) => {
+            console.error_line(format_args!("  In a random order; for the same one again: --shuffle={seed}"));
+            let mut tests = tests.to_vec();
+            shuffle(&mut tests, seed);
+            Schedule::new(&tests, &config.projects)?
+        }
+    };
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
     let count = worker_count(config.workers.as_deref())?.min(schedule.width());
@@ -1559,8 +1626,8 @@ impl Crew {
     }
 
     async fn collect(&mut self, worker: WorkerId, wanted: Wanted) -> Result<Collected> {
-        let Wanted { projects, filters, grep, grep_invert, kept_back } = wanted;
-        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, kept_back });
+        let Wanted { projects, filters, grep, grep_invert, only_listed, not_listed, kept_back } = wanted;
+        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, only_listed, not_listed, kept_back });
         self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 
@@ -1714,25 +1781,19 @@ mod tests {
     }
 
     #[test]
+    fn finds_files_by_a_part_of_their_path() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        for part in ["tests/a.spec.ts", "shop/tests", "A\\.spec"] {
+            assert!(Filter::from(part).matches(&file.to_string_lossy()), "{part}");
+        }
+        assert!(!Filter::from("tests/b.spec.ts").matches(&file.to_string_lossy()));
+    }
+
+    #[test]
     fn counts_workers() {
         assert_eq!(worker_count(Some("3")).unwrap(), 3);
         assert!(worker_count(Some("1%")).unwrap() >= 1);
         assert!(worker_count(Some("many")).is_err());
-    }
-
-    #[test]
-    fn a_terminal_is_no_option() {
-        let options = Options {
-            overrides: json!({}),
-            keep_after: Some(KEEP_AFTER),
-            interactive: true,
-            color: true,
-            record: true,
-            ..Options::default()
-        };
-        assert!(options.is_plain());
-        assert!(Options { keep_after: Some(0), ..options.clone() }.is_plain());
-        assert!(!Options { no_deps: true, ..options }.is_plain());
     }
 
     fn turn(index: TestIndex, attempt: u32) -> Turn {

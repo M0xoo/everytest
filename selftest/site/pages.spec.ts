@@ -37,7 +37,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
   const copy = mkdtempSync('/tmp/everytest-site-');
   cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
   symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
-  for (const file of ['install.ps1', 'install.sh']) cpSync(join(ROOT, file), join(copy, file));
+  for (const file of ['install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
   const build = (features: Record<string, boolean>, show = '') => {
     writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
     return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });
@@ -118,8 +118,8 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark']] as const) {
-  test(`every page fits ${width} pixels, ${theme}`, async ({ site, page }) => {
+for (const [width, theme, text = 100] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark'], [390, 'dark', 200]] as const) {
+  test(`every page fits ${width} pixels, ${theme}, text at ${text} %`, async ({ site, page }) => {
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(`${page.url()}: ${error.message}`));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
@@ -128,6 +128,7 @@ for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1
     for (const path of PATHS) {
       await page.goto(`http://site.test/${path}`);
       expect(await page.locator('html').getAttribute('data-theme')).toBe(theme);
+      await page.addStyleTag({ content: `html { font-size: ${text}% }` });
       const wide = await page.evaluate(() => {
         for (const part of document.querySelectorAll<HTMLElement>('[hidden]')) if (part.dataset.way) part.hidden = false;
         const scrolls = [...document.querySelectorAll('pre')].filter((code) => code.scrollWidth > code.clientWidth + 1);

@@ -279,3 +279,65 @@ test('orders', () => { shop.${name}(); expect(shop.said).toBe('placed'); });
   expect(proven.text).toContain('passed 2 of 2 times');
   expect(proven.text).toContain('Proven');
 });
+
+test('a repair of tests that hang is proven without their whole time', async ({ client, project }) => {
+  const git = (...given: string[]) => project.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@example.com', ...given]);
+  const spec = (name: string, mode = '') => `import { appendFileSync } from 'node:fs';
+import { test, expect } from '@playwright/test';
+${mode}
+test.beforeEach(() => appendFileSync(${JSON.stringify(project.at('state'))}, test.info().timeout + ' '));
+const html = '<button onclick="document.body.append(\\'placed\\')">Buy</button>';
+test('orders', async ({ page }) => {
+  await page.setContent(html);
+  await page.getByRole('button', { name: '${name}' }).click();
+  await expect(page.getByText('placed')).toBeVisible();
+});
+test('orders again', async ({ page }) => {
+  await page.setContent(html);
+  await page.getByRole('button', { name: '${name}' }).click();
+  await expect(page.getByText('placed')).toBeVisible();
+});
+`;
+  const limits = () => project.read('state').trim().split(' ').map(Number);
+  project.write({
+    'small/.gitignore': '.everytest\ntest-results\n',
+    'small/everytest.config.ts': 'export default { timeout: 12000, fullyParallel: true };\n',
+    'small/orders.spec.ts': spec('Order'),
+  });
+  await git('init', '--quiet', '--initial-branch', 'main', 'small');
+  await git('-C', 'small', 'add', '--all');
+  await git('-C', 'small', 'commit', '--quiet', '-m', 'begin');
+  const prove = async () => (await client.call('prove', { directory: 'small', since: 'HEAD' })).text;
+
+  project.write({ 'small/orders.spec.ts': spec('Buy'), state: '' });
+  const proven = await prove();
+  expect(proven).toContain('Proven');
+  expect(proven.match(/hangs at `[^`]*Order[^`]*`\. This is an early answer: it had 5\.0 s and not its whole time/g)).toHaveLength(2);
+  expect(proven.match(/without `await page[^`]*click\(\);` in line \d+, orders\.spec\.ts:\d+ fails, as it should/g)).toHaveLength(2);
+  // Three times each as they are, then once as they were, and once without the click.
+  expect(limits()).toEqual([12000, 12000, 12000, 12000, 12000, 12000, 5000, 5000, 5000, 5000]);
+
+  // The first that fails keeps the second from running, which then runs alone.
+  project.write({ 'small/orders.spec.ts': spec('Buy', "test.describe.configure({ mode: 'serial' });") });
+  expect((await prove()).match(/fails, as it should/g)).toHaveLength(2);
+});
+
+test('only an early answer takes a slow test for one that hangs', async ({ client, project }) => {
+  const git = (...given: string[]) => project.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@example.com', ...given]);
+  const spec = (wait: string) => `import { test, expect } from '@playwright/test';
+test('orders', async ({ page }) => {
+  await page.setContent('<button onclick="setTimeout(() => document.body.append(\\'placed\\'), ${wait})">Order</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByText('placed')).toBeVisible({ timeout: 9000 });
+});
+`;
+  project.write({ 'playwright.config.ts': 'export default {};\n', '.gitignore': 'cache\n.everytest\ntest-results\n', 'orders.spec.ts': spec('6500') });
+  await git('init', '--quiet', '--initial-branch', 'main');
+  await git('add', '--all');
+  await git('commit', '--quiet', '-m', 'begin');
+  project.write({ 'orders.spec.ts': spec('0') });
+
+  expect((await client.call('prove', { since: 'HEAD' })).text).toContain('This is an early answer');
+  const whole = await project.run([everytest, 'prove', '--since', 'HEAD']);
+  expect(whole.stdout).toContain('nothing failed before either');
+});

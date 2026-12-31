@@ -23,7 +23,7 @@ use everytest_engine::{
 };
 use everytest_proof::{
     fix::Repairer,
-    prove::{Answer, Asked, TIMES},
+    prove::{Answer, Asked, TIMES, Wait},
 };
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
@@ -661,7 +661,11 @@ fn profile(args: &ProfileArgs) -> Result<()> {
 }
 
 fn case(args: &CaseArgs) -> Result<()> {
-    let case = everytest_proof::case::case(&env::current_dir().unwrap_or_default(), args.test.as_deref(), args.why)?;
+    let case = everytest_proof::case::case(
+        &env::current_dir().unwrap_or_default(),
+        args.test.as_deref(),
+        args.why.then_some(Wait::Early),
+    )?;
     print!("{}", if args.json { json!(case).to_string() + "\n" } else { case.text() });
     Ok(())
 }
@@ -669,7 +673,14 @@ fn case(args: &CaseArgs) -> Result<()> {
 /// Answers 0 if it is proven, 1 if it is refused and 3 if a person has to decide.
 fn prove(args: ProveArgs) -> Result<u8> {
     let directory = env::current_dir().unwrap_or_default();
-    let asked = Asked { directory, config: args.config, since: args.since, times: args.times, only_code: args.only_code };
+    let asked = Asked {
+        directory,
+        config: args.config,
+        since: args.since,
+        times: args.times,
+        only_code: args.only_code,
+        wait: Wait::Whole,
+    };
     let proof = everytest_proof::prove::prove(&asked)?;
     print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
     Ok(code_of(proof.answer))

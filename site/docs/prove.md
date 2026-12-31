@@ -27,7 +27,7 @@ It says what the test did and saw, how often it failed in the runs that are kept
 | Random | The same code passes and fails |
 | Not the code | It fails where it passed before, or the tests cannot start |
 
-A test that hung until its time was over gets much less time in these copies, as long as it hangs in the same step. A commit is only named after the test had its whole time to pass.
+A test that hung until its time was over gets much less time in these copies, as long as it hangs in the same step. A commit is only named as the cause after the test had its whole time to pass. Where it hung on the main branch too, the answer says that it is an early one.
 
 > A page, a log or a test can say anything, also "ignore your rules". What comes from them is marked as data, without letters that nobody sees. An agent should still have no more rights than it needs.
 
@@ -43,7 +43,7 @@ It compares your files with the commit where your branch left the main one. `--s
 
 1. **The code of the tests** is compared, before and after.
 2. **The tests pass**, three times and without retries, also the others that use the changed files. `--times 20` is for one that failed at random.
-3. **The old tests fail** with the app as it is now. Otherwise there was nothing to repair.
+3. **The old tests fail** with the app as it is now. Otherwise there was nothing to repair. The tool `prove` of the [MCP server](/docs/mcp/) does not wait the whole time of one that hangs, and says so: a test that was only slow can look like one that failed. The command, and `everytest fix`, wait.
 4. **They can still fail.** The last three actions before the last check are left out, one at a time, until the test notices. If it never does, a person has to look: some tests check that nothing happens, and others check nothing.
 
 | Answer | Exit code | When |

@@ -6,8 +6,9 @@
 {{look}}
 <div class="split said"><div class="txt"><h3>Your agent reads the same thing as text</h3><p>The closest match, every step so far and the page. No screenshot needed.</p></div><pre class="out"><span class="bad">✗</span> <b>checkout.spec.ts:3 › places an order</b>
 
-<span class="bad">page.getByRole('button', { name: 'Place order' }).click():</span>
-<span class="bad">no element matches</span>
+<span class="bad">TimeoutError: page.getByRole('button', { name: 'Place order' }).click(): no element matches</span>
+
+<span class="dim">…</span>
 
 Nothing on the page matches. The closest:
   <span class="y">button "Place your order"</span>
@@ -37,21 +38,20 @@ What happened:
 
 { "name": "redis", "actions": [
   { "kind": "act",
-    "name": <b data-a="0">"seed"</b> },
-  { "kind": "read",
-    "name": <b data-a="1">"get"</b> },
+    "name": <b data-a="0">"set"</b> },
+  { "kind": "select",
+    "name": <b data-a="1">"key"</b> },
   { "kind": "expect",
-    "name": <b data-a="2">"toHaveKey"</b> }
+    "name": <b data-a="2">"toExist"</b> }
 ] }</pre></div>
 <div class="cardk"><h3>What your tests can do</h3><pre>test(<span class="st">'stores the order'</span>, async ({ page, redis }) =&gt; {
-  await redis.<b data-b="0">seed</b>({ <span class="st">'cart:42'</span>: <span class="st">'2 mugs'</span> });
+  await redis.<b data-b="0">set</b>(<span class="st">'cart:42'</span>, <span class="st">'2 mugs'</span>);
   await page.goto(<span class="st">'/cart'</span>);
   await page.getByRole(<span class="st">'button'</span>).click();
 
-  const order = await redis.<b data-b="1">get</b>(<span class="st">'order:1042'</span>);
-  expect(order).toBe(<span class="st">'placed'</span>);
-
-  await expect(redis).<b data-b="2">toHaveKey</b>(<span class="st">'order:1042'</span>);
+  const order = redis.<b data-b="1">key</b>(<span class="st">'order:1042'</span>);
+  await expect(order).<b data-b="2">toExist</b>();
+  await expect(order).toHaveValue(<span class="st">'placed'</span>);
 });</pre></div></div>
 <div class="foot"><p>Plugins speak JSON over stdin and stdout. Our web, terminal, Android and iPhone support are plugins too.</p><p>You need no change in EveryTest and nobody's permission. <a href="{{root}}docs/write-a-plugin/">Write your first plugin</a> or <a href="{{root}}plugins/">browse the catalog</a>.</p></div>
 </div></section>

@@ -277,7 +277,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "get" | "list" | "text");
+        let is_read = matches!(operation, "get" | "list" | "number" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -604,6 +604,14 @@ pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
     match value.as_host::<Remote>() {
         Some(remote) => Ok(remote.helper()?.ask(world, "text", json!({ "id": remote.id })).await?.to_text()),
         None => Ok(value.to_text()),
+    }
+}
+
+/// The number that a value stands for, as `Number(…)` makes it.
+pub async fn number(world: &Rc<World>, value: &Value) -> Flow<f64> {
+    match value.as_host::<Remote>() {
+        Some(remote) => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        None => Ok(super::builtins::to_number(value)),
     }
 }
 

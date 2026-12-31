@@ -464,7 +464,7 @@ impl Translator<'_> {
             if !declaration.kind.is_var() {
                 return (pattern, self.body(body));
             }
-            self.keep_variables(&pattern, at);
+            self.keep_variables(&pattern, declaration.declarations[0].id.span());
             assign(pattern, at, value)
         } else {
             let mut targets = Vec::new();
@@ -530,12 +530,17 @@ impl Translator<'_> {
                 out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
                 continue;
             }
-            self.keep_variables(&pattern, at);
+            self.keep_variables(&pattern, variable.id.span());
             out.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(Expr { at, kind: assign(pattern, at, value) }) }));
         }
     }
 
-    fn keep_variables(&mut self, pattern: &Pattern, at: Position) {
+    fn keep_variables(&mut self, pattern: &Pattern, span: Span) {
+        let at = self.at(span);
+        // It would keep the parts, and not the variables.
+        if ["=>", "function"].iter().any(|function| span.source_text(self.lines.source).contains(function)) {
+            self.obstacle(span, "a function in what a `var` takes apart");
+        }
         let mut found = Vec::new();
         names(pattern, &mut found);
         self.variables.extend(found.into_iter().map(|name| (name, at)));

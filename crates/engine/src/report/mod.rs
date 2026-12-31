@@ -28,6 +28,7 @@ use crate::{
     aside::Aside,
     event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
+    run::Again,
     runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestIndex, TestResult},
 };
@@ -64,10 +65,8 @@ pub struct Report<'a> {
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
-    /// Whether the command that a failure names is all that was asked for.
-    pub is_plain: bool,
-    /// Whether that command needs `--continue always` to carry on.
-    pub keeps_always: bool,
+    /// The options of the command that a failure names.
+    pub again: Again,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -257,8 +256,7 @@ impl<'a> Report<'a> {
             places,
             done: 0,
             workers: 1,
-            is_plain: false,
-            keeps_always: false,
+            again: Again::default(),
             stopped: None,
         }
     }
@@ -537,11 +535,15 @@ impl<'a> Report<'a> {
         text.extend(result.views.iter().map(sight));
         let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
-        let always = if result.kept && self.is_plain && self.keeps_always { "--continue always " } else { "" };
-        let _ = write!(text, "\n    Run it again: everytest check {on}{always}{}:{}", file.display(), test.line);
+        let place = format!("{}:{}", file.display(), test.line);
+        let place = quoted(&place, cfg!(windows)).unwrap_or(place);
+        let finds = self.repeated(&self.again.finds);
+        let _ = write!(text, "\n    Run it again: everytest check {on}{place}{}", finds.as_deref().unwrap_or_default());
         if result.kept {
+            let others = finds.and(self.again.others.as_ref()).and_then(|others| self.repeated(others));
+            text.push_str(others.as_deref().unwrap_or_default());
             text.push_str("\n    It waits where it stopped, for ten minutes");
-            text.push_str(if self.is_plain {
+            text.push_str(if others.is_some() {
                 ": this command carries on from there."
             } else {
                 ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
@@ -553,6 +555,18 @@ impl<'a> Report<'a> {
     /// How the test is called on the screen.
     fn name(&self, test: &Test, has_tags: bool) -> String {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
+    }
+
+    /// Options for the command line, unless they would show a secret.
+    fn repeated(&self, options: &[String]) -> Option<String> {
+        let mut all = String::new();
+        for word in options {
+            if self.cleaned(word.clone()) != *word {
+                return None;
+            }
+            let _ = write!(all, " {}", quoted(word, cfg!(windows))?);
+        }
+        Some(all)
     }
 
     fn cleaned(&self, mut said: String) -> String {
@@ -605,6 +619,9 @@ impl<'a> Report<'a> {
             attempts: usize,
             #[serde(flatten)]
             place: Option<Place>,
+            /// The tries before the last one.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            tried: Vec<Tried>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
@@ -618,9 +635,16 @@ impl<'a> Report<'a> {
             /// Milliseconds since the run began.
             began: u128,
         }
+        #[derive(Serialize)]
+        struct Tried {
+            #[serde(flatten)]
+            place: Place,
+            duration: f64,
+        }
         let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
         let place =
             |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
+        let tried = |run: &Run| Tried { place: place(run), duration: run.result.duration };
         let tests = self
             .entries
             .iter()
@@ -631,6 +655,7 @@ impl<'a> Report<'a> {
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
                 place: entry.runs.last().map(place),
+                tried: entry.runs.iter().rev().skip(1).rev().map(tried).collect(),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
@@ -770,6 +795,19 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
     }
 }
 
+/// A word as a shell has to be given it. `None` if PowerShell and cmd would need different ones.
+fn quoted(word: &str, on_windows: bool) -> Option<String> {
+    let harmless = if on_windows { r"_-.:/=+\" } else { "_-.,:/=@%+" };
+    if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || harmless.contains(c)) {
+        return Some(word.to_owned());
+    }
+    if !on_windows {
+        return Some(format!("'{}'", word.replace('\'', r"'\''")));
+    }
+    let is_same_in_both = !word.contains(['"', '$', '`', '%', '“', '”', '„']) && !word.ends_with('\\');
+    is_same_in_both.then(|| format!("\"{word}\""))
+}
+
 fn indent(text: &str, by: usize) -> String {
     let space = " ".repeat(by);
     text.lines().map(|line| if line.is_empty() { String::new() } else { format!("{space}{line}") }).collect::<Vec<_>>().join("\n")
@@ -789,4 +827,25 @@ fn milliseconds(value: f64) -> String {
 
 fn seconds(duration: Duration) -> String {
     format!("{:.2}s", duration.as_secs_f64())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn quotes_for_the_shell_of_the_system() {
+        let all = |on_windows| {
+            let words = ["a.spec.ts:3", "html,list", "my config.ts", "Ada's phone", "$HOME", r"some folder\", ""];
+            words.map(|word| quoted(word, on_windows).unwrap_or_else(|| "none".into()))
+        };
+        assert_eq!(
+            all(false),
+            ["a.spec.ts:3", "html,list", "'my config.ts'", r"'Ada'\''s phone'", "'$HOME'", r"'some folder\'", "''"]
+        );
+        assert_eq!(
+            all(true),
+            ["a.spec.ts:3", r#""html,list""#, r#""my config.ts""#, r#""Ada's phone""#, "none", "none", r#""""#]
+        );
+    }
 }

@@ -395,7 +395,9 @@ impl Round<'_> {
         }
         for test in 0..self.tests.len() {
             self.tries.remove(&(machine, test));
-            if self.states[test].machine == Some(machine) {
+            // What does not run again keeps what is known of it.
+            let runs_again = !self.is_full && !self.abandoned.contains(&self.tests[test].project);
+            if self.states[test].machine == Some(machine) && runs_again {
                 self.report.forget(&self.tests[test]);
                 self.states[test] = State::default();
                 let is_over = |machine: &usize| self.tries.get(&(*machine, test)).is_some_and(|tries| tries.iter().any(|t| t.1));

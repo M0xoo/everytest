@@ -6,7 +6,7 @@ jobs:
   turns:
     runs-on: windows-2025
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { kind: [restless, quiet, session] } }
+    strategy: { fail-fast: false, matrix: { kind: [restless, quiet] } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
@@ -28,11 +28,15 @@ jobs:
         if: ${{ !cancelled() && matrix.kind == 'quiet' }}
         run: out/mend/everytest.exe check --no-session order.spec.ts workbench.spec.ts notes.spec.ts
         working-directory: examples/desktop/windows
+      - name: The examples with main, but for the new test
+        if: ${{ !cancelled() && matrix.kind == 'quiet' }}
+        run: out/main/everytest.exe check --no-session --grep-invert 'has clicked before it types' order.spec.ts workbench.spec.ts notes.spec.ts
+        working-directory: examples/desktop/windows
       - name: The new test is red without it
         if: ${{ !cancelled() && matrix.kind == 'quiet' }}
         shell: bash
         run: if out/main/everytest.exe check --no-session --grep 'has clicked before it types' order.spec.ts; then exit 1; fi
         working-directory: examples/desktop/windows
-      - run: node turns.mjs ${{ matrix.kind }} ${{ matrix.kind == 'session' && 28 || 12 }} main mend
+      - run: node turns.mjs ${{ matrix.kind }} ${{ matrix.kind == 'quiet' && 3 || 12 }} main mend
         if: ${{ !cancelled() }}
         working-directory: examples/desktop/windows

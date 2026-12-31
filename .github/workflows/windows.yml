@@ -2,7 +2,7 @@ name: Windows
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [plugins/desktop/**, crates/**, examples/desktop/windows/**, Cargo.lock, .github/workflows/windows.yml]
+    paths: [plugins/desktop/**, crates/**, examples/desktop/windows/**, selftest/windows/**, Cargo.lock, .github/workflows/windows.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,6 +59,8 @@ jobs:
           sed -i 's/shop.order()/shop.buy()/' a.spec.ts
           "$everytest" prove --since HEAD | tee "$RUNNER_TEMP/said"
           grep Proven "$RUNNER_TEMP/said"
+      - run: node --test selftest/windows/command.mjs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       - run: ./build.ps1
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/desktop/windows

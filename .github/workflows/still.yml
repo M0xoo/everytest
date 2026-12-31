@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: new-1, id: a099b1ce9db9d3622b0bba7d2e4021389c45632b }
-          - { name: new-2, id: a099b1ce9db9d3622b0bba7d2e4021389c45632b }
+          - { name: new-1, id: 554a54fd8110adb874d1d57006da7cfc96f7b650 }
+          - { name: new-2, id: 554a54fd8110adb874d1d57006da7cfc96f7b650 }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60

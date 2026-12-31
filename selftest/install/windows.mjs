@@ -156,6 +156,19 @@ test('the installer itself, cut anywhere, does nothing', () => {
   assert.equal(existsSync(join(path, '.everytest')), false);
 });
 
+test('goes away with what the guide says, also while a session of another folder is kept', () => {
+  const { path, project, bin, install, run } = user();
+  install();
+  const guide = readFileSync(join(import.meta.dirname, '../../site/docs/getting-started.md'), 'utf8');
+  const [, remove] = guide.match(/^```powershell\r?\n(everytest stop[^`]*)```/m);
+  const env = { ...process.env, USERPROFILE: path, CI: undefined };
+  const checked = spawnSync(join(bin, 'everytest.exe'), ['check'], { cwd: project, env, encoding: 'utf8' });
+  assert.match(checked.stdout, /1 passed/);
+  const { all } = run(`$env:Path = '${bin};' + $env:Path; cd $env:USERPROFILE\n${remove}`);
+  assert.match(all, /stopped 1 session/);
+  for (const folder of ['.everytest', '.cache/everytest']) assert.equal(existsSync(join(path, folder)), false, all);
+});
+
 test('says what is wrong', () => {
   const { install, run } = user();
   const nowhere = install({ EVERYTEST_DOWNLOADS: `${server}/nowhere` });

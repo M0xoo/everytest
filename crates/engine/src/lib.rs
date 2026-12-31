@@ -38,6 +38,7 @@ pub use event::{Event, run as describe};
 pub use ground::{Ground, Server, Service, Step, made};
 pub use native::is_script;
 pub use output::Output;
+pub use report::show::show;
 pub use run::{Again, Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::cache;
 pub use selection::{Listed, changed_since};

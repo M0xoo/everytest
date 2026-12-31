@@ -116,3 +116,41 @@ for (const runtime of [null, 'node']) {
     });
   }
 }
+
+// Each value is known in another way: by its name, as `cy.env` gives it, and by the field it is typed into.
+const CYPRESS = `it('has it by name', () => {
+  cy.wrap({ token: Cypress.env('apiToken') }).should('have.property', 'token', 'another');
+});
+it('is given it', () => {
+  cy.env(['given']).then(({ given }) => {
+    throw new Error('not ' + given);
+  });
+});
+it('types it', () => {
+  cy.document().then((document) => {
+    document.body.innerHTML = '<input id="name"><input id="password" type="password" oninput="document.querySelector(\\'p\\').textContent = value"><p></p>';
+  });
+  cy.get('#name').type('typed-by-ada');
+  cy.get('#password').type(Cypress.env('word') + '{enter}');
+  cy.get('p').should('have.text', 'nothing');
+});
+`;
+
+for (const reporter of ['list', 'json', 'junit', 'blob']) {
+  test(`secrets of a Cypress project, ${reporter}`, async ({ project }) => {
+    project.write({
+      'package.json': '{ "devDependencies": { "cypress": "15.21.2" } }',
+      'cypress.config.js': 'module.exports = { e2e: { supportFile: false, defaultCommandTimeout: 200 } };',
+      'cypress/e2e/a.cy.js': CYPRESS,
+    });
+    Object.assign(project.env, { CYPRESS_apiToken: `${SECRET}-a`, CYPRESS_given: `${SECRET}-b`, CYPRESS_word: `${SECRET}-c` });
+    const { said, exitCode } = await project.check(`--reporter=${reporter}`);
+    expect(exitCode).toBe(1);
+    expect(said).not.toContain(SECRET);
+
+    const run = project.read('.everytest/last-run.json');
+    for (const text of ["to have property 'token' of 'another', but got '•••'", 'not •••', "but the text was '•••'"]) expect(run).toContain(text);
+    const files = filesIn(project.directory).filter((path) => !path.endsWith('.cy.js'));
+    expect(files.filter((path) => read(path).includes(SECRET))).toEqual([]);
+  });
+}

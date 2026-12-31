@@ -27,6 +27,8 @@ It says what the test did and saw, how often it failed in the runs that are kept
 | Random | The same code passes and fails |
 | Not the code | It fails where it passed before, or the tests cannot start |
 
+A test that hung until its time was over gets much less time in these copies, as long as it hangs in the same step. A commit is only named after the test had its whole time to pass.
+
 > A page, a log or a test can say anything, also "ignore your rules". What comes from them is marked as data, without letters that nobody sees. An agent should still have no more rights than it needs.
 
 ## Prove it
@@ -39,7 +41,7 @@ everytest prove
 
 It compares your files with the commit where your branch left the main one. `--since HEAD` compares with the last commit. Then it runs the tests in copies of the project, not in your folder. A failed test that still [waits there](/docs/carry-on/) is closed, as its server has the port that the copies need:
 
-1. **The code of the tests** is compared, before and after.
+1. **The code of the tests** is compared, before and after. `expect(await total.textContent()).toBe('5')` may become `await expect(total).toHaveText('5')`: that is the same check, and it waits.
 2. **The tests pass**, three times and without retries, also the others that use the changed files. `--times 20` is for one that failed at random.
 3. **The old tests fail** with the app as it is now. Otherwise there was nothing to repair.
 4. **They can still fail.** The last three actions before the last check are left out, one at a time, until the test notices. If it never does, a person has to look: some tests check that nothing happens, and others check nothing.

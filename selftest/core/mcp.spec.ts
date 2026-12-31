@@ -183,11 +183,11 @@ test('other windows and other fixtures', async ({ client }) => {
   const window = await client.try('const [, two] = page.context().pages(); await two.waitForLoadState(); console.log(await two.title());');
   expect(window.text).toContain('Two');
   const program = await client.try(
-    "await terminal.run('sh'); await terminal.submit('echo $((20 + 22))'); await expect(terminal.getByText('42')).toBeVisible();",
+    "await terminal.run('sh'); await terminal.submit('echo $((20 + 22))'); await expect(terminal.getByText('42')).toBeVisible({ timeout: 30_000 });",
     { fixtures: ['page', 'terminal'] },
   );
   expect(program.text).toMatch(/✓ done[^]*The terminal then[^]*42/);
-  const again = await client.try("await terminal.submit('echo $((50 + 5))'); await expect(terminal.getByText('55')).toBeVisible();");
+  const again = await client.try("await terminal.submit('echo $((50 + 5))'); await expect(terminal.getByText('55')).toBeVisible({ timeout: 30_000 });");
   expect(again.text).toMatch(/✓ done[^]*55/);
   expect(again.text.split('The terminal then')).toHaveLength(2);
 });

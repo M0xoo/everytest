@@ -32,6 +32,7 @@ libc.workspace = true
 everytest-protocol.workspace = true
 png.workspace = true
 windows.workspace = true
+windows-core.workspace = true
 
 [lints]
 workspace = true

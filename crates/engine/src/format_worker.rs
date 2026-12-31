@@ -356,6 +356,7 @@ impl Desk {
             Box::new(PageView {
                 url: String::new(),
                 title: String::new(),
+                unloaded: None,
                 missing: false,
                 similar: Vec::new(),
                 outline: page.lines().map(ToOwned::to_owned).collect(),

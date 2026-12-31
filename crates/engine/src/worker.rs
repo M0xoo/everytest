@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, phase, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -85,6 +85,10 @@ pub enum FromWorker {
         env: HashMap<String, String>,
     },
     Broken(Failure),
+    /// A fixture that belongs to no single test could not end.
+    NotCleanedUp {
+        why: String,
+    },
     /// Values to hide from now on.
     Secrets(Vec<String>),
     /// This worker cannot run what it was asked to, and another kind may.
@@ -293,6 +297,9 @@ pub struct Project {
     #[serde(default)]
     pub teardown: Option<String>,
     pub browser: String,
+    /// How many workers may run its tests at once.
+    #[serde(default)]
+    pub workers: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -504,13 +511,17 @@ impl TestResult {
             step.steps.iter_mut().for_each(|step| clean_step(step, mask));
         }
         self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        if let Some(unloaded) = self.page.as_mut().and_then(|page| page.unloaded.as_mut()) {
+            unloaded.find_step(&self.steps);
+        }
         clean_phases(&mut self.phases, mask);
         for Failure { message, snippet, .. } in &mut self.errors {
             [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
         }
         self.page_errors.iter_mut().for_each(|said| mask.clean(said));
-        if let Some(PageView { url, title, similar, outline, .. }) = self.page.as_deref_mut() {
+        if let Some(PageView { url, title, similar, outline, unloaded, .. }) = self.page.as_deref_mut() {
             [url, title].into_iter().chain(similar).chain(outline).for_each(|said| mask.clean(said));
+            unloaded.iter_mut().for_each(|unloaded| mask.clean(&mut unloaded.url));
         }
         for SubjectView { view: View { title, lines, .. }, .. } in &mut self.views {
             [title].into_iter().chain(lines).for_each(|said| mask.clean(said));
@@ -538,11 +549,39 @@ pub struct SubjectView {
     pub view: View,
 }
 
+/// An address that did not load.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Unloaded {
+    pub url: String,
+    /// The browser's name for the reason, such as `net::ERR_CONNECTION_REFUSED`.
+    pub error: Option<String>,
+    /// When it was asked for: how many milliseconds ago, and in a result since the test began.
+    pub asked: f64,
+    /// The step that asked for it.
+    #[serde(default)]
+    pub step: Option<String>,
+    #[serde(default)]
+    pub location: Option<Location>,
+}
+
+impl Unloaded {
+    fn find_step(&mut self, steps: &[Step]) {
+        let began = |step: &&Step| step.start <= self.asked && !step.title.starts_with("expect(");
+        if let Some(step) = steps.iter().rfind(began) {
+            (self.step, self.location) = (Some(step.title.clone()), step.location.clone());
+            self.find_step(&step.steps);
+        }
+    }
+}
+
 /// What a page showed.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PageView {
     pub url: String,
     pub title: String,
+    /// What should be there, if the browser shows an error instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unloaded: Option<Unloaded>,
     /// Nothing matched what the test was looking for.
     pub missing: bool,
     /// Elements that come close to it, best first.
@@ -582,6 +621,11 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
+}
+
+/// Whether an action was over before the app answered it.
+pub fn is_unanswered(phases: &[Phase]) -> bool {
+    phases.iter().any(|phase| phase.detail.as_deref() == Some(phase::UNANSWERED))
 }
 
 impl FromWorker {

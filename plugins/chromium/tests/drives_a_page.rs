@@ -903,8 +903,8 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
 }
 
-/// Serves `html` at `/`, a stream that never ends at `/events` and, for every other path, an answer that takes a while.
-/// Tells when it gave the last one.
+/// Serves `html` at `/`, a stream that never ends at `/events` and, at `/last`, an answer that takes a while. Tells when
+/// it gave that one. Chrome asks for an icon too, which does not count.
 fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -923,11 +923,12 @@ fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
                         write!(stream, "{head}: text/event-stream\r\n\r\ndata: x\n\n").unwrap();
                         thread::sleep(Duration::from_mins(1));
                     }
-                    _ => {
+                    "/last" => {
                         thread::sleep(Duration::from_millis(700));
                         *answered.lock().unwrap() = Some(Instant::now());
                         let _ = write!(stream, "{head}: text/html\r\nContent-Length: 1\r\n\r\nx");
                     }
+                    _ => write!(stream, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap(),
                 }
             });
         }

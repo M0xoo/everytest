@@ -46,7 +46,6 @@ pub struct Opened {
     program: PathBuf,
     target: Target,
     kinds: Vec<String>,
-    /// What nobody may read in an error.
     secrets: Vec<String>,
     running: Mutex<Arc<Running>>,
 }
@@ -54,6 +53,8 @@ pub struct Opened {
 struct Running {
     plugin: Plugin,
     session: SessionId,
+    /// What nobody may read in an error.
+    secrets: Vec<String>,
 }
 
 /// A program on a machine. It belongs to the plugin as it runs now, and not to one that is started again.
@@ -75,7 +76,27 @@ impl Running {
         let opened = plugin.open(target).await;
         let failed = |error: PluginError| hide(secrets, &format!("the plugin {name} does not start: {error}"));
         let (session, _) = opened.map_err(|error| Error::Setup(failed(error)))?;
-        Ok(Self { plugin, session })
+        Ok(Self { plugin, session, secrets: secrets.to_vec() })
+    }
+
+    /// Waits for an answer, but not for ever.
+    async fn answer<T>(
+        &self,
+        asked: impl Future<Output = std::result::Result<T, PluginError>>,
+    ) -> std::result::Result<T, PluginError> {
+        self.answer_within(PATIENCE, asked).await
+    }
+
+    async fn answer_within<T>(
+        &self,
+        patience: Duration,
+        asked: impl Future<Output = std::result::Result<T, PluginError>>,
+    ) -> std::result::Result<T, PluginError> {
+        let late = |_| PluginError::internal(format!("the plugin {} does not answer", self.plugin.manifest.name));
+        timeout(patience, asked).await.map_err(late)?.map_err(|mut error| {
+            error.message = hide(&self.secrets, &error.message);
+            error
+        })
     }
 }
 
@@ -119,10 +140,11 @@ impl Opened {
         let options = Map::from_iter([("machine".to_owned(), machine.into())]);
         let target = Target { directory: self.target.directory.clone(), options };
         let running = self.running().await?;
-        let (session, events) = running.plugin.open(&target).await?;
+        let (session, events) = running.answer(running.plugin.open(&target)).await?;
         let joined = Joined { running, session };
-        let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &Start { command }).await;
-        if let Err(error) = started {
+        let start = Start { command };
+        let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &start);
+        if let Err(error) = joined.running.answer(started).await {
             joined.end();
             return Err(error);
         }
@@ -141,18 +163,16 @@ impl Opened {
     ) -> std::result::Result<T, PluginError> {
         let running = self.running().await?;
         let asked = running.plugin.ask(Method::Call, Some(running.session), Some(action), params);
-        let late = |_| PluginError::internal(format!("the plugin {} does not answer", self.name));
-        let answer = timeout(patience, asked).await.map_err(late)?.map_err(|mut error| {
-            error.message = hide(&self.secrets, &error.message);
-            error
-        })?;
+        let answer = running.answer_within(patience, asked).await?;
         from_json(answer.as_deref())
     }
 }
 
 impl Joined {
     pub async fn pass_on(&self, data: Vec<u8>) -> std::result::Result<(), PluginError> {
-        self.running.plugin.ask(Method::Call, Some(self.session), Some(connection::WRITE), &Data { data }).await.map(|_| ())
+        let data = Data { data };
+        let written = self.running.plugin.ask(Method::Call, Some(self.session), Some(connection::WRITE), &data);
+        self.running.answer(written).await.map(|_| ())
     }
 
     pub fn end(&self) {

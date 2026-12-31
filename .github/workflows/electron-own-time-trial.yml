@@ -19,16 +19,15 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-chromium
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
         working-directory: compat/playwright/electron
-      - run: xvfb-run --auto-servernum node compare.mjs ../../../target/release/everytest 9
+      - run: xvfb-run --auto-servernum node compare.mjs ../../../target/release/everytest 3
         working-directory: compat/playwright/electron
       - name: What our time goes on
         if: ${{ !cancelled() }}
         working-directory: compat/playwright/electron
         run: |
           unset CI
-          for turn in 1 2 3; do
-            xvfb-run --auto-servernum ../../../target/release/everytest check --no-session --workers=1 tasks.spec.ts
-            ../../../target/release/everytest profile
+          for turn in 1 2 3 4 5 6 7 8 9; do
+            xvfb-run --auto-servernum ../../../target/release/everytest check --no-session --workers=1 tasks.spec.ts > said || { cat said; exit 1; }
+            ../../../target/release/everytest profile --trace "$RUNNER_TEMP/$turn.json"
           done
-          ../../../target/release/everytest profile --json | tee "$RUNNER_TEMP/profile.json" | head -c 60000
-          grep -q '"phase\|phases\|kind' "$RUNNER_TEMP/profile.json"
+          python3 ../../../trial/timeline.py "$RUNNER_TEMP"/?.json

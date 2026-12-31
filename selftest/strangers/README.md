@@ -1,0 +1,5 @@
+The programs were written by fresh coding agents who had the guide and nothing else, not the source and not our own plugins.
+Here they do the work in the place of ours, which are not even there: the tests run a copy of EveryTest without them.
+
+They stay as they were written, so that they also show whether a plugin from then goes on working. `sign-in-page.rb`,
+`ci-service.rb` and `other-machine.py` are what those agents tried their plugins with.

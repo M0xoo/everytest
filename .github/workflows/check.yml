@@ -234,6 +234,8 @@ jobs:
           pattern: '{programs,judge}'
           merge-multiple: true
       - run: tar -xzf programs.tar.gz && tar -xzf judge.tar.gz
+      - name: Let the machines of the sandbox use the processor
+        run: sudo chmod 666 /dev/kvm
       - run: node selftest/run.mjs ${{ matrix.parts }}
       # how the pages of the server look, for people to see
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

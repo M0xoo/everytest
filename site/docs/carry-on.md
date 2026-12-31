@@ -24,7 +24,7 @@ If it took a second or more to get to the step that fails, the test waits there,
 Pictures, videos and traces that the test asks for are written when it stops, and again when it was carried on.
 
 ```out
-  Carried on from where the test stopped, which saved 1.7s:
+  Carried on from where the test stopped:
   ✓ checkout.spec.ts:3 › places an order 20ms
   It passes from there on. Now the whole test from the start, which is the run that counts:
   ✓ checkout.spec.ts:3 › places an order 1.3s
@@ -44,7 +44,7 @@ Some servers only show a change after a restart. If the test still stops at the 
 
 ```out
   It stopped at the same step again, so `npm start` is restarted.
-  Carried on with the app as it is now, and 2 steps done again, which saved 1.7s:
+  Carried on with the app as it is now, and 2 steps done again:
 ```
 
 - A server that was already running is not restarted. Do that yourself.
@@ -66,6 +66,7 @@ It starts from the beginning, and says why, when carrying on could mislead:
 
 - An earlier step, a hook, the config, another file of the tests or the code around the test was changed. If its line moved too, run it by the new line.
 - The command has other options, or you ran something else in this folder in between. You can carry on from another terminal window.
+- The ten minutes are over.
 - The test stops at the same step again.
 - The test fails further on, after steps were done again. An order made twice, for example, can be the reason.
 - You changed the app, and the test uses more than one page, a terminal, a phone or another plugin.

@@ -153,20 +153,23 @@ async function pageMatcher(subject, name, not, args, defaults) {
   }
   const { timeout = defaults.timeout, ...options } = check.options ?? {};
   const title = `expect(${isLocator ? subject : 'page'})${not ? '.not' : ''}.${name}()`;
+  const typing = name === 'toHaveValue' && typeof args[0] === 'string' ? { title, hidden: title, text: args[0] } : undefined;
   return apiCall(title, async () => {
     try {
-      await page._call('expect', { ...check, options, target: isLocator ? subject.parts : undefined, matcher: name, not }, timeout);
+      await page._call('expect', { ...check, typing, options, target: isLocator ? subject.parts : undefined, matcher: name, not }, timeout);
     } catch (error) {
       if (error.code !== 'timeout') throw error;
       let received = error.message;
+      let is_secret = false;
       try {
-        ({ received } = JSON.parse(error.message));
+        ({ received, is_secret } = JSON.parse(error.message));
       } catch {
         // The page itself stopped answering, and says so.
       }
+      const shown = (value) => show(is_secret && value !== '' ? '•••' : value);
       const lines = [`${title} failed`, ''];
-      if (check.expected !== undefined) lines.push(`Expected: ${not ? 'not ' : ''}${show(check.expected)}`);
-      lines.push(`Received: ${show(received)}`, `Timeout:  ${timeLeft(timeout) < timeout ? 'end of test' : `${timeout}ms`}`);
+      if (check.expected !== undefined) lines.push(`Expected: ${not ? 'not ' : ''}${shown(check.expected)}`);
+      lines.push(`Received: ${shown(received)}`, `Timeout:  ${timeLeft(timeout) < timeout ? 'end of test' : `${timeout}ms`}`);
       throw new ExpectError(lines.join('\n'));
     }
   });

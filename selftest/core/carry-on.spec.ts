@@ -96,7 +96,7 @@ for (const runtime of ['', 'node']) {
       expect(first.said).toContain('It waits where it stopped');
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run();
-      expect(second.said).toMatch(/Carried on.*saved [1-9]\d*\.\ds/);
+      expect(second.said).toContain('Carried on from where the test stopped:\n');
       expect(second.carriedOn).toEqual([]);
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);
@@ -154,7 +154,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('second.html', 'wrong', 'right');
       const second = await shop.run();
-      expect(second.said).toMatch(/Starting over: it fails further on, after \d steps? (was|were) done again\./);
+      expect(second.said).toMatch(/Starting over: it failed further on, but after \d steps? (was|were) done again, which can be the reason\./);
       expect(second.said).not.toContain('✗');
       expect(second.carriedOn).toEqual(['GET /second', 'GET /count']);
       expect(second.exitCode).toBe(0);
@@ -211,7 +211,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('second.html', 'wrong', 'right');
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: the server was restarted, and an earlier step fails now.');
+      expect(second.said).toContain('Starting over: the server was restarted, and an earlier step failed when it was done again.');
       expect(second.carriedOn).toEqual(['GET /second', 'start', 'GET /second']);
       expect(second.afterwards).toEqual(['start', ...WHOLE_RUN]);
       expect(second.exitCode).toBe(0);
@@ -383,6 +383,25 @@ for (const runtime of ['', 'node']) {
       expect(shop.log()).toEqual(WHOLE_RUN);
     });
 
+    test('the app is fixed, and the test uses two pages: it starts over and says why', async ({ shop }) => {
+      shop.edit('a.spec.ts', "  await page.goto('/');", "  await (await page.context().newPage()).goto('/');\n  await page.goto('/');");
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run();
+      expect(second.said).toContain('Starting over: the test uses more than one page, and only one can be loaded again.');
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('the next run says that a test no longer waits', async ({ project, shop }) => {
+      await shop.run();
+      await project.stop();
+      const told = 'This run is from the start, and a.spec.ts:7 no longer waits: its time is over, or its session has ended.';
+      expect((await shop.run('a.spec.ts:7')).said).toContain(told);
+      await project.stop();
+      expect((await shop.run('--continue=never')).said).not.toContain('no longer waits');
+      expect((await shop.run()).said).not.toContain('no longer waits');
+    });
+
     test('it can be turned off', async ({ shop }) => {
       const first = await shop.run('--continue', 'never');
       expect(first.said).not.toContain('It waits where it stopped');
@@ -396,6 +415,7 @@ test('the line it was at has another test now', async ({ shop }) => {
   shop.edit('a.spec.ts', 'const started', '\nconst started');
   const { said, exitCode } = await shop.run('a.spec.ts:7');
   expect(said).toContain('no tests found at a.spec.ts:7. There are tests at a.spec.ts:8\n');
+  expect(said).not.toContain('Starting over');
   expect(exitCode).toBe(1);
 });
 
@@ -440,6 +460,26 @@ test('names it', async ({ page }) => {
   await expect(page).toHaveTitle('Three', { timeout: 100 });
 });
 `;
+
+test('a test of a program starts over when it did not change itself', async ({ project }) => {
+  project.write({ 'a.spec.ts': `import { test, expect } from 'everytest';
+test('says it', async ({ terminal }) => {
+  await terminal.run('echo One');
+  await expect(terminal.getByText('Two')).toBeVisible({ timeout: 100 });
+});
+` });
+  expect((await project.checkAgain('--continue=always')).stdout).toContain('It waits where it stopped');
+  expect((await project.checkAgain('--continue=always')).stdout)
+    .toContain('Starting over: the test uses a terminal, an app or another plugin, and only a page can be loaded again.');
+});
+
+test('the command of the report carries on a test that is kept however soon it stops', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  const { stdout } = await project.checkAgain('--continue=always');
+  expect(stdout).toMatch(/Run it again: everytest check --continue always a\.spec\.ts:2\n +It waits where it stopped, for ten minutes: this command/);
+  project.edit('a.spec.ts', "'Three'", "'Two'");
+  expect((await project.checkAgain('--continue', 'always', 'a.spec.ts:2')).stdout).toContain('Carried on');
+});
 
 test('the report says which steps were not done again', async ({ project }) => {
   project.write({ 'a.spec.ts': STOPS });

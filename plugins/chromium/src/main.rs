@@ -56,7 +56,7 @@ use windows::{Watch, keep_downloads};
 /// A page that takes longer to leave is replaced instead.
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How many sessions in a row make up for one more tab to share. The first page in it takes up to 100 ms longer, and each
+/// How many sessions in a row make up for a second tab to share. The first page in it takes up to 100 ms longer, and each
 /// session after that begins some 10 ms sooner, as it need not wait until the last one's tab is reset.
 const WORTH_A_TAB: usize = 20;
 
@@ -89,27 +89,26 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
 struct Spares {
     ready: VecDeque<JoinHandle<Result<Prepared>>>,
     forecast: Forecast,
-    /// Whether there is one more than run at once.
-    has_one_more: bool,
+    /// Whether sessions that share their tab take turns with two.
+    takes_turns: bool,
 }
 
 impl Default for Spares {
     fn default() -> Self {
-        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0, config: None }, has_one_more: true }
+        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0, config: None }, takes_turns: false }
     }
 }
 
 impl Spares {
-    /// Sessions that share their tabs only take turns with one more if there are enough of them.
-    fn expect(&mut self, forecast: Forecast, is_isolated: bool) {
-        self.has_one_more = is_isolated || forecast.sessions >= forecast.at_once * WORTH_A_TAB;
+    /// Only one after the other: where several run at once, the browser is busy enough without the second tab.
+    fn expect(&mut self, forecast: Forecast) {
+        self.takes_turns = forecast.at_once == 1 && forecast.sessions >= WORTH_A_TAB;
         self.forecast = forecast;
     }
 
     fn stock(&mut self, cdp: &Arc<Cdp>) {
         // A quick test can end before the next session is ready, so there is one more behind it.
-        let wanted = self.forecast.at_once + usize::from(self.has_one_more);
-        while self.ready.len() < self.forecast.sessions.min(wanted) {
+        while self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
             self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp), None)));
         }
     }
@@ -436,12 +435,12 @@ impl Desk {
         }
     }
 
-    /// A reset tab that was set up the same way. It waits for one that is still being reset unless there is one more.
+    /// A reset tab that was set up the same way. It waits for one that is still being reset unless they take turns.
     async fn reuse(&self, config: &Config) -> Option<Prepared> {
         loop {
             let has_spare = config.proxy.is_none() && {
                 let spares = self.spares.lock().unwrap();
-                spares.has_one_more && spares.ready.iter().any(JoinHandle::is_finished)
+                spares.takes_turns && spares.ready.iter().any(JoinHandle::is_finished)
             };
             let used = {
                 let mut used = self.used.lock().unwrap();
@@ -798,7 +797,7 @@ impl Plugin for Chromium {
                 desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
             }
             let mut spares = desk.spares.lock().unwrap();
-            spares.expect(forecast, config.isolate);
+            spares.expect(forecast);
             spares.stock(&cdp);
         }
         // It has started once it answers.
@@ -1273,26 +1272,13 @@ mod tests {
         assert_eq!(known, [(0, "tab"), (1, "worker")]);
     }
 
-    /// What is made ready for `sessions` in turn, four at once.
-    fn spares_for(sessions: usize, is_isolated: bool) -> Spares {
-        let mut spares = Spares::default();
-        spares.expect(Forecast { sessions, at_once: 4, config: None }, is_isolated);
-        spares
-    }
-
-    #[tokio::test]
-    async fn one_more_shared_tab_is_made_only_if_enough_sessions_use_it() {
-        let tabs = [(24, false), (80, false), (24, true)].map(|(sessions, is_isolated)| {
-            let mut spares = spares_for(sessions, is_isolated);
-            spares.stock(&Cdp::new().0);
-            spares.ready.len()
-        });
-        assert_eq!(tabs, [4, 5, 5]);
-    }
-
     /// Opens one of `sessions` that share their tabs, while the last tab is `used` and another is ready, and says in which
     /// it is.
-    async fn shared_context(sessions: usize, used: impl FnOnce(Prepared) -> JoinHandle<Option<Prepared>>) -> ContextId {
+    async fn shared_context(
+        sessions: usize,
+        at_once: usize,
+        used: impl FnOnce(Prepared) -> JoinHandle<Option<Prepared>>,
+    ) -> ContextId {
         let (cdp, commands) = Cdp::new();
         tokio::spawn(agree(Arc::clone(&cdp), commands, |_| None));
         let tab = async |name: &str| {
@@ -1302,7 +1288,7 @@ mod tests {
         let (last, spare) = (tab("last").await, tab("spare").await);
         let config = Config { isolate: false, ..Config::default() };
         let desk = Desk::new(&Launch::default());
-        *desk.spares.lock().unwrap() = spares_for(sessions, false);
+        desk.spares.lock().unwrap().expect(Forecast { sessions, at_once, config: None });
         desk.spares.lock().unwrap().ready.push_back(tokio::spawn(async { Ok(spare) }));
         desk.used.lock().unwrap().push(Used { config: config.clone(), tab: used(last) });
         rest().await;
@@ -1312,23 +1298,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_does_not_wait_for_a_tab_that_is_being_reset_while_one_more_is_ready() {
-        let context = shared_context(80, |_| tokio::spawn(std::future::pending())).await;
+        let context = shared_context(80, 1, |_| tokio::spawn(std::future::pending())).await;
         assert_eq!(context.0.as_deref(), Some("spare"));
     }
 
     #[tokio::test]
-    async fn one_of_few_sessions_waits_for_the_tab_that_is_being_reset() {
-        let reset = async |last| {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            Some(last)
-        };
-        let context = shared_context(24, |last| tokio::spawn(reset(last))).await;
-        assert_eq!(context.0.as_deref(), Some("last"));
+    async fn few_sessions_and_several_at_once_wait_for_the_tab_that_is_being_reset() {
+        for (sessions, at_once) in [(19, 1), (80, 4)] {
+            let reset = async |last| {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Some(last)
+            };
+            let context = shared_context(sessions, at_once, |last| tokio::spawn(reset(last))).await;
+            assert_eq!(context.0.as_deref(), Some("last"), "{sessions} sessions, {at_once} at once");
+        }
     }
 
     #[tokio::test]
     async fn a_session_prefers_a_tab_that_has_been_reset() {
-        let context = shared_context(80, |last| tokio::spawn(async { Some(last) })).await;
+        let context = shared_context(80, 1, |last| tokio::spawn(async { Some(last) })).await;
         assert_eq!(context.0.as_deref(), Some("last"));
     }
 

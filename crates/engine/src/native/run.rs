@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, is_separator},
     rc::Rc,
     time::Duration,
 };
@@ -277,8 +277,8 @@ impl Worker {
             let is_missing = |path: &&PathBuf| {
                 let shown = path.to_string_lossy();
                 files::would_take(&project.test_dir, project.respects_git_ignore, path)
-                    && project.matches.match_any(&shown)
-                    && !project.ignores.match_any(&shown)
+                    && project.matches.match_path(&shown)
+                    && !project.ignores.match_path(&shown)
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
                     && only_listed.is_none_or(|listed| listed.iter().any(|listed| listed.file == from_tests(path)))
                     && !path.exists()
@@ -295,9 +295,9 @@ impl Worker {
             paths.retain(|path| {
                 let shown = path.to_string_lossy();
                 let claimed = formats::translated(path);
-                let is_test = claimed.is_some() || project.matches.match_any(&shown);
+                let is_test = claimed.is_some() || project.matches.match_path(&shown);
                 !claimed.is_some_and(|claimed| claimed.imported)
-                    && (live.is_some() || is_test && !project.ignores.match_any(&shown))
+                    && (live.is_some() || is_test && !project.ignores.match_path(&shown))
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
                     && only_listed.is_none_or(|listed| listed.iter().any(|listed| listed.file == from_tests(path)))
             });
@@ -597,7 +597,7 @@ impl Worker {
             // Without what is hidden, it could be the title of another test.
             shown += &format!(" {}", &hash(&title)[..5]);
         }
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&shown)), hash);
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace(is_separator, "-"), for_path(&shown)), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));

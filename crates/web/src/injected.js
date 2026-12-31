@@ -274,8 +274,7 @@
       found.push(element);
       return true;
     };
-    if (root instanceof Document) visit(root.documentElement);
-    else if (root instanceof Element) visit(root);
+    if (root instanceof Element) visit(root);
     else for (const child of childrenOf(root)) visit(child);
     return found.sort(documentOrder);
   }

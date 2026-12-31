@@ -684,6 +684,7 @@
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      let isLooking = false;
       /** What was waited for, and since when. */
       const waits = [];
       let looked = 0;
@@ -691,15 +692,18 @@
       let isOver = false;
       const check = () => {
         queued = false;
-        // What the attempt did itself, like the events it sent, queued one more.
-        if (isOver) return;
+        // What the attempt did itself, like the events it sent, queued one more. Firefox runs it while a dialog holds the attempt.
+        if (isOver || isLooking) return;
         let result;
         hindrance = ['condition'];
+        isLooking = true;
         try {
           result = attempt();
         } catch (error) {
           stop();
           return reject(error);
+        } finally {
+          isLooking = false;
         }
         if (typeof result === 'object') {
           stop();

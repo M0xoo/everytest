@@ -74,10 +74,16 @@ const onlyNative =
 // Playwright drives a Firefox that it has changed, EveryTest the one that everybody has.
 const NAMED = {
   'Desktop Firefox': {
+    ...Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [
+        `console-more.spec.ts › heard before the step is over ${i}`, ['failed', 'passed', "Playwright's Firefox does not write objects out"],
+      ]),
+    ),
     'input.spec.ts › holds keys down': ['passed', 'failed', 'moves of the mouse have a detail of 1'],
     'input.spec.ts › clicks at a place, by force, or not at all': ['passed', 'failed', 'moves of the mouse have a detail of 1'],
     'input.spec.ts › drags and drops': ['passed', 'failed', 'nothing can be dragged without a screen'],
     'input.spec.ts › drags by hand': ['passed', 'failed', 'nothing can be dragged without a screen'],
+    'pictures.spec.ts › compares with stored pictures': ['failed', 'passed', "Playwright's Firefox takes no pictures without a background"],
     'session.spec.ts › reads, adds and clears cookies': ['failed', 'passed', "Playwright's Firefox says None for cookies that set no SameSite"],
     'session.spec.ts › stores a session and starts another one with it': ['failed', 'passed', "the first page is not in the history of Playwright's Firefox"],
     'settings.spec.ts › goes offline and back': ['failed', 'passed', "Playwright's Firefox still reaches this computer when it is offline"],

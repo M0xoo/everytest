@@ -137,7 +137,8 @@ impl Pages {
     /// Takes in the windows that pages open.
     async fn follow(self: Arc<Self>, mut news: mpsc::UnboundedReceiver<Newcomer>, events: Events, is_told: bool) {
         while let Some(Newcomer { tab, opener }) = news.recv().await {
-            let known = self.open.lock().unwrap().iter().find(|(_, page)| page.tab.root == opener).map(|(id, _)| *id);
+            let known =
+                self.open.lock().unwrap().iter().find(|(_, page)| Some(&page.tab.root) == opener.as_ref()).map(|(id, _)| *id);
             let id = self.add(Page::opened(tab), &events);
             if !is_told {
                 let page = self.open.lock().unwrap().get(&id).cloned();

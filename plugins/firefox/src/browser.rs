@@ -49,6 +49,8 @@ const PREFERENCES: &[(&str, &str)] = &[
     // Input goes through the window, or frames of other sites never hear of it.
     ("remote.events.async.mouse.enabled", "true"),
     ("remote.events.async.touch.enabled", "true"),
+    // A tap would wait for a second one, which makes the page larger.
+    ("apz.allow_double_tap_zooming", "false"),
     ("remote.events.async.wheel.enabled", "true"),
     ("toolkit.telemetry.reportingpolicy.firstRun", "false"),
     ("ui.prefersReducedMotion", "0"),

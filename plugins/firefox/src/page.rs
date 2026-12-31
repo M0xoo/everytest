@@ -1,6 +1,7 @@
 //! One page, which has a window of its own: Firefox hardly draws tabs that are not in front.
 
 use std::{
+    borrow::Cow,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -77,13 +78,8 @@ pub struct Context {
 impl Page {
     /// Opens a page in the user context `user`. One in the background leaves the focus where it is.
     pub async fn open(bidi: &Arc<Bidi>, user: &str, background: bool) -> Result<Self> {
-        #[derive(Deserialize)]
-        struct Created {
-            context: String,
-        }
         let asked = json!({ "type": "window", "userContext": user, "background": background });
-        let Created { context } = bidi.request("browsingContext.create", asked).await?;
-        let page = bidi.take(&context).map(Self::of).ok_or_else(|| PluginError::closed("the page is closed"))?;
+        let page = Self::of(bidi.create(asked).await?);
         page.make_room().await?;
         Ok(page)
     }
@@ -177,6 +173,8 @@ impl Page {
     // --- navigation ---
 
     pub async fn goto(&self, frame: &str, url: &str, referrer: Option<&str>, until: LoadState, deadline: Instant) -> Result<()> {
+        let is_near = url.starts_with("localhost") || url.starts_with("127.0.0.1");
+        let url = &*if is_near { Cow::from(format!("http://{url}")) } else { Cow::from(url) };
         let (scheme, rest) = url.split_once(':').unwrap_or_default();
         if matches!(scheme, "chrome" | "resource") || scheme == "about" && rest != "blank" {
             return Err(PluginError::invalid(format!("{url} is a page of the browser itself, which tests cannot open")));

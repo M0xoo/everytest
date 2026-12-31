@@ -46,8 +46,8 @@ pub type Newcomers = mpsc::UnboundedSender<Newcomer>;
 
 pub struct Newcomer {
     pub tab: Arc<Tab>,
-    /// The page that opened it.
-    pub opener: String,
+    /// The page that opened it. A link that opens a window of its own does not say.
+    pub opener: Option<String>,
 }
 
 #[derive(Default)]
@@ -56,8 +56,10 @@ struct Routes {
     replies: HashMap<u64, oneshot::Sender<Reply>>,
     /// The tab that every frame belongs to, itself included.
     tabs: HashMap<String, Weak<Tab>>,
-    /// Pages that whoever asked for them has not taken yet.
-    fresh: HashMap<String, Arc<Tab>>,
+    /// Pages that whoever asked for them has not taken yet, with their user context.
+    fresh: HashMap<String, (String, Arc<Tab>)>,
+    /// How many pages were asked for that are not there yet.
+    asked: usize,
     /// The frame that every realm belongs to: when one goes, the browser only names the realm.
     realms: HashMap<String, String>,
     /// Who wants to know about new windows, by the user context they are in.
@@ -127,10 +129,11 @@ impl Bidi {
                 let tab = Tab::new(self, &context, params["url"].as_str().unwrap_or_default());
                 routes.tabs.insert(context.clone(), Arc::downgrade(&tab));
                 self.front.lock().unwrap().clear();
-                let news = params["userContext"].as_str().and_then(|user| routes.users.get(user));
-                match (news, params["originalOpener"].as_str()) {
-                    (Some(news), Some(opener)) => drop(news.send(Newcomer { tab, opener: opener.to_owned() })),
-                    _ => drop(routes.fresh.insert(context, tab)),
+                let user = params["userContext"].as_str().unwrap_or_default();
+                let opener = params["originalOpener"].as_str().map(str::to_owned);
+                match routes.users.get(user) {
+                    Some(news) if opener.is_some() || routes.asked == 0 => drop(news.send(Newcomer { tab, opener })),
+                    _ => drop(routes.fresh.insert(context, (user.to_owned(), tab))),
                 }
                 return;
             };
@@ -168,9 +171,24 @@ impl Bidi {
         self.routes.lock().unwrap().is_closed
     }
 
-    /// The page that was just created as `context`.
-    pub fn take(&self, context: &str) -> Option<Arc<Tab>> {
-        self.routes.lock().unwrap().fresh.remove(context)
+    /// Asks for a page, and takes it. A window that came meanwhile and nobody asked for is news.
+    pub async fn create(self: &Arc<Self>, asked: Value) -> Result<Arc<Tab>> {
+        #[derive(Deserialize)]
+        struct Created {
+            context: String,
+        }
+        self.routes.lock().unwrap().asked += 1;
+        let created = self.request("browsingContext.create", asked).await;
+        let mut routes = self.routes.lock().unwrap();
+        routes.asked -= 1;
+        let tab = created.map(|Created { context }| routes.fresh.remove(&context).map(|(_, tab)| tab));
+        if routes.asked == 0 {
+            let Routes { fresh, users, .. } = &mut *routes;
+            for (_, (user, tab)) in fresh.extract_if(|_, (user, _)| users.contains_key(user)) {
+                let _ = users[&user].send(Newcomer { tab, opener: None });
+            }
+        }
+        tab?.ok_or_else(|| PluginError::closed("the page is closed"))
     }
 
     /// Gives the page `context` the focus, if it does not have it.

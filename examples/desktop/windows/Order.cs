@@ -49,7 +49,10 @@ static class Program {
             var own = GetCurrentThreadId();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             System.Windows.Interop.ComponentDispatcher.ThreadFilterMessage += delegate(ref System.Windows.Interop.MSG message, ref bool handled) {
-                if (message.message == 0 && message.hwnd == IntPtr.Zero && clock.ElapsedMilliseconds < 400) PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
+                if (message.message != 0 || message.hwnd != IntPtr.Zero || clock.ElapsedMilliseconds >= 400) return;
+                PostThreadMessage(own, 0, IntPtr.Zero, IntPtr.Zero);
+                // Leaves the processor to the other tests.
+                Thread.Sleep(1);
             };
             new Thread(() => {
                 while (true) {

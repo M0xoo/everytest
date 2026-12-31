@@ -719,7 +719,7 @@ export class BrowserContext extends Emitter(Object) {
     if ([...loaded.values()].some((source) => source.includes('networkidle'))) config.settings.followsRequests = true;
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
-    await start(options.browserName, launch);
+    await start(options.browserName, launch, BrowserContext.#urls.size);
     const open = () => current.connection.request(options.browserName, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
@@ -1050,10 +1050,10 @@ export class Browser {
 
 const started = new Set();
 
-/** Waits until the browser runs. The test does not pay for that. */
-async function start(browser, launch) {
+/** Waits until a browser runs for one more context than the `open` ones. The test does not pay for that. */
+async function start(browser, launch, open) {
   const params = { sessions: 0, at_once: 0, config: launch && { launch } };
-  const key = JSON.stringify([browser, params]);
+  const key = JSON.stringify([browser, params, open]);
   if (!current.test || started.has(key)) return;
   started.add(key);
   // If it cannot start, opening a context says why.

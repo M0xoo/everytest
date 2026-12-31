@@ -37,8 +37,8 @@ pub struct Browser {
     start: Option<u64>,
     /// What tells the plugin that the whole browser is for the test alone, and which one it is.
     alone: Option<Json>,
-    /// Which ones of the projects run.
-    started: RefCell<HashSet<String>>,
+    /// Which ones of the projects run, and for how many contexts at once.
+    started: RefCell<HashSet<(String, usize)>>,
     contexts: RefCell<Vec<Weak<Context>>>,
     is_closed: Cell<bool>,
     listeners: Listeners,
@@ -139,14 +139,14 @@ impl Browser {
         Ok(Some(launch))
     }
 
-    /// Waits until the browser of the project runs. The test does not pay for that, only for what it starts itself.
+    /// Waits until the browser of the project runs for one more context. The test does not pay for that, only for what it starts itself.
     pub async fn start(&self, world: &World) -> Flow<()> {
         let Some(test) = world.test().filter(|_| self.launch.is_none()) else { return Ok(()) };
         let mut forecast = json!({ "sessions": 0, "at_once": 0 });
         if let Some(launch) = self.config(world)? {
             forecast["config"] = json!({ "launch": launch });
         }
-        if self.started.borrow_mut().insert(forecast.to_string()) {
+        if self.started.borrow_mut().insert((forecast.to_string(), self.known().len())) {
             let work = world.line.request(world, &self.kind, Method::Prepare, None, None, &forecast);
             // If it cannot start, opening a context says why.
             let _ = test.apart("browser".into(), Duration::ZERO, work).await;

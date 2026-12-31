@@ -1,6 +1,6 @@
 // usage: node people.mjs <recipe.json> <rounds> <everytest>: a project's own suite with Playwright and with EveryTest, in turns, compared test by test
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -54,6 +54,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
       console.log(`ROUND ${round} ${tool}: no report, ended with ${status}\n${(stdout + stderr).slice(-3000)}`);
       continue;
     }
+    cpSync(report, resolve(`reports/${round}-${tool}.json`));
     const json = JSON.parse(readFileSync(report, 'utf8'));
     const counts = {};
     let sum = 0;

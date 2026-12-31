@@ -1,0 +1,46 @@
+name: Where waku's time goes
+on:
+  push:
+    branches: [waku-trial]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: waku-trial
+  cancel-in-progress: true
+jobs:
+  waku:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          gh run download 52942369933 -R "$GITHUB_REPOSITORY" -n built-ours
+          tar -xf built-ours.tar
+          built/ours/everytest --version
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26.15.1
+      - run: node trial/people.mjs trial/people/waku.json 6 built/ours/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+      - run: echo "name=reports-${SHARD%/4}" >> "$GITHUB_OUTPUT"
+        id: part
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ steps.part.outputs.name }}
+          path: reports
+          retention-days: 7

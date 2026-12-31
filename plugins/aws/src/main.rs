@@ -40,6 +40,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("region", "Where all of it is; without it, AWS_REGION says it"),
     ("endpoint", "The address of another server that talks like AWS"),
     ("image", "For machines: the ARN of what is on their disk"),
+    ("image-version", "The version of the image; without it, the newest"),
     ("processor", "What the image was made for: arm64 or x64"),
     ("memory", "What the image was made for, in GB"),
     ("start", "What a start costs at most, in dollars"),

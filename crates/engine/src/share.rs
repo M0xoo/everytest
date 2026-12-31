@@ -229,7 +229,8 @@ impl Round<'_> {
                 self.is_full = true;
                 self.pool.clear();
             }
-            News::Over(Err(why)) if self.is_closed => {
+            // One that never got ready is no loss, but what went wrong after its tests counts.
+            News::Over(Err(why)) if self.is_closed && self.hands[machine].workers.is_some() => {
                 self.hands[machine].is_gone = true;
                 self.problems.push(format!("{}: {why}", self.hands[machine].name));
             }
@@ -389,9 +390,14 @@ impl Round<'_> {
         self.hands[machine].list = None;
         let name = self.hands[machine].name.clone();
         let has_others = self.hands.iter().any(|hand| !hand.is_gone);
-        if self.is_closed || !has_others {
-            self.problems.extend((!has_others).then(|| format!("{name}: {why}")));
-            self.console.error_line(format_args!("  ! {name} is gone: {why}. What its tests left stays there"));
+        if self.is_closed {
+            let has_files = self.states.iter().any(|state| state.machine == Some(machine) && state.has_files);
+            let left = if has_files { ". What its tests left stays there" } else { "" };
+            self.console.error_line(format_args!("  ! {name} is gone: {why}{left}"));
+            return;
+        }
+        if !has_others {
+            self.problems.push(format!("{name}: {why}"));
             return;
         }
         for test in 0..self.tests.len() {
@@ -415,8 +421,12 @@ impl Round<'_> {
             count += usize::from(!self.states[test].is_over);
         }
         self.pool.extend(again);
-        let run = if count == 1 { "test it had runs" } else { "tests it had run" };
-        self.console.error_line(format_args!("  ! {name} is gone: {why}. The {count} {run} on the other machines"));
+        let run = match count {
+            0 => String::new(),
+            1 => ". The test it had runs on another machine".to_owned(),
+            _ => format!(". The {count} tests it had run on the other machines"),
+        };
+        self.console.error_line(format_args!("  ! {name} is gone: {why}{run}"));
     }
 
     fn finish(mut self, elapsed: Duration, fails_on_flaky: bool) -> Result<bool> {
@@ -449,5 +459,150 @@ impl Round<'_> {
             }
         }
         Ok(passed && is_whole && self.problems.is_empty() && self.failed_there.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::*;
+    use crate::{Output, report::Reporters};
+
+    /// What a machine does with a test: how it ends, or nothing any more.
+    type Does = fn(machine: usize, title: &str) -> Option<Status>;
+
+    fn test(project: usize, title: &str, group: &str) -> Test {
+        Test { project, file: "a.ts".into(), titles: vec![title.into()], group: group.into(), ..Test::default() }
+    }
+
+    /// Runs `tests` on two machines. Answers whether they passed, what the report says, and which machine ran what.
+    async fn shared(mut tests: Vec<Test>, limit: usize, does: Does) -> (bool, String, Vec<(usize, String)>) {
+        tests.iter_mut().enumerate().for_each(|(index, test)| (test.index, test.id) = (index, index.to_string()));
+        let root = std::env::temp_dir().join(format!("everytest-share-{}-{}", std::process::id(), tests.len()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config: Config = serde_json::from_value(json!({
+            "root": root, "test_root": root, "workers": null, "forbid_only": false, "max_failures": limit, "shard": null,
+            "global_timeout": 0, "fail_on_flaky_tests": false, "quiet": false, "reporter": [["list"]], "global_setup": false,
+            "global_teardown": false, "web_servers": [], "projects": [
+                { "name": "shop", "dependencies": ["setup"], "browser": "chromium" },
+                { "name": "setup", "dependencies": [], "browser": "chromium" },
+            ],
+        }))
+        .unwrap();
+        let env = HashMap::new();
+        let reporters = Reporters::read(&config.reporter, &env, &root, &root, None);
+        let console = Console::default();
+        let (printer, mut printed) = unbounded_channel();
+        console.connect(Some(printer));
+        let (say, news) = unbounded_channel();
+        let did = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut all = Vec::new();
+        for machine in 0..2 {
+            let (list, mut lines) = unbounded_channel::<Vec<parts::Line>>();
+            all.push(Machine { name: format!("m{machine}"), list });
+            let (say, did) = (say.clone(), did.clone());
+            tokio::spawn(async move {
+                let say = |news| say.send((machine, news)).unwrap_or_default();
+                let run = |name: &str, failed: bool| {
+                    let status = if failed { "failed" } else { "passed" };
+                    let result = json!({ "status": status, "duration": 1.0, "errors": [], "steps": [], "page_errors": [] });
+                    let result = serde_json::from_value(result).unwrap();
+                    let run = Some(Box::new(Tried { result, place: (0, 0), began: SystemTime::now() }));
+                    say(News::Ran { name: name.to_owned(), run, is_over: true });
+                };
+                let works = |name: &str| {
+                    let title = name.rsplit(" › ").next().unwrap_or_default().to_owned();
+                    let status = does(machine, &title);
+                    did.lock().unwrap().push((machine, title));
+                    status.inspect(|status| run(name, *status == Status::Failed)).is_some()
+                };
+                works("setup › a.ts › setup");
+                let mut count = 0;
+                say(News::Idle { workers: 1, lines: 0, now: SystemTime::now() });
+                while let Some(more) = lines.recv().await {
+                    for line in more {
+                        count += 1;
+                        let Some(names) = line else { return say(News::Over(Ok(true))) };
+                        for name in names {
+                            if !works(&name) {
+                                return say(News::Over(Err("it burned down".to_owned())));
+                            }
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                    }
+                    say(News::Idle { workers: 1, lines: count, now: SystemTime::now() });
+                }
+            });
+        }
+        drop(say);
+        let report = Report::new(&config, &reporters, &env, &tests, &console, false);
+        let machines = Machines { all, news };
+        let passed = run(&tests, &config, [1].into(), report, &console, Instant::now(), machines).await.unwrap();
+        console.connect(None);
+        let mut said = String::new();
+        while let Ok(output) = printed.try_recv() {
+            if let Output::Out(text) | Output::Err(text) = output {
+                said += &text;
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        let did = did.lock().unwrap().clone();
+        (passed, said, did)
+    }
+
+    fn times(did: &[(usize, String)], title: &str) -> usize {
+        did.iter().filter(|(_, done)| done == title).count()
+    }
+
+    #[tokio::test]
+    async fn every_test_runs_once_and_what_all_need_on_each() {
+        let mut tests = vec![test(1, "setup", "setup")];
+        tests.extend((0..20).map(|index| test(0, &format!("t{index}"), &format!("g{}", index / 2))));
+        let (passed, said, did) = shared(tests, 0, |_, _| Some(Status::Passed)).await;
+        assert!(passed && said.contains("21 passed"), "{said}");
+        assert!((0..20).all(|index| times(&did, &format!("t{index}")) == 1) && times(&did, "setup") == 2);
+        // Those of a group stay on one machine.
+        let on = |title: &str| did.iter().find(|(_, done)| done == title).unwrap().0;
+        assert!((0..10).all(|group| on(&format!("t{}", group * 2)) == on(&format!("t{}", group * 2 + 1))));
+        assert!((0..2).all(|machine| did.iter().filter(|(on, _)| *on == machine).count() > 1));
+    }
+
+    #[tokio::test]
+    async fn others_run_what_a_lost_machine_had() {
+        let mut tests = vec![test(1, "setup", "setup")];
+        tests.extend((0..22).map(|index| test(0, &format!("t{index}"), &index.to_string())));
+        let does: Does = |machine, title| (machine == 1 || title == "setup" || title == "t0").then_some(Status::Passed);
+        let (passed, said, did) = shared(tests, 0, does).await;
+        assert!(passed && said.contains("23 passed"), "{said}");
+        assert!(said.contains("! m0 is gone: it burned down. The "), "{said}");
+        assert!((0..22).all(|index| did.contains(&(1, format!("t{index}"))) || did.contains(&(0, "t0".to_owned()))));
+    }
+
+    #[tokio::test]
+    async fn without_any_machine_nothing_passes() {
+        let mut tests = vec![test(1, "setup", "setup")];
+        tests.extend((0..23).map(|index| test(0, &format!("t{index}"), &index.to_string())));
+        let (passed, said, _) = shared(tests, 0, |_, title| (title == "setup" || title == "t0").then_some(Status::Passed)).await;
+        assert!(!passed && said.contains("did not run") && said.contains("it burned down"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn what_all_need_has_failed_if_it_did_anywhere() {
+        let mut tests = vec![test(1, "setup", "setup")];
+        tests.extend((0..24).map(|index| test(0, &format!("t{index}"), &index.to_string())));
+        let does: Does = |machine, title| Some(if machine == 1 && title == "setup" { Status::Failed } else { Status::Passed });
+        let (passed, said, _) = shared(tests, 0, does).await;
+        assert!(!passed && said.contains("1 failed"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn begins_nothing_more_after_enough_failures() {
+        let mut tests = vec![test(1, "setup", "setup")];
+        tests.extend((0..60).map(|index| test(0, &format!("t{index}"), &index.to_string())));
+        let does: Does = |_, title| Some(if title == "setup" { Status::Passed } else { Status::Failed });
+        let (passed, said, did) = shared(tests, 1, does).await;
+        assert!(!passed && did.len() < 62, "{said}");
     }
 }

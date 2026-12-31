@@ -1,26 +1,10 @@
 // One run on several machines at once: the same as on one, also when one of them is lost.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { machines } from './machines.mjs';
 import { test, expect, type Office } from './office';
 
 const SEVERAL = ['check', '--on', 'office', '--machines', '3', '--no-session', '--reporter', 'json,line'];
-
-/** Three machines that are folders of this one, each with the home directory of its own. */
-function machines(office: Office) {
-  const way = join(office.folder, 'way');
-  const home = `${office.folder}/$1`;
-  writeFileSync(
-    way,
-    `#!/bin/sh\n[ -e "${office.folder}/$1.gone" ] && { echo "$1 does not answer" >&2; exit 1; }
-mkdir -p "${home}"
-export MACHINE="$1" HOME="${home}" XDG_CACHE_HOME="${home}/.cache"\nexec sh -c "$2"\n`,
-    { mode: 0o755 },
-  );
-  const command = `${way} {name}`;
-  office.write({
-    'machines.yml': `office:\n  machines: { linux: [one, two, three, four] }\n  connection: { command: "${command}" }\n`,
-  });
-}
 
 /** Every test says in `did` that it ran, and on which machine. */
 function shop(office: Office, more = '') {
@@ -96,7 +80,7 @@ function tries(text: string) {
 
 test.beforeEach(({ office }) => {
   test.skip(!!process.env.SELFTEST_SSH_CONFIG, 'the machines are folders of this one');
-  machines(office);
+  office.write(machines(office.folder, ['one', 'two', 'three', 'four']));
 });
 
 test('the tests are shared, and the report is that of one machine', async ({ office }) => {
@@ -131,14 +115,16 @@ test('another machine runs what a lost one had', async ({ office }) => {
   if (!existsSync(folder + '/ended')) {
     writeFileSync(folder + '/ended', own!);
     writeFileSync(folder + '/' + own + '.gone', '');
-    execFileSync('pkill', ['-KILL', '-f', '^' + folder + '/' + own + '/']);
+    // From outside, as pkill spares those that it was started by.
+    execFileSync('/bin/sh', ['-c', '(sleep 0.3; pkill -KILL -f "^' + folder + '/' + own + '/") > /dev/null 2>&1 &']);
+    await new Promise(done => setTimeout(done, 20_000));
   }
 });
 `);
   const file = join(office.folder, 'shared.json');
   const { exitCode, stderr } = await office.run(SEVERAL, { CI: '1', PLAYWRIGHT_JSON_OUTPUT_NAME: file });
   const ended = readFileSync(join(office.folder, 'ended'), 'utf8');
-  expect(stderr).toMatch(new RegExp(`! ${ended} is gone: .*run`));
+  expect(stderr).toMatch(new RegExp(`! ${ended} is gone: .*\\bruns? on`));
   const found = tries(readFileSync(file, 'utf8')) as Record<string, [string, unknown[]]>;
   const statuses = Object.entries(found).map(([name, [status]]) => `${name.split(' › ').pop()}: ${status}`);
   const expected = ['sums', 'cart'].flatMap(name => Array.from({ length: 6 }, (_, index) => `${name} ${index}: expected`));
@@ -164,5 +150,6 @@ test('no more tests begin after as many failures as are allowed', async ({ offic
 `.replace('pause', '((time: number) => new Promise(done => setTimeout(done, time)))'));
   const { exitCode } = await office.run([...SEVERAL, '-x', '--retries', '0'], { CI: '1' });
   expect(exitCode).toBe(1);
+  expect(did().some(({ what }) => what === 'pays')).toBe(true);
   expect(did().filter(({ what }) => what === 'slow').length).toBeLessThan(40);
 });

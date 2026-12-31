@@ -242,8 +242,9 @@ mod tests {
     #[test]
     fn hides_them_in_events() {
         let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
-        let event = secrets.hide_all(Box::new(Event::Printed { text: "is token-4711".to_owned(), is_error: true, test: None }));
-        assert!(matches!(*event, Event::Printed { text, is_error: true, .. } if text == "is •••"));
+        let event =
+            secrets.hide_all(Box::new(crate::Event::Printed { text: "is token-4711".to_owned(), is_error: true, test: None }));
+        assert!(matches!(*event, crate::Event::Printed { text, is_error: true, .. } if text == "is •••"));
     }
 
     #[test]

@@ -3,8 +3,8 @@
 // reports, what tests write, and what a server of theirs wrote down.
 // usage: node compare.mjs <everytest binary> <machine> <folder with a config>…   (folders are named from the repository)
 // THERE is a command that runs a line of shell on the machine, if it is not one for ssh.
-// With MACHINES, a file such as `machines.yml`, the suites are shared between all that it names in the group <machine>. Then only
-// what comes back is compared, as no machine has everything.
+// With MACHINES, a folder that machines.mjs wrote, the suites are shared between all machines in it. Then only what comes back is
+// compared, as no machine has everything.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { filmed } from './film.mjs';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const { MACHINES } = process.env;
-const several = MACHINES ? ['--machines', readFileSync(MACHINES, 'utf8').split('\n').find(line => line.includes('linux:')).split(',').length] : [];
+const several = MACHINES ? ['--machines', readFileSync(join(MACHINES, 'machines.yml'), 'utf8').split('\n').find(line => line.includes('linux:')).split(',').length] : [];
 const repository = resolve(import.meta.dirname, '../..');
 const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
@@ -168,7 +168,7 @@ async function checked(folder, all, side, on) {
   const project = join(all, side, basename(folder));
   mkdirSync(dirname(project));
   cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
-  if (MACHINES) cpSync(MACHINES, join(project, 'machines.yml'));
+  if (MACHINES) cpSync(MACHINES, project, { recursive: true });
   await run('git', ['init', '-q'], project);
   const began = performance.now();
   const { said, code } = await run(everytest, ['check', ...on, '--reporter=list,json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });

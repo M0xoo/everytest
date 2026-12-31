@@ -125,7 +125,10 @@ const LOCATOR_MATCHERS = {
   toBeHidden: STATE,
   toBeInViewport: STATE,
   toBeVisible: TOGGLE('visible'),
+  toContainClass: (expected, options = {}) => ({ expected, options }),
   toContainText: TEXT,
+  toHaveAccessibleDescription: TEXT,
+  toHaveAccessibleErrorMessage: TEXT,
   toHaveAccessibleName: TEXT,
   toHaveAttribute: (name, expected, options) =>
     isObject(expected) && !(expected instanceof RegExp) ? { name, options: expected } : { name, expected: pattern(expected), options },
@@ -133,9 +136,11 @@ const LOCATOR_MATCHERS = {
   toHaveCount: (expected, options = {}) => ({ expected, options }),
   toHaveCSS: (name, expected, options = {}) => ({ name, expected: pattern(expected), options }),
   toHaveId: TEXT,
+  toHaveJSProperty: (name, expected, options = {}) => ({ name, expected, options }),
   toHaveRole: (expected, options = {}) => ({ expected, options }),
   toHaveText: TEXT,
   toHaveValue: TEXT,
+  toHaveValues: TEXT,
   toMatchAriaSnapshot: (expected, options = {}) => ({ expected, options }),
 };
 const PAGE_MATCHERS = {
@@ -153,6 +158,7 @@ async function pageMatcher(subject, name, not, args, defaults) {
   }
   const { timeout = defaults.timeout, ...options } = check.options ?? {};
   const title = `expect(${isLocator ? subject : 'page'})${not ? '.not' : ''}.${name}()`;
+  if (name === 'toHaveJSProperty') return apiCall(title, () => propertyMatches(subject, check, not, timeout));
   const typing = name === 'toHaveValue' && typeof args[0] === 'string' ? { title, hidden: title, text: args[0] } : undefined;
   return apiCall(title, async () => {
     try {
@@ -173,6 +179,12 @@ async function pageMatcher(subject, name, not, args, defaults) {
       throw new ExpectError(lines.join('\n'));
     }
   });
+}
+
+async function propertyMatches(locator, { name, expected }, not, timeout) {
+  const read = (element, path) => path.split('.').reduce((value, key) => value?.[key], element);
+  const polling = await poll(() => locator.evaluate(read, name, { timeout }), { timeout });
+  await polling.until((value) => equals(value, expected) !== not, `the property "${name}", expected ${not ? 'not ' : ''}${show(expected)},`);
 }
 
 function urlPredicate(page, check, not, defaults) {
@@ -292,8 +304,8 @@ function createExpect(custom = {}, settings = {}) {
   expect.poll = (read, options = {}) => {
     const { message, timeout = defaults().timeout, intervals } = typeof options === 'string' ? { message: options } : options;
     const polled = (not) =>
-      new Proxy({}, {
-        get: (_, name) => (...args) =>
+      new Proxy({ not: not ? undefined : polled(true) }, {
+        get: (own, name) => own[name] ?? ((...args) =>
           apiCall(`expect.poll().${name}()`, async () => {
             let failure;
             const hard = createExpect(custom);
@@ -311,9 +323,9 @@ function createExpect(custom = {}, settings = {}) {
             await polling.until(Boolean, 'the polled value').catch(() => {
               throw failure;
             });
-          }),
+          })),
       });
-    return Object.assign(polled(false), { not: polled(true) });
+    return polled(false);
   };
   expect.soft = (received, options) => createExpect(custom, { ...settings, soft: true })(received, options);
   expect.configure = (options) => createExpect(custom, { ...settings, ...options });

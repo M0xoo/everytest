@@ -36,11 +36,12 @@ const all = (suite, titles = []) => [
 ];
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const tools = { playwright: ['playwright', 'test'], before: [resolve('built/before/everytest'), 'check', '--no-session'], everytest: [resolve(everytest), 'check', '--no-session'], shared: [resolve(everytest), 'check', '--no-session', '--isolate', 'false'] };
+for (const tool of Object.keys(tools)) if (process.env.TOOLS && !process.env.TOOLS.split(' ').includes(tool)) delete tools[tool];
 const names = Object.keys(tools);
 // The last round is only the shared browser, in another order: it must end the same, and its time does not count.
 const last = Number(rounds) + 1;
 const turns = (round) => {
-  if (round === last) return ['shared'];
+  if (round === last) return names.filter((name) => name === 'shared');
   const order = names.map((_, at) => names[(at + round) % names.length]);
   return round % 2 ? order.reverse() : order;
 };

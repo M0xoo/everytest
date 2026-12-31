@@ -62,7 +62,7 @@ This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://
 - **Same effect:** what the page or the app got, such as clicks, keys and text, and how it ended.
 - **Different on purpose, on Android:** `doubleTapOn` is a real double tap, while Maestro's is two single ones there. `scroll` and `swipe` right after a start move the app, while Maestro's move nothing.
 
-30 of 166 commands and options are not compared on Android yet, such as the speed of `scrollUntilVisible` and of `travel`. iPhones are not compared at all.
+30 of 166 commands and options are not compared on Android yet, such as the speed of `scrollUntilVisible` and of `travel`. On an iPhone the comparison is not finished, so there are no numbers for it here.
 
 ## What does not run yet
 
@@ -70,7 +70,7 @@ This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://
 - **On the web:** commands that only phones know are skipped with a warning. `startRecording` writes WebM instead of MP4.
 - **`enabled` on the web:** Maestro 2.14.0 does not know whether something on a page is enabled, so `enabled: false` never finds anything there. In EveryTest it does.
 - **On Android:** `clearKeychain` is only for iPhones, and the selector `css` only for web pages.
-- **On an iPhone:** flows are not ready to rely on yet.
+- **On an iPhone:** a flow that presses `Home` can fail in EveryTest where Maestro passes it. We are still looking for the cause, so do not rely on flows for iPhones yet.
 
 ## Go further
 

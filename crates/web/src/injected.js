@@ -918,13 +918,20 @@
   /** Whether the page changed since the last picture, and how often of its own accord: what a script moves does for each one. */
   let isCalm = true;
   let stirs = 0;
+  /** How many pictures without a change are still to come. */
+  let left = 0;
   function change() {
     if (!isAnswering) stirs++;
+    watch(1);
+  }
+  function watch(pictures) {
+    left = Math.max(left, pictures);
     if (!isCalm) return;
     isCalm = false;
     const look = (before) =>
       whenDrawn(() => {
         if (stirs !== before) return look(stirs);
+        if (--left > 0) return look(stirs);
         isCalm = true;
         for (const wake of waiting) wake();
       });
@@ -942,7 +949,8 @@
       requestAnimationFrame(() => (isAnswering = false));
     }
     isAnswering = true;
-    if (type !== 'pointermove') change();
+    // A timer that a click starts may first move something after the next picture.
+    if (type !== 'pointermove') watch(PRESS_EVENTS.includes(type) ? 2 : 1);
   }
   const INPUT_EVENTS = ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'change', 'focusin', 'focusout'];
   for (const name of INPUT_EVENTS) addEventListener(name, answer, true);

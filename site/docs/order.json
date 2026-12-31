@@ -22,6 +22,7 @@
   { "title": "Coming from", "pages": [
     "playwright",
     "maestro"
+    "appium"
   ] },
   { "title": "Run and fix", "pages": [
     "command-line",

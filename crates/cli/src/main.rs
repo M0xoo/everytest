@@ -1,3 +1,4 @@
+mod appium;
 mod flows;
 mod mcp;
 
@@ -57,6 +58,8 @@ enum Command {
         #[arg(long, hide = true)]
         port: Option<String>,
     },
+    /// Answer tests that were written for Appium, in any language, in its place
+    Appium(appium::AppiumArgs),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
     /// Stop the background session that is kept ready for the next run in this folder
@@ -485,6 +488,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
     let passed = match command {
         Command::Check(args) => check(*args, again).await,
         Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
+        Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),

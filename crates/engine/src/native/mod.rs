@@ -91,7 +91,7 @@ use journal::{Journal, Kind, draw};
 use launched::Browser;
 use line::Line;
 use modules::Modules;
-use steps::RunningTest;
+use steps::{Limit, RunningTest};
 use tracing::Tracers;
 use value::{Place, Scope, Stop, Value};
 
@@ -123,6 +123,8 @@ struct World {
     tracers: Tracers,
     declaring: RefCell<Option<Rc<Suite>>>,
     test: RefCell<Option<Rc<RunningTest>>>,
+    /// What holds where the test's own limit does not.
+    limit: RefCell<Option<Rc<Limit>>>,
     /// What a hook has instead that runs when no test does.
     hook: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
@@ -177,6 +179,7 @@ impl World {
             tracers: Tracers::default(),
             declaring: RefCell::default(),
             test: RefCell::default(),
+            limit: RefCell::default(),
             hook: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
@@ -213,6 +216,23 @@ impl World {
         let kind = self.table.borrow().as_ref().map_or_else(|| BROWSER.into(), browser_of);
         let mut browsers = self.line.browsers.borrow_mut();
         Rc::clone(browsers.entry(Name::clone(&kind)).or_insert_with(|| Browser::shared(kind)))
+    }
+
+    /// What `test.setTimeout()` does. Answers whether there is anything to limit.
+    fn set_limit(&self, time: Duration) -> bool {
+        if let Some(limit) = &*self.limit.borrow() {
+            limit.set(self, time);
+        } else if let Some(test) = self.test() {
+            test.set_limit(time);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// How long whatever is no part of a test may take.
+    fn general_limit(&self) -> Duration {
+        self.project.borrow().as_ref().map(|project| project.timeout).unwrap_or_default()
     }
 
     fn expect_timeout(&self) -> Option<f64> {
@@ -268,6 +288,7 @@ pub fn launch(
         let line = Line {
             plugins: Arc::clone(&plugins),
             worker: id,
+            inbox: inbox.clone(),
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),

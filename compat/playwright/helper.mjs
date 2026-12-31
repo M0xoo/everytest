@@ -259,6 +259,7 @@ const operations = {
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
+  made: ({ id, by }) => ({ ok: pack(things.get(id) instanceof (by.name ? globalThis[by.name] : things.get(by.id))) }),
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   call({ id, name, args, is_new, awaited }) {
     const thing = things.get(id);

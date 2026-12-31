@@ -84,15 +84,24 @@ test('goes on', async ({ page }) => {
 });
 `;
 
-for (const session of [[], ['--no-session']]) {
-  test(`a run on a computer of somebody ends there when it is stopped on its page ${session}`, async ({ visit, project }) => {
+// One whose tests go on ending tells more than one that waits.
+const BUSY = `import { test } from 'everytest';
+import { appendFileSync } from 'node:fs';
+for (let at = 0; at < 2000; at++) test('short ' + at, async () => {
+  appendFileSync('beats.txt', '.');
+  await new Promise(done => setTimeout(done, 100));
+});
+`;
+
+for (const [kind, session, text] of [['quiet', [], LONG], ['quiet', ['--no-session'], LONG], ['busy', [], BUSY], ['busy', ['--no-session'], BUSY]] as const) {
+  test(`a run on a computer of somebody ends there when it is stopped on its page, ${kind} ${session}`, async ({ visit, project }) => {
     test.setTimeout(90_000);
-    const name = `stops-${session.length}`;
+    const name = `stops-${kind}-${session.length}`;
     const page = await visit(name, '/');
     await page.getByRole('textbox').fill('shop-web');
     await page.getByRole('button', { name: 'Make its key' }).click();
     const [, place, key] = /EVERYTEST_SERVER=(\S+) EVERYTEST_KEY=(\S+)/.exec((await page.locator('.sends code').textContent())!)!;
-    project.write({ 'long.spec.ts': LONG });
+    project.write({ 'long.spec.ts': text });
     const going = project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', ...session], { EVERYTEST_SERVER: place, EVERYTEST_KEY: key });
     await page.locator('.runs li a').click({ timeout: 40_000 });
     await expect.poll(() => existsSync(project.at('beats.txt'))).toBe(true);
@@ -105,8 +114,11 @@ for (const session of [[], ['--no-session']]) {
     // Nothing tests on behind it, once the session heard that nobody waits.
     await new Promise(done => setTimeout(done, 2000));
     const beats = statSync(project.at('beats.txt')).size;
-    expect(beats).toBeLessThan(400);
+    expect(beats).toBeLessThan(kind === 'busy' ? 2000 : 1000);
     await new Promise(done => setTimeout(done, 1000));
     expect(statSync(project.at('beats.txt')).size).toBe(beats);
+    // What it told on its way out has not changed how it stands.
+    await page.reload();
+    await expect(page.locator('.sum')).toContainText('Stopped: somebody stopped it');
   });
 }

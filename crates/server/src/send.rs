@@ -306,7 +306,7 @@ impl Sending {
             let before = self.sent;
             let text = self.waiting[..count].concat();
             self.tell(&id, text).await?;
-            if self.sent == before {
+            if self.sent == before && !self.is_stopped {
                 return Err(Failed::Refused("it does not take more of it".into()));
             }
         }

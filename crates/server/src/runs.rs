@@ -421,7 +421,9 @@ impl Accounts {
                 // From the command or from the machine, which do not know how far the other one is.
                 return self.stays(id).await;
             }
-            if from != run.lines {
+            // What a stopped run still tells changes nothing, and its command ends when it hears this.
+            let is_stopped = run.wanted == 0 && run.state == State::Stopped;
+            if from != run.lines || is_stopped {
                 return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
             let is_there = match run.state {

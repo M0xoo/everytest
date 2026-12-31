@@ -113,6 +113,9 @@ impl Run {
             line: error.location.as_ref().map(|at| at.line),
             snippet: error.snippet.clone(),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let note = |note: &Value| Some(Annotation { kind: text(&note["type"])?, description: text(&note["description"]) });
         let attachment = |given: &Value| {
@@ -132,12 +135,12 @@ impl Run {
             test: test.id.clone(),
             attempt,
             status: self.status().to_owned(),
-            is_failure: self.result.status == Status::Failed && !test.is_aside(),
+            is_failure: Some(self.result.status == Status::Failed && !test.is_aside()),
             is_aside: self.result.status == Status::Failed && test.is_aside(),
             tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
             annotations: annotations.iter().filter_map(note).collect(),
             attachments: self.result.attachments.iter().filter_map(attachment).collect(),

@@ -7,7 +7,7 @@ use everytest_web::{
     keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
 

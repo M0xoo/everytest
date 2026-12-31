@@ -34,7 +34,7 @@ use std::{
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{
-    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, phases, serve, to_json,
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, Typed, from_json, phases, serve, to_json,
 };
 use everytest_web::{
     params::{Button, Call, ClickOptions, Credentials, Decision, Elements, LoadState, Point, Settings, Topic, one},

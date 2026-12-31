@@ -135,11 +135,11 @@ impl Plugin for Ios {
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, events: Events) -> Result<Phone> {
+        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
+        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         if !cfg!(target_os = "macos") {
             return Err(PluginError::invalid("iOS simulators only run on a Mac"));
         }
-        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         let wanted =
             Wanted { udid: options.udid.as_deref(), model: options.device.as_deref(), at_most: options.devices.unwrap_or(1) };
         if let Some(app) = options.app.as_ref().map(|app| setup.directory.join(app)).filter(|app| !app.exists()) {

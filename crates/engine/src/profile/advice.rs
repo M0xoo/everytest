@@ -69,20 +69,49 @@ pub fn advise(run: &Run) -> Vec<Finding> {
             Seen { test, segments: test.segments(), actions: steps }
         })
         .collect();
-    // Tests that run next to each other save time next to each other.
-    #[expect(clippy::cast_precision_loss, reason = "nobody has that many workers")]
-    let side_by_side = run.workers().min(seen.len()).max(1) as f64;
-    let mut findings = pauses(run, &seen, side_by_side);
-    let (sign_in, signed_in) = sign_in(run, &seen, side_by_side);
+    let mut findings = pauses(run, &seen);
+    let (sign_in, signed_in) = sign_in(run, &seen);
     findings.extend(sign_in);
-    findings.extend(set_ups(&seen, side_by_side, &signed_in));
-    findings.extend(run_out(run, &seen, side_by_side));
-    findings.extend(requests(run, &seen, side_by_side));
+    findings.extend(set_ups(run, &seen, &signed_in));
+    findings.extend(run_out(run, &seen));
+    findings.extend(requests(run, &seen));
     findings.extend(last_test(run));
     findings.extend(workers(run));
     findings.retain(|finding| finding.saves_ms >= LEAST_MS.max(run.duration_ms * LEAST_PART));
     findings.sort_by(|a, b| b.saves_ms.total_cmp(&a.saves_ms));
     findings
+}
+
+/// How much less each test would take, by its id.
+type Saved<'a> = HashMap<&'a str, u64>;
+
+/// How long the workers would be busy with the tests. Tests of one file may need each other, so they stay together unless
+/// several workers had some of them.
+fn length(run: &Run, workers: usize, saved: &Saved) -> u64 {
+    let mut files: HashMap<&str, Vec<(usize, u64)>> = HashMap::new();
+    for (test, duration) in run.ran() {
+        let left = duration.saturating_sub(saved.get(test.id.as_str()).copied().unwrap_or_default());
+        files.entry(test.file()).or_default().push((test.worker, left));
+    }
+    let mut parts = Vec::new();
+    for tests in files.into_values() {
+        let times = tests.iter().map(|(_, time)| *time);
+        if tests.iter().any(|(worker, _)| *worker != tests[0].0) { parts.extend(times) } else { parts.push(times.sum()) }
+    }
+    parts.sort_by_key(|time| Reverse(*time));
+    let mut busy = vec![0; workers];
+    for time in parts {
+        if let Some(least) = busy.iter_mut().min() {
+            *least += time;
+        }
+    }
+    busy.into_iter().max().unwrap_or(0)
+}
+
+/// How much shorter the run would be. What a worker saves that is done early anyway makes no difference.
+fn shorter(run: &Run, saved: &Saved) -> f64 {
+    let workers = run.workers();
+    ms(length(run, workers, &Saved::new()).saturating_sub(length(run, workers, saved)))
 }
 
 fn seconds(ms: f64) -> String {
@@ -100,13 +129,14 @@ fn is_on_page(step: &Step) -> bool {
 }
 
 /// Fixed pauses that went on after the page was as the next step needed it.
-fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
+fn pauses(run: &Run, seen: &[Seen]) -> Vec<Finding> {
     #[derive(Default)]
-    struct Pause {
+    struct Pause<'a> {
         times: usize,
         long: u64,
         needless: u64,
         is_seen: bool,
+        saved: Saved<'a>,
     }
     let mut pauses: BTreeMap<String, Pause> = BTreeMap::new();
     for test in seen {
@@ -147,17 +177,22 @@ fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
                 continue;
             }
             let unchanged = pause.iter().find(|segment| segment.detail == Some(phase::UNCHANGED));
-            let own =
-                test.actions.iter().find(|step| tenths(step.start) <= from + 5 && tenths(step.start + step.duration) + 5 >= to);
+            // A slow computer may begin or end the pause a moment outside of its step.
+            let own = test.actions.iter().find(|step| {
+                let (began, ended) = (tenths(step.start).max(from), tenths(step.start + step.duration).min(to));
+                ended.saturating_sub(began) * 2 > to - from
+            });
             let Some(place) = run.place(own.unwrap_or(next)) else { continue };
             let known = pauses.entry(place).or_insert(Pause { is_seen: true, ..Pause::default() });
             known.times += 1;
             known.long += to - from;
-            known.needless += to - unchanged.map_or(from, |segment| segment.from);
+            let needless = to - unchanged.map_or(from, |segment| segment.from);
+            known.needless += needless;
+            *known.saved.entry(&test.test.id).or_default() += needless;
             known.is_seen &= unchanged.is_some();
         }
     }
-    let finding = |(place, Pause { times, long, needless, is_seen }): (String, Pause)| {
+    let finding = |(place, Pause { times, long, needless, is_seen, saved }): (String, Pause)| {
         let what = if times > 1 {
             format!("{times} fixed pauses, {} in all", seconds(ms(long)))
         } else {
@@ -172,7 +207,7 @@ fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
         Finding {
             cause: Cause::FixedPause,
             place: Some(place),
-            saves_ms: ms(needless) / side_by_side,
+            saves_ms: shorter(run, &saved),
             is_at_most: !is_seen,
             evidence: format!("{what}: {ready}"),
             change: "wait for what the next step needs instead, such as expect(…).toBeVisible(): it goes on at once".to_owned(),
@@ -182,7 +217,7 @@ fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
 }
 
 /// The same steps up to a password and what sends it, at the beginning of many tests. Also says which tests have them.
-fn sign_in<'a>(run: &Run, seen: &[Seen<'a>], side_by_side: f64) -> (Option<Finding>, Vec<&'a str>) {
+fn sign_in<'a>(run: &Run, seen: &[Seen<'a>]) -> (Option<Finding>, Vec<&'a str>) {
     let mut groups: HashMap<Vec<String>, Vec<(&Seen, u64)>> = HashMap::new();
     for test in seen {
         let is_password = |step: &&Step| {
@@ -209,12 +244,13 @@ fn sign_in<'a>(run: &Run, seen: &[Seen<'a>], side_by_side: f64) -> (Option<Findi
     };
     let total: u64 = tests.iter().map(|(_, time)| time).sum();
     let longest = tests.iter().map(|(_, time)| *time).max().unwrap_or_default();
+    let saved = tests.iter().map(|(test, time)| (test.test.id.as_str(), *time)).collect();
     let is_password = |step: &&&Step| step.title.to_lowercase().contains("passw");
     let finding = Finding {
         cause: Cause::SameSignIn,
         place: tests[0].0.actions.iter().find(is_password).and_then(|step| run.place(step)),
         // Nothing else runs while the one that is left signs in.
-        saves_ms: ms(total) / side_by_side - ms(longest),
+        saves_ms: shorter(run, &saved) - ms(longest),
         is_at_most: false,
         evidence: format!("{} tests sign in with the same steps, {} in all", tests.len(), seconds(ms(total))),
         change: "sign in once, save it with context.storageState({ path }), and start the tests with use: { storageState }"
@@ -224,107 +260,129 @@ fn sign_in<'a>(run: &Run, seen: &[Seen<'a>], side_by_side: f64) -> (Option<Findi
 }
 
 /// Fixtures that many tests set up again although no page is a part of them.
-fn set_ups(seen: &[Seen], side_by_side: f64, signed_in: &[&str]) -> Vec<Finding> {
-    let mut fixtures: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+fn set_ups(run: &Run, seen: &[Seen], signed_in: &[&str]) -> Vec<Finding> {
+    let mut fixtures: BTreeMap<&str, Vec<(&str, u64)>> = BTreeMap::new();
     for test in seen.iter().filter(|test| !signed_in.contains(&test.test.id.as_str())) {
         for set_up in test.test.phases.iter().filter(|phase| phase.kind == phase::CODE) {
             let Some(what) = set_up.detail.as_deref().filter(|what| what.starts_with("fixture ")) else { continue };
             let is_inside = |step: &&&Step| step.start >= set_up.at - 0.5 && step.start < set_up.at + set_up.ms;
             // A page belongs to one test, and so does what is done with it.
             if !test.actions.iter().filter(is_inside).any(|step| is_on_page(step)) {
-                fixtures.entry(what).or_default().push(tenths(set_up.ms));
+                fixtures.entry(what).or_default().push((&test.test.id, tenths(set_up.ms)));
             }
         }
     }
-    let finding = |(what, times): (&str, Vec<u64>)| {
-        let total: u64 = times.iter().sum();
+    let sum = |times: &[(&str, u64)]| times.iter().map(|(_, time)| time).sum::<u64>();
+    let finding = |(what, times): (&str, Vec<(&str, u64)>)| {
+        let total = sum(&times);
         let count = times.len();
         #[expect(clippy::cast_precision_loss, reason = "no run has that many tests")]
         let once = ms(total) / count as f64;
         Finding {
             cause: Cause::SlowSetUp,
             place: None,
-            saves_ms: ms(total) / side_by_side - once,
+            saves_ms: shorter(run, &times.into_iter().collect()) - once,
             is_at_most: false,
             evidence: format!("{what} is set up {count} times, {} each time", seconds(once)),
             change: "give it { scope: 'worker' } if the tests do not change what it gives them: each worker sets it up once"
                 .to_owned(),
         }
     };
-    let is_slow = |times: &[u64]| times.len() >= MANY && times.iter().sum::<u64>() / times.len() as u64 >= SLOW;
+    let is_slow = |times: &[(&str, u64)]| times.len() >= MANY && sum(times) / times.len() as u64 >= SLOW;
     fixtures.into_iter().filter(|(_, times)| is_slow(times)).map(finding).collect()
 }
 
 /// Waits that never came true, in tests that passed all the same.
-fn run_out(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
-    let mut waits: BTreeMap<String, (usize, usize, u64, String)> = BTreeMap::new();
+fn run_out(run: &Run, seen: &[Seen]) -> Vec<Finding> {
+    #[derive(Default)]
+    struct Wait<'a> {
+        title: String,
+        times: usize,
+        lost: usize,
+        saved: Saved<'a>,
+    }
+    let mut waits: BTreeMap<String, Wait> = BTreeMap::new();
     for test in seen {
         for step in &test.actions {
             let Some(place) = run.place(step) else { continue };
             let lost: u64 =
                 test.within(step).filter(|segment| segment.kind == phase::LIMIT).map(|segment| segment.to - segment.from).sum();
-            let known = waits.entry(place).or_insert_with(|| (0, 0, 0, shown(&step.title)));
-            *known = (known.0 + 1, known.1 + usize::from(lost > 0), known.2 + lost, std::mem::take(&mut known.3));
+            let known = waits.entry(place).or_insert_with(|| Wait { title: shown(&step.title), ..Wait::default() });
+            known.times += 1;
+            known.lost += usize::from(lost > 0);
+            *known.saved.entry(&test.test.id).or_default() += lost;
         }
     }
-    let always = waits.into_iter().filter(|(_, (times, lost, ..))| times == lost);
-    let finding = |(place, (times, _, lost, title)): (String, (usize, usize, u64, String))| Finding {
-        cause: Cause::WaitRunsOut,
-        place: Some(place),
-        saves_ms: ms(lost) / side_by_side,
-        is_at_most: true,
-        evidence: if times == 1 {
-            format!("{title} waited {} until its time was over, and the test passed", seconds(ms(lost)))
-        } else {
-            format!("{title} ran out of time all {times} times, {} in all, and the tests passed", seconds(ms(lost)))
-        },
-        change: "find out why it never comes true; if it may be missing, wait for what tells both cases apart".to_owned(),
+    let always = waits.into_iter().filter(|(_, wait)| wait.times == wait.lost);
+    let finding = |(place, Wait { title, times, saved, .. }): (String, Wait)| {
+        let long = seconds(ms(saved.values().sum()));
+        Finding {
+            cause: Cause::WaitRunsOut,
+            place: Some(place),
+            saves_ms: shorter(run, &saved),
+            is_at_most: true,
+            evidence: if times == 1 {
+                format!("{title} waited {long} until its time was over, and the test passed")
+            } else {
+                format!("{title} ran out of time all {times} times, {long} in all, and the tests passed")
+            },
+            change: "find out why it never comes true; if it may be missing, wait for what tells both cases apart".to_owned(),
+        }
     };
     always.map(finding).collect()
 }
 
 /// A slow answer that many tests wait for.
-fn requests(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
-    let mut requests: BTreeMap<String, (Vec<&str>, u64, Option<String>)> = BTreeMap::new();
+fn requests(run: &Run, seen: &[Seen]) -> Vec<Finding> {
+    let mut requests: BTreeMap<String, (Saved, Option<String>)> = BTreeMap::new();
     for test in seen {
         for step in &test.actions {
             for Segment { from, to, detail, .. } in test.within(step).filter(|segment| segment.kind == phase::REQUEST) {
                 let what = detail.map_or_else(|| shown(&step.title), ToOwned::to_owned);
-                let (tests, time, place) = requests.entry(what).or_default();
-                if tests.last() != Some(&test.test.id.as_str()) {
-                    tests.push(&test.test.id);
-                }
-                *time += to - from;
+                let (tests, place) = requests.entry(what).or_default();
+                *tests.entry(&test.test.id).or_default() += to - from;
                 if place.is_none() {
                     *place = run.place(step);
                 }
             }
         }
     }
-    let finding = |(what, (tests, time, place)): (String, (Vec<&str>, u64, Option<String>))| Finding {
+    let sum = |tests: &Saved| tests.values().sum::<u64>();
+    let finding = |(what, (tests, place)): (String, (Saved, Option<String>))| Finding {
         cause: Cause::SlowRequest,
         place,
-        saves_ms: ms(time) / side_by_side,
+        saves_ms: shorter(run, &tests),
         is_at_most: true,
-        evidence: format!("{} tests wait for {what}, {} in all", tests.len(), seconds(ms(time))),
+        evidence: format!("{} tests wait for {what}, {} in all", tests.len(), seconds(ms(sum(&tests)))),
         change: "make this answer faster where the tests run: look at its server first".to_owned(),
     };
-    let is_slow = |tests: usize, time: u64| tests >= MANY && time / tests as u64 >= SLOW;
-    requests.into_iter().filter(|(_, (tests, time, _))| is_slow(tests.len(), *time)).map(finding).collect()
+    let is_slow = |tests: &Saved| tests.len() >= MANY && sum(tests) / tests.len() as u64 >= SLOW;
+    requests.into_iter().filter(|(_, (tests, _))| is_slow(tests)).map(finding).collect()
 }
 
-/// A test that still ran when the other workers had nothing left to do.
+/// What still ran when the other workers had nothing left to do.
 fn last_test(run: &Run) -> Option<Finding> {
     let end = end(run)?;
     #[expect(clippy::cast_precision_loss, reason = "nobody has that many workers")]
     let workers = run.workers() as f64;
+    let alone = seconds(end.alone_ms);
+    let (evidence, change) = match &end.file {
+        Some(file) => (
+            format!("the tests of {file} ran one after another, and nothing ran next to them for the last {alone}"),
+            "split the file, or run with --fully-parallel if its tests do not need each other",
+        ),
+        None => (
+            format!("{} took {}, and ran alone for the last {alone}", end.title, seconds(end.ms)),
+            "split it into tests that can run next to each other, or have it start earlier",
+        ),
+    };
     (end.alone_ms >= run.duration_ms * 0.1).then(|| Finding {
         cause: Cause::LastTest,
         place: None,
         saves_ms: end.alone_ms * (workers - 1.0) / workers,
         is_at_most: true,
-        evidence: format!("{} took {}, and ran alone for the last {}", end.title, seconds(end.ms), seconds(end.alone_ms)),
-        change: "split it into tests that can run next to each other, or have it start earlier".to_owned(),
+        evidence,
+        change: change.to_owned(),
     })
 }
 
@@ -335,24 +393,8 @@ fn workers(run: &Run) -> Option<Finding> {
     if now >= possible {
         return None;
     }
-    // Tests of one file may need each other, so they stay together.
-    let mut files: HashMap<&str, u64> = HashMap::new();
-    let mut waited = 0;
-    for (test, duration) in run.ran() {
-        *files.entry(test.id.split(" › ").nth(1).unwrap_or(&test.id)).or_default() += duration;
-        waited += duration;
-    }
-    let mut files: Vec<_> = files.into_values().collect();
-    files.sort_by_key(|time| Reverse(*time));
-    let last = |workers: usize| {
-        let mut busy = vec![0; workers];
-        for time in &files {
-            if let Some(least) = busy.iter_mut().min() {
-                *least += time;
-            }
-        }
-        busy.into_iter().max().unwrap_or(0)
-    };
+    let waited = run.ran().map(|(_, duration)| duration).sum();
+    let last = |workers: usize| length(run, workers, &Saved::new());
     #[expect(clippy::cast_precision_loss, reason = "nobody has that many workers")]
     let is_busy = ms(waited) >= run.duration_ms * now as f64 * 0.7;
     let several = if now == 1 { "1 worker was".to_owned() } else { format!("{now} workers were") };
@@ -419,6 +461,13 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_that_begins_a_moment_before_its_step_is_still_that_step() {
+        let mut ran = paused("a");
+        ran["phases"].as_array_mut().unwrap().push(json!({ "kind": "sleep", "at": 99.2, "ms": 0.8 }));
+        assert_eq!(found(Cause::FixedPause, json!([ran])).place.as_deref(), Some("a.spec.ts:3"));
+    }
+
+    #[test]
     fn says_when_a_time_is_that_of_several_pauses() {
         let finding = found(Cause::FixedPause, json!([paused("a"), paused("b"), paused("c")]));
         assert_eq!(finding.evidence, "3 fixed pauses, 3.0 s in all: the steps after them had nothing to wait for");
@@ -438,5 +487,31 @@ mod tests {
         };
         let tests = [("a", 0, 0), ("b", 1, 0), ("c", 0, 1000), ("d", 1, 1000)].map(signs_in);
         assert_eq!(found(Cause::SameSignIn, json!(tests)).saves_ms, 1000.0);
+    }
+
+    /// Two files on two workers, one with a test and one with three.
+    fn long_file() -> Value {
+        let of = |file: &str, worker, began| {
+            let mut ran = paused("");
+            ran["id"] = json!(format!(" › {file} › at {began}"));
+            (ran["worker"], ran["began"]) = (json!(worker), json!(began));
+            ran
+        };
+        json!([of("a.ts", 0, 0), of("b.ts", 1, 0), of("b.ts", 1, 1700), of("b.ts", 1, 3400)])
+    }
+
+    #[test]
+    fn saves_nothing_on_a_worker_that_is_done_early() {
+        let run = run(long_file());
+        assert_eq!(shorter(&run, &Saved::from([(" › a.ts › at 0", 10000)])), 0.0);
+        assert_eq!(shorter(&run, &Saved::from([(" › b.ts › at 0", 10000)])), 1000.0);
+    }
+
+    #[test]
+    fn names_the_file_whose_tests_held_up_the_run() {
+        let finding = found(Cause::LastTest, long_file());
+        assert_eq!(finding.saves_ms, 1700.0);
+        assert!(finding.evidence.starts_with("the tests of b.ts ran one after another"), "{}", finding.evidence);
+        assert!(finding.evidence.ends_with("for the last 3.4 s"), "{}", finding.evidence);
     }
 }

@@ -30,8 +30,7 @@ export function look() {
   const views = VIEWS.filter(({ feature }) => shows(feature));
   if (!views.length) return '';
   const names = views.map(({ feature, name }, at) => `<button aria-pressed="${!at}" data-way="${feature}">${name}</button>`);
-  return `<section id="look"><div class="wrap look"><h2>See what your tests do</h2>
-${views.length > 1 ? `<div class="ways" role="group" aria-label="Choose what to see">${names.join('')}</div>` : ''}
-${views.map(({ feature, name, page = feature, text, picture, alt }, at) => `<div class="view" data-way="${feature}"${at ? ' hidden' : ''}><p>${text} <a href="{{root}}docs/${page}/">${name} guide</a></p>{{shot ${picture} "${alt}"}}</div>`).join('\n')}
-</div></section>`;
+  return `<div class="look" id="look">${views.length > 1 ? `<div class="ways" role="group" aria-label="Choose what to see">${names.join('')}</div>` : ''}
+${views.map(({ feature, name, page = feature, text, picture, alt }, at) => `<div class="view" data-way="${feature}"${at ? ' hidden' : ''}>{{shot ${picture} "${alt}"}}<p>${text} <a href="{{root}}docs/${page}/">${name} guide</a></p></div>`).join('\n')}
+</div>`;
 }

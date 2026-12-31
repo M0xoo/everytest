@@ -44,7 +44,7 @@ const BEFORE = 'owner_spares,batch,names';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
 Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_still: '', light_pictures: '', light_loaded: '', light_text: '' });
-Object.assign(VARIANTS, { light_joint: '', light_commit: '', light_cheap: '', light_none: '', light_late: '', light_kept: '', light_both: '', light_cold: '', light_small: '', light_together: '', light_first: '', light_blank: '', light_lean: '', light_caret: '', light_language: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '', light_goto: '', light_stream: '', light_spare: '', light_before: '' });
+Object.assign(VARIANTS, { light_joint: '', light_commit: '', light_cheap: '', light_none: '', light_late: '', light_kept: '', light_both: '', light_cold: '', light_small: '', light_together: '', light_first: '', light_blank: '', light_lean: '', light_caret: '', light_language: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '', light_goto: '', light_stream: '', light_spare: '', light_before: '', light_main: '', light_main_shared: '', light_still_shared: '' });
 const counts = {};
 const asked = {};
 const started = {};
@@ -64,13 +64,13 @@ const once = (variant, more = {}, only = files, workers = name === 'tiptap' ? '2
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
   const off = VARIANTS[variant];
-  const [program, verb] = off === null ? [playwright, 'test'] : [variant.startsWith('light_') ? join(dirname(everytest), '..', variant.slice(6), 'everytest') : everytest, 'check'];
+  const [program, verb] = off === null ? [playwright, 'test'] : [variant.startsWith('light_') ? join(dirname(everytest), '..', variant.slice(6).replace('_shared', ''), 'everytest') : everytest, 'check'];
   const used = join(results, 'used.json'), watch = process.env.WATCH && spawn('python3', ['-I', join(import.meta.dirname, 'watch.py'), used], { stdio: 'inherit' });
   if (watch) { rmSync(used, { force: true }); spawnSync('sleep', ['0.3']); }
   const program_ = join(results, 'program'), first = state();
   rmSync(program_, { force: true });
   const began = performance.now();
-  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', `json,${join(import.meta.dirname, 'steps.mjs')}`, ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session', ...(process.env.OURS ?? '').split(' ').filter(Boolean)])], {
+  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', `json,${join(import.meta.dirname, 'steps.mjs')}`, ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session', ...(variant.endsWith('_shared') ? ['--isolate', 'false'] : []), ...(process.env.OURS ?? '').split(' ').filter(Boolean)])], {
     cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, STEPS_FILE: join(results, `${variant}.${(asked[variant] = (asked[variant] ?? 0) + 1)}.both.json`), EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(/^(light|after)/.test(variant) ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};

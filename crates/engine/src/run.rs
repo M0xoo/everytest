@@ -1303,15 +1303,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 let attempt = assignment.attempt(result.index);
                 if goes_on {
                     assignment.failed = None;
+                }
+                if goes_on || result.tries_again {
                     *assignment.tries.entry(result.index).or_default() += 1;
                 }
-                if result.status == Status::Failed && !result.is_final {
+                if result.status == Status::Failed && !result.is_final && !result.tries_again {
                     assignment.failed = Some(Turn { index: result.index, attempt });
                 }
                 let allowed = known
                     .get(&(assignment.group.project, assignment.group.file.as_path(), result.index))
                     .map_or(0, |test| test.retries);
-                let is_over = assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
+                let is_over = !result.tries_again && assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
                 if goes_on && is_over && result.status == Status::Failed {
                     assignment.broken += 1;
                     assignment.aside += usize::from(assignment.test(result.index, &known).is_some_and(Test::is_aside));
@@ -1511,6 +1513,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         timeout: None,
         expected: "passed".to_owned(),
         is_final: false,
+        tries_again: false,
         kept: false,
     }
 }

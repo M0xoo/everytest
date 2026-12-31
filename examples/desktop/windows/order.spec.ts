@@ -45,7 +45,7 @@ test('scrolls a list that only makes what can be seen', async ({ desktop }) => {
   await expect(desktop.getByRole('option', { name: 'Part 90' })).toBeSelected();
 });
 
-test.describe('an app that hardly rests', () => {
+test.describe('an app that does not rest', () => {
   test.use({ desktopOptions: { app: 'build/Order.exe', args: ['--restless'] } });
 
   test('has clicked before it types', async ({ desktop }) => {

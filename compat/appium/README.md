@@ -56,7 +56,7 @@ app in front for a moment.
 the same way and stands still before it lifts. But Appium's stops at once, and Android's lists then still see a speed left over from
 before, between 0 and 1770 pixels a second: the list rolls on by none to seven rows, by chance. With EveryTest the finger slows down first,
 and the list stays where the finger left it, each time. A finger that stops at once was tried: the list then rolled on by chance as well,
-and once back. The comparison fails if anything else is different, or if EveryTest does not do the same each time.
+and in 6 of 24 scrolls a little back. The comparison fails if anything else is different, or if EveryTest does not do the same each time.
 
 `mobile: type` and `mobile: performEditorAction` take the place of the phone's keyboard for a moment, with both tools. Appium's Shift and
 its text get to the app on two ways, so their order is not compared. And now and then Android loses the usual keyboard in the switch:

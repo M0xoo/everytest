@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 const NO_DOWNLOADS: &str = "EVERYTEST_NO_DOWNLOADS";
 /// How long to wait before each new round, as a server that is too busy often answers again soon.
 const PAUSES: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(4), Duration::from_secs(10)];
+/// How long a server may say nothing. The whole file may take longer.
+const SILENCE: Duration = Duration::from_secs(30);
 
 pub struct Published {
     pub name: &'static str,
@@ -71,32 +73,41 @@ impl Published {
             return Err(format!("{} is needed, and {NO_DOWNLOADS} forbids to download it. {by_hand}", self.name));
         }
         say(format!("Downloading {}", self.name));
-        let content =
-            self.download(&PAUSES).await.map_err(|error| format!("cannot download {}: {error}. {by_hand}", self.name))?;
+        let content = self
+            .download(&PAUSES, SILENCE, say)
+            .await
+            .map_err(|error| format!("cannot download {}: {error}. {by_hand}", self.name))?;
         write_whole(&file, &content).map_err(|error| format!("cannot write {}: {error}", file.display()))?;
         Ok(content)
     }
 
     /// Asks every address, and all of them again after each pause.
-    async fn download(&self, pauses: &[Duration]) -> Result<Vec<u8>, String> {
+    async fn download(&self, pauses: &[Duration], silence: Duration, say: &(dyn Fn(String) + Sync)) -> Result<Vec<u8>, String> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(silence)
+            .read_timeout(silence)
+            .build()
+            .map_err(|error| error.to_string())?;
         let mut pauses = pauses.iter();
         loop {
             let mut errors = Vec::new();
             for address in self.addresses {
-                match get(address).await {
+                match get(&http, address).await {
                     Ok(content) if hash(&content) == self.hash => return Ok(content),
                     Ok(_) => errors.push(format!("what {address} answers is not {}, so it is not used", self.name)),
                     Err(error) => errors.push(error.to_string()),
                 }
             }
-            let Some(pause) = pauses.next() else { return Err(errors.join("; ")) };
+            let errors = errors.join("; ");
+            let Some(pause) = pauses.next() else { return Err(errors) };
+            say(format!("{} did not come ({errors}), trying again in {} s", self.name, pause.as_secs()));
             tokio::time::sleep(*pause).await;
         }
     }
 }
 
-async fn get(address: &str) -> reqwest::Result<Vec<u8>> {
-    Ok(reqwest::get(address).await?.error_for_status()?.bytes().await?.to_vec())
+async fn get(http: &reqwest::Client, address: &str) -> reqwest::Result<Vec<u8>> {
+    Ok(http.get(address).send().await?.error_for_status()?.bytes().await?.to_vec())
 }
 
 /// Others see all of it or nothing.
@@ -136,7 +147,9 @@ mod tests {
     }
 
     async fn download(addresses: &[&'static str]) -> Result<Vec<u8>, String> {
-        Published { name: "its modules", addresses: addresses.to_vec().leak(), hash: HASH }.download(&AT_ONCE).await
+        Published { name: "its modules", addresses: addresses.to_vec().leak(), hash: HASH }
+            .download(&AT_ONCE, Duration::from_millis(200), &|_| ())
+            .await
     }
 
     #[tokio::test]
@@ -149,6 +162,24 @@ mod tests {
     async fn another_address_is_asked_before_any_pause() {
         let busy = server(&[("503 Service Unavailable", "")]);
         assert_eq!(download(&[busy, server(&[("200 OK", "modules")])]).await.unwrap(), b"modules");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_says_nothing_does_not_hold_it() {
+        // It takes the connection, and nobody answers.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/modules.deb", silent.local_addr().unwrap()).leak();
+        assert_eq!(download(&[address, server(&[("200 OK", "modules")])]).await.unwrap(), b"modules");
+    }
+
+    #[tokio::test]
+    async fn it_says_that_it_tries_again() {
+        let said = std::sync::Mutex::new(Vec::new());
+        let addresses = vec![server(&[("503 Service Unavailable", ""), ("200 OK", "modules")])].leak();
+        let modules = Published { name: "its modules", addresses, hash: HASH };
+        modules.download(&AT_ONCE, SILENCE, &|line| said.lock().unwrap().push(line)).await.unwrap();
+        let said = said.into_inner().unwrap();
+        assert!(matches!(&said[..], [line] if line.contains("503") && line.ends_with("trying again in 0 s")), "{said:?}");
     }
 
     #[tokio::test]

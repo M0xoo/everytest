@@ -5,6 +5,7 @@ mod check;
 mod gesture;
 mod lock;
 mod matching;
+mod picture;
 mod screen;
 
 use std::{
@@ -20,9 +21,10 @@ use everytest_plugin_sdk::{
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
+use picture::Picture;
 pub use screen::{Area, Element, Point, Screen, find};
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
 /// How a platform does what every app needs.
 pub trait Driver: Send + Sync {
@@ -53,6 +55,10 @@ pub trait Driver: Send + Sync {
     fn type_text(&self, text: &str) -> impl Future<Output = Result<()>> + Send;
     /// Replaces what is in the field that has the focus.
     fn set_text(&self, text: &str) -> impl Future<Output = Result<()>> + Send;
+    /// Presses the key that erases a letter so often, or answers false where the text is replaced instead.
+    fn erase(&self, _: usize) -> impl Future<Output = Result<bool>> + Send {
+        async { Ok(false) }
+    }
     /// Puts the keyboard away that is on the screen, or answers false where only the app can.
     fn hide_keyboard(&self) -> impl Future<Output = Result<bool>> + Send;
     fn press(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
@@ -66,16 +72,25 @@ pub trait Driver: Send + Sync {
     fn film(&self, _: Shot) -> impl Future<Output = Result<()>> + Send {
         async { Err(PluginError::invalid("this platform cannot film")) }
     }
-    /// Writes what was filmed to `to` as an MP4, or forgets it.
+    /// What it writes films as.
+    fn film_type(&self) -> &'static str {
+        "mp4"
+    }
+    /// Writes what was filmed to `to`, or forgets it.
     fn end_film(&self, _: Option<&Path>) -> impl Future<Output = Result<()>> + Send {
         async { Err(PluginError::invalid("this platform cannot film")) }
     }
 }
 
 /// The actions that [`answer`] knows for a platform that can film.
-pub fn film_actions() -> [Action; 2] {
-    [(FILM, "Film the screen"), (END_FILM, "Stop filming, and write the video if there is a path for it")]
-        .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
+pub fn film_actions() -> [Action; 4] {
+    [
+        (FILM, "Film the screen"),
+        (END_FILM, "Stop filming, and write the video if there is a path for it"),
+        ("startRecording", "Film the screen until `stopRecording`; the option `video` films whole tests"),
+        ("stopRecording", "Write the video to { path }, with an extension, and answer the whole path"),
+    ]
+    .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
 }
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
@@ -106,9 +121,10 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "clear", "Empty a field"),
     (ActionKind::Act, "type", "Type a text into what has the focus, or into what was selected"),
     (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
-    (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
+    (ActionKind::Act, "screenshot", "A PNG of the screen, or of what was selected, in base64; { path } to write it there"),
     (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
     (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
+    (ActionKind::Read, "likeness", "How many percent of the screen, or of what was selected, look like the PNG at { path }"),
     (ActionKind::Read, "count", "How many elements match"),
     (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
     (ActionKind::Read, VIEW, "What there is to see"),
@@ -158,6 +174,7 @@ const LONGEST_WAIT: Duration = Duration::from_millis(250);
 /// Something that has not moved for this long can be hit.
 const SCROLLS_WITHIN: Duration = Duration::from_secs(1);
 const STILL_FOR: Duration = Duration::from_millis(20);
+const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(1);
 /// A whole screen on which nothing has changed for this long is done with its animations.
 const STANDS_FOR: Duration = Duration::from_millis(200);
 
@@ -200,6 +217,27 @@ pub async fn until<T>(driver: &impl Driver, end: Instant, seen: impl Fn(&Screen)
         }
         driver.wait(screen.changes, left.min(LONGEST_WAIT)).await?;
     }
+}
+
+/// Many pages put the keyboard away as soon as they are dragged.
+async fn drag_keyboard_away(driver: &impl Driver) -> Result<()> {
+    for (across, down) in [(0.0, -0.03), (-0.03, 0.0)] {
+        let screen = driver.look().await?;
+        let Some(whole) = screen.whole().filter(|_| screen.keyboard.is_some()) else { return Ok(()) };
+        let line = gesture::line(whole.at(0.5, 0.5), whole.at(0.5 + across, 0.5 + down), Duration::from_millis(50));
+        driver.touch(&line).await?;
+        let end = Instant::now() + KEYBOARD_GOES_WITHIN;
+        while driver.look().await?.keyboard.is_some() {
+            if Instant::now() >= end {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+    if driver.look().await?.keyboard.is_none() {
+        return Ok(());
+    }
+    Err(PluginError::invalid("the keyboard stays, as only the app can put it away; tap what does that"))
 }
 
 const NOTHING: &str = "nothing on the screen matches";
@@ -481,8 +519,16 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
                 true => Point { x: seen.left + x, y: seen.top + y },
                 false => seen.at(x, y),
             };
-            let held = Duration::from_millis(first["held"].as_u64().unwrap_or_default());
-            touch(driver, &Finger { held, ..Finger::tap(point) }, end).await?;
+            let after = |name: &str| Duration::from_millis(first[name].as_u64().unwrap_or_default());
+            let finger = Finger { held: after("held"), ..Finger::tap(point) };
+            let mut next = Instant::now();
+            // What is there may be something else after the first.
+            for _ in 0..first["times"].as_u64().unwrap_or(1) {
+                sleep_until(next).await;
+                let begun = Instant::now();
+                touch(driver, &finger, end).await?;
+                next = (begun + after("apart")).max(Instant::now() + after("rest"));
+            }
         }
         "drag" => {
             let (from, to) = (place(&first["from"])?, place(&first["to"])?);
@@ -514,12 +560,17 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
             let count = first.as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or(usize::MAX);
             driver.ready_for_keys().await?;
             let screen = driver.look().await?;
-            let field = screen.elements.iter().find(|element| element.is_focused);
-            let text = &field.ok_or_else(|| PluginError::invalid("nothing has the focus"))?.text;
-            let kept = text.chars().count().saturating_sub(count);
-            driver.set_text(&text.chars().take(kept).collect::<String>()).await?;
+            let text = &screen.focused().ok_or_else(|| PluginError::invalid("nothing has the focus"))?.text;
+            let length = text.chars().count();
+            if !driver.erase(if count == usize::MAX { length } else { count }).await? {
+                driver.set_text(&text.chars().take(length.saturating_sub(count)).collect::<String>()).await?;
+            }
         }
-        "hideKeyboard" => drop(driver.hide_keyboard().await?),
+        "hideKeyboard" => {
+            if !driver.hide_keyboard().await? {
+                drag_keyboard_away(driver).await?;
+            }
+        }
         "waitUntilStill" => {
             let limit = Instant::now() + Duration::from_millis(first["limit"].as_u64().unwrap_or(15_000));
             let still = first["still"].as_u64().map_or(STANDS_FOR, Duration::from_millis);
@@ -588,7 +639,7 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
             driver.press(text()?).await?;
         }
         "screenshot" => {
-            let picture = driver.picture().await?;
+            let picture = picture(driver, usage, end).await?;
             if let Some(path) = first["path"].as_str() {
                 let path = directory.join(PathBuf::from(path));
                 if let Some(folder) = path.parent() {
@@ -598,9 +649,32 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
             }
             return Ok(STANDARD.encode(picture).into());
         }
-        FILM => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
+        "likeness" => {
+            let path = directory.join(first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?);
+            let before = tokio::fs::read(&path).await;
+            let before = before.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", path.display())))?;
+            let (before, now) = (Picture::read(&before)?, Picture::read(&picture(driver, usage, end).await?)?);
+            if (before.width, before.height) != (now.width, now.height) {
+                let size = |picture: &Picture| format!("{}x{}", picture.width, picture.height);
+                return Err(PluginError::invalid(format!("the picture is {}, and this is {}", size(&before), size(&now))));
+            }
+            return Ok(now.likeness(&before).into());
+        }
+        FILM | "startRecording" => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
+        "stopRecording" => {
+            let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
+            let to = directory.join(format!("{path}.{}", driver.film_type()));
+            if let Some(folder) = to.parent() {
+                tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
+            }
+            driver.end_film(Some(&to)).await?;
+            if !to.exists() {
+                return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
+            }
+            return Ok(to.to_string_lossy().into());
+        }
         END_FILM => {
-            let to = first.as_str().map(|path| format!("{path}.mp4"));
+            let to = first.as_str().map(|path| format!("{path}.{}", driver.film_type()));
             driver.end_film(to.as_ref().map(Path::new)).await?;
             return Ok(to.into());
         }
@@ -662,12 +736,25 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
     Ok(Value::Null)
 }
 
+/// A PNG of the screen, or of what was selected.
+async fn picture(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Vec<u8>> {
+    if usage.target.is_empty() {
+        return driver.picture().await;
+    }
+    let areas = |screen: &Screen| {
+        Ok(only_one(screen, usage)?.and_then(|element| Ok((screen.elements[element].area, screen.whole().ok_or_else(nothing)?))))
+    };
+    let (area, whole) = until(driver, end, areas).await?;
+    Picture::read(&driver.picture().await?)?.part(&area, &whole)?.write()
+}
+
 /// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any. Answers
 /// whether that field hides what is typed.
 async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<bool> {
     let focused_in = |screen: &Screen, element: usize| {
-        let (inner, field) = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused)?;
-        (inner == element || screen.around(inner).any(|outer| outer == element)).then_some(field.is_secret)
+        let mut focused = screen.elements.iter().enumerate().filter(|(_, inner)| inner.is_focused);
+        let is_in = |inner| inner == element || screen.around(inner).any(|outer| outer == element);
+        focused.find(|(inner, _)| is_in(*inner)).map(|(_, field)| field.is_secret)
     };
     let mut is_ready = !for_keys;
     loop {

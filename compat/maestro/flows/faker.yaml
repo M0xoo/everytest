@@ -1,0 +1,15 @@
+appId: com.android.settings
+---
+- evalScript: ${output.number = faker.number().numberBetween(1, 10)}
+- assertTrue: ${output.number >= 1 && output.number < 10}
+- evalScript: ${output.name = faker.name().firstName() + ' ' + faker.name().lastName()}
+- assertTrue: ${output.name.split(' ').length >= 2}
+- evalScript: ${output.email = faker.internet().emailAddress()}
+- assertTrue: ${/.+@.+/.test(output.email)}
+- assertTrue: ${faker.address().city().length > 0 && faker.phoneNumber().cellPhone().length > 0}
+- assertTrue: ${faker.lorem().word().length > 0 && faker.company().name().length > 0}
+- assertTrue: ${faker.internet().uuid().length == 36}
+- assertTrue: ${/^[0-9]+-[a-z]+/.test(faker.bothify('###-??'))}
+- evalScript: ${output.said = faker.expression("#{number.numberBetween '1' '10'}")}
+- assertTrue: ${output.said >= 1 && output.said <= 10}
+- assertTrue: ${faker.expression('#{name.first_name}').length > 0}

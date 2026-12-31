@@ -62,7 +62,8 @@ fn engine(root: &Path) -> Option<PathBuf> {
     let name = format!("everytest{}", env::consts::EXE_SUFFIX);
     let of_project = root.ancestors().map(|folder| folder.join("node_modules/.bin"));
     let next_to_me = env::current_exe().ok().and_then(|me| Some(me.parent()?.to_owned()));
-    let home = env::home_dir().map(|home| home.join(".cargo/bin"));
+    let home = env::home_dir();
+    let home = [".everytest/bin", ".cargo/bin"].into_iter().filter_map(|folder| Some(home.as_ref()?.join(folder)));
     let folders = of_project.chain(next_to_me).chain(env::split_paths(path())).chain(home);
     folders.map(|folder| folder.join(&name)).find(|file| fs::metadata(file).is_ok_and(|file| file.is_file()))
 }

@@ -166,7 +166,7 @@ export function recount(projects) {
 export function projectLinks(account, projects, here) {
   const link = (name, project, failing) => h('a', { href: runsOf(account, project), 'data-project': project, 'aria-current': here === (project ?? '') && 'page' }, h('span', {}, name), fails(failing));
   const all = projects.map(({ id, failing }) => link(id, id, failing));
-  const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
+  const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find', title: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
     for (const [at, { id }] of projects.entries()) all[at].hidden = !id.includes(event.target.value.trim().toLowerCase());
   } }));
   return h('nav', { class: 'projects', 'aria-label': 'Projects' }, projects.length !== 1 && link(projects.length ? 'All runs' : 'Runs'), find, all);
@@ -179,7 +179,7 @@ export function side(me, account, projects, here, project) {
       h('b', {}, name),
       h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${number(used)} of ${number(of)} minutes`].filter(Boolean).join(', ')), id === account.id && icon('tick'));
   const menu = h('details', { class: 'switch' },
-    h('summary', { 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
+    h('summary', { title: [account.name, project].filter(Boolean).join(' / '), 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
     h('div', {}, me.accounts.map(other),
       me.canMakeTeam && h('a', { href: '/new-team' }, 'Make a team'),
       h('button', { onclick: doing(async () => { await ask('/tokens', { method: 'DELETE' }); location.href = '/sign-in'; }) }, 'Sign out')));

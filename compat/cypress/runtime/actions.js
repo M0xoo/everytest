@@ -474,7 +474,10 @@ action('focus', async function (subject) {
   if (subject.length > 1) stop(`\`cy.focus()\` can only be called on a single element. Your subject contained ${subject.length} elements.`);
   const [element] = subject;
   const isWhole = ['body', 'html'].includes(nameOf(element));
-  if (!isFocusable(element) || element.matches(':is(input, button, select, textarea)[disabled]:not([tabindex], [contenteditable])')) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(element)}\``);
+  const isOff = () => element.matches(':is(input, button, select, textarea)[disabled]:not([tabindex], [contenteditable])');
+  // The page may be about to change this, and Cypress would have come later.
+  if (isOff()) await wait(pace());
+  if (!isFocusable(element) || isOff()) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(element)}\``);
   const isThere = element.getRootNode().activeElement === element;
   if (isWhole) focusOn(element);
   else focusOrSay(element);

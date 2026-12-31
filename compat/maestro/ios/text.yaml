@@ -1,0 +1,11 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- assertVisible: "general"
+- assertVisible: "GENERAL"
+- assertVisible: ".*ccessibilit.*"
+- assertVisible:
+    text: "(General|Nowhere)"
+- assertNotVisible: "Gener"
+- assertVisible:
+    id: "Settings"

@@ -356,6 +356,10 @@ struct CheckArgs {
     /// Milliseconds the whole run may take
     #[arg(long, value_name = "MS")]
     global_timeout: Option<u32>,
+    /// Milliseconds that loading a file, the global setup, the global teardown and a report of Playwright may take each,
+    /// instead of 30 minutes; 0 for as long as they want
+    #[arg(long, value_name = "MS")]
+    stage_timeout: Option<u32>,
     /// Stop after this many failures
     #[arg(long)]
     max_failures: Option<usize>,
@@ -900,6 +904,7 @@ fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
 fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
+        stage_timeout: args.stage_timeout,
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,

@@ -455,7 +455,7 @@ impl Requests {
         Some(format!("Basic {}", web::to_base64(pair.as_bytes())))
     }
 
-    async fn send(&self, world: &World, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
+    async fn send(&self, world: &Rc<World>, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
         if self.is_disposed.get() {
             return Err(Stop::error("the request context has been disposed"));
         }

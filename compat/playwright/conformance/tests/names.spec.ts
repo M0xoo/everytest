@@ -35,3 +35,14 @@ test('a field adds its value to the name of what it stands in, not its own name'
   await expect(page.getByRole('button')).toHaveAccessibleName('Written');
   await expect(page.getByRole('textbox', { name: 'Editor' })).toHaveText('Stable text');
 });
+
+test('a group inside a tree item is not part of its name', async ({ page }) => {
+  await page.setContent(`<ul role="tree">
+    <li role="treeitem" id="branch"><span>src</span><section>all</section><ul role="group"><li role="treeitem">app.tsx</li></ul></li></ul>
+    <button id="button">Open <nav>menu</nav><p>now</p><article>news</article></button>
+    <p id="label">Told <span role="group">by a group</span></p><button id="labelled" aria-labelledby="label"></button>`);
+  await expect(page.getByRole('treeitem', { name: 'app.tsx' })).toHaveCount(1);
+  await expect(page.locator('#branch')).toHaveAccessibleName('src all');
+  await expect(page.locator('#button')).toHaveAccessibleName('Open now');
+  await expect(page.locator('#labelled')).toHaveAccessibleName('Told by a group');
+});

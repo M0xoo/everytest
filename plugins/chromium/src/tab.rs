@@ -89,8 +89,6 @@ pub struct Frame {
 struct Traffic {
     /// Requests without an end so far.
     open: HashSet<String>,
-    /// Those of them that ask for a script.
-    scripts: HashSet<String>,
     /// Since when there are none. Unknown for a document that was there before us.
     quiet_since: Option<Instant>,
     is_quiet: bool,
@@ -100,41 +98,30 @@ struct Traffic {
 
 impl Default for Traffic {
     fn default() -> Self {
-        Self {
-            open: HashSet::new(),
-            scripts: HashSet::new(),
-            quiet_since: Some(Instant::now()),
-            is_quiet: false,
-            is_unseen: false,
-        }
+        Self { open: HashSet::new(), quiet_since: Some(Instant::now()), is_quiet: false, is_unseen: false }
     }
 }
 
 impl Traffic {
-    fn start(&mut self, request: String, is_script: bool) {
-        if is_script {
-            self.scripts.insert(request.clone());
-        }
+    fn start(&mut self, request: String) {
         self.open.insert(request);
         if !self.is_unseen {
             (self.quiet_since, self.is_quiet) = (None, false);
         }
     }
 
-    /// Whether this was the last one, or the last script.
+    /// Whether this was the last one.
     fn end(&mut self, request: &str) -> bool {
         let is_last = self.open.remove(request) && self.open.is_empty();
         if is_last {
             self.quiet_since = Some(Instant::now());
         }
-        let is_last_script = self.scripts.remove(request) && self.scripts.is_empty();
-        is_last || is_last_script
+        is_last
     }
 
     /// Another document takes over, whose own request is `loader`.
     fn restart(&mut self, loader: &str, is_followed: bool) {
         self.open.retain(|request| request == loader);
-        self.scripts.clear();
         self.quiet_since = self.open.is_empty().then(Instant::now);
         self.is_quiet = false;
         self.is_unseen = !is_followed;
@@ -151,10 +138,6 @@ impl Frame {
         self.name = document.name;
         self.url = document.url + &document.url_fragment;
         self.navigating = false;
-    }
-
-    pub fn waits_for_scripts(&self) -> bool {
-        !self.traffic.scripts.is_empty()
     }
 
     pub fn reached(&self, milestone: LoadState) -> bool {
@@ -978,7 +961,7 @@ impl Tab {
                     return None;
                 }
                 let frame = state.frame_of(&event.session, frame_id.as_deref())?;
-                state.frames.get_mut(&frame)?.traffic.start(request_id, r#type == "Script");
+                state.frames.get_mut(&frame)?.traffic.start(request_id);
                 return None;
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {

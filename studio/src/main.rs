@@ -7,6 +7,7 @@ mod panel;
 mod past;
 mod runner;
 mod saves;
+mod server;
 mod stage;
 mod state;
 #[cfg(all(test, unix))]

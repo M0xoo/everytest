@@ -777,7 +777,17 @@ const HANDLERS = {
       await stopped.run.finish();
       await stopped.leave();
     }
-    for (const { message } of await workerPool.tearDown()) current.connection.send({ not_cleaned_up: { why: message } });
+    const problems = await workerPool.tearDown();
+    // Now, as the engine may end the process once the connection is closed.
+    for (const listener of process.rawListeners('exit')) {
+      process.off('exit', listener);
+      try {
+        listener.call(process, 0);
+      } catch (error) {
+        problems.push(error);
+      }
+    }
+    for (const problem of problems) current.connection.send({ not_cleaned_up: { why: problem?.message ?? String(problem) } });
     await current.connection.end();
     process.exit(0);
   },

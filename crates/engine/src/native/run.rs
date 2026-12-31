@@ -28,6 +28,7 @@ use super::{
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
+    process,
     steps::{self, LastCall, RunningTest, record, spend, tenths},
     value::{self, Fields, Flow, Local, Place, Stop, Value},
     values::unpack,
@@ -94,7 +95,9 @@ pub async fn work(
             Err(Refusal::Broken(failure)) => send(FromWorker::Broken(failure)),
         }
     }
-    for stop in worker.pool.tear_down(&worker.world).await {
+    let mut problems = worker.pool.tear_down(&worker.world).await;
+    problems.extend(process::exit(&worker.world).await);
+    for stop in problems {
         send(FromWorker::NotCleanedUp { why: stop.message() });
     }
 }

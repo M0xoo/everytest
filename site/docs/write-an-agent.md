@@ -45,7 +45,11 @@ Answer when the agent has ended:
 { "id": 3, "result": { "said": "The button is called Buy now.", "tokens": 18200, "cost": 0.11 } }
 ```
 
+If it could not work at all, for example without a key, answer with an error, so that nobody takes it for an agent that found nothing to repair.
+
 `said` are its last words. `tokens` and `cost`, in dollars, can be left out. If the repair is refused, `work` comes a second time in the same session, and says why. An agent that remembers can go on from there.
+
+Your program gets the environment that EveryTest was started in, so read a key from a variable there. Never put it in `step`, `said` or an error: people see all three.
 
 ### close
 

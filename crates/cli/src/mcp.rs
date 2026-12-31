@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_engine::{
-    Error, Filter, KEEP_AFTER, Options, Output, plugin,
+    Again, Error, Filter, KEEP_AFTER, Options, Output, plugin,
     profile::{Profile, Run, compare},
     session,
 };
@@ -71,6 +71,7 @@ const PAGES: &[(&str, &str)] = pages![
     "playwright",
     "command-line",
     "failures",
+    "prove",
     "carry-on",
     "everytest-yml",
     "studio",
@@ -188,6 +189,7 @@ struct ReadDocs {
     /// - playwright
     /// - command-line
     /// - failures
+    /// - prove
     /// - carry-on
     /// - everytest-yml
     /// - studio
@@ -246,6 +248,10 @@ impl Server {
         let mut options = Options {
             filters: filters(&asked.tests),
             grep: asked.grep,
+            again: Again {
+                finds: asked.projects.iter().flat_map(|name| ["--project".to_owned(), name.clone()]).collect(),
+                others: None,
+            },
             projects: asked.projects,
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,

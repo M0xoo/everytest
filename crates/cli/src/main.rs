@@ -11,12 +11,13 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
-    Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
+    Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
     profile::{Profile, Run, compare, trace},
     session,
 };
+use everytest_proof::prove::{Answer, Asked};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -91,6 +92,10 @@ enum Command {
     Plugin(PluginCommand),
     /// Say what the time of the last run went on, without running anything again
     Profile(ProfileArgs),
+    /// Say all that is known about a failed test, for whoever repairs it
+    Case(CaseArgs),
+    /// Say whether repaired tests still prove what they did before; exits with 1 if not, and with 3 if a person has to decide
+    Prove(ProveArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -207,6 +212,37 @@ struct ProfileArgs {
     /// Write the run as a trace that Perfetto and Chrome open
     #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
     trace: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CaseArgs {
+    /// Its place or a part of its title, such as `login.spec.ts:12`; the first that failed in the last run if nothing is said
+    test: Option<String>,
+    /// Run it again, also as it was before, to find the change that broke it
+    #[arg(long)]
+    why: bool,
+    /// For programs
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct ProveArgs {
+    /// The commit before the repair; where this branch left the main one if nothing is said
+    #[arg(long, value_name = "REF")]
+    since: Option<String>,
+    /// Config file; `everytest.config.*` or `playwright.config.*` by default
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+    /// How often the tests have to pass; more for one that failed at random
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    times: u32,
+    /// Only compare the code of the tests, without running them
+    #[arg(long)]
+    only_code: bool,
+    /// The answer and its reasons, for programs and agents
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -356,11 +392,17 @@ impl CarryOn {
 #[tokio::main]
 async fn main() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
-    let passed = match Cli::parse().command {
-        Command::Check(args) => check(*args).await,
+    let given = Cli::command().get_matches();
+    let passed = match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
+        Command::Check(args) => check(*args, again(&given)).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
+        Command::Case(args) => case(&args).map(|()| true),
+        Command::Prove(args) => match prove(args) {
+            Ok(code) => return ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory),
@@ -473,12 +515,31 @@ fn profile(args: &ProfileArgs) -> Result<()> {
     Ok(())
 }
 
-async fn check(args: CheckArgs) -> Result<bool> {
+fn case(args: &CaseArgs) -> Result<()> {
+    let case = everytest_proof::case::case(&env::current_dir().unwrap_or_default(), args.test.as_deref(), args.why)?;
+    print!("{}", if args.json { json!(case).to_string() + "\n" } else { case.text() });
+    Ok(())
+}
+
+/// Answers 0 if it is proven, 1 if it is refused and 3 if a person has to decide.
+fn prove(args: ProveArgs) -> Result<u8> {
+    let directory = env::current_dir().unwrap_or_default();
+    let asked = Asked { directory, config: args.config, since: args.since, times: args.times, only_code: args.only_code };
+    let proof = everytest_proof::prove::prove(&asked)?;
+    print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
+    Ok(match proof.answer {
+        Answer::Proven | Answer::Nothing => 0,
+        Answer::Refused => 1,
+        Answer::NeedsPerson => 3,
+    })
+}
+
+async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
-    let mut options = options(args, &directory)?;
+    let mut options = options(args, again, &directory)?;
     let given = prepare(&directory, &mut options)?;
     if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
         eprintln!(
@@ -641,7 +702,55 @@ fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
     is_terminal || is_set("FORCE_COLOR") || is_set("DEBUG_COLORS")
 }
 
-fn options(args: CheckArgs, directory: &Path) -> Result<Options> {
+/// The options that were given, for a command with the place of a test.
+fn again(given: &ArgMatches) -> Again {
+    let command = Cli::command();
+    let (Some(command), Some(given)) = (command.find_subcommand("check"), given.subcommand_matches("check")) else {
+        return Again::default();
+    };
+    let mut again = Again { finds: Vec::new(), others: Some(Vec::new()) };
+    for option in command.get_arguments().filter(|option| is_given(option, given)) {
+        match option.get_id().as_str() {
+            // The place says which test, and the report which machine. One test has no order.
+            "filters" | "grep" | "grep_invert" | "test_list" | "test_list_invert" | "last_failed" | "only_changed" | "on"
+            | "shuffle" => {}
+            "config" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
+            // One test is in another part than it was among all, and a variable may be a secret.
+            "shard" | "env" => again.others = None,
+            _ => {
+                again.others = again.others.zip(typed(option, given)).map(|(mut others, words)| {
+                    others.extend(words);
+                    others
+                });
+            }
+        }
+    }
+    again
+}
+
+fn is_given(option: &Arg, given: &ArgMatches) -> bool {
+    given.value_source(option.get_id().as_str()) == Some(ValueSource::CommandLine)
+}
+
+/// An option in words, if all of them are valid text.
+fn typed(option: &Arg, given: &ArgMatches) -> Option<Vec<String>> {
+    let name = option.get_long().map(|long| format!("--{long}")).or_else(|| Some(format!("-{}", option.get_short()?)))?;
+    if !option.get_action().takes_values() {
+        return Some(vec![name]);
+    }
+    let mut words = Vec::new();
+    for values in given.get_raw_occurrences(option.get_id().as_str())? {
+        words.push(name.clone());
+        let values: Option<Vec<_>> = values.map(|value| value.to_str().map(ToOwned::to_owned)).collect();
+        match option.get_value_delimiter() {
+            Some(delimiter) => words.push(values?.join(&delimiter.to_string())),
+            None => words.extend(values?),
+        }
+    }
+    Some(words)
+}
+
+fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
     let mut options = Options {
         overrides: overrides(&args, directory),
         config: args.config,
@@ -673,6 +782,7 @@ fn options(args: CheckArgs, directory: &Path) -> Result<Options> {
             .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
+        again,
     };
     args.flows.apply(&mut options, directory);
     Ok(options)

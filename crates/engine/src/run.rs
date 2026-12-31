@@ -12,7 +12,6 @@ use std::{
 use everytest_protocol::Json;
 use everytest_protocol::event::RUNS;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
@@ -129,6 +128,17 @@ pub struct Options {
     /// Whether to tell which folder that is.
     #[serde(default)]
     pub tells_where: bool,
+    #[serde(default)]
+    pub again: Again,
+}
+
+/// What a command needs beside the place of a test to run it again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    /// The options without which the test is not found there.
+    pub finds: Vec<String>,
+    /// All others, to ask for the same. `None` if no command can.
+    pub others: Option<Vec<String>>,
 }
 
 impl Options {
@@ -142,33 +152,15 @@ impl Options {
             not_listed: Vec::new(),
             last_failed: false,
             only_changed: None,
+            shuffle: None,
             ..self.clone()
         }
-    }
-
-    /// Whether they only choose tests, so that a command with the place of a test asks for the same.
-    fn is_plain(&self) -> bool {
-        let plain = Self {
-            overrides: json!({}),
-            keep_after: if self.keeps_always() { self.keep_after } else { Some(KEEP_AFTER) },
-            env: self.env.clone(),
-            color: self.color,
-            interactive: self.interactive,
-            record: true,
-            ..Self::default()
-        };
-        self.anywhere() == plain
     }
 
     /// The file for the last failures that somebody named, seen from the folder the command runs in.
     fn last_run(&self, directory: &Path) -> Option<PathBuf> {
         let from_env = || self.env.get("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE").filter(|file| !file.is_empty()).map(PathBuf::from);
         self.last_run.clone().or_else(from_env).map(|file| directory.join(file))
-    }
-
-    /// Whether a test waits however soon it stopped.
-    fn keeps_always(&self) -> bool {
-        self.keep_after == Some(0)
     }
 }
 
@@ -228,6 +220,7 @@ impl Kept {
             options.color = false;
             options.interactive = false;
             options.kept_back = Vec::new();
+            options.again = Again::default();
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -414,7 +407,9 @@ impl Engine {
         let config = read?.config;
         let directory = &self.crew.launcher.directory;
         let reporters = Reporters::read(&config.reporter, &options.env, &config.root, directory, config.shard);
-        Ok(leaves(&config, &reporters, options.tells_where.then_some(directory)))
+        let mut leaves = leaves(&config, &reporters, options.tells_where.then_some(directory));
+        leaves.extend(report::places(&reporters.plugins, &config.root));
+        Ok(leaves)
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.
@@ -515,8 +510,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
                 kept.config.shard,
             );
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
-            report.is_plain = options.is_plain();
-            report.keeps_always = options.keeps_always();
+            report.again.clone_from(&options.again);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test, 0, true));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -1103,9 +1097,8 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
-    report.is_plain = options.is_plain();
+    report.again.clone_from(&options.again);
     report.last_run = options.last_run(&crew.launcher.directory);
-    report.keeps_always = options.keeps_always();
     let mut schedule = match &options.shuffle {
         None => Schedule::new(tests, &config.projects)?,
         Some(seed) => {
@@ -1775,21 +1768,6 @@ mod tests {
         assert_eq!(worker_count(Some("3")).unwrap(), 3);
         assert!(worker_count(Some("1%")).unwrap() >= 1);
         assert!(worker_count(Some("many")).is_err());
-    }
-
-    #[test]
-    fn a_terminal_is_no_option() {
-        let options = Options {
-            overrides: json!({}),
-            keep_after: Some(KEEP_AFTER),
-            interactive: true,
-            color: true,
-            record: true,
-            ..Options::default()
-        };
-        assert!(options.is_plain());
-        assert!(Options { keep_after: Some(0), ..options.clone() }.is_plain());
-        assert!(!Options { no_deps: true, ..options }.is_plain());
     }
 
     fn turn(index: TestIndex, attempt: u32) -> Turn {

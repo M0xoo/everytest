@@ -5,7 +5,6 @@
 mod way;
 
 use std::{
-    process::Stdio,
     sync::{Arc, Mutex},
 };
 

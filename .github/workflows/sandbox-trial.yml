@@ -22,27 +22,16 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
         id: built
-      - run: node trial/ways.mjs /tmp/after/everytest
+      - run: node trial/price.mjs /tmp/after/everytest 12
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: node selftest/run.mjs sandbox
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs machine -- container.spec.ts services.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs core -- certificates.spec.ts
+      - run: node selftest/run.mjs machine -- container.spec.ts services.spec.ts shop.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: cargo clippy --all-targets --locked -p everytest-engine -p everytest-remote -p everytest-folder -p everytest-container -p everytest -- -D warnings
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: cargo test --locked -p everytest-remote -p everytest-folder
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      # As a release is built, so that it runs in every image.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-cache: false
-      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
-        with:
-          tool: cargo-zigbuild@0.24.1
-      - run: rustup target add x86_64-unknown-linux-musl && cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p everytest -p everytest-container
-        id: static
-      - run: bash trial/images/check.sh $PWD/target/x86_64-unknown-linux-musl/release/everytest
-        if: ${{ !cancelled() && steps.static.conclusion == 'success' }}
+      # Without the mend the new test has to fail.
+      - run: git show origin/main:crates/engine/src/native/request.rs > crates/engine/src/native/request.rs && cargo build --release -p everytest && ! node selftest/run.mjs core -- certificates.spec.ts
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

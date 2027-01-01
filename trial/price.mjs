@@ -9,7 +9,7 @@ docker('run', '-d', '--rm', '--name', 'direct-db', '-e', 'POSTGRES_PASSWORD=word
 await new Promise((done) => setTimeout(done, 8000));
 const address = docker('inspect', 'direct-db', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}');
 const yml = readFileSync(`${cwd}everytest.yml`, 'utf8');
-const times = { passed: [], direct: [] };
+const times = { passed: [], direct: [], hop: [] };
 const run = (way, ...given) => {
   writeFileSync(`${cwd}everytest.yml`, yml.replace('WAY: passed', `WAY: ${way}\n    DIRECT: "postgres://postgres:word@${address}:5432/postgres"`));
   const { stdout, stderr, status } = spawnSync(everytest, ['check', ...given], { cwd, encoding: 'utf8' });
@@ -19,14 +19,13 @@ const run = (way, ...given) => {
 };
 console.log(run('passed').slice(0, 1500));
 for (let round = 0; round < rounds; round++) {
-  for (const way of round % 2 ? ['passed', 'direct'] : ['direct', 'passed']) {
+  for (const way of [['passed', 'direct', 'hop'], ['hop', 'passed', 'direct'], ['direct', 'hop', 'passed']][round % 3]) {
     const [, time, unit] = run(way).match(/60 passed \(([\d.]+)(ms|s)\)/);
     times[way].push(Number(time) * (unit === 's' ? 1000 : 1));
   }
 }
 const middle = (all) => [...all].sort((a, b) => a - b)[Math.floor(all.length / 2)];
-const pairs = times.passed.map((time, at) => time / times.direct[at] - 1);
-console.log('PRICE', JSON.stringify(times), 'middle', middle(times.direct), middle(times.passed), 'pairs', (middle(pairs) * 100).toFixed(1), '%');
+console.log('PRICE', JSON.stringify(times), 'middle', middle(times.direct), middle(times.hop), middle(times.passed), ...['hop', 'passed'].map((way) => `${way} ${(middle(times[way].map((time, at) => time / times.direct[at] - 1)) * 100).toFixed(1)} %`));
 writeFileSync(`${cwd}everytest.config.ts`, readFileSync(`${cwd}everytest.config.ts`, 'utf8').replace('workers', "testMatch: 'one.time.ts', workers"));
-for (const way of ['direct', 'passed', 'direct', 'passed']) console.log(run(way).match(/ONE.*/)[0]);
+for (const way of ['direct', 'hop', 'passed', 'direct', 'hop', 'passed']) console.log(run(way).match(/ONE.*/)[0]);
 docker('rm', '-f', 'direct-db');

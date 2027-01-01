@@ -1,7 +1,16 @@
 // A shop whose every page asks the database. WAY says which one: passed through EveryTest, or reached over Docker's network.
 import { createServer } from 'node:http';
 import pg from 'pg';
-const pool = new pg.Pool({ connectionString: process.env.WAY === 'passed' ? process.env.PASSED : process.env.DIRECT, max: 5 });
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+let place = process.env.WAY === 'passed' ? process.env.PASSED : process.env.DIRECT;
+if (process.env.WAY === 'hop') {
+  // One small program between, as an agent in the container would be.
+  const hop = spawn('node', ['-e', `require('net').createServer((a) => { a.setNoDelay(); const b = require('net').connect(5432, '${new URL(place).hostname}').setNoDelay(); a.pipe(b).pipe(a); a.on('error', () => {}); b.on('error', () => {}); }).listen(7003, '127.0.0.1', () => console.log('up'))`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await once(hop.stdout, 'data');
+  place = place.replace(/@[^/]*/, '@127.0.0.1:7003');
+}
+const pool = new pg.Pool({ connectionString: place, max: 5 });
 await pool.query('create table if not exists goods (id serial primary key, name text, price int)');
 await pool.query('create table if not exists carts (who text, good int)');
 await pool.query('truncate goods, carts');

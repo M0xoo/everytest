@@ -753,7 +753,7 @@ impl Route {
             implied = Some(type_of(&path));
             fs::read(&path).map_err(|error| Stop::error(format!("route.fulfill(): {}: {error}", path.display())))?
         } else if let Value::Undefined = body {
-            ask("body").await?.as_host::<Bytes>().map(|bytes| bytes.0.clone()).unwrap_or_default()
+            ask("body").await?.as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default()
         } else {
             content_of(&body)
         };
@@ -807,7 +807,7 @@ impl Route {
 /// The bytes of what a test sends: a text, a buffer, or anything else as JSON.
 fn content_of(value: &Value) -> Vec<u8> {
     match (value, value.as_host::<Bytes>()) {
-        (_, Some(bytes)) => bytes.0.clone(),
+        (_, Some(bytes)) => bytes.content().clone(),
         (Value::Text(text), _) => text.as_bytes().to_vec(),
         (other, _) => other.to_json().unwrap_or_default().to_string().into_bytes(),
     }

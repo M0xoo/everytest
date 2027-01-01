@@ -69,7 +69,8 @@ If your agent does not find `everytest`, give it the whole path: `~/.everytest/b
 The answer has what the code printed, what went wrong, and the page as text. The next call goes on from there, also after a step that failed.
 
 - It uses your config: its `baseURL`, its `webServer`, and the projects it depends on.
-- In a [Cypress](/docs/cypress/) project the steps use `cy`, as in the body of an `it`.
+- In a [Cypress](/docs/cypress/) project the steps use `cy`, as in the body of an `it`. With `"component": true` they are those of a
+  component test and may begin with `import`: `import App from './src/App'; cy.mount(<App />);`, each on a line of its own.
 - `fixtures` names what the steps use, such as `["terminal"]` or `["page", "android"]`. It is `page` at first.
 - `test_from` names a file that exports a `test` with your own fixtures.
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.

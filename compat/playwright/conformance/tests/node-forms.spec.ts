@@ -52,3 +52,13 @@ test('sends a form of Node without beginning anew', async ({ request }) => {
   });
   expect(readFileSync(log(), 'utf8')).toBe('start ');
 });
+
+test('sends a form with a large file without beginning anew', async ({ request }) => {
+  const text = 'abc'.repeat(100_000);
+  const form = new FormData();
+  form.append('files', new File([Buffer.from(text)], 'large.txt', { type: 'text/plain' }));
+  const { fields } = await (await request.post(address, { multipart: form })).json();
+  expect(fields[0].slice(0, 3)).toEqual(['files', 'large.txt', 'text/plain']);
+  expect(fields[0][3] === text).toBe(true);
+  expect(readFileSync(log(), 'utf8')).toBe('start ');
+});

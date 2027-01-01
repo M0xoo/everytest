@@ -29,6 +29,7 @@ use tokio::{
 
 use self::several::Part;
 use crate::{
+    about::too_little,
     agent::Act,
     files::{
         self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
@@ -40,6 +41,7 @@ use crate::{
     plugin::{Held, Plugin, content, is_ours, locate},
     stream::{self, Ends, SANDBOX, Stream, Way, target},
     trust::{self, Named},
+    tunnel::{Piece, Tunnel},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
@@ -176,6 +178,62 @@ pub async fn check(
     tells: Option<Tells>,
     show: &Show<'_>,
 ) -> Result<Ending> {
+    let run = reach(on, address, directory, options, given, tells, show).await?;
+    run.finish().await
+}
+
+/// The same with the app on this computer: what `webServer` starts runs here, and tests there reach its ports.
+pub async fn check_app_here(on: &str, directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
+    // A test that waits there would have no app once this is over.
+    let options = Options { keep_after: None, has_servers_afar: true, ..options };
+    let mut run = reach(on, on, directory, options.clone(), given, None, show).await?;
+    let mut engine = Engine::new(unprefixed(&run.directory))?;
+    let mut here = options;
+    here.env.insert("EVERYTEST_ON".to_owned(), on.to_owned());
+    let (printer, mut printed) = mpsc::unbounded_channel();
+    let whole = async {
+        let started = tokio::select! {
+            started = engine.serve(here, printer) => started,
+            _ = signal::ctrl_c() => return Ok(Ending::Stopped),
+        };
+        run.app = started?;
+        if run.app.is_empty() {
+            return Err(Error::Setup(
+                "--app-here starts the `webServer` of the config on this computer, and there is none. If your app runs already, name \
+                 it there with `reuseExistingServer: true`"
+                    .into(),
+            ));
+        }
+        let (name, places) = (run.machine_name(), run.app.join(", "));
+        tell(show, format!("  The app stays on this computer: tests on {name} reach {places} through the connection"));
+        run.finish().await
+    };
+    let ending = {
+        tokio::pin!(whole);
+        loop {
+            tokio::select! {
+                ending = &mut whole => break ending,
+                Some(output) = printed.recv() => show(output),
+            }
+        }
+    };
+    engine.abandon().await;
+    while let Ok(output) = printed.try_recv() {
+        show(output);
+    }
+    ending
+}
+
+/// Connects to the first machine that answers.
+async fn reach<'s>(
+    on: &str,
+    address: &str,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    tells: Option<Tells>,
+    show: &'s Show<'s>,
+) -> Result<Run<'s>> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
     run.tells = tells;
     let place = machines::find(address, &run.directory)?;
@@ -205,7 +263,7 @@ pub async fn check(
     (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.given = given;
-    run.finish().await
+    Ok(run)
 }
 
 /// Runs tests on this computer in a folder of their own, which no other run uses at that time. They see the variables in
@@ -526,6 +584,10 @@ struct Run<'s> {
     /// Variables that tests see besides those that always travel.
     given: Variables,
     tells: Option<Tells>,
+    /// Where the app is on this computer, if tests there use it.
+    app: Vec<String>,
+    /// What it says to them over this connection.
+    pieces: Option<mpsc::Receiver<(Piece, Vec<u8>)>>,
     /// If it is one of several machines.
     part: Option<Part>,
     /// Whether it may have begun.
@@ -573,6 +635,8 @@ impl<'s> Run<'s> {
             reading: None,
             given: Variables::new(),
             tells: None,
+            app: Vec::new(),
+            pieces: None,
             part: None,
             is_ordered: false,
             seen: 0,
@@ -790,6 +854,9 @@ impl<'s> Run<'s> {
             listing.entries.extend(self.last_runs());
         }
         let name = self.machine_name().to_owned();
+        if let Some(why) = self.link()?.hello.room.and_then(too_little) {
+            tell(show, format!("  ! {name}: {why}"));
+        }
         let root = self.root.clone();
         let entries = listing.entries;
         self.sent = entries.iter().map(|entry| (entry.path.clone(), entry.hash.clone())).collect();
@@ -853,6 +920,7 @@ impl<'s> Run<'s> {
     }
 
     async fn order(&mut self) -> Attempt<()> {
+        self.open_app().await?;
         let mut options = self.options.clone().unwrap_or_default();
         options.env.retain(|name, _| is_told(name));
         options.env.extend(self.given.clone());
@@ -947,11 +1015,41 @@ impl<'s> Run<'s> {
         is_free
     }
 
+    /// Opens the ports of the app there.
+    async fn open_app(&mut self) -> Attempt<()> {
+        if self.app.is_empty() {
+            return Ok(());
+        }
+        let places: HashMap<u16, String> =
+            self.app.iter().filter_map(|place| Some((place.rsplit_once(':')?.1.parse().ok()?, place.clone()))).collect();
+        let (show, name) = (self.show, self.machine_name().to_owned());
+        let link = self.link()?;
+        link.send(&Order::Open(places.keys().copied().collect()), &[]).await?;
+        let unsure = loop {
+            if let (Answer::Open(unsure), _) = link.next().await? {
+                break unsure;
+            }
+        };
+        let (sender, pieces) = mpsc::channel(16);
+        link.app = Some(Tunnel::new(places, sender));
+        self.pieces = Some(pieces);
+        for port in unsure {
+            tell(
+                show,
+                format!(
+                    "  ! [::1]:{port} on {name} was in use already, so http://localhost:{port} may be another app there. 127.0.0.1 is yours"
+                ),
+            );
+        }
+        Ok(())
+    }
+
     /// Picks up a run that may have begun, and starts it if it never did.
     async fn follow(&mut self) -> Attempt<()> {
         if let Some(part) = &mut self.part {
             part.start_again();
         }
+        self.open_app().await?;
         let order = Order::Follow { run: self.name.clone(), from: self.seen };
         self.link()?.send(&order, &[]).await
     }
@@ -959,8 +1057,8 @@ impl<'s> Run<'s> {
     /// Shows what the run says until it is over.
     async fn listen(&mut self) -> Attempt<()> {
         while self.finished.is_none() {
-            let answer = match (&mut self.part, &mut self.link) {
-                (Some(part), Some(link)) if !part.is_given_up => {
+            let answer = match (&mut self.part, &mut self.link, &mut self.pieces) {
+                (Some(part), Some(link), _) if !part.is_given_up => {
                     if let Some(order) = part.next(&self.name) {
                         link.send(&order, &[]).await?;
                     }
@@ -974,9 +1072,21 @@ impl<'s> Run<'s> {
                         }
                     }
                 }
+                (_, Some(link), Some(pieces)) => tokio::select! {
+                    answer = link.next() => answer?,
+                    Some((piece, bytes)) = pieces.recv() => {
+                        link.send(&Order::App(piece), &bytes).await?;
+                        continue;
+                    }
+                },
                 _ => self.link()?.next().await?,
             };
             match answer {
+                (Answer::App(piece), bytes) => {
+                    if let Some(tunnel) = &self.link()?.app {
+                        tunnel.take(piece, bytes);
+                    }
+                }
                 (Answer::Reply(mut reply), _) => {
                     self.link()?.folders.value_home(&mut reply);
                     self.seen += 1;
@@ -1260,7 +1370,7 @@ impl<'s> Run<'s> {
 }
 
 /// Asks for the commands of all machines at once: another one may answer the next time, and in CI nobody can be asked.
-fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
+pub fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
     if env::var_os("CI").is_some() {
         return Ok(());
     }
@@ -1297,7 +1407,7 @@ fn names_word(text: &str, word: &str) -> bool {
 }
 
 /// Finds out how to start programs on a machine, once the user agreed to what that runs here.
-async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
+pub async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
     let folder = file.and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| env::current_dir().unwrap_or_default());
     match &machine.connection {
         Connection::Here(variables) => Ok(Way::Here(variables.clone())),
@@ -1388,6 +1498,8 @@ struct Link {
     folders: Folders,
     hello: Hello,
     ends: Ends,
+    /// What tests there reach on this computer.
+    app: Option<Tunnel>,
 }
 
 impl Drop for Link {
@@ -1430,6 +1542,7 @@ impl Link {
             folders: Folders::new(root, root),
             hello,
             ends: stream.ends,
+            app: None,
         };
         link.send(&Order::Project(project.clone()), &[]).await?;
         Ok(link)

@@ -263,7 +263,7 @@ describe('the details of the log', () => {
       'a page': () => cy.visit('/page-status/500'),
     'a session that cannot be made': () => cy.session('none', () => { cy.get('.none', { timeout: 20 }); }),
     'a session that is asked for wrongly': () => cy.session('wrong', () => {}, { validate: 'text' }),
-    'a session that is never good': () => cy.session('never', () => { cy.setCookie('s', '1'); }, { validate: () => { cy.getCookie('none', { timeout: 20 }).should('exist'); } }),
+    'a session that is never good': () => cy.session('never', () => { cy.setCookie('s', '1'); }, { validate: () => { cy.getCookie('none', { timeout: 500 }).should('exist'); } }),
     'a session that is refused': () => cy.session('refused', () => { cy.setCookie('s', '1'); }, { validate: () => Promise.resolve(false) }),
     'a session that a command refuses': () => cy.session('refused by a command', () => { cy.setCookie('s', '1'); }, { validate: () => { cy.wrap(false); } }),
     })) {

@@ -1,0 +1,39 @@
+// `mount` for React, as test files import it from `cypress/react`.
+import { createElement, Fragment, StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+
+const ROOT = '[data-cy-root]';
+
+export const getContainerEl = () => {
+  const found = document.querySelector(ROOT);
+  if (found) return found;
+  throw new Error(`No element found that matches selector ${ROOT}. Please add a root element with data-cy-root attribute to your "component-index.html" file so that Cypress can attach your component to the DOM.`);
+};
+
+let shown = null;
+let count = 0;
+const clear = () => {
+  shown?.unmount();
+  shown = null;
+};
+Cypress.on('test:before:run', clear);
+
+const nameOf = (type) => (typeof type === 'string' ? type : type?.displayName || type?.name) || 'Unknown';
+
+const show = (element, options, key) =>
+  cy.then({ log: false }, () => {
+    shown ??= createRoot(getContainerEl());
+    shown.render(createElement(options.strict ? StrictMode : Fragment, { key }, element));
+    if (options.log !== false) Cypress.log({ name: 'mount', message: [`<${nameOf(element?.type)} ... />`] });
+    return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key), ...(Number.parseInt(Cypress.version, 10) < 14 && { unmount }) }));
+  });
+
+export const mount = (element, options = {}) => {
+  cy.then({ log: false }, clear);
+  return show(element, options, `everytest-${count++}`);
+};
+
+export const unmount = () => cy.then({ log: false }, clear);
+export const makeMountFn = (_kind, element, options) => mount(element, options);
+export const createMount = (defaults) => (element, options) => mount(element, { ...defaults, ...options });
+export const makeUnmountFn = () => unmount();

@@ -1,4 +1,4 @@
-import { h } from 'vue';
+import { h, Transition } from 'vue';
 import * as theMount from 'the-mount';
 import Aliased from '@parts/Counter.vue';
 import { Broken, BrokenLater } from './broken';
@@ -48,7 +48,7 @@ describe('mount', () => {
   it('takes what is global', () => {
     const Uses = { render() { return h('p', [this.$said, h(this.$.appContext.components.Inner)]); } };
     cy.mount(Uses, { global: { mocks: { $said: 'said ' }, components: { Inner: { render: () => h('i', 'inner') } }, plugins: [{ install: () => window.order.push('plugin') }] } });
-    cy.get('p').should('have.text', 'said inner').then(() => note('order', orderSince(-1)));
+    cy.get('[data-cy-root] p').should('have.text', 'said inner').then(() => note('order', orderSince(-1)));
   });
 
   it('takes a node', () => {
@@ -69,7 +69,14 @@ describe('mount', () => {
     cy.mount(Counter);
     cy.mount(Counter, { log: false });
     cy.mount({ name: 'Named', render: () => h('p') });
+    cy.mount({ render: () => h('p') });
+    cy.mount(() => h('p'));
     cy.then(() => note('logs', logs.filter(([name]) => name !== 'then')));
+  });
+
+  it('shows transitions, and writes itself down', () => {
+    cy.mount({ render: () => h(Transition, null, { default: () => h('p', [h('b', 'one'), h('i', 'two')]) }) }).then(({ wrapper }) => note('html', wrapper.html()));
+    cy.then(() => note('root', root()));
   });
 
   it('is an alias for the bundler', () => { cy.mount(Aliased).get('output').should('exist'); });

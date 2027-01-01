@@ -29,7 +29,7 @@ jobs:
       - run: |
           npm pkg set dependencies.cypress=${{ matrix.version }}
           # Cypress 16 takes only Vite 8, the older ones do not know it.
-          ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0'
+          ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
       - timeout-minutes: 8

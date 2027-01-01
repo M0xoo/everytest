@@ -73,11 +73,11 @@ What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB
 
 A small one is enough. We measured a server with 10,000 kept runs of 40 tests each, while 50 people looked at its pages and 10 runs sent their results at the same time:
 
-| Processors | Memory | 95 of 100 answers came within |
+| Processors | Memory | 95 of 100 answers came within, for the slowest kind of request |
 | --- | --- | --- |
-| 1 | 512 MB | 44 ms |
-| 0.5 | 256 MB | 54 ms |
-| 0.25 | 128 MB | 137 ms |
+| 1 | 512 MB | 40 ms |
+| 0.5 | 256 MB | 45 ms |
+| 0.25 | 128 MB | 206 ms |
 
 No request was refused or lost. Take one processor and 512 MB of memory, or more if the system and a proxy share them.
 

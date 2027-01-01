@@ -143,7 +143,7 @@ const checkSubject = (command, subject) => {
   if (wanted.some((kind) => KINDS[kind]?.(subject))) return;
   const last = previousName(command);
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
+    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(', ').replace(/, (?=[^,]*$)/, ' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 
@@ -217,11 +217,17 @@ const assertionsBehind = (list, at) => {
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
 const hold = (assertions, subject, command) => {
-  for (const assertion of assertions) {
-    assertion.before = command;
-    subject = assertion.definition.check(assertion, subject);
+  command.said = state.said = [];
+  try {
+    for (const assertion of assertions) {
+      assertion.before = command;
+      command.holds = { assertion, subject };
+      subject = assertion.definition.check(assertion, subject);
+    }
+    return subject;
+  } finally {
+    state.said = null;
   }
-  return subject;
 };
 
 /** Whether the test itself says something about how many there are, or whether there is one. */
@@ -259,7 +265,8 @@ const runQuery = async (command, list, at) => {
       try {
         return [hold(assertions, base, command)];
       } catch (error) {
-        if (!mayBeNothing) checkExistence(command, base, chain);
+        const { assertion, subject } = command.holds;
+        if (!mayBeNothing || subject === null || !asksForExistence([assertion])) checkExistence(command, base, chain);
         throw error;
       }
     },
@@ -451,6 +458,7 @@ const noted = async (into, title, kind, work) => {
 const runList = async (list, outer) => {
   const run = state.run;
   let last = outer?.chain;
+  if (outer) endInLog(outer);
   for (let at = 0; at < list.length; at++) {
     const command = list[at];
     if (state.run !== run) return new Promise(() => {});
@@ -468,13 +476,22 @@ const runList = async (list, outer) => {
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
       tell('command:start', command);
-      await journal.step(command, list, at, async () => {
-        if (isAssertion(command)) {
-          if (command.isFirst) childAlone(command);
-          await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
-        } else if (command.definition.isQuery) await runQuery(command, list, at);
-        else await runAction(command, list, at);
-      });
+      const log = logCommand(command, list[at + 1]);
+      try {
+        await journal.step(command, list, at, async () => {
+          if (isAssertion(command)) {
+            if (command.isFirst) childAlone(command);
+            await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
+          } else if (command.definition.isQuery) await runQuery(command, list, at);
+          else await runAction(command, list, at);
+        });
+      } catch (error) {
+        endInLog(command, error);
+        log?.failed(error);
+        throw error;
+      }
+      log?.passed();
+      endInLog(command);
       command.isDone = true;
       tell('command:end', command);
       const late = command.nested;

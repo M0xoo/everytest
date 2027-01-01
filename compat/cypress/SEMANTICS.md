@@ -23,11 +23,28 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `have.attr`, `have.prop`, `have.css` and `have.data` change the subject to the value if only a name is given. `have.property` does
   always.
 - What a `should` callback returns is ignored, and commands in it are refused.
+- After `should('not.exist')` the subject is `null` at once. What is asserted behind it in the same chain fails with "never found it".
 
 ## Finding (`queries.cy.js`)
 
 - `contains` finds the deepest element with the text, but prefers a button, a link or a label around it. Of all fields only
   `input[type=submit]` is found by its value. Space is folded, case counts, `script` and `style` are left out.
+
+## By role, text and label (`getby.cy.js`)
+
+- `getByRole` came with 16.2, `getByText` and `getByLabelText` with 16.7. Before, they are no functions.
+- A role that HTML has an element for is found by that element only, unless `native: false`. The first role of the attribute that is
+  known counts; capital letters make it unknown. Every `header` is a `banner` and every `footer` a `contentinfo`, wherever it is.
+  `search`, `summary`, `label`, `legend`, `svg` and fields for dates and passwords have no role. A link with an empty `href` is none.
+- Hidden is what has `aria-hidden="true"`, `display: none` or `visibility: hidden`, itself or from above. `inert`, `opacity: 0` and a
+  closed `details` do not hide.
+- A name comes from `aria-labelledby`, `aria-label`, what the element has for it (`label`, `alt`, `legend`, `caption`), its content if the
+  role allows it, then `title`. A placeholder gives none, nor does `::before`. What is not `inline` has spaces around it, a `br` has not.
+- `getByText` looks at the text right in an element, not in its children, and below the `body` only. The text asked for is compared as it
+  is: two spaces in it are never found. Hidden elements are found too.
+- `getByLabelText` leaves out the text of fields and buttons inside a label. `aria-labelledby` puts labels aside; `aria-label` does not.
+  Several labels count together and each alone.
+- They look below the element before them, never at itself. With `includeShadowDom` what is in a shadow comes where its host is.
 
 ## Actions (`actions.cy.js`)
 
@@ -143,6 +160,18 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.
+
+## What plugins hear (`log.cy.js`)
+
+Nothing is made for the log unless somebody listens to `log:added` or `log:changed`.
+
+- Each command is an entry, without those with `{ log: false }` and without `as`, `each`, `fixture`, `spread` and `then`. A `then` that throws is one.
+- An assertion is an entry of its own, with what it is about between `**`. Of those that are tried again only the last try is told. It is a `child` behind a command and a `parent` in a callback of `then`.
+  Where Chai checks several things for one `should`, as in `have.property` with a value, only the first is told.
+- In `Cypress.log()` the name and the message that are not given are those of the command that runs. The entry ends with that command.
+- `click`, `dblclick` and `rightclick` with `multiple` are one entry for each element.
+- A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.
+- Not told by EveryTest: requests of the page (`request` with `event: true`), `page load`, `new url` and `form sub`, and what is inside `session`.
 
 ## Windows, and a window (`options/`)
 

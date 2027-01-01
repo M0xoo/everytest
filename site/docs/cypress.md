@@ -83,6 +83,7 @@ Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in D
 - **Mocha's reporters:** `reporter` in the config does nothing. For a JUnit file add `--reporter junit`. See [what there is](/docs/reports/).
 - **Cypress Cloud:** nothing is recorded there. A run with `--record`, `--key`, `--parallel`, `--group`, `--tag`, `--ci-build-id` or `--auto-cancel-after-failures` goes on and says so. `--shard 1/4` gives each machine a part.
 - **Other options:** `--port`, `--runner-ui` and `--reporter-options` do nothing, and the run says so. `--component` and `--no-exit` are an error.
+- **Plugins that print the log:** `log:added` and `log:changed` tell of commands and assertions, but not of page loads, of the page's own requests or of what is inside `cy.session`.
 - **Carrying on:** a test starts over when one of its callbacks changes the page itself, or when it is inside `cy.origin`.
 
 ## Go further

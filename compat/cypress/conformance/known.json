@@ -10,6 +10,7 @@
   "node.cy.js › settings › are known": { "13": "Cypress does not call the Chrome that it is given a path to `chrome`" },
   "plugins.cy.js › plugins › real events": { "13": { "sometimes": "in Cypress the click of the plugin does not always reach the page" } },
   "after:spec plugins.cy.js #0": { "13": { "sometimes": "counts the test above" } },
+  "retry.cy.js › what comes behind nothing › that an action left": "behind `invoke('remove').should('not.exist')` Cypress gives the removed element, EveryTest looks again and gives none",
   "plugins.cy.js › plugins › testing library, failing": "Cypress leaves an empty line where its own script was in the page",
   "security.cy.js › other origins › link to another origin": "Cypress asks for the first page twice when the test before was at another origin",
   "origin.cy.js › signing in elsewhere › keeps a session made there": "Cypress does not show the page all cookies it has",
@@ -24,5 +25,11 @@
   "files.cy.js › a page that is a file of the project › is asked for something with an option": "Cypress asks for another address then, and finds no file, or none that loads",
   "files.cy.js › a page that is a file of the project › is asked for by a request": { "13": "Cypress answers with its own page instead of the file", "15": "Cypress answers with its own page instead of the file" },
   "files.cy.js › what is no page of the project › a file, after a server": { "13": "Cypress moves its own page there in the middle of the test", "15": "Cypress moves its own page there in the middle of the test", "16": "Cypress moves its own page there in the middle of the test, and then refuses the test's next command" },
-  "what is no page of the project a file, after a server #0": { "16": "what that test says, which Cypress does not let it say" }
+  "what is no page of the project a file, after a server #0": { "16": "what that test says, which Cypress does not let it say" },
+  "log.cy.js › the log › quotes": { "13": "Cypress sets its marks in the middle of a text with quotes", "15": "Cypress sets its marks in the middle of a text with quotes" },
+  "log.cy.js › the log › a file": "Cypress logs the option `fileName` as `filename`",
+  "log.cy.js › the log › a form that is sent": "EveryTest does not log page loads, new addresses and forms that are sent",
+  "log.cy.js › the log › a request of the page": "EveryTest does not log the page's own requests",
+  "log.cy.js › the log › a session": "EveryTest does not log what is inside a session",
+  "log.cy.js › the log › has these fields": "EveryTest leaves out the fields that it has nothing to say in"
 }

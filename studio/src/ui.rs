@@ -87,6 +87,7 @@ pub enum Icon {
     Agent,
     Round,
     List,
+    Tests,
 }
 
 /// An icon of 16 points.
@@ -142,6 +143,7 @@ pub fn icon(icon: Icon, color: Color) -> El {
             "M8 5.4V2.8M6 8.6V9.8M10 8.6V9.8",
         ]),
         Icon::Round => lines(&["M13 7A5.2 5.2 0 0 0 3.6 5.2M3 9A5.2 5.2 0 0 0 12.4 10.8", "M3.4 2.6V5.4H6.2M12.6 13.4V10.6H9.8"]),
+        Icon::Tests => lines(&["M3 3H6.6V6.6H3Z", "M9.4 3H13V6.6H9.4Z", "M3 9.4H6.6V13H3Z", "M9.4 9.4H13V13H9.4Z"]),
         Icon::List => lines(&["M2.8 4.2H3.2M2.8 8H3.2M2.8 11.8H3.2", "M6 4.2H13.4M6 8H13.4M6 11.8H13.4"]),
         Icon::Folder => lines(&[
             "M2 4.6A1.4 1.4 0 0 1 3.4 3.2H6L7.6 5H12.6A1.4 1.4 0 0 1 14 6.4V11.4A1.4 1.4 0 0 1 12.6 12.8H3.4A1.4 1.4 0 0 1 2 11.4Z",

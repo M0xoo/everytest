@@ -8,7 +8,7 @@ use crate::{
     model::{Status, Test, short},
     panel,
     past::{End, Past},
-    stage,
+    recorder, stage,
     state::{Goal, Opened, Panel, State},
     timeline,
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
@@ -29,6 +29,21 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     if state.root.is_none() && state.opened.is_none() {
         return whole.child(welcome(state, paint));
+    }
+    if let Some(recording) = &state.recording {
+        let (wide, high) = (width - 2.0 * EDGE, height - 2.0 * EDGE);
+        return whole.child(
+            col()
+                .key("main")
+                .size(wide, high)
+                .shrink()
+                .ml(EDGE)
+                .mt(EDGE)
+                .radius(10.0)
+                .fill(paint.panel)
+                .child(recorder::view(state, paint, recording, wide, high, lights))
+                .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden()),
+        );
     }
     let side = if state.hides_side { 0.0 } else { SIDE };
     let left = if state.hides_side { EDGE } else { 0.0 };
@@ -256,6 +271,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .child(top)
         .child(switch(paint, false))
         .child(find)
+        .child(recorder::entry(paint))
         .child(el().h(4.0).shrink())
         .child(list)
         .child(footer(state, paint))

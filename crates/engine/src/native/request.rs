@@ -19,7 +19,7 @@ use url::Url;
 
 use super::{
     World,
-    bridge::{Remote, only_local},
+    bridge::{Remote, only_local, read},
     browser::Context,
     journal::perform,
     steps::{record, spend},
@@ -301,6 +301,7 @@ async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> F
     for (name, form) in [("form", &form), ("multipart", &multipart)] {
         if let Some(remote) = form.as_host::<Remote>() {
             let encoded = remote.form(world, name).await?;
+            read(world, std::slice::from_ref(&encoded)).await?;
             let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default();
             return Ok(Some((encoded.field("type").to_text(), body)));
         }

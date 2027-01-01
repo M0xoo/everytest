@@ -1,5 +1,5 @@
 // What tests ask of Node: tasks, files, programs and requests.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent, request as httpRequest, STATUS_CODES } from 'node:http';
@@ -29,14 +29,17 @@ export const runTask = async ({ tasks, path }, { name, given, isGiven, timeout }
   return { value };
 };
 
+const IS_WINDOWS = process.platform === 'win32';
+
 export const runProgram = ({ root }, { program, env, timeout }) =>
   new Promise((done) => {
-    const child = spawn(program, { shell: process.env.SHELL || true, cwd: root, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(program, { shell: process.env.SHELL || true, cwd: root, env: { ...process.env, ...env }, detached: !IS_WINDOWS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const said = { stdout: '', stderr: '' };
     for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', (text) => (said[name] += text));
     const timer = setTimeout(() => {
       try {
-        process.kill(-child.pid);
+        if (IS_WINDOWS) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+        else process.kill(-child.pid);
       } catch {
         // It ended just now.
       }

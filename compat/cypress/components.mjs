@@ -1,5 +1,5 @@
 // Serves tests of components with the bundler of the project: it alone knows what their files mean.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire, SourceMap } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,6 +52,9 @@ export const withLoader = (page, loader, before = '</body>') => {
   const end = page.lastIndexOf(before);
   return end < 0 ? page + loader : page.slice(0, end) + loader + page.slice(end);
 };
+
+/** Code without the lines that React's elements were written on. */
+const withoutPlaces = (code) => code.replace(/\b(lineNumber|columnNumber): \d+/g, '$1').replace(/^\/\/# sourceMappingURL=.*$/gm, '');
 
 const ours = (project, files, vite) => {
   const { root, config } = project;
@@ -122,12 +125,44 @@ export const serveComponents = async (project, files, specs) => {
   const { port } = server.httpServer.address();
   const graph = server.environments?.client?.moduleGraph ?? server.moduleGraph;
   const maps = new WeakMap();
+  const began = Date.now();
+  const moduleOf = (file) => [...(graph.getModulesByFile(inSlashes(file)) ?? [])].find(({ transformResult }) => transformResult);
+  /** What the tests of a file are made of, without packages. */
+  const partsOf = (file) => {
+    const parts = new Set();
+    const open = [file, ...(support ? [support] : [])].map(moduleOf);
+    for (const one of open) {
+      if (!one || parts.has(one) || one.file?.includes('/node_modules/')) continue;
+      parts.add(one);
+      open.push(...one.importedModules);
+    }
+    return [...new Set([...parts].map((one) => one.file))].filter((path) => path && path !== inSlashes(file) && !path.startsWith(inSlashes(OURS)));
+  };
+  const hasChanged = (path) => (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > began;
+  let times = 0;
   return {
     origin: `http://localhost:${port}`,
     given: { page: PAGE, files: `${BASE}@fs`, hasNode: true, support: support && `${BASE}@fs${encodeURI(inSlashes(support))}` },
     base: BASE.slice(0, -1),
     /** Vite reads a file when the page asks for it. */
     add: async () => {},
+    /** Makes a test file anew, for a page that keeps all else. */
+    async again(file) {
+      const other = [...(server.config.configFileDependencies ?? []), ...partsOf(file)].find(hasChanged);
+      if (other) return { problem: `${relative(root, other)} changed` };
+      const old = moduleOf(file);
+      const { code } = old.transformResult;
+      graph.invalidateModule(old);
+      let made;
+      try {
+        made = await server.transformRequest(old.url);
+      } catch (error) {
+        return { problem: `the test file no longer loads: ${stripVTControlCharacters(error.message)}` };
+      }
+      if (withoutPlaces(made.code) === withoutPlaces(code)) return { problem: 'nothing in the test changed' };
+      const without = (text, test) => withoutPlaces(text).replace(withoutPlaces(test), '');
+      return { address: `${BASE}@fs${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
+    },
     /** Where in the project something in a stack was written. */
     placeOf(stack) {
       for (const [, address, line, column] of String(stack ?? '').matchAll(/\/__cypress\/src\/([^\s?()]+?)(?:\?[^\s:()]*)?:(\d+):(\d+)/g)) {

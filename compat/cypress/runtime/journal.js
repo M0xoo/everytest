@@ -12,6 +12,19 @@ const DONE_BY_HAND = ['change', 'click', 'input', 'keydown', 'mousedown', 'point
 
 const isRead = ({ name, definition }) => Boolean(definition?.isQuery || definition?.check) || READS.has(name);
 
+/** What a callback of our `mount` was given: it does one thing to the page, which is not done again. */
+const mountOf = ({ args }) => args.find((one) => typeof one === 'function' && one.mounts)?.mounts;
+/** What a component was given, by our `mount` or by a command of the project around it. */
+const givenTo = (command) => (component ? (mountOf(command) ?? (command.definition?.isOwn ? null : command.args)) : null);
+/** Whether a component that is there has what it would be given now. Only what every test shares and plain data can tell. */
+const isSame = (one, other) => {
+  if (Object.is(one, other)) return true;
+  if (!one || !other || typeof one !== 'object' || typeof other !== 'object' || one.__v_raw || other.__v_raw) return false;
+  const isPlain = (value) => Array.isArray(value) || !Object.getPrototypeOf(value) || !Object.getPrototypeOf(Object.getPrototypeOf(value));
+  const names = Object.keys(one);
+  return isPlain(one) && isPlain(other) && names.length === Object.keys(other).length && names.every((name) => Object.hasOwn(other, name) && isSame(one[name], other[name]));
+};
+
 const signOf = ({ name, args }) => {
   const plain = (_, value) => {
     if (typeof value === 'function') return 'a function';
@@ -37,6 +50,8 @@ const journal = {
   target: 0,
   isAhead: false,
   hasDiverged: false,
+  /** Why, if it is not that the test has other commands. */
+  why: null,
   /** The test did something that would happen twice. */
   cannotRepeat: false,
   /** What came before the hooks of the test itself. */
@@ -49,6 +64,7 @@ const journal = {
   doubles: [],
   doublesMade: 0,
   asks: new Map(),
+  settled: null,
   letGo() {},
 
   get isReplaying() {
@@ -71,8 +87,13 @@ const journal = {
   /** Does what a command does and remembers it, or has it answer as before. */
   async step(command, list, at, work) {
     if (this.after === null) return work();
-    const key = signOf(command);
+    const given = givenTo(command);
+    const key = given ? command.name : signOf(command);
     let entry = this.kept[this.entries.length];
+    if (given && entry?.given && !isSame(entry.given, given)) {
+      this.why = 'the test gives its component something that is not what it has';
+      entry = { key: null };
+    }
     if (this.hasDiverged || (entry && entry.key !== key)) {
       this.hasDiverged = true;
       stop('the test changed before the command it stopped at', { isFinal: true });
@@ -80,7 +101,8 @@ const journal = {
     if (!entry) await this.goLive();
     const isKept = Boolean(entry);
     command.isRemembered = isKept;
-    entry ??= { key, isRead: isRead(command), isWhole: !CALLS_BACK.has(command.name) && !isAssertion(command), start: this.now(), size: 0 };
+    const isMount = Boolean(mountOf(command));
+    entry ??= { key, given, isRead: !isMount && isRead(command), isWhole: isMount || (!CALLS_BACK.has(command.name) && !isAssertion(command)), start: this.now(), size: 0 };
     const index = this.entries.push(entry) - 1;
     command.entry = entry;
     if (entry.isDone) return recall(command, entry, list, at);
@@ -210,7 +232,7 @@ const journal = {
     pristine.clearTimeout(this.timer);
     if (!this.isCarrying) return null;
     let problem = null;
-    if (this.hasDiverged || this.isReplaying) problem = 'the test changed before the step it stopped at';
+    if (this.hasDiverged || this.isReplaying) problem = this.why ?? 'the test changed before the step it stopped at';
     else if (errors.length && !this.isAhead) problem = this.entries.length > this.target ? 'it stopped at the same step again' : 'an earlier step failed when it was done again';
     return { problem, stuck: problem === 'it stopped at the same step again', repeated: this.repeated };
   },
@@ -230,7 +252,7 @@ const journal = {
   },
 
   /** Runs code of the test that runs again when it is carried on, and sees whether it changes the page itself. */
-  runAgain(work) {
+  runAgain(work, mayFollow = false) {
     if (this.after === null) return work();
     let win;
     try {
@@ -248,9 +270,14 @@ const journal = {
     try {
       return chance.during(work);
     } finally {
-      if (hasActed || observer.takeRecords().length) this.cannotRepeat = true;
-      observer.disconnect();
-      for (const name of DONE_BY_HAND) win.removeEventListener(name, act, true);
+      const look = () => {
+        if (hasActed || observer.takeRecords().length) this.cannotRepeat = true;
+        observer.disconnect();
+        for (const name of DONE_BY_HAND) win.removeEventListener(name, act, true);
+      };
+      // A component shows a little later what was done to it.
+      if (component && mayFollow) this.settled = new Promise((resolve) => pristine.setTimeout(resolve)).then(look);
+      else look();
     }
   },
   /** The stubs and spies of code that runs again are those that the page already has. */
@@ -278,7 +305,7 @@ const recall = async (command, entry, list, at) => {
   };
   command.assertions = open;
   if (entry.isDone) for (const assertion of open) assertion.isDone = true;
-  const callsBack = CALLS_BACK.has(command.name) || (command.definition?.isOwn !== true && !command.definition?.isQuery && !command.definition?.isOverwritten && command.args.some((one) => typeof one === 'function'));
+  const callsBack = !mountOf(command) && (CALLS_BACK.has(command.name) || (command.definition?.isOwn !== true && !command.definition?.isQuery && !command.definition?.isOverwritten && command.args.some((one) => typeof one === 'function')));
   if (isAssertion(command)) looksAgain(command);
   else if (callsBack) {
     try {
@@ -335,10 +362,10 @@ const chance = {
   forgetRest() {
     this.values.length = Math.min(this.values.length, this.next);
   },
-  install() {
-    const RealDate = Date;
+  install(win = window) {
+    const { Date: RealDate, Math, crypto } = win;
     const now = () => this.draw('now', () => RealDate.now());
-    window.Date = new Proxy(RealDate, {
+    win.Date = new Proxy(RealDate, {
       construct: (target, args, type) => Reflect.construct(target, args.length ? args : [now()], type),
       apply: () => new RealDate(now()).toString(),
       get: (target, name) => (name === 'now' ? now : Reflect.get(target, name)),

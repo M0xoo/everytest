@@ -21,7 +21,7 @@ export const mounting = (createRoot) => {
     shown = null;
   };
   // A test that a hook ended tells nothing behind it.
-  Cypress.on('test:before:run', clear);
+  Cypress.on('test:before:run', () => Cypress.everytest.isCarrying || clear());
   Cypress.on('test:after:run', clear);
 
   const ours = {
@@ -34,12 +34,12 @@ export const mounting = (createRoot) => {
   const nameOf = (type) => (typeof type === 'string' ? type : type?.displayName || type?.name) || 'Unknown';
 
   const show = (element, options, key, { own = ours, isNew } = {}) =>
-    cy.then({ log: false }, () => {
+    cy.then({ log: false }, Cypress.everytest.mounts(() => {
       if (isNew) clear();
       own.render(createElement(options.strict ? StrictMode : Fragment, { key }, element), getContainerEl(), options.ReactDom ?? own.reactDom);
       if (options.log !== false) Cypress.log({ name: 'mount', message: [`<${nameOf(element?.type)} ... />`] });
       return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key, { own }), ...(isOld && { unmount }) }));
-    });
+    }, element, options));
 
   const mount = (element, options = {}) => {
     if (isOld && options.alias) Cypress.utils.throwErrByPath('mount.alias', options.alias);
@@ -53,6 +53,6 @@ export const mounting = (createRoot) => {
   };
   // It cannot be given a `render`, so Cypress fails here each time.
   const createMount = (defaults) => (element, options) => makeMountFn('mount', element, { ...defaults, ...options });
-  const makeUnmountFn = () => cy.then({ log: false }, clear);
+  const makeUnmountFn = () => cy.then({ log: false }, Cypress.everytest.mounts(() => clear()));
   return { createMount, makeMountFn, makeUnmountFn, mount };
 };

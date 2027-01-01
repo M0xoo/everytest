@@ -343,9 +343,11 @@ const runAction = async (command, list, at) => {
   try {
     const given = [definition.subject !== false && !definition.retries ? [subject] : [], args].flat(1);
     const start = () => definition.run.apply(definition.isOwn ? command : state.context, given);
-    let result = name === 'then' || name === 'spread' ? journal.runAgain(start) : start();
+    const runsAgain = (name === 'then' || name === 'spread') && !mountOf(command);
+    let result = runsAgain ? journal.runAgain(start, true) : start();
     const isAsync = isPromise(result);
-    if (isAsync && (name === 'then' || name === 'spread')) journal.cannotRepeat = true;
+    if (isAsync && runsAgain) journal.cannotRepeat = true;
+    if (journal.settled) await journal.settled.finally(() => (journal.settled = null));
     if (isAsync) result = await limited(result, command);
     const hasCommands = command.nested.length > 0;
     if (!definition.isOwn && isAsync && hasCommands) {

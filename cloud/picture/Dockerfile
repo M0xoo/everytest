@@ -18,6 +18,7 @@ RUN npx --yes playwright@1.66.1 install-deps chromium \
   && su tester -c 'npx --yes playwright@1.66.1 install --only-shell chromium' \
   && rm -rf /var/lib/apt/lists/* /home/tester/.npm /root/.npm
 COPY everytest /opt/everytest
+RUN ln -s /opt/everytest/*/everytest /usr/local/bin/everytest
 COPY --chown=tester first /home/tester/first
 EXPOSE 8080
 CMD ["node", "/opt/door/door.mjs"]

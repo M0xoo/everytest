@@ -71,6 +71,8 @@ test('a test of a web page passes on a machine', async ({ begin }) => {
   const run = begin(PAGE);
   expect(await run.ended, run.said()).toBe(0);
   expect(run.said()).toContain('1 passed');
+  // The machine has this version already.
+  expect(run.said()).not.toContain('Setting up EveryTest');
   expect(await known(await run.id())).toMatchObject({ state: 'passed', done: 1 });
 });
 

@@ -26,7 +26,7 @@ process.exit();
 
 const SPEC = `import { test, expect } from 'everytest';
 import { connect } from 'node:net';
-const { STORE, WORD, CACHE, DECOY } = process.env;
+const { STORE, WORD, CACHE, CACHE_WORD, DECOY } = process.env;
 test('reaches the services alone', async () => {
   const sent = 'chair'.repeat(1_000_000);
   const all = await Promise.all([1, 2, 3].map((one) => fetch(STORE, { method: 'POST', body: one + sent, headers: { authorization: WORD } }).then((answer) => answer.text())));
@@ -35,6 +35,8 @@ test('reaches the services alone', async () => {
 
   const cache = connect(Number(CACHE), '127.0.0.1').setNoDelay();
   const answer = () => new Promise((resolve, reject) => cache.once('data', (data) => resolve(String(data))).once('error', reject));
+  cache.write('AUTH ' + CACHE_WORD + '\\r\\n');
+  expect(await answer()).toBe('+OK\\r\\n');
   const times = [];
   for (let count = 0; count < 200; count++) {
     const began = performance.now();
@@ -96,7 +98,7 @@ for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
   setup:${setup}
     - run: echo {store.port} > port.txt
       when: always
-  env: { STORE: "http://{store.host}:{store.port}/", WORD: "{store.password}", CACHE: "{cache.port}", DECOY: "http://127.0.0.1:${port}/" }
+  env: { STORE: "http://{store.host}:{store.port}/", WORD: "{store.password}", CACHE: "{cache.port}", CACHE_WORD: "{cache.password}", DECOY: "http://127.0.0.1:${port}/" }
 `,
     });
     Object.assign(project.env, { XDG_CACHE_HOME: machines.cache, XDG_CONFIG_HOME: project.at('config') });
@@ -106,6 +108,8 @@ for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
       console.log(said);
       expect(said).toContain('the word is •••');
       expect(said).not.toContain(PASSWORD);
+      // Said after all questions, so only the decoy can fail the test.
+      expect(said).toContain('a question to redis:');
       expect(said).toContain(isOpen ? '1 failed' : '1 passed');
       expect(exitCode).toBe(isOpen ? 1 : 0);
       expect(project.read('seen')).toBe('open\nclosed\n'.repeat(run));
@@ -132,7 +136,8 @@ test('waits', async () => { writeFileSync('/tmp/port', process.env.PORT); await 
   env: { PORT: "{store.port}" }
 `,
     });
-    const env = { ...process.env, ...project.env, XDG_CONFIG_HOME: project.at('config') } as any;
+    const given = { ...process.env, ...project.env, XDG_CONFIG_HOME: project.at('config') };
+    const env = Object.fromEntries(Object.entries(given).filter(([, value]) => value != null)) as any;
     const running = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: 'ignore' });
     const ended = new Promise((resolve) => running.on('exit', resolve));
     await expect.poll(() => docker('exec', left()[0], 'sh', '-c', 'cat /tmp/port || true').join(), { timeout: 60_000 }).toMatch(/^\d+$/);

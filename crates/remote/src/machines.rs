@@ -11,6 +11,11 @@ use serde_json::{Map, Value};
 
 pub const FILE: &str = "machines.yml";
 
+/// What a group has as its `machines` if a server gives them.
+const SERVER: &str = "server";
+/// The plugin that reaches those.
+const CLOUD: &str = "cloud";
+
 /// How a machine is reached.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Connection {
@@ -40,6 +45,7 @@ pub struct Machine {
 /// The machines that `--on` can mean, in the order to try them.
 #[derive(Debug, PartialEq)]
 pub struct Place {
+    pub address: String,
     pub machines: Vec<Machine>,
     /// Where `machines.yml` is, if it names them.
     pub file: Option<PathBuf>,
@@ -48,7 +54,7 @@ pub struct Place {
 /// Finds what `--on` names: a group of `machines.yml`, or an address such as `ssh://build-box`.
 pub fn find(on: &str, directory: &Path) -> Result<Place> {
     if let Some((plugin, host)) = on.split_once("://") {
-        return Ok(Place { machines: vec![machine(host, plugin, host)], file: None });
+        return Ok(Place { address: on.to_owned(), machines: vec![machine(host, plugin, host)], file: None });
     }
     let Some(file) = file(directory) else {
         return Err(Error::Setup(format!(
@@ -58,14 +64,61 @@ pub fn find(on: &str, directory: &Path) -> Result<Place> {
     };
     let machines = content(&file)?;
     let machines = read(&machines, on).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?;
-    Ok(Place { machines, file: Some(file) })
+    Ok(Place { address: on.to_owned(), machines, file: Some(file) })
 }
 
-/// Whether `machines.yml` has a group called `on`.
-pub fn names(on: &str, directory: &Path) -> Result<bool> {
-    let Some(file) = file(directory) else { return Ok(false) };
+/// Whether a server gives the machines of `on`: a group says so, or there is none and it is what everybody calls those.
+pub fn is_from_server(on: &str, usual: &str, directory: &Path) -> Result<bool> {
+    let Some(file) = file(directory) else { return Ok(on == usual) };
     let groups = groups(&content(&file)?).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?;
-    Ok(groups.iter().any(|(name, _)| name.text() == Some(on)))
+    let group = groups.iter().find(|(name, _)| name.text() == Some(on));
+    Ok(group.map_or(on == usual, |(_, group)| is_servers(group)))
+}
+
+fn is_servers(group: &Node) -> bool {
+    group.get("machines").and_then(Node::text) == Some(SERVER)
+}
+
+/// What reaches the machine that a server gave a run. The key goes to the plugin and nowhere else.
+pub struct Pass<'a> {
+    pub server: &'a str,
+    pub run: &'a str,
+    pub key: &'a str,
+}
+
+/// The machine of a run. The plugin that reaches it gets the pass, and what the group `on` has for it.
+pub fn of_server(on: &str, pass: &Pass<'_>, directory: &Path) -> Result<Place> {
+    let run = pass.run;
+    let file = file(directory);
+    let named = match &file {
+        Some(file) => {
+            way_of_server(&content(file)?, on, run).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?
+        }
+        None => None,
+    };
+    let (plugin, mut all, file) = match named {
+        Some((plugin, given)) => (plugin, given, file),
+        None => (CLOUD.to_owned(), Map::new(), None),
+    };
+    all.extend([("server", pass.server), ("run", run), ("key", pass.key)].map(|(name, value)| (name.to_owned(), value.into())));
+    let machine = Machine { name: run.to_owned(), connection: Connection::Plugin { plugin, options: all }, is_windows: false };
+    Ok(Place { address: format!("{CLOUD}://{run}"), machines: vec![machine], file })
+}
+
+/// A plugin and its options.
+type Given = (String, Map<String, Value>);
+
+/// The plugin that the group `on` has for the machines of a server, and what it has for that.
+fn way_of_server(text: &str, on: &str, run: &str) -> std::result::Result<Option<Given>, String> {
+    let groups = groups(text)?;
+    let Some((_, group)) = groups.iter().find(|(name, group)| name.text() == Some(on) && is_servers(group)) else {
+        return Ok(None);
+    };
+    let Some(connection) = group.get("connection") else { return Ok(None) };
+    match reach(connection, run)? {
+        Connection::Plugin { plugin, options } => Ok(Some((plugin, options))),
+        _ => Err(format!(":{}: only a plugin can reach the machines of a server, and no command", connection.at.line)),
+    }
 }
 
 /// The `machines.yml` of `directory`, or of the closest folder above.
@@ -164,6 +217,7 @@ fn reach(connection: &Node, name: &str) -> std::result::Result<Connection, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const TEXT: &str = r#"
 office:
@@ -199,16 +253,36 @@ team:
     }
 
     #[test]
-    fn knows_which_groups_a_file_has() {
-        let folder = std::env::temp_dir().join(format!("everytest-machines-{}", std::process::id()));
+    fn a_plugin_can_reach_the_machines_of_a_server() {
+        const TEXT: &str = "everytest:\n  machines: server\n  connection: { plugin: ./way.mjs, port: 7, key: mine }\nplain: { machines: server }\nwrong: { machines: server, connection: { command: ssh } }\noffice: { machines: { linux: box } }";
+        let folder = std::env::temp_dir().join(format!("everytest-server-machines-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let pass = Pass { server: "https://a.test", run: "r_1", key: "theirs" };
+        let way = |on: &str| {
+            let place = of_server(on, &pass, &folder).unwrap();
+            let (name, given) = plugin(&place.machines[0]);
+            (name.to_owned(), serde_json::from_str::<Value>(&given).unwrap(), place.file.is_some())
+        };
+        assert!(is_from_server("everytest", "everytest", &folder).unwrap());
+        assert_eq!(
+            way("everytest"),
+            ("cloud".to_owned(), json!({ "key": "theirs", "run": "r_1", "server": "https://a.test" }), false)
+        );
+        fs::write(folder.join(FILE), TEXT).unwrap();
+        for (on, is_theirs) in [("everytest", true), ("plain", true), ("office", false), ("nobody", false)] {
+            assert_eq!(is_from_server(on, "everytest", &folder).unwrap(), is_theirs, "{on}");
+        }
+        assert_eq!(
+            way("everytest"),
+            ("./way.mjs".to_owned(), json!({ "key": "theirs", "port": 7, "run": "r_1", "server": "https://a.test" }), true)
+        );
+        assert_eq!(way("plain").0, "cloud");
+        assert!(of_server("wrong", &pass, &folder).unwrap_err().to_string().contains(":5: only a plugin"));
         let inside = folder.join("app");
         fs::create_dir_all(&inside).unwrap();
-        assert!(!names("office", &inside).unwrap());
-        fs::write(folder.join(FILE), TEXT).unwrap();
-        assert!(names("office", &inside).unwrap() && names("team", &inside).unwrap());
-        assert!(!names("everytest", &inside).unwrap());
+        assert!(is_from_server("plain", "everytest", &inside).unwrap());
         fs::write(folder.join(FILE), "a: [").unwrap();
-        assert!(names("office", &inside).unwrap_err().to_string().contains(FILE));
+        assert!(is_from_server("office", "everytest", &inside).unwrap_err().to_string().contains(FILE));
         fs::remove_dir_all(&folder).unwrap();
     }
 

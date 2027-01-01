@@ -227,16 +227,13 @@ describe('a promise next to commands', () => {
     'of Cypress': (work) => Cypress.Promise.try(work),
     'of an async function': async (work) => work(),
   };
+  const inside = () => void cy.wrap('inside', { log: false });
   const works = {
-    'with a value': () => {
-      cy.wrap('inside', { log: false });
-      return 'given';
-    },
-    'with nothing': () => {
-      cy.wrap('inside', { log: false });
-    },
-    'that waits for them': () => cy.wrap('inside', { log: false }),
-    'that gets them later': () => Cypress.Promise.delay(20).then(() => void cy.wrap('inside', { log: false })),
+    'with a value': () => (inside(), 'given'),
+    'with null': () => (inside(), null),
+    'with nothing': inside,
+    'that gets them later': () => Cypress.Promise.delay(20).then(inside),
+    'that gets them later, with a value': () => Cypress.Promise.delay(20).then(() => (inside(), 'given')),
   };
   Cypress.Commands.add('alone', (run) => run());
   Cypress.Commands.add('behindOne', { prevSubject: 'optional' }, (subject, run) => run());
@@ -245,14 +242,26 @@ describe('a promise next to commands', () => {
     'a command with a subject': (run) => cy.wrap('subject').behindOne(run),
     then: (run) => cy.wrap('subject').then(run),
   };
-  for (const [hand, start] of Object.entries(hands))
+  for (const [hand, start] of Object.entries(hands)) {
     for (const [kind, promise] of Object.entries(kinds))
       for (const [what, work] of Object.entries(works))
         it(`${hand}, ${kind}, ${what}`, () => {
-          cy.on('fail', (error) => note('failure', error.message.split('\n')[0]));
           start(() => promise(work)).then((value) => note('behind', value));
         });
-  it('with an assertion behind', () => {
-    cy.alone(() => Cypress.Promise.try(works['with a value'])).should('eq', 'inside');
-  });
+    it(`${hand}, the order`, () => {
+      const order = [];
+      start(() => {
+        cy.then(() => void order.push('inside'));
+        return Cypress.Promise.delay(50).then(() => void order.push('promise'));
+      });
+      cy.then(() => note('order', [...order, 'behind']));
+    });
+    it(`${hand}, with an assertion behind`, () => {
+      const seen = new Set();
+      start(() => Cypress.Promise.try(works['with a value'])).should((value) => {
+        seen.add(value);
+      });
+      cy.then(() => note('asked about', [...seen]));
+    });
+  }
 });

@@ -22,6 +22,7 @@ use crate::{
     model::{Look, Status, Step, Test, about, short},
     pages::Pages,
     past::{End, Folder, Past, Runs},
+    recorder::Recording,
     runner::{self, News, Run},
     saves,
     team::Team,
@@ -105,6 +106,7 @@ pub struct State {
     openings: usize,
     pub team: Team,
     pub pages: Pages,
+    pub recording: Option<Recording>,
     keeper: Option<Arc<dyn Runs>>,
     /// What the last run in this window calls itself.
     pub current: Option<String>,
@@ -129,6 +131,8 @@ pub struct State {
     is_stale: bool,
     /// Whether the chosen test runs once the tests are listed.
     then_runs: bool,
+    /// The file whose test is to be chosen once it is listed.
+    wants: Option<PathBuf>,
     has_failed: bool,
 
     pub find: TextEdit,
@@ -167,6 +171,7 @@ impl Default for State {
             openings: 0,
             team: Team::default(),
             pages: Pages::default(),
+            recording: None,
             keeper: None,
             current: None,
             run: None,
@@ -183,6 +188,7 @@ impl Default for State {
             wrote: None,
             is_stale: false,
             then_runs: false,
+            wants: None,
             has_failed: false,
             find: TextEdit::new(""),
             closed: HashSet::new(),
@@ -234,6 +240,7 @@ impl State {
     }
 
     pub fn open(&mut self, root: PathBuf) {
+        self.recording = None;
         self.show_mine();
         self.back_to_now();
         self.stop();
@@ -289,6 +296,10 @@ impl State {
 
     /// Files changed, at these times, or are gone.
     fn saved(&mut self, files: &[(PathBuf, Option<SystemTime>)]) {
+        // A run would close the page that is being recorded.
+        if self.recording.is_some() {
+            return;
+        }
         let is_test = |state: &State, file: &Path| {
             let tests = state.opened.as_ref().map_or(&state.tests, |opened| &opened.now.tests);
             tests.iter().any(|test| test.listed.file == file)
@@ -558,6 +569,14 @@ impl State {
         tests.iter().any(|known| self.selected.as_ref() == Some(&known.listed.id))
     }
 
+    /// Opens the test that was just written to `file`, and runs it.
+    pub fn show_new(&mut self, file: &Path) {
+        let at = fs::metadata(file).and_then(|file| file.modified());
+        self.wrote = at.ok().map(|at| (file.to_owned(), at));
+        self.list();
+        (self.then_runs, self.wants) = (true, Some(file.to_owned()));
+    }
+
     pub fn stop(&mut self) {
         self.run = None;
         self.number += 1;
@@ -723,6 +742,12 @@ impl State {
     }
 
     fn choose_something(&mut self) {
+        if let Some(file) = self.wants.take()
+            && let Some(test) = self.tests.iter().find(|test| test.listed.file == file)
+        {
+            (self.project, self.selected) = (test.listed.project.clone(), Some(test.listed.id.clone()));
+            self.forget_place();
+        }
         if !self.tests.iter().any(|test| test.listed.project == self.project) {
             self.project = self.tests.first().map_or_else(String::new, |test| test.listed.project.clone());
         }

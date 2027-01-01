@@ -5,6 +5,7 @@ use rune::{Cursor, El, ScrollSpec, SurfaceFit, col, el, text};
 
 use crate::{
     model::{Look, Status, Test},
+    recorder,
     state::State,
     ui::{BODY, MONO, Paint, SMALL, label},
     words,
@@ -51,7 +52,10 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
             }
             screen = screen.child(el().size(w, h).absolute(0.0, 0.0).radius(radius).border(1.0, paint.line).a11y_hidden());
             if let Some(seen) = test.seen.as_ref().filter(|_| is_last) {
-                screen = marks(state, paint, test, seen, screen, w, wide - 24.0);
+                screen = match &state.recording {
+                    Some(recording) => recorder::marks(paint, recording, seen, screen, w, wide - 24.0),
+                    None => marks(state, paint, test, seen, screen, w, wide - 24.0),
+                };
             }
             stage.child(screen)
         }

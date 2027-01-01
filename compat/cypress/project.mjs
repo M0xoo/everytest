@@ -4,6 +4,7 @@ import { createRequire, registerHooks } from 'node:module';
 import { arch, platform } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { reporterOf } from './reporter.mjs';
 
 const STAND_IN = new URL('./module.mjs', import.meta.url).href;
 registerHooks({
@@ -94,6 +95,8 @@ export const loadProject = async (given, directory, overrides = {}, said = {}) =
   Object.assign(config, asked, more, overrides);
   Object.assign(config.env, env, listed(said.env));
   if (expose || said.expose) config.expose = { ...config.expose, ...expose, ...listed(said.expose) };
+  if (said.reporter) config.reporter = said.reporter;
+  if (said.reporterOptions) config.reporterOptions = listed(said.reporterOptions);
   if (config.testIsolation === 'on') config.testIsolation = true;
   for (const name of FOLDERS) if (config[name] !== false) config[name] = isAbsolute(config[name]) ? config[name] : join(root, config[name]);
   Object.assign(config, { projectRoot: root, projectName: basename(root), configFile: given ? relative(directory, path) : path, version, isTextTerminal: true, isInteractive: false, testingType: 'e2e', platform: platform(), arch: arch(), browsers: [], cypressBinaryRoot: root });
@@ -108,6 +111,6 @@ export const loadProject = async (given, directory, overrides = {}, said = {}) =
   const changed = await setupNodeEvents?.(on, config);
   if (changed && typeof changed === 'object') Object.assign(config, changed);
   if (typeof config.retries === 'number') config.retries = { runMode: config.retries, openMode: config.retries };
-  return { root, specs: said.spec, path, config, major, version, handlers, tasks, support: supportIn(root, config.supportFile) };
+  return { root, specs: said.spec, path, config, major, version, handlers, tasks, support: supportIn(root, config.supportFile), Reporter: reporterOf({ root, config }) };
 };
 const KNOWN = ['after:browser:launch', 'after:run', 'after:screenshot', 'after:spec', 'before:browser:launch', 'before:run', 'before:spec', 'dev-server:start', 'file:preprocessor'];

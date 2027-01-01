@@ -31,4 +31,23 @@ describe('an after that fails', () => {
   it('last', () => {});
 });
 
+describe('a before that fails', () => {
+  before(() => { throw new Error('before all'); });
+  it('first', () => {});
+  it.skip('second', () => {});
+  it('third', () => {});
+});
+
+describe('an after behind a skipped test', () => {
+  after(() => { throw new Error('after all'); });
+  it('first', () => {});
+  it.skip('last', () => {});
+});
+
+describe('an afterEach that fails', () => {
+  afterEach(() => { throw new Error('after each'); });
+  it('first', () => {});
+  it('second', () => {});
+});
+
 describe('nothing in it', () => {});

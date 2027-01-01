@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    error::Error as _,
     fs,
     net::IpAddr,
     path::{Path, PathBuf},
@@ -437,10 +438,19 @@ impl WebServer {
                 running.told = told;
                 return Ok(Some(running));
             }
-            if let Some(address) = &address
-                && self.answers(address).await
-            {
-                return Ok(Some(running));
+            if let Some(address) = &address {
+                match self.answers(address).await {
+                    Ok(true) => return Ok(Some(running)),
+                    Ok(false) => {}
+                    Err(error) => {
+                        let cause = error.source().map_or_else(|| error.to_string(), ToString::to_string);
+                        break format!(
+                            "cannot ask {} whether `{}` is ready: {cause}",
+                            self.url.as_deref().unwrap_or(address),
+                            self.command
+                        );
+                    }
+                }
             }
             if let Ok(Some(status)) = running.process.try_wait() {
                 break format!("`{}` stopped before it was ready ({status})", self.command);
@@ -460,17 +470,21 @@ impl WebServer {
     }
 
     /// Whether the server is there: it listens, and its URL answers with something other than an error.
-    async fn answers(&self, address: &str) -> bool {
+    async fn answers(&self, address: &str) -> std::result::Result<bool, reqwest::Error> {
         if self.by_port {
-            return serves(address).await;
+            return Ok(serves(address).await);
         }
         if !accepts(address).await {
-            return false;
+            return Ok(false);
         }
-        let Some(Ok(mut url)) = self.url.as_deref().map(Url::parse) else { return false };
-        let client =
+        let Some(Ok(mut url)) = self.url.as_deref().map(Url::parse) else { return Ok(false) };
+        let mut client =
             Client::builder().redirect(Policy::none()).no_proxy().tls_danger_accept_invalid_certs(self.ignore_https_errors);
-        let Ok(client) = client.build() else { return false };
+        // A plain address needs no certificates, and a small container has none.
+        if url.scheme() == "http" {
+            client = client.tls_certs_only([]);
+        }
+        let client = client.build()?;
         // A server may take its time for the first page, while it could also end or say that it is ready.
         let ask = async |url: &Url| {
             let answer = timeout(Duration::from_secs(5), client.get(url.clone()).send()).await;
@@ -481,7 +495,7 @@ impl WebServer {
             url.set_path("/index.html");
             status = ask(&url).await;
         }
-        status.is_some_and(|status| (200..404).contains(&status.as_u16()))
+        Ok(status.is_some_and(|status| (200..404).contains(&status.as_u16())))
     }
 }
 

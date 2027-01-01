@@ -7,7 +7,8 @@
 #   EVERYTEST_VERSION         what to install: a version such as 0.1.0, `latest`, or `preview`, which is what you get if not set
 #   EVERYTEST_INSTALL         where to: the programs go into its folder `bin`; .everytest in your user folder if not set
 #   EVERYTEST_NO_MODIFY_PATH  set to 1 to leave your PATH alone
-#   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own
+#   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own: an address, or a folder
+#   HTTPS_PROXY, NO_PROXY     the proxy of your company, and what does not need it
 #
 # To uninstall: delete .everytest in your user folder, and take its `bin` out of your PATH.
 
@@ -17,9 +18,29 @@ function Install-EveryTest {
   $ProgressPreference = 'SilentlyContinue'
   function fail($why) { throw "everytest was not installed: $why" }
 
+  # PowerShell 7 reads these variables itself, Windows PowerShell does not.
+  function proxy_for([uri]$url) {
+    $proxy = [Environment]::GetEnvironmentVariable("$($url.Scheme)_PROXY")
+    if (-not $proxy -or $url.IsLoopback -or $PSVersionTable.PSVersion.Major -ge 6) { return @{} }
+    foreach ($name in "$env:NO_PROXY" -split ',') {
+      $name = $name.Trim()
+      if ($name -eq '*' -or ($name -and ".$($url.Host)" -like "*.$($name.TrimStart('*.'))")) { return @{} }
+    }
+    if ($proxy -notmatch '://') { $proxy = "http://$proxy" }
+    $user, $password = ([uri]$proxy).UserInfo -split ':', 2 | ForEach-Object { [uri]::UnescapeDataString($_) }
+    if (-not $user) { return @{ Proxy = $proxy } }
+    $secret = New-Object Security.SecureString
+    "$password".ToCharArray() | ForEach-Object { $secret.AppendChar($_) }
+    @{ Proxy = $proxy; ProxyCredential = New-Object Management.Automation.PSCredential $user, $secret }
+  }
+
   function download($url, $file) {
+    if ($url -notmatch '^https?://') {
+      try { return Copy-Item $url $file } catch { fail "cannot copy ${url}: $($_.Exception.Message)" }
+    }
+    $proxy = proxy_for $url
     foreach ($left in 2, 1, 0) {
-      try { return Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file } catch {
+      try { return Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file @proxy } catch {
         if (-not $left) { fail "cannot download ${url}: $($_.Exception.Message)" }
         Start-Sleep -Seconds 1
       }

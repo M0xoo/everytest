@@ -13,6 +13,7 @@ everytest-protocol.workspace = true
 everytest-remote.workspace = true
 futures-util = { version = "0.3", default-features = false }
 getrandom.workspace = true
+hmac.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util.workspace = true

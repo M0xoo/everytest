@@ -39,7 +39,8 @@
     "profile",
     "remote",
     "server",
-    "teams"
+    "teams",
+    "webhooks"
   ] },
   { "title": "For agents", "pages": [
     "skill",
@@ -48,6 +49,7 @@
   { "title": "Extend", "pages": [
     "extend",
     "write-a-plugin",
+    "write-a-browser",
     "write-a-connection",
     "write-a-sandbox",
     "write-a-storage",

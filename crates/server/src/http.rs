@@ -31,6 +31,7 @@ use crate::{
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
+    news::News,
     owner,
     projects::KEY,
     runs::{Reader, TELLER},
@@ -121,8 +122,9 @@ pub async fn serve(file: &Path) -> Result<()> {
         Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
         None => None,
     };
+    let news = News::new(config.private_webhooks)?;
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, news, clock: config.clock });
     if config.clock == Clock::Own {
         let clearing = Arc::clone(&accounts);
         tokio::spawn(async move {
@@ -131,6 +133,7 @@ pub async fn serve(file: &Path) -> Result<()> {
             }
         });
         tokio::spawn(Arc::clone(&accounts).tend());
+        tokio::spawn(Arc::clone(&accounts).tell_on());
     }
     if accounts.ways.is_empty() {
         println!("  only the owner can sign in so far, by the link of `everytest server link`");
@@ -179,9 +182,14 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
     }
 }
 
+fn refusal(refused: Refused) -> Answer {
+    json(refused.status, &Refusal { error: refused.message })
+}
+
 async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer {
-    let mut answer =
-        route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
+    let answered = route(accounts, request).await;
+    accounts.tell_now().await;
+    let mut answer = answered.unwrap_or_else(refusal);
     // Addresses and answers have secrets in them.
     answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
     answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
@@ -235,6 +243,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
             accounts.clear_rest().await?;
             accounts.tick_from_outside().await?;
+            accounts.tell_all().await?;
             Ok(json(StatusCode::OK, &()))
         }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
@@ -298,6 +307,36 @@ async fn reading(
     }
 }
 
+/// What a key gets, or a job.
+async fn for_key(
+    accounts: &Arc<Accounts>,
+    key: KeyFor,
+    parts: &[&str],
+    request: Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    match (request.method().as_str(), parts) {
+        ("GET", ["key"]) => Ok(ok(&key)),
+        ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
+        ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
+        ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
+        ("PUT", ["runs", id, "pictures", name]) => Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+        ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
+        ("POST", ["runs", id, "shells"]) => {
+            let Start { command, .. } = body(request).await?;
+            Ok(lines(accounts.shell(&key, id, command).await?))
+        }
+        ("POST", ["runs", id, "shells", name]) => {
+            Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
+        }
+        (
+            "GET",
+            ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+        ) => reading(accounts, Reader::Project(Box::new(key)), parts, &request).await,
+        _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+    }
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
@@ -318,29 +357,25 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
     }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
-        return match (method.as_str(), parts.as_slice()) {
-            ("GET", ["key"]) => Ok(ok(&key)),
-            ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
-            ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
-            ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
-            ("PUT", ["runs", id, "pictures", name]) => {
-                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
-            }
-            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
-            ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
-            ("POST", ["runs", id, "shells"]) => {
-                let Start { command, .. } = body(request).await?;
-                Ok(lines(accounts.shell(&key, id, command).await?))
-            }
-            ("POST", ["runs", id, "shells", name]) => {
-                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
-            }
-            (
-                "GET",
-                ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
-            ) => reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await,
-            _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+        if key.reads && method != Method::GET {
+            return Err(Refused::forbidden("this key can only read"));
+        }
+        if method != Method::GET {
+            return for_key(accounts, key, &parts, request).await;
+        }
+        let pace = accounts.pace(token).await?;
+        let answered = if pace.is_over() {
+            let (most, next) = (accounts.limits.requests, pace.next);
+            Err(Refused {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                message: format!("a key can read {most} times in a minute. Ask again in {next} seconds"),
+            })
+        } else {
+            for_key(accounts, key, &parts, request).await
         };
+        let mut answer = answered.unwrap_or_else(refusal);
+        pace.tell(answer.headers_mut());
+        return Ok(answer);
     }
     let me = accounts.who(token).await?;
     match (method.as_str(), parts.as_slice()) {
@@ -374,6 +409,24 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
         }
         ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
+        ("GET", ["accounts", account, "projects", project, "webhooks"]) => {
+            Ok(ok(&accounts.webhooks(&me, account, project).await?))
+        }
+        ("POST", ["accounts", account, "projects", project, "webhooks"]) => {
+            Ok(ok(&accounts.make_webhook(&me, account, project, body(request).await?).await?))
+        }
+        ("DELETE", ["accounts", account, "projects", project, "webhooks", id]) => {
+            Ok(ok(&accounts.end_webhook(&me, account, project, id).await?))
+        }
+        ("GET", ["accounts", account, "projects", project, "webhooks", id, "deliveries"]) => {
+            let query = query(&request);
+            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
+            let after = query.get("after").map(String::as_str);
+            Ok(ok(&accounts.deliveries(&me, [account, project, id], after, limit).await?))
+        }
+        ("POST", ["accounts", account, "projects", project, "webhooks", id, "deliveries", delivery, "again"]) => {
+            Ok(ok(&accounts.deliver_again(&me, [account, project, id], delivery).await?))
+        }
         ("GET", ["accounts", account, "keys"]) => Ok(ok(&accounts.keys(&me, account).await?)),
         ("POST", ["accounts", account, "keys"]) => Ok(ok(&accounts.make_key(&me, account, body(request).await?).await?)),
         ("DELETE", ["accounts", account, "keys", id]) => Ok(ok(&accounts.withdraw(&me, account, id).await?)),

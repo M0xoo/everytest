@@ -1,6 +1,7 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
 mod agent;
+mod browser;
 mod ci;
 mod fixture;
 mod format;
@@ -49,7 +50,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 13] = [
+const KINDS: [&str; 14] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -63,6 +64,7 @@ const KINDS: [&str; 13] = [
     agent::KIND,
     MACHINES,
     SANDBOX,
+    browser::KIND,
 ];
 
 /// Writes a plugin that works, for someone to change.
@@ -81,6 +83,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         agent::KIND => include_str!("agent.mjs"),
         MACHINES => include_str!("machines.mjs"),
         SANDBOX => include_str!("sandbox.mjs"),
+        browser::KIND => include_str!("browser.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
@@ -193,6 +196,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} folder=check\n\n  Then name it in everytest.yml:\n");
         println!("    sandbox:\n      machine: {{ plugin: {shown} }}");
+        return Ok(());
+    }
+    if kind == browser::KIND {
+        println!(
+            "  {shown} leaves the work to our browser, and sees all that goes past. Change `actions` and `answered` in it, and see \
+             whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown}\n\n  Then name it in the config:\n");
+        println!("    plugins: {{ chromium: '{shown}' }},");
         return Ok(());
     }
     if kind == report::KIND {
@@ -322,6 +334,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
     {
         return machines::examine(&program, name, &Target { directory, options }).await;
+    } else if is(browser::KIND) {
+        return browser::examine(&program, name, &options).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {

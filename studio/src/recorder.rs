@@ -1,4 +1,4 @@
-//! Records a test: what somebody does in the picture of the page becomes its lines, each of which has run already.
+//! Records a test: what somebody does in the picture of a page, or types into a terminal, becomes its lines, each of which has run already.
 
 use std::{
     fs,
@@ -14,7 +14,7 @@ use rune::{Cursor, El, GesturePhase, Key, KeyEvent, ScrollSpec, TextEdit, Tx, co
 
 use crate::{
     code,
-    model::{Status, Test},
+    model::{Look, Status, Test},
     panel::coloured,
     runner, stage,
     state::State,
@@ -25,6 +25,9 @@ use crate::{
 
 const CODE: f32 = 420.0;
 const NAME: &str = "new test";
+/// How high a line of a terminal is, and how far it is from the edge.
+const ROW: f32 = 18.0;
+const INSET: f32 = 18.0;
 
 /// What is asked of the page.
 enum Ask {
@@ -34,11 +37,23 @@ enum Ask {
     Again,
     /// Something that is no part of the test.
     Move,
+    /// What was typed into the terminal, and whether Enter came after it.
+    Typed(String, bool),
+}
+
+/// What waits until the terminal is free.
+enum Stroke {
+    Text(String),
+    Enter,
+    /// A line of its own.
+    Line(String),
 }
 
 pub struct Line {
     pub code: String,
     pub took: f64,
+    /// What it types into the terminal, as what is typed next belongs to it.
+    typed: Option<String>,
 }
 
 /// A small field or menu at an element.
@@ -56,6 +71,9 @@ pub struct Recording {
     asked: Option<Ask>,
     /// Whether the next step begins in a new page.
     is_fresh: bool,
+    /// Whether it is about a program in a terminal instead of a page.
+    in_terminal: bool,
+    strokes: Vec<Stroke>,
     /// How far to scroll once the page is free.
     scrolls: f32,
     /// The steps that go on, with their lines.
@@ -97,6 +115,8 @@ impl Recording {
             heard: channel(),
             asked: None,
             is_fresh: false,
+            in_terminal: false,
+            strokes: Vec::new(),
             scrolls: 0.0,
             steps: Vec::new(),
             failed: None,
@@ -126,9 +146,11 @@ impl Recording {
         let code = match &ask {
             Ask::Do(lines) => lines.join("\n"),
             Ask::Again => self.lines.iter().map(|line| &*line.code).collect::<Vec<_>>().join("\n"),
+            Ask::Typed(text, enters) => typing(text, *enters),
             Ask::Move => format!("await page.mouse.wheel(0, {});", std::mem::take(&mut self.scrolls).round()),
         };
-        let steps = Steps { code, starts_over: std::mem::take(&mut self.is_fresh) || matches!(ask, Ask::Again) };
+        let starts_over = std::mem::take(&mut self.is_fresh) || matches!(ask, Ask::Again);
+        let steps = Steps { code, starts_over, in_terminal: self.in_terminal };
         let wish = serde_json::to_string(&steps).unwrap_or_default();
         if self.wishes.as_ref().is_none_or(|wishes| wishes.send(wish).is_err()) {
             self.problem = Some("Studio needs the everytest command, and it is not installed.".into());
@@ -187,6 +209,11 @@ impl Recording {
                 }
             }
             Event::Finished { problem, .. } => self.finish(problem),
+            // The program went on by itself.
+            event @ Event::Screen { .. } if !self.is_busy() => {
+                self.page.frames.clear();
+                self.page.hear(event);
+            }
             event => self.next.hear(event),
         }
     }
@@ -218,9 +245,11 @@ impl Recording {
                     return self.ask(Ask::Do(vec![choice]));
                 }
                 for (at, code) in codes.into_iter().enumerate().take(done) {
-                    self.lines.push(Line { code, took: self.took.get(at).copied().unwrap_or_default() });
+                    self.lines.push(Line { code, took: self.took.get(at).copied().unwrap_or_default(), typed: None });
                 }
             }
+            Some(Ask::Typed(text, enters)) if !has_failed => self.add_typed(&text, enters),
+            Some(Ask::Typed(..)) => self.strokes.clear(),
             Some(Ask::Again) => {
                 for (line, took) in self.lines.iter_mut().zip(&self.took) {
                     line.took = *took;
@@ -234,19 +263,123 @@ impl Recording {
         if self.scrolls != 0.0 {
             self.ask(Ask::Move);
         }
+        self.send_strokes();
+    }
+
+    fn add_typed(&mut self, text: &str, enters: bool) {
+        let mut took = self.took.first().copied().unwrap_or_default();
+        let mut typed = String::new();
+        if let Some(line) = self.lines.pop_if(|line| line.typed.is_some()) {
+            took += line.took;
+            typed = line.typed.unwrap_or_default();
+        }
+        typed += text;
+        self.lines.push(Line { code: typing(&typed, enters), took, typed: (!enters).then_some(typed) });
+    }
+
+    /// Does `stroke` in the terminal, after those that wait.
+    fn stroke(&mut self, stroke: Stroke) {
+        if self.lines.is_empty() {
+            return;
+        }
+        match (self.strokes.last_mut(), stroke) {
+            (Some(Stroke::Text(before)), Stroke::Text(text)) => *before += &text,
+            (_, stroke) => self.strokes.push(stroke),
+        }
+        self.send_strokes();
+    }
+
+    fn send_strokes(&mut self) {
+        if self.is_busy() || self.strokes.is_empty() {
+            return;
+        }
+        let ask = match self.strokes.remove(0) {
+            Stroke::Text(text) => {
+                let enters = matches!(self.strokes.first(), Some(Stroke::Enter));
+                if enters {
+                    self.strokes.remove(0);
+                }
+                Ask::Typed(text, enters)
+            }
+            Stroke::Enter => Ask::Typed(String::new(), true),
+            Stroke::Line(line) => Ask::Do(vec![line]),
+        };
+        self.ask(ask);
+    }
+
+    /// The lines on the screen of the terminal.
+    fn rows(&self) -> Vec<&str> {
+        match self.page.frames.last().map(|frame| &frame.look) {
+            Some(Look::Text(text)) => text.lines().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn use_terminal(&mut self, in_terminal: bool) {
+        if self.lines.is_empty() && !self.is_busy() && self.in_terminal != in_terminal {
+            (self.in_terminal, self.is_fresh, self.page, self.problem) = (in_terminal, true, empty(), None);
+            self.address = TextEdit::new("");
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if self.in_terminal {
+            self.stroke(Stroke::Line(format!("await terminal.paste({});", words::written(text))));
+        }
     }
 
     /// The whole file.
     pub fn source(&self) -> String {
         let mut source = format!(
-            "import {{ expect, test }} from 'everytest';\n\ntest({}, async ({{ page }}) => {{\n",
-            words::written(self.name.text.trim())
+            "import {{ expect, test }} from 'everytest';\n\ntest({}, async ({{ {} }}) => {{\n",
+            words::written(self.name.text.trim()),
+            if self.in_terminal { "terminal" } else { "page" }
         );
         for line in &self.lines {
             source += &format!("  {}\n", line.code);
         }
         source + "});\n"
     }
+}
+
+fn typing(text: &str, enters: bool) -> String {
+    match (text, enters) {
+        ("", _) => "await terminal.press('Enter');".into(),
+        (text, true) => format!("await terminal.submit({});", words::written(text)),
+        (text, false) => format!("await terminal.type({});", words::written(text)),
+    }
+}
+
+/// What a key does in a terminal.
+fn stroke(event: &KeyEvent) -> Option<Stroke> {
+    let mods = event.mods;
+    let name = match &event.key {
+        Key::Text(text) => {
+            let key = text.chars().next().filter(|_| mods.ctrl)?;
+            // Control+c may come as the letter or as what it stands for.
+            let key = if key < ' ' { char::from(key as u8 + 0x60) } else { key };
+            return Some(Stroke::Line(format!("await terminal.press({});", words::written(&format!("Control+{key}")))));
+        }
+        Key::Enter if !mods.shift && !mods.alt && !mods.ctrl => return Some(Stroke::Enter),
+        Key::Enter => "Enter",
+        Key::Tab => "Tab",
+        Key::Escape => "Escape",
+        Key::Backspace => "Backspace",
+        Key::Delete => "Delete",
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::Function(number @ 1..=12) => &format!("F{number}"),
+        _ => return None,
+    };
+    let held = [(mods.ctrl, "Control+"), (mods.alt, "Alt+"), (mods.shift, "Shift+")];
+    let held: String = held.iter().filter(|(is_held, _)| *is_held).map(|(_, name)| *name).collect();
+    Some(Stroke::Line(format!("await terminal.press('{held}{name}');")))
 }
 
 /// An address as people type it.
@@ -290,6 +423,15 @@ impl State {
     pub fn hear_recorder(&mut self) {
         let Some(recording) = &mut self.recording else { return };
         while let Ok(line) = recording.heard.1.try_recv() {
+            recording.take(line);
+        }
+    }
+
+    /// Waits until the terminal shows `text`.
+    pub fn wait_for_text(&mut self, text: &str) {
+        let Some(recording) = &mut self.recording else { return };
+        while !recording.rows().iter().any(|row| row.contains(text)) {
+            let Ok(line) = recording.heard.1.recv() else { break };
             recording.take(line);
         }
     }
@@ -343,6 +485,13 @@ impl Recording {
     }
 
     pub fn go(&mut self) {
+        if self.in_terminal {
+            let command = self.address.text.trim();
+            if !command.is_empty() {
+                self.ask(Ask::Do(vec![format!("await terminal.run({});", words::written(command))]));
+            }
+            return;
+        }
         let to = address(&self.address.text);
         self.ask(Ask::Do(vec![format!("await page.goto({});", words::written(&to))]));
     }
@@ -353,12 +502,18 @@ impl Recording {
         self.pointed = lines.iter().position(|line| words::element(line).0 == "button");
     }
 
+    /// The same for the last line that a terminal shows.
+    pub fn point_at_last_row(&mut self) {
+        self.pointed = self.rows().iter().rposition(|row| !row.trim().is_empty());
+    }
+
     pub fn check_pointed(&mut self) {
         self.over = self.pointed.map(Over::Check);
     }
 
     pub fn undo(&mut self) {
         if !self.is_busy() && self.lines.pop().is_some() {
+            self.strokes.clear();
             if self.lines.is_empty() {
                 (self.page, self.pointed, self.over, self.problem) = (empty(), None, None, None);
                 self.is_fresh = true;
@@ -419,8 +574,16 @@ impl Recording {
     }
 
     fn check_says(&mut self, at: usize, says: &str) {
+        if self.in_terminal {
+            return self.check_terminal(&format!(".getByText({})", words::written(says)), "toBeVisible()");
+        }
         let check = self.says(at).map_or("toContainText", |(_, check)| check);
         self.check(at, &format!("{check}({})", words::written(says)));
+    }
+
+    fn check_terminal(&mut self, part: &str, check: &str) {
+        self.is_checking = false;
+        self.ask(Ask::Do(vec![format!("await expect(terminal{part}).{check};")]));
     }
 
     fn scroll(&mut self, dy: f32) {
@@ -432,15 +595,31 @@ impl Recording {
 pub fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let is = |key: char| event.is_command(key);
     let is_typing = tx.focused().is_some();
+    let in_terminal = state.recording.as_ref().is_some_and(|recording| recording.in_terminal);
     match &event.key {
         _ if is('s') => state.save_recording(),
         _ if is('z') && !is_typing => state.recorder(Recording::undo),
         _ if is('e') => state.recorder(|recording| recording.hides_code = !recording.hides_code),
         _ if is('l') => tx.focus("address", true),
-        Key::Text(key) if !is_typing && key.eq_ignore_ascii_case("c") => state.recorder(Recording::toggle_checks),
+        _ if is('k') => state.recorder(Recording::toggle_checks),
+        Key::Text(key) if !is_typing && !in_terminal && key.eq_ignore_ascii_case("c") => state.recorder(Recording::toggle_checks),
         Key::Escape => {
             tx.blur();
-            return state.recording.as_mut().is_some_and(Recording::leave);
+            if state.recording.as_mut().is_some_and(Recording::leave) {
+                return true;
+            }
+            if is_typing || !in_terminal {
+                return false;
+            }
+            state.recorder(|recording| recording.stroke(Stroke::Line("await terminal.press('Escape');".into())));
+        }
+        _ if in_terminal && !is_typing => {
+            let stroke = match &event.key {
+                Key::Text(text) if !event.mods.cmd && !event.mods.ctrl => Some(Stroke::Text(text.clone())),
+                _ => stroke(event),
+            };
+            let Some(stroke) = stroke else { return false };
+            state.recorder(|recording| recording.stroke(stroke));
         }
         _ => return false,
     }
@@ -452,8 +631,15 @@ pub fn view(state: &State, paint: Paint, recording: &Recording, wide: f32, high:
     let stage_wide = wide - beside;
     let mut body = row().w_full().h(high - TOP).shrink();
     body = body.child(if recording.page.frames.is_empty() {
-        let said = if recording.is_busy() { "Opening the page…" } else { "Type the address of a page to begin" };
+        let said = match (recording.in_terminal, recording.is_busy()) {
+            (false, false) => "Type the address of a page to begin",
+            (false, true) => "Opening the page…",
+            (true, false) => "Type a command to begin",
+            (true, true) => "Starting it…",
+        };
         col().key("stage").size(stage_wide, high - TOP).shrink().center().fill(paint.stage).child(label(said, BODY, paint.faint))
+    } else if recording.in_terminal {
+        terminal(paint, recording, stage_wide, high - TOP)
     } else {
         stage::view(state, paint, &recording.page, stage_wide, high - TOP)
     });
@@ -482,7 +668,71 @@ pub fn view(state: &State, paint: Paint, recording: &Recording, wide: f32, high:
     all
 }
 
+/// The screen of the program, whose lines can be checked.
+fn terminal(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
+    let rows = recording.rows();
+    let w = 640.0f32.min(wide - 48.0);
+    let h = (rows.len().max(24) as f32 * ROW + 2.0 * INSET).min(high - 88.0);
+    let mut screen = col()
+        .key("screen")
+        .role("group")
+        .label("The terminal. What you type is recorded")
+        .size(w, h)
+        .shrink()
+        .py(INSET)
+        .radius(10.0)
+        .fill(paint.panel)
+        .border(1.0, paint.line)
+        .shadow(16.0, 48.0, paint.shade)
+        .scroll(ScrollSpec::default());
+    for (at, said) in rows.iter().enumerate() {
+        let mut line = row().key(format!("row-{at}")).w_full().h(ROW).shrink().px(INSET).center_y();
+        if recording.is_checking && recording.over.is_none() {
+            line = line
+                .role("button")
+                .label(format!("Check “{}”", said.trim()))
+                .cursor(Cursor::Pointer)
+                .hover_fill(paint.yellow.alpha(0.16))
+                .on_press(move |state: &mut State, _: &mut Tx| {
+                    state.recorder(|recording| {
+                        if !recording.is_busy() {
+                            recording.over = Some(Over::Check(at));
+                        }
+                    });
+                });
+        } else if matches!(recording.over, Some(Over::Check(over) | Over::Says(over)) if over == at) {
+            line = line.fill(paint.yellow.alpha(0.16));
+        }
+        screen = screen.child(line.child(label((*said).to_owned(), MONO.lh(ROW), paint.ink)));
+    }
+    let mut stage = el().size(w, h).shrink().child(screen);
+    if let Some(over) = &recording.over {
+        let (Over::Type(at) | Over::Check(at) | Over::Says(at)) = over;
+        let top = INSET + *at as f32 * ROW;
+        stage = stage.child(panel(paint, recording, over, [INSET, top, w, ROW], [w, h]));
+    }
+    let hint = if recording.is_checking { "Click the line to check" } else { "What you type goes to the program" };
+    col().key("stage").size(wide, high).shrink().center().gap(12.0).fill(paint.stage).child(stage).child(label(
+        hint,
+        SMALL,
+        paint.faint,
+    ))
+}
+
 fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
+    let (name, example) =
+        if recording.in_terminal { ("The command to run", "npm start") } else { ("The address of the page", "localhost:3000") };
+    let mut kinds = row().gap(2.0).ml(8.0).shrink();
+    if recording.lines.is_empty() && !recording.is_busy() {
+        for (key, name, shows, in_terminal) in
+            [("web", "A web page", Icon::Web, false), ("terminal", "A program in a terminal", Icon::Terminal, true)]
+        {
+            kinds = kinds.child(icon_button(paint, key, name, shows, recording.in_terminal == in_terminal, move |state, tx| {
+                state.recorder(|recording| recording.use_terminal(in_terminal));
+                tx.focus("address", true);
+            }));
+        }
+    }
     row()
         .key("recorder")
         .h(TOP)
@@ -495,16 +745,17 @@ fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
         .window_drag()
         .child(el().size(8.0, 8.0).shrink().radius(4.0).fill(paint.red).a11y_hidden())
         .child(label("Recording", STRONG, paint.ink).shrink())
+        .child(kinds)
         .child(
-            row().h(28.0).grow(1.0).max_w(460.0).min_w(120.0).px(10.0).ml(8.0).center_y().radius(6.0).fill(paint.up).child(
+            row().h(28.0).grow(1.0).max_w(460.0).min_w(120.0).px(10.0).center_y().radius(6.0).fill(paint.up).child(
                 text_input(&recording.address, BODY.lh(20.0))
                     .key("address")
                     .select_all_on_focus(true)
-                    .label("The address of the page")
+                    .label(name)
                     .single_line()
                     .grow(1.0)
                     .color(paint.ink)
-                    .placeholder("localhost:3000", paint.faint)
+                    .placeholder(example, paint.faint)
                     .on_edit(|state: &mut State| &mut state.recording.as_mut().expect("it is shown").address)
                     .on_submit(|state: &mut State, tx| {
                         state.recorder(Recording::go);
@@ -518,7 +769,7 @@ fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
             "check",
             if recording.is_checking { "Click what to check" } else { "Check something" },
             None,
-            "C",
+            if recording.in_terminal { "⌘K" } else { "C" },
             false,
             |state, _| state.recorder(Recording::toggle_checks),
         ))
@@ -563,7 +814,7 @@ fn lines(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
                     )
                     .w(wide - 40.0 - 60.0)
                     .shrink()
-                    .wrap(),
+                    .wrap_anywhere(),
                 )
                 .child(row().w(60.0).shrink().pr(14.0).justify_end().child(label(
                     took.map_or_else(String::new, words::time),
@@ -645,9 +896,15 @@ pub fn marks(paint: Paint, recording: &Recording, seen: &Seen, screen: El, w: f3
                 .child(label(line, SMALL.mono(), paint.ink)),
         );
     };
+    screen.child(panel(paint, recording, over, [left, top, wide, high], [w, size[1] as f32 * scale]))
+}
+
+/// What is asked about the element at this place of a screen of this size.
+fn panel(paint: Paint, recording: &Recording, over: &Over, [left, top, _, high]: [f32; 4], [w, h]: [f32; 2]) -> El {
+    let (Over::Type(at) | Over::Check(at) | Over::Says(at)) = *over;
     // Above the element where there is no room below.
     let below = top + high + 8.0;
-    let panel_top = if below + 130.0 > size[1] as f32 * scale { (top - 138.0).max(0.0) } else { below };
+    let panel_top = if below + 130.0 > h { (top - 138.0).max(0.0) } else { below };
     let panel = |wide: f32| {
         let place = left.min(w - wide).max(0.0);
         col()
@@ -674,7 +931,7 @@ pub fn marks(paint: Paint, recording: &Recording, seen: &Seen, screen: El, w: f3
     };
     let hint = |said: &'static str| row().h(22.0).px(8.0).center_y().child(label(said, SMALL, paint.faint));
     let said = recording.says(at);
-    screen.child(match over {
+    match over {
         Over::Type(_) => panel(280.0)
             .key("type")
             .child(
@@ -712,6 +969,26 @@ pub fn marks(paint: Paint, recording: &Recording, seen: &Seen, screen: El, w: f3
                     .child(field("What it says", "What it says")),
             )
             .child(hint("Enter checks it")),
+        Over::Check(_) if recording.in_terminal => {
+            let mut menu = panel(300.0).key("checks").role("menu").label("Check that it").child(hint("Check that it"));
+            let says = recording.rows().get(at).map(|row| row.trim().to_owned()).unwrap_or_default();
+            if !says.is_empty() {
+                let (shown, says) = (format!("shows “{says}”"), says.clone());
+                menu = menu.child(item(paint, "says-this", shown, move |state, _| {
+                    state.recorder(|recording| recording.check_says(at, &says));
+                }));
+            }
+            menu.child(item(paint, "says-else", "shows something else…".into(), move |state, tx| {
+                state.recorder(|recording| {
+                    recording.typed = TextEdit::new(says.clone());
+                    recording.over = Some(Over::Says(at));
+                });
+                tx.focus("typed", true);
+            }))
+            .child(item(paint, "has-ended", "ended without an error".into(), |state, _| {
+                state.recorder(|recording| recording.check_terminal("", "toHaveExitCode(0)"));
+            }))
+        }
         Over::Check(_) => {
             let mut menu = panel(260.0).key("checks").role("menu").label("Check that it").child(hint("Check that it"));
             if let Some((says, _)) = said.filter(|(says, _)| !says.is_empty() && says != "•••") {
@@ -731,7 +1008,7 @@ pub fn marks(paint: Paint, recording: &Recording, seen: &Seen, screen: El, w: f3
                 tx.focus("typed", false);
             }))
         }
-    })
+    }
 }
 
 fn item(paint: Paint, key: &str, name: String, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {

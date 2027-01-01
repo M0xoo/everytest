@@ -27,5 +27,8 @@ jobs:
         with:
           node-version: 24
       - run: npm install --no-save --no-audit --no-fund node-pty@1.1.0
-      - timeout-minutes: 10
-        run: node probe.mjs
+      - timeout-minutes: 5
+        run: node probe.mjs console
+      - if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: node probe.mjs pipes

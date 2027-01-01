@@ -22,9 +22,10 @@ function console_() {
     const from = performance.now();
     const child = pty.spawn('powershell.exe', ARGS, { cols: 100, rows: 20 });
     let text = '';
-    const end = (ms) => { clearTimeout(timer); child.kill(); done(ms); };
-    const timer = setTimeout(() => end(LIMIT), LIMIT);
-    child.onData((data) => { text += data; if (/PS .*>/.test(text)) end(performance.now() - from); });
+    let ms;
+    const timer = setTimeout(() => { console.log(`no prompt in ${LIMIT} ms`); process.exit(1); }, LIMIT);
+    child.onData((data) => { text += data; if (!ms && /PS .*>/.test(text)) { ms = performance.now() - from; child.write('exit\r'); } });
+    child.onExit(() => { clearTimeout(timer); done(ms); });
   });
 }
 
@@ -51,15 +52,14 @@ const row = (name, all) => {
 
 const cores = cpus().length;
 console.log(`${cores} cores`);
-row('first start of this machine, console', [await console_()]);
+const [how, start] = process.argv[2] === 'pipes' ? ['pipes', piped] : ['console', console_];
+row(`first start, ${how}`, [await start()]);
 for (const [name, busy, starts] of [['idle', 0, 0], ['busy x1', cores, 0], ['busy x3', cores * 3, 0], ['starts x1', 0, cores], ['starts x3', 0, cores * 3]]) {
   const stop = load(busy, starts);
   await new Promise((r) => setTimeout(r, 1000));
-  for (const [how, start] of [['console', console_], ['pipes', piped]]) {
-    const all = [];
-    for (let i = 0; i < 15; i++) all.push(await start());
-    row(`${name}, ${how}`, all);
-  }
+  const all = [];
+  for (let i = 0; i < 12; i++) all.push(await start());
+  row(`${name}, ${how}`, all);
   stop();
 }
 process.exit(0);

@@ -11,7 +11,7 @@ use std::{
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random, trusted};
 use mysql_async::{
     BinlogStreamRequest, Column, Conn, Error, Opts, OptsBuilder, SslOpts, Value as Stored, binlog::events::EventData,
     consts::ColumnType, prelude::Queryable,
@@ -46,7 +46,8 @@ const SETTINGS: [&str; 9] = [
 /// to images that bring more to set up, and to MariaDB.
 const IN_CONTAINER: &str = r#"
 if command -v mariadbd || [ -n "$MYSQL_DATABASE$MYSQL_USER$(ls /docker-entrypoint-initdb.d)" ]; then
-  exec docker-entrypoint.sh "$@"
+  # Percona has it in the root folder.
+  PATH=$PATH:/ exec docker-entrypoint.sh "$@"
 fi
 cat >/tmp/first.sql <<END
 ALTER USER 'root'@'localhost' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
@@ -146,10 +147,14 @@ fn options(address: &Url) -> Opts {
     let database = Some(decoded(address.path().trim_start_matches('/'))).filter(|name| !name.is_empty());
     let mode = address.query_pairs().find(|(name, _)| matches!(&**name, "ssl-mode" | "sslmode"));
     let mode = mode.map(|(_, mode)| mode.to_ascii_uppercase().replace('-', "_"));
+    let checked = || {
+        // Without a file, those of the public authorities are left.
+        SslOpts::default().with_root_certs(trusted().ok().flatten().into_iter().map(Into::into).collect())
+    };
     let tls = match mode.as_deref() {
         Some("REQUIRED" | "REQUIRE") => Some(SslOpts::default().with_danger_accept_invalid_certs(true)),
-        Some("VERIFY_CA") => Some(SslOpts::default().with_danger_skip_domain_validation(true)),
-        Some("VERIFY_IDENTITY" | "VERIFY_FULL") => Some(SslOpts::default()),
+        Some("VERIFY_CA") => Some(checked().with_danger_skip_domain_validation(true)),
+        Some("VERIFY_IDENTITY" | "VERIFY_FULL") => Some(checked()),
         _ => None,
     };
     let options = OptsBuilder::default()
@@ -270,7 +275,8 @@ impl Host for Mysql {
             Some(start_installed(wanted, &environment)?)
         } else {
             let server = [&["/bin/sh", "-c", IN_CONTAINER, "sh"], &SETTINGS[..]].concat();
-            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql", &environment, &server)?)
+            // The user of Percona's images is not root, and has to write there.
+            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql:mode=1777", &environment, &server)?)
         };
         let address = match &server {
             Some(server) => read_address(&format!("mysql://root:{password}@127.0.0.1:{}/", server.port))?,

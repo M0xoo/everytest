@@ -6,9 +6,9 @@ use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
-    ci::{CHECK, Check, Job, KIND},
+    ci::{CHECK, Check, Job, KIND, READY},
     connection::Target,
-    from_json, serve, to_json,
+    from_json, is_here, serve, to_json,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json, value::RawValue};
@@ -33,6 +33,14 @@ const OPTIONS: &[(&str, &str)] = &[
 
 struct Oidc {
     http: reqwest::Client,
+    /// For a service on this computer, where no proxy leads.
+    here: reqwest::Client,
+}
+
+impl Oidc {
+    fn http(&self, service: &Url) -> &reqwest::Client {
+        if service.host_str().is_some_and(is_here) { &self.here } else { &self.http }
+    }
 }
 
 /// What `server.yml` says, on top of what is known about the `service`.
@@ -151,8 +159,8 @@ fn is_signed(key: &Key, said: &str, signature: &[u8]) -> bool {
 /// What a token says of its job, if it is from `issuer`, for `audience` and still good at `now`.
 fn job(service: &Service, claims: &Map<String, Value>, audience: &str, now: u64) -> Result<Job> {
     let is_for = match claims.get("aud") {
-        Some(Value::String(one)) => one == audience,
-        Some(Value::Array(all)) => all.iter().any(|one| one == audience),
+        Some(Value::String(one)) => one.trim_end_matches('/') == audience,
+        Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).any(|one| one.trim_end_matches('/') == audience),
         _ => false,
     };
     if !is_for {
@@ -209,6 +217,12 @@ impl Tokens {
         if let Some(known) = self.known(kid).await {
             return Ok(known);
         }
+        self.ask(http).await?;
+        Ok(self.known(kid).await.flatten())
+    }
+
+    /// Gets the keys of the service.
+    async fn ask(&self, http: &reqwest::Client) -> Result<()> {
         let published: Published = answer(http, &format!("{}/.well-known/openid-configuration", self.issuer())).await?;
         if published.issuer.trim_end_matches('/') != self.issuer() {
             return Err(PluginError::internal(format!("{} says that it is {}", self.issuer(), published.issuer)));
@@ -218,7 +232,7 @@ impl Tokens {
         // There may be keys of other kinds among them.
         let keys: Vec<_> = keys.keys.into_iter().filter_map(|key| serde_json::from_value(key).ok()).collect();
         *self.keys.lock().await = Some((Instant::now(), keys));
-        Ok(self.known(kid).await.flatten())
+        Ok(())
     }
 
     /// The key, or that there is none, if the service does not have to be asked for that.
@@ -231,7 +245,13 @@ impl Tokens {
 }
 
 async fn answer<T: DeserializeOwned>(http: &reqwest::Client, url: &str) -> Result<T> {
-    let failed = |error: reqwest::Error| PluginError::internal(format!("the CI service: {error}"));
+    let failed = |error: reqwest::Error| {
+        let mut reason: &dyn std::error::Error = &error;
+        while let Some(source) = reason.source() {
+            reason = source;
+        }
+        PluginError::internal(format!("cannot reach {url}: {reason}"))
+    };
     let answer = http.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(failed)?;
     let body = answer.bytes().await.map_err(failed)?;
     serde_json::from_slice(&body).map_err(|error| PluginError::internal(format!("{url}: {error}")))
@@ -268,7 +288,8 @@ impl Plugin for Oidc {
 
     async fn call(&self, tokens: &Tokens, action: &str, params: Option<&RawValue>) -> Result<Json> {
         match action {
-            CHECK => to_json(&tokens.check(&self.http, &from_json(params)?).await?),
+            CHECK => to_json(&tokens.check(self.http(&tokens.service.issuer), &from_json(params)?).await?),
+            READY => to_json(&tokens.ask(self.http(&tokens.service.issuer)).await?),
             _ => Err(PluginError::unsupported(action)),
         }
     }
@@ -280,8 +301,9 @@ impl Plugin for Oidc {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    let http = reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
-    serve(Oidc { http: http.build().map_err(std::io::Error::other)? }).await
+    let client = || reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
+    let [http, here] = [client(), client().no_proxy()].map(|client| client.build().map_err(std::io::Error::other));
+    serve(Oidc { http: http?, here: here? }).await
 }
 
 #[cfg(test)]

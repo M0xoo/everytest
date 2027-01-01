@@ -35,7 +35,7 @@ const test = base.extend<{ rack: Rack }>({
     for (const name of names) await sh(`"${__dirname}/machine.sh" start "${join(all, name)}"`);
     const config = names.map(name => readFileSync(join(all, name, 'ssh_config'), 'utf8').split('Host stranger')[0].replace('Host box', `Host ${name}`)
       + `  IdentitiesOnly yes\n  UserKnownHostsFile ${join(all, name, 'known')}\n`);
-    writeFileSync(join(all, 'ssh_config'), config.join('') + 'Host nobody\n  HostName 127.0.0.1\n  Port 1\n');
+    writeFileSync(join(all, 'ssh_config'), config.join('') + config[0].replace('Host one', 'Host unknown').replace(join(all, 'one', 'known'), '/dev/null') + 'Host nobody\n  HostName 127.0.0.1\n  Port 1\n');
     mkdirSync(join(all, 'bin'));
     writeFileSync(join(all, 'bin/ssh'), `#!/bin/sh\nexec /usr/bin/ssh -F "${all}/ssh_config" "$@"\n`, { mode: 0o755 });
     const env = { PATH: `${all}/bin:${process.env.PATH}`, HOME: all };
@@ -138,8 +138,8 @@ test('a computer is only there for the run that has it', async ({ rack }) => {
   // Also for a server that was started again, and for another one.
   const other = rack.begin(['one']);
   expect(await other.call('start', run('first'))).toEqual({ is_on: true });
-  expect(await other.call('start', run('second'))).toEqual({ is_on: false, why: 'its computers all have other runs at the moment' });
-  expect(await other.call('start', run('first', { owner: 'stranger' }))).toEqual({ is_on: false, why: 'its computers all have other runs at the moment' });
+  expect(await other.call('start', run('second'))).toEqual({ is_on: false, why: 'other runs have one' });
+  expect(await other.call('start', run('first', { owner: 'stranger' }))).toMatchObject({ is_on: false });
   await other.call('stop', { owner: 'stranger', name: 'first' });
   expect(await server.call('list', { owner: 'server' })).toEqual(['first']);
   expect(await server.call('list', { owner: 'stranger' })).toEqual([]);
@@ -170,9 +170,27 @@ test('says what cannot be, and goes on without a computer that is off', async ({
   await expect(server.call('start', run('a', { wants: { system: 'windows' } }))).rejects.toThrow('nobody');
   await expect(rack.begin(['one']).call('start', run('a', { wants: { system: 'windows' } }))).rejects.toThrow('invalid: ');
   await expect(server.call('start', run('a; touch x'))).rejects.toThrow('invalid: ');
-  const { memory } = await server.call('offer');
+  // The keys are those of the server's user, and somebody else may read this.
+  await expect(rack.begin(['unknown']).call('start', run('a'))).rejects.toThrow(/Run `ssh unknown` once .* the user of the server: put `sudo -u \S+` in front/);
+  const { memory, problems } = await server.call('offer');
   expect(memory).toBeGreaterThan(1);
+  expect(problems).toEqual([expect.stringContaining('nobody')]);
   expect(await server.call('start', run('a', { wants: { memory: 1 } }))).toEqual({ is_on: true });
+  expect(await server.call('start', run('b'))).toEqual({ is_on: false, why: expect.stringMatching(/^other runs have one; nobody: /) });
+  // It is over there too once it is off.
+  await server.call('stop', { owner: 'server', name: 'a' });
+});
+
+test('check names a computer that is off', async ({ rack, terminal }, info) => {
+  const folder = info.outputPath('server');
+  mkdirSync(folder);
+  const file = join(folder, 'server.yml');
+  writeFileSync(file, `listen: 127.0.0.1:${await freePort()}\nstorage: { plugin: storage, file: everytest.db }\nmachines: { plugin: ssh, hosts: [nobody, one] }\n`);
+  const check = () => terminal.exec([everytest, 'server', 'check'], { cwd: folder, env: rack.env });
+  const { stdout } = await check();
+  expect(stdout).toMatch(/✗ machines: nobody: /);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('nobody, ', ''));
+  expect((await check()).stdout).toMatch(/✗ machines: .* do not reach the server at http:\/\/127\.0\.0\.1:\d+\/, .*Set `address` in server\.yml/);
 });
 
 test('a run of a team goes to one of its computers, through a server of its own', async ({ rack, terminal }, info) => {
@@ -201,7 +219,7 @@ test('adds up', () => expect(1 + 1).toBe(3));
     await new Promise(resolve => setTimeout(resolve, 8000));
     for (const name of ['a', 'b']) await other.call('stop', { owner: 'server', name });
     const { stdout, stderr, exitCode } = await checked;
-    expect(stdout + stderr).toContain('its computers all have other runs at the moment');
+    expect(stdout + stderr).toContain('other runs have one and two');
     expect(stdout, stderr).toMatch(/at \S+\/(one|two)\/my home\/everytest-run/);
     expect(stdout).toContain('1 failed');
     expect(exitCode).toBe(1);

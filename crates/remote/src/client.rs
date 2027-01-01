@@ -7,6 +7,7 @@ use std::{
     env, fmt, fs,
     fs::File,
     io::{self, Read, Write},
+    mem,
     path::{Path, PathBuf},
     pin::Pin,
     process,
@@ -15,15 +16,23 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply, share::News};
-use everytest_protocol::connection::{KIND, SANDBOX, STAYS, Target};
+use everytest_engine::{
+    Arrival, Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, describe,
+    services::{self, Served},
+    session::Reply,
+    share::News,
+};
+use everytest_protocol::{
+    connection::{KIND, SANDBOX, STAYS, Target},
+    event::{self, EVENTS, Event, RUNS},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     signal,
     sync::mpsc,
-    task::JoinHandle,
+    task::{AbortHandle, JoinHandle, JoinSet},
     time::{Instant, sleep, timeout, timeout_at},
 };
 
@@ -32,7 +41,8 @@ use crate::{
     about::too_little,
     agent::Act,
     files::{
-        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
+        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, record, scripts_that_stay,
+        stays,
     },
     hash, keeper,
     launch::{self, Agent},
@@ -41,7 +51,7 @@ use crate::{
     plugin::{Held, Plugin, content, is_ours, locate},
     stream::{self, Ends, Stream, Way, is, target},
     trust::{self, Named},
-    tunnel::{Piece, Tunnel},
+    tunnel::{Piece, Tunnel, sign},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
@@ -126,6 +136,9 @@ impl From<Error> for Trouble {
 }
 
 pub type Attempt<T> = std::result::Result<T, Trouble>;
+
+/// The services that start, and what stands for them.
+type Starting = JoinSet<Result<(Vec<Served>, Vec<(String, String)>)>>;
 
 /// Takes what a run prints.
 pub type Show<'a> = dyn Fn(Output) + Sync + 'a;
@@ -316,6 +329,7 @@ pub async fn check_in(
     };
     let machine = Machine { name: NAME.to_owned(), connection, is_windows: false };
     run.is_apart = true;
+    run.place = Some(plugin.clone());
     run.file = Some(file.to_owned());
     run.options = Some(options);
     run.given = given;
@@ -348,10 +362,10 @@ pub async fn check_in(
             return run.connect_through(&way, Machine { is_windows, ..machine }).await.map_err(failed);
         }
         if let Some(options) = &mut run.options {
-            if let Some(service) = options.ground.services.first() {
+            if let Some((service, on)) = options.ground.services.first().zip(on.as_ref()) {
                 return Err(Error::Setup(format!(
-                    "the service `{}` of {} needs a plugin, and with `machine` only services with `run` and `ready` start yet. \
-                     Take `machine` out, or install and start it in the machine yourself",
+                    "the service `{}` of {} starts beside the sandbox `{plugin}`, and cannot be started on {on} yet. Take `machine` \
+                     out, or start it in the setup",
                     service.name,
                     file.file_name().unwrap_or_default().display()
                 )));
@@ -359,6 +373,7 @@ pub async fn check_in(
             // It ends with the run, so there is nothing to carry on with.
             options.keep_after = None;
         }
+        let mut starting = run.start_services();
         let can_keep = starts.manifest.accepts([&FROM.to_owned()].into_iter()).is_ok();
         let kept_way = || {
             let mut target = Target::clone(target);
@@ -368,7 +383,7 @@ pub async fn check_in(
         let mut unusable = None;
         if can_keep {
             match run.connect_through(&kept_way(), machine.clone()).await {
-                Ok(()) => return Ok(()),
+                Ok(()) => return run.find_services(&mut starting).await,
                 // Nothing was kept yet.
                 Err(Trouble::Refused(_)) => {}
                 Err(trouble) => unusable = Some(trouble),
@@ -382,13 +397,14 @@ pub async fn check_in(
             Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
             Trouble::Final(error) | Trouble::Refused(error) => error,
         };
+        run.find_services(&mut starting).await?;
         run.set_up().await.map_err(gone)?;
         if !can_keep {
             return Ok(());
         }
         let is_kept = run.link().map_err(gone)?.ends.keep(&kept).await;
         if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
-            run.let_go().await;
+            run.hang_up().await;
             run.connect_through(&kept_way(), machine).await.map_err(failed)?;
         }
         Ok(())
@@ -422,6 +438,12 @@ fn name_of_setup(plugin: &str, sandbox: &Map<String, Value>, project: &Project, 
     });
     let all = json!([launch::build()?, plugin, sandbox, project.key, ground.folder, steps.collect::<Vec<_>>()]);
     Ok(hash(all.to_string().as_bytes())[..32].to_owned())
+}
+
+/// What is seen elsewhere of the variables here.
+fn seen(env: &Variables, given: &Variables) -> Variables {
+    let told = env.iter().filter(|(name, _)| is_told(name));
+    told.chain(given).map(|(name, value)| (name.clone(), value.clone())).collect()
 }
 
 /// Whether a variable of this name goes to any machine.
@@ -481,6 +503,16 @@ pub async fn check_breaking(
     run.finish().await
 }
 
+/// The events of a run from elsewhere, with what this computer knows better: whose run it is, and of what.
+fn as_run_here(events: String, here: &event::Run) -> String {
+    let Some((first, rest)) = events.split_once('\n') else { return events };
+    let Ok(Event::Run(there)) = serde_json::from_str(first) else { return events };
+    let machine = here.machine.clone().or(there.machine);
+    let run =
+        event::Run { version: there.version, id: there.id, started: there.started, root: there.root, machine, ..here.clone() };
+    serde_json::to_string(&Event::Run(run)).map(|first| format!("{first}\n{rest}")).unwrap_or(events)
+}
+
 fn new_name() -> String {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     hash(format!("{} {now:?}", process::id()).as_bytes())[..16].to_owned()
@@ -528,6 +560,8 @@ struct Run<'s> {
     is_apart: bool,
     /// Whether that is on the machine that `--on` names.
     is_afar: bool,
+    /// The plugin of its sandbox.
+    place: Option<String>,
     /// The file that names the machine.
     file: Option<PathBuf>,
     machine: Option<Machine>,
@@ -543,8 +577,10 @@ struct Run<'s> {
     reading: Option<JoinHandle<Result<Vec<PathBuf>>>>,
     /// Variables that tests see besides those that always travel.
     given: Variables,
+    /// Those that run beside the sandbox.
+    services: Vec<Served>,
     tells: Option<Tells>,
-    /// Where the app is on this computer, if tests there use it.
+    /// Where the app and the services are on this computer that tests there use.
     app: Vec<String>,
     /// What it says to them over this connection.
     pieces: Option<mpsc::Receiver<(Piece, Vec<u8>)>>,
@@ -587,6 +623,7 @@ impl<'s> Run<'s> {
             project,
             is_apart: false,
             is_afar: false,
+            place: None,
             file: None,
             machine: None,
             link: None,
@@ -597,6 +634,7 @@ impl<'s> Run<'s> {
             leaves: Vec::new(),
             reading: None,
             given: Variables::new(),
+            services: Vec::new(),
             tells: None,
             app: Vec::new(),
             pieces: None,
@@ -638,6 +676,34 @@ impl<'s> Run<'s> {
         Err(Error::Setup(problems.join("\n  ")))
     }
 
+    /// Starts the services that tests in a sandbox find outside of it.
+    fn start_services(&mut self) -> Starting {
+        let mut starting = JoinSet::new();
+        let Some(options) = &mut self.options else { return starting };
+        let ground = Ground { services: mem::take(&mut options.ground.services), ..options.ground.clone() };
+        for service in &ground.services {
+            tell(self.show, format!("  Starting the service {}", service.name));
+        }
+        if !ground.services.is_empty() {
+            let env = seen(&options.env, &self.given);
+            starting.spawn(async move { services::start_beside(&ground, &env).await });
+        }
+        starting
+    }
+
+    /// Waits for them, so that the next order lets the sandbox reach them.
+    async fn find_services(&mut self, starting: &mut Starting) -> Result<()> {
+        if let Some(started) = starting.join_next().await {
+            let (served, known) = started.map_err(|error| Error::Setup(error.to_string()))??;
+            self.services = served;
+            self.app = services::places(&known);
+            if let Some(options) = &mut self.options {
+                options.ground.known = known;
+            }
+        }
+        Ok(())
+    }
+
     /// Does only the setup, as a run of its own.
     async fn set_up(&mut self) -> Attempt<()> {
         let options = self.options.clone();
@@ -667,12 +733,19 @@ impl<'s> Run<'s> {
     }
 
     /// Hangs up. A sandbox ends with that.
-    async fn let_go(&mut self) {
+    async fn hang_up(&mut self) {
         if let Some(link) = self.link.take()
             && link.ends.is_sandbox()
         {
             link.ends.close().await;
         }
+    }
+
+    /// The same, and ends the services.
+    async fn let_go(&mut self) {
+        self.hang_up().await;
+        let stopping: JoinSet<()> = self.services.drain(..).map(Served::stop).collect();
+        stopping.join_all().await;
     }
 
     async fn end(&mut self) -> Result<Ending> {
@@ -765,7 +838,7 @@ impl<'s> Run<'s> {
                 Trouble::Final(error) if self.seen > 0 || self.options.is_some() => Trouble::Lost(error.to_string()),
                 trouble => trouble,
             })?;
-            if std::mem::take(&mut self.is_lost) {
+            if mem::take(&mut self.is_lost) {
                 let to = self.part.as_ref().map(|_| format!(" to {}", self.machine_name())).unwrap_or_default();
                 tell(show, format!("  Connected again{to}"));
                 self.note(News::Away(false));
@@ -911,8 +984,7 @@ impl<'s> Run<'s> {
     async fn order(&mut self) -> Attempt<()> {
         self.open_app().await?;
         let mut options = self.options.clone().unwrap_or_default();
-        options.env.retain(|name, _| is_told(name));
-        options.env.extend(self.given.clone());
+        options.env = seen(&options.env, &self.given);
         if !self.is_apart || self.is_afar {
             options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
         }
@@ -1011,9 +1083,20 @@ impl<'s> Run<'s> {
         }
         let places: HashMap<u16, String> =
             self.app.iter().filter_map(|place| Some((place.rsplit_once(':')?.1.parse().ok()?, place.clone()))).collect();
-        let (show, name) = (self.show, self.machine_name().to_owned());
+        let (show, name, is_apart) = (self.show, self.machine_name().to_owned(), self.is_apart);
         let link = self.link()?;
-        link.send(&Order::Open(places.keys().copied().collect()), &[]).await?;
+        let sign = if is_apart {
+            let word = new_name();
+            let signed = sign(word.clone()).await;
+            let (port, saying) = signed.map_err(|source| Error::Io { context: "there is no free port".to_owned(), source })?;
+            link.saying = Some(saying);
+            Some((port, word))
+        } else {
+            None
+        };
+        let ports: Vec<u16> = places.keys().copied().collect();
+        let near = if is_apart { link.ends.reach(&ports).await } else { HashMap::new() };
+        link.send(&Order::Open { ports, sign, near }, &[]).await?;
         let unsure = loop {
             if let (Answer::Open(unsure), _) = link.next().await? {
                 break unsure;
@@ -1134,9 +1217,18 @@ impl<'s> Run<'s> {
         let leaves = if results.is_empty() { Vec::new() } else { self.leaves().await };
         let root = unprefixed(&self.root);
         let (mut changed, mut others) = (Vec::new(), Vec::new());
+        let runs = format!("{}/", self.project.directory).trim_start_matches('/').to_owned() + RUNS + "/";
         for result in &results {
             if let Err(error) = place(&self.root, &result.path) {
                 tell(show, format!("  ! Not brought back from {}: {error}", self.machine_name()));
+                continue;
+            }
+            if let Some((folder, _)) = record(&result.path) {
+                // Several machines have one record, which is made here. That of a run to look at is with who began it.
+                let is_ours = self.part.is_none() && self.project.joins.is_none();
+                if is_ours && folder.rsplit_once('/').is_some_and(|(all, _)| runs.strip_suffix('/') == Some(all)) {
+                    others.push((result, Left::Record));
+                }
                 continue;
             }
             match kind_of(&root.join(&result.path), &leaves) {
@@ -1192,7 +1284,10 @@ impl<'s> Run<'s> {
             );
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
-        self.arriving.take_if(|(path, hash, _)| wanted.get(path).is_none_or(|(_, now)| now != hash));
+        let mut kept = if wanted.values().any(|(left, _)| *left == Left::Record) { self.expect_record().await } else { None };
+        // What had come of a record went with its arrival.
+        let goes_on = |path: &str, hash: &str| wanted.get(path).is_some_and(|(left, now)| now == hash && *left != Left::Record);
+        self.arriving.take_if(|(path, hash, _)| !goes_on(path, hash));
         let begun = self.arriving.as_ref().map(|(path, _, draft)| (path.clone(), draft.size()));
         let (first, from) = begun.unzip();
         let others = wanted.keys().filter(|path| Some(*path) != first.as_ref()).cloned();
@@ -1220,13 +1315,24 @@ impl<'s> Run<'s> {
                 continue;
             }
             let before = begun.as_ref().map_or(0, Draft::size);
+            let to = match (&kept, left) {
+                (Some((arrival, _)), Left::Record) => path.replacen(&runs, &format!("{runs}{}/", arrival.name()), 1),
+                (None, Left::Record) => {
+                    wanted.remove(&path);
+                    continue;
+                }
+                _ => path.clone(),
+            };
             let draft =
-                begun.map_or_else(|| Draft::new(&self.root, &path), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
+                begun.map_or_else(|| Draft::new(&self.root, &to), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
             let mut draft = match draft {
                 Ok(draft) => draft,
                 Err(error) => {
                     tell(show, format!("  ! cannot write {path}: {error}"));
                     wanted.remove(&path);
+                    if left == Left::Record {
+                        kept = None;
+                    }
                     continue;
                 }
             };
@@ -1242,7 +1348,13 @@ impl<'s> Run<'s> {
                 continue;
             }
             let folders = &self.link()?.folders;
-            let ready = if left == Left::Report { draft.rewrite(|text| folders.file_home(text)) } else { Ok(()) };
+            let ready = match (left, &kept) {
+                (Left::Report, _) => draft.rewrite(|text| folders.file_home(text)),
+                (Left::Record, Some((_, run))) if record(&path).is_some_and(|(_, file)| file == EVENTS) => {
+                    draft.rewrite(|text| as_run_here(folders.file_home(text), run))
+                }
+                _ => Ok(()),
+            };
             let hash = ready.and_then(|()| draft.hash());
             // It may have taken a while, so this is the last thing before.
             if !self.is_free(&path, left) {
@@ -1253,6 +1365,9 @@ impl<'s> Run<'s> {
                 Ok(hash) => hash,
                 Err(error) => {
                     tell(show, format!("  ! cannot write {path}: {error}"));
+                    if left == Left::Record {
+                        kept = None;
+                    }
                     continue;
                 }
             };
@@ -1263,6 +1378,9 @@ impl<'s> Run<'s> {
             if left == Left::Changed {
                 brought.push(path);
             }
+        }
+        if let Some(Err(error)) = kept.map(|(arrival, _)| arrival.finish()) {
+            tell(show, format!("  ! cannot keep the run in {RUNS}: {error}"));
         }
         if !brought.is_empty() {
             brought.sort();
@@ -1278,6 +1396,19 @@ impl<'s> Run<'s> {
             }
         }
         Ok(())
+    }
+
+    /// Makes room for what was kept of the run, and says what is known of it here.
+    async fn expect_record(&mut self) -> Option<(Arrival, event::Run)> {
+        let env = self.options.as_ref().map(|options| options.env.clone()).unwrap_or_default();
+        let mut run = describe(self.directory.clone(), env).await;
+        run.on = (!self.is_apart || self.is_afar).then(|| self.on.clone());
+        run.place.clone_from(&self.place);
+        if run.on.is_some() {
+            run.machine = None;
+        }
+        let arrival = Arrival::begin(&self.directory, &new_name());
+        arrival.map_err(|error| tell(self.show, format!("  ! cannot keep the run in {RUNS}: {error}"))).ok().map(|it| (it, run))
     }
 
     /// Says what tests may have missed there, if it looks as if they did.
@@ -1302,6 +1433,11 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
+            if self.tells.is_some() {
+                let place = "in a `node_modules` of the home directory, or in the image if they have one";
+                tell(show, format!("  ! Packages are not sent. The machines of the server have to have them: {place}"));
+                return Ok(());
+            }
             if self.is_apart {
                 tell(
                     show,
@@ -1501,11 +1637,16 @@ struct Link {
     ends: Ends,
     /// What tests there reach on this computer.
     app: Option<Tunnel>,
+    /// What says to a sandbox whether it has the ports of this computer.
+    saying: Option<AbortHandle>,
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
         self.reading.abort();
+        if let Some(saying) = &self.saying {
+            saying.abort();
+        }
     }
 }
 
@@ -1545,6 +1686,7 @@ impl Link {
             hello,
             ends: stream.ends,
             app: None,
+            saying: None,
         };
         link.send(&Order::Project(project.clone()), &[]).await?;
         Ok(link)

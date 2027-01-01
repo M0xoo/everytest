@@ -11,7 +11,7 @@ use std::{
 };
 
 use everytest_app_sdk::Lock;
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, program};
 use tokio::{
     process::{Child, Command},
     sync::{Mutex, Notify},
@@ -157,7 +157,7 @@ async fn start(avd: Option<&str>, serial: &str, lock: Lock) -> Result<Device> {
     let avd = match avd {
         Some(avd) => avd.to_owned(),
         None => {
-            let list = Command::new(&emulator).arg("-list-avds").output().await.map_err(missing)?;
+            let list = program::output(Command::new(&emulator).arg("-list-avds")).await.map_err(missing)?;
             let list = String::from_utf8_lossy(&list.stdout).into_owned();
             let first = list.lines().find(|line| !line.contains(' ') && !line.is_empty()).map(ToOwned::to_owned);
             first.ok_or_else(|| PluginError::invalid("there is no virtual device; make one with `avdmanager create avd`"))?

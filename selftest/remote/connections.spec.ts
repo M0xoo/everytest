@@ -144,6 +144,10 @@ test('counts', async ({}, testInfo) => {
   expect(joined.stdout + joined.stderr).toContain('which stay as they are here: kept.txt');
   expect(await office.here(`cat "${copy}/kept.txt" && find "${copy}/test-results" -name left.txt -exec cat {} +`)).toBe('as sentleft by the test');
   expect(office.read('kept.txt')).toBe('changed by the test');
+  // The record says whose run it is, so it is only with who began it.
+  const records = (folder: string) => office.here(`find "${folder}/.everytest" -name 'events*' 2>/dev/null | wc -l`);
+  expect(Number(await records(office.project))).toBe(1);
+  expect(Number(await records(copy))).toBe(0);
 
   const before = await office.there('find ~/everytest | sort');
   const [key, run] = address.split('-');

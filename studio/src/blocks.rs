@@ -447,7 +447,7 @@ impl Draw<'_> {
             .gap(8.0)
             .center_y()
             .shrink()
-            .child(text(question.clone()).font(BODY).color(paint.ink).wrap_anywhere().max_w((self.wide - 200.0).max(80.0)))
+            .child(text(question.clone()).font(BODY).color(paint.ink).wrap_anywhere().max_w((self.wide - 320.0).max(80.0)))
             .child(go)
             .child(button(paint, "not-sure", "Cancel", None, "", false, |state, _| state.pages.sure = None))
     }

@@ -90,8 +90,40 @@ jobs:
           path: target/dist/everytest-${{ matrix.system }}.tar.gz
           if-no-files-found: error
 
+  studio:
+    needs: plan
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.builder }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: startsWith(matrix.system, 'linux')
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        if: startsWith(matrix.system, 'linux')
+        with:
+          tool: cargo-zigbuild@0.24.1
+      # It loads the libraries of a Linux desktop, so it is for glibc and not static.
+      - run: rustup target add "$(node scripts/release/workspace.mjs triple "$SYSTEM" | sed 's/musl$/gnu/')"
+      - run: scripts/release/studio.sh "$SYSTEM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.system }}-studio
+          path: target/dist/everytest-studio-${{ matrix.system }}.tar.gz
+          if-no-files-found: error
+
   sign:
-    needs: [plan, build]
+    needs: [plan, build, studio]
     if: needs.plan.outputs.macs == 'true'
     runs-on: macos-15
     timeout-minutes: 60
@@ -136,19 +168,19 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
           unset CERTIFICATE CERTIFICATE_PASSWORD API_KEY
-          NOTARY_KEY=$keys/api.p8 scripts/release/sign.sh target/dist/everytest-macos-*.tar.gz
+          NOTARY_KEY=$keys/api.p8 scripts/release/sign.sh target/dist/everytest-*macos-*.tar.gz
           echo "signed=true" >>"$GITHUB_OUTPUT"
       - if: steps.sign.outputs.signed == 'true'
-        run: for archive in target/dist/everytest-macos-*.tar.gz; do scripts/release/check-signature.sh "$archive"; done
+        run: for archive in target/dist/everytest-*macos-*.tar.gz; do scripts/release/check-signature.sh "$archive"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-macos
-          path: target/dist/everytest-macos-*.tar.gz
+          path: target/dist/everytest-*macos-*.tar.gz
           if-no-files-found: error
 
   package:
-    needs: [plan, build, sign]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.plan.outputs.macs != 'true') }}
+    needs: [plan, build, studio, sign]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.studio.result == 'success' && (needs.sign.result == 'success' || needs.plan.outputs.macs != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

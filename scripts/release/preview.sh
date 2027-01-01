@@ -17,8 +17,8 @@ gh run download "$run" --repo "$repository" --name release --dir "$work/built"
 (cd "$work/built" && shasum -a 256 -c SHA256SUMS)
 mkdir "$work/dist"
 cp "$work"/built/everytest-*.tar.gz "$here/../../install.sh" "$here/../../install.ps1" "$work/dist"
-"$here/sign.sh" --no-notarize "$work"/dist/everytest-macos-*.tar.gz
-for archive in "$work"/dist/everytest-macos-*.tar.gz; do
+"$here/sign.sh" --no-notarize "$work"/dist/everytest-*macos-*.tar.gz
+for archive in "$work"/dist/everytest-*macos-*.tar.gz; do
   "$here/check-signature.sh" --no-notarize "$archive" "$work/built/$(basename "$archive")"
 done
 EVERYTEST_DIST="$work/dist" "$here/checksums.sh" >"$work/sums"

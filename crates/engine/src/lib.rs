@@ -43,7 +43,7 @@ pub use native::is_script;
 pub use output::Output;
 pub use report::show::show;
 pub use run::{Again, Engine, Filter, KEEP_AFTER, Options};
-pub use runtime::cache;
+pub use runtime::{cache, is_cypress};
 pub use selection::{Listed, changed_since};
 use sha2::{Digest, Sha256};
 pub use web_server::{Tied, connect};

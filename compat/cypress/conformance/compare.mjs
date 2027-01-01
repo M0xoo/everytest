@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { lines } from './options/lines.mjs';
 import { serve } from './server.mjs';
 import { begin, seenIn } from './witness.mjs';
 
@@ -46,7 +47,16 @@ const FILES = globSync('cypress/e2e/*.cy.*', { cwd: directory }).sort();
 /** Runs all files at once. When that does not come to an end, each file on its own, so that one does not hide the others. */
 async function everytest() {
   const all = await check('everytest', [], 300);
-  if (all) return all;
+  const local = await check('files', [], 90, join(directory, 'files'));
+  if (!local) unfinished.push('the project without a server');
+  const others = [local];
+  for (const [index, words] of lines(theirs.version).entries()) {
+    const line = `line ${index + 1}, `;
+    const one = await check(`line-${index + 1}`, words, 60);
+    if (!one) unfinished.push(`line ${index + 1} of the options`);
+    else others.push({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${line}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${line}${entry.title}` })), told: [] });
+  }
+  if (all) return others.reduce(joined, all);
   console.log('EveryTest did not finish: now each file on its own');
   unfinished.push('all files at once');
   const whole = { tests: new Map(), seen: [], effects: {}, told: [] };
@@ -61,21 +71,22 @@ async function everytest() {
     whole.told.push(...one.told);
     Object.assign(whole.effects, one.effects);
   }
-  return whole;
+  return others.reduce(joined, whole);
 }
+const joined = (all, more) => (more ? { ...all, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
 const unfinished = [];
 
-async function check(name, files, seconds) {
+async function check(name, files, seconds, project = directory) {
   const facts = join(output, `${name}.facts`);
   const report = join(output, `${name}.json`);
   process.env.EFFECTS = join(output, `${name}.effects`);
   begin(process.env.EFFECTS);
-  const told = join(directory, '.everytest/last-run.json');
+  const told = join(project, '.everytest/last-run.json');
   for (const path of [facts, report, told]) rmSync(path, { force: true });
   const close = await serve([4600, 4601]);
   const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
-  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env, detached: true });
+  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: project, env, detached: true });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
   let isLate = false;
   let end;
@@ -116,7 +127,7 @@ async function check(name, files, seconds) {
 function plant() {
   const [core] = globSync('everytest/runtime-*/cypress/runtime/core.js', { cwd: cache }).map((path) => join(cache, path));
   const source = readFileSync(core, 'utf8');
-  const runs = 'let result = definition.run.apply(';
+  const runs = 'const start = () => definition.run.apply(';
   if (source.split(runs).length !== 2) throw new Error('the place where commands run is not known any more');
   const planted = `
 const turns = new Map();
@@ -129,7 +140,7 @@ const isIdle = (name) => {
 `;
   const asks = 'const ask = definition.run.apply(command, command.args);';
   if (source.split(asks).length !== 2) throw new Error('the place where queries begin is not known any more');
-  writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
+  writeFileSync(core, planted + source.replace(runs, 'const start = () => isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
   // A double that is idle exists, but takes nothing's place.
   const doubles = core.replace(/core\.js$/, 'doubles.js');
   let text = readFileSync(doubles, 'utf8');
@@ -203,7 +214,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
-const names = new Map([...theirs.tests.keys()].map((name) => [name.split(' › ').slice(1).join(' '), name]));
+const names = new Map([...theirs.tests.keys()].map((name) => [`${/^line \d+, /.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
 for (const [key, facts] of theirSight) {
   const name = names.get(key.replace(/ #\d+$/, '')) ?? key;
   const others = mySight.get(key);

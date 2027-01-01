@@ -47,7 +47,9 @@ pub fn meant(
     let project = of("--project").map(|path| directory.join(path)).filter(|path| path.is_dir());
     let root = project.as_deref().unwrap_or(directory);
     let config = of("--config-file").or_else(|| of("--config").filter(|text| !is_setting(text))).map(Path::new);
-    if !is_cypress(root, config) {
+    // Only Cypress has `--config-file`, and the file may have any name.
+    let has_own_name = !is_cypress(root, config);
+    if has_own_name && of("--config-file").is_none() {
         return Ok(None);
     }
 
@@ -64,7 +66,12 @@ pub fn meant(
         match name.as_str() {
             "--env" | "--expose" => drop(said.insert(name[2..].to_owned(), text.into())),
             "--config" if is_setting(text) => drop(said.insert("config".to_owned(), text.into())),
-            "--config-file" => pass("--config"),
+            "--config-file" => {
+                pass("--config");
+                if has_own_name {
+                    said.insert("configFile".to_owned(), text.into());
+                }
+            }
             "--project" if meant.directory.is_some() => {}
             "--spec" => {
                 let files = split(text).into_iter().map(|one| directory.join(one).to_string_lossy().into_owned());
@@ -158,7 +165,7 @@ mod tests {
 
     fn asked(line: &str) -> Result<Option<Meant>> {
         let words: Vec<_> = line.split_whitespace().map(OsString::from).collect();
-        meant(&words, Path::new(""), false, |_, _| true)
+        meant(&words, Path::new(""), false, |folder, config| config.is_none() || everytest_engine::is_cypress(folder, config))
     }
 
     fn args(line: &str) -> Vec<String> {
@@ -170,6 +177,10 @@ mod tests {
         assert_eq!(args("--spec a.cy.js,b/{c,d}.cy.js"), ["--cypress", r#"{"spec":["a.cy.js","b/{c,d}.cy.js"]}"#]);
         assert_eq!(args("-e a=1,b=2 -c video=false"), ["--cypress", r#"{"env":"a=1,b=2","config":"video=false"}"#]);
         assert_eq!(args("--config-file cypress.config.js --headless -b chrome"), ["--config", "cypress.config.js"]);
+        assert_eq!(
+            args("-C other.config.js -q"),
+            ["--config", "other.config.js", "-q", "--cypress", r#"{"configFile":"other.config.js"}"#]
+        );
         assert_eq!(args("--reporter spec -q"), ["--reporter", "list", "-q"]);
         assert_eq!(args("-x a=1"), ["--cypress", r#"{"expose":"a=1"}"#]);
     }

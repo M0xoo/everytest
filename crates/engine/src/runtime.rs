@@ -101,6 +101,11 @@ pub fn is_cypress(directory: &Path, config: Option<&Path>) -> bool {
     has("cypress") && !has("everytest") && !has("playwright")
 }
 
+/// As [`is_cypress`], where the command line may have said so, for a config with a name of its own.
+pub fn runs_cypress(directory: &Path, config: Option<&Path>, overrides: &serde_json::Value) -> bool {
+    overrides.get("cypress").is_some() || is_cypress(directory, config)
+}
+
 /// The variable that tells the runtime where this program is.
 pub const EXECUTABLE: &str = "EVERYTEST_EXECUTABLE";
 

@@ -111,6 +111,7 @@ const page = {
   begin(win) {
     if (win.location.href === 'about:blank') return;
     win.Cypress = Cypress;
+    if (component) share(win);
     this.come();
     journal.loaded(win);
     // Before the page listens, as its window has the focus all along.
@@ -217,6 +218,8 @@ const page = {
 const watchErrors = (win) => {
   const judge = (thrown, promise) => {
     if (!state.runnable) return;
+    // The test file of a component loads in this page too.
+    if (component && !state.interrupt) return void loadErrors.push(thrown);
     const error = fromApplication(thrown, Boolean(promise));
     const isForgiven = () => {
       const { runnable } = state;
@@ -280,7 +283,7 @@ const isolate = async (test) => {
   mouse.over = null;
   const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
   if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));
-  page.renew();
+  if (!component) page.renew();
   localStorage.clear();
   sessionStorage.clear();
   await elsewhereStored({ clear: true });

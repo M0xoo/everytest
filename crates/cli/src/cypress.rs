@@ -87,7 +87,7 @@ pub fn meant(
             "--reporter" if text == "spec" => meant.args.extend(["--reporter".into(), "list".into()]),
             "--reporter" if is_of_project(root, text) => drop(said.insert("reporter".to_owned(), text.into())),
             "--reporter-options" => drop(said.insert("reporterOptions".to_owned(), text.into())),
-            "--component" => return Err(Error::Setup("component tests of Cypress are not supported yet".into())),
+            "--component" => drop(said.insert("component".to_owned(), true.into())),
             "--no-exit" => return Err(Error::Setup("--no-exit is not supported: a run always ends".into())),
             "--headless" if words.iter().any(|(one, _)| one == "--headed") => {
                 return Err(Error::Setup("give either --headed or --headless, not both".into()));
@@ -218,8 +218,14 @@ mod tests {
     }
 
     #[test]
+    fn component_tests() {
+        let meant = asked("--component --config-file react.config.js").unwrap().unwrap();
+        assert!(meant.args.iter().any(|one| one.to_string_lossy().contains(r#""component":true"#)));
+    }
+
+    #[test]
     fn what_cannot_be() {
-        for line in ["--component", "--no-exit", "--browser firefox", "-b /opt/chrome", "--headed --headless"] {
+        for line in ["--no-exit", "--browser firefox", "-b /opt/chrome", "--headed --headless"] {
             assert!(asked(line).is_err(), "{line}");
         }
     }

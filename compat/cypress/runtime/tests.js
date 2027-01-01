@@ -146,6 +146,11 @@ const testWith = (marks) => (title, given, callback) => {
   const [settings, fn] = split(given, callback);
   const test = new Runnable(typeof title === 'function' ? title.name : String(title), fn, current, 'test');
   Object.assign(test, { settings, cfg: settings, ...marks });
+  if (fn && settings?.testIsolation !== undefined) test.fn = () => {
+    // No test behind this one runs.
+    root.isStopped = true;
+    stop('The config passed to your test-level overrides has the following validation error:\n\nCypressError: The `testIsolation` configuration can only be overridden from a suite-level override.\n\nhttps://on.cypress.io/config');
+  };
   test.pending ||= !fn;
   hasOnly ||= Boolean(marks.only);
   current.tests.push(test);

@@ -22,6 +22,7 @@ use url::Url;
 
 use crate::{
     api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
+    checkup::reason,
     config::is_safe,
     secret::{hash, random},
     versions::{AGENT, Versions},
@@ -190,7 +191,8 @@ pub async fn show(address: &str) -> Result<()> {
         Error::Setup(format!("nothing here opens {}: use {how}", server.address))
     })?;
     let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
-    let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
+    let failed =
+        |error: reqwest::Error| Error::Setup(format!("cannot reach {}: {}", server.address, reason(&error.without_url())));
     let answer = request.send().await.map_err(failed)?;
     let hint = server.versions.hear(&server.address, &answer);
     if !answer.status().is_success() {

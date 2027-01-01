@@ -72,6 +72,16 @@ impl Proof {
     }
 }
 
+/// Where a key comes from.
+const KEYS: &str = "the page `Projects and keys` of the server makes one";
+
+/// Says so if a server is named for a run that has nothing to get in with.
+pub fn tell_if_kept_back() {
+    if let (Some(server), None) = (variable("EVERYTEST_SERVER"), Proof::from_env()) {
+        eprintln!("  ! this run is not sent to {server}, as EVERYTEST_KEY is not set: {KEYS}");
+    }
+}
+
 fn variable(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
 }
@@ -385,7 +395,9 @@ impl Sending {
         let (Some(url), Some(secret)) = (variable("ACTIONS_ID_TOKEN_REQUEST_URL"), variable("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
         else {
             let how = "GitHub does it for jobs with `permissions: id-token: write`, and not for pull requests from forks";
-            return Err(Failed::Refused(format!("nothing proves which repository this is. {how}. Elsewhere, set EVERYTEST_KEY")));
+            return Err(Failed::Refused(format!(
+                "nothing proves which repository this is. {how}. Elsewhere, set EVERYTEST_KEY: {KEYS}"
+            )));
         };
         let odd = |_| Failed::Refused("ACTIONS_ID_TOKEN_REQUEST_URL is no address".into());
         let mut url = Url::parse(&url).map_err(odd)?;

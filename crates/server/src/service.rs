@@ -21,6 +21,24 @@ pub fn config() -> PathBuf {
     Path::new(FOLDER).join("server.yml")
 }
 
+/// The file that is meant where nobody names one: that of the service, if there is one and none is here.
+pub fn named(config: &Path) -> PathBuf {
+    let is_meant = config == Path::new("server.yml") && !config.exists() && Path::new(UNIT).exists();
+    if is_meant { self::config() } else { config.to_owned() }
+}
+
+/// A variable of the service whose folder this is.
+pub fn variable(name: &str, directory: &Path) -> Option<String> {
+    (directory == Path::new(FOLDER)).then(|| fs::read_to_string(VARIABLES).ok()).flatten().and_then(|text| among(&text, name))
+}
+
+/// As systemd reads them: a line for each, with or without quotes around the value.
+fn among(text: &str, name: &str) -> Option<String> {
+    let value = text.lines().rev().find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))?.trim();
+    let bare = ['"', '\''].iter().find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
+    Some(bare.unwrap_or(value).to_owned())
+}
+
 /// Sees whether this computer can have the service, and makes its user and folder.
 pub fn prepare() -> Result<()> {
     if !Path::new("/run/systemd/system").exists() {
@@ -91,6 +109,8 @@ fn unit(program: &Path) -> String {
 Description=The server of EveryTest that a team shares
 Wants=network-online.target
 After=network-online.target
+# It is tried for as long as it takes, such as until a port is free.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=\"{}\" server
@@ -138,4 +158,18 @@ fn run(command: &mut Command) -> Result<()> {
 fn failed(what: &str) -> impl Fn(std::io::Error) -> Error {
     let context = format!("cannot set up {what}");
     move |source| Error::Io { context: context.clone(), source }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_variables_as_systemd_does() {
+        let text = "# SECRET=no\nSECRET=old\nSECRET_TWO=\"with space\"\n SECRET = no\nSECRET=new\nTHREE='x'\n";
+        assert_eq!(among(text, "SECRET").as_deref(), Some("new"));
+        assert_eq!(among(text, "SECRET_TWO").as_deref(), Some("with space"));
+        assert_eq!(among(text, "THREE").as_deref(), Some("x"));
+        assert_eq!(among(text, "FOUR"), None);
+    }
 }

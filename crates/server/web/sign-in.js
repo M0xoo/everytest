@@ -25,7 +25,7 @@ export async function signIn() {
   alone('Sign in',
     on.has('port') && h('p', {}, 'This signs in the ', h('code', {}, 'everytest'), ' command on this computer. Go on only if you just started it.'),
     given.has('error') && h('p', { class: 'bad', role: 'alert' }, given.get('error')),
-    first ? link(first, 'button main', `Go on with ${first.name}`) : h('p', {}, 'This server has no way to sign in yet. Its ', h('code', {}, 'server.yml'), ' says which there are.'),
+    first ? link(first, 'button main', `Go on with ${first.name}`) : h('p', {}, 'This server has no way to sign in yet but the link of its owner, which ', h('code', {}, 'everytest server link'), ' makes there.'),
     last && h('p', { class: 'soft' }, 'You used it last time on this computer.'),
     others.length > 0 && others.map(way => link(way, 'button', `Go on with ${way.name}`)),
     h('p', { class: 'soft note' },

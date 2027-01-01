@@ -46,6 +46,16 @@ test('one command makes a service that its owner is signed in to, and that comes
   const again = (await works('sudo', 'everytest', 'server', 'link', '/var/lib/everytest/server.yml')).match(/\/v1\/owner\/(\S+)/)!;
   expect((await request.post(`${address}/v1/owner`, { data: { secret: again[1] } })).status()).toBe(200);
 
+  // Who looks after it names neither its file nor its secrets.
+  await works('sudo', 'sh', '-c', `echo 'ACME_SECRET="kept here"' > /etc/everytest.env
+    printf 'sign-in:\\n  acme: { plugin: oauth, service: github, client-id: x, client-secret: { secret: ACME_SECRET } }\\n' >> /var/lib/everytest/server.yml`);
+  const checked = await run('sudo', 'everytest', 'server', 'check');
+  expect(checked.said).toContain('✓ server: listens on');
+  expect(checked.said).toContain('sign-in with acme');
+  expect(checked.said).not.toContain('is not set');
+  expect((await run('everytest', 'server', 'check')).said).toContain('cannot read /var/lib/everytest/server.yml without sudo in front');
+  expect(await works('systemctl', 'show', '--property', 'StartLimitIntervalUSec', '--value', 'everytest')).toBe('0');
+
   const twice = await run('sudo', 'everytest', ...setup);
   expect(twice.exitCode).toBe(1);
   expect(twice.said).toContain('is there already');

@@ -39,10 +39,12 @@ docker compose up --detach
 docker compose exec server everytest server link --name Ada
 ```
 
-The last command prints the link of the owner. To change `server.yml`, and then to use it:
+The last command prints the link of the owner. Open it in your browser: the page asks for the name of your project, makes its [key](#projects-and-keys), and shows the command that sends your first run. The link works once. To also sign in the command, [install EveryTest](/docs/getting-started/) on your own computer and make it another one with the last line.
+
+To change `server.yml`, and then to use it:
 
 ```sh
-docker compose exec server vi server.yml
+docker compose run --rm server vi server.yml
 docker compose restart server
 ```
 
@@ -63,7 +65,7 @@ The server runs as a user of its own, `everytest`, and has its files in `/var/li
 sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 ```
 
-What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. For a new link, run `sudo everytest server link /var/lib/everytest/server.yml`.
+What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link` makes a new link.
 
 ## When something is wrong
 
@@ -71,7 +73,18 @@ What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB
 everytest server check
 ```
 
-It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front.
+It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front; for a service, `sudo`.
+
+A server that does not start says why in its log, which is in `docker compose logs server` or `sudo journalctl -u everytest`. It is tried again every few seconds, so it goes on by itself once the port is free or the disk has room. After a change in `server.yml` or to a secret, start it again.
+
+| What you read | What to do |
+|---|---|
+| another program uses 127.0.0.1:4300 | End that program: `sudo ss -ltnp` shows which it is. Or name another port as `listen`, also in the proxy |
+| the disk is full, or only a few MB are free | Make room in the folder of the server. Under 1 GB `check` warns; under 320 MB [no new run begins](#limits) |
+| cannot reach the address, or it leads to something else | Correct `address` if the name is wrong. If it is right, look at your DNS, and whether the proxy runs |
+| the certificate ended | The proxy renews it, so look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or the certificate has to come from you |
+| sign-in with … : the client or its secret is wrong | Compare `client-id` and the secret with what the service shows, and start the server again |
+| the owner is signed out everywhere | Make a new link: `everytest server link` |
 
 ## Backups
 
@@ -152,11 +165,11 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 
 ## Projects and keys
 
-A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
+A project belongs to an account, and is called `acme/shop`. Open the address of the server in your browser to make one: the first page after you sign in asks for its name. Runs are sent with a key, also by those who are signed in. The page `Projects and keys` makes one. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
 ## Runs
 
-With a key, `everytest check` runs your tests where it is, and sends the run to the server while it goes on:
+With a [key](#projects-and-keys), `everytest check` runs your tests where it is, and sends the run to the server while it goes on:
 
 ```sh
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check

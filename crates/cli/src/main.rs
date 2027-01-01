@@ -683,6 +683,7 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
+    let is_kept = args.record.as_deref() != Some("false");
     if let Some(missing) = missing(&args) {
         return Err(Error::Setup(missing));
     }
@@ -747,6 +748,9 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
             shown_afar(sandbox.clone().check(&directory, options.clone(), None, &show).await).await
         };
         return until_agreed(run).await;
+    }
+    if is_kept && !options.list {
+        server::tell_if_kept_back();
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();

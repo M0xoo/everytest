@@ -133,7 +133,7 @@ test('check says what works, and what does not', async ({ own, act }) => {
   writeFileSync(config, `${readFileSync(config, 'utf8')}address: https://tests.invalid\n`);
   const lost = await act('check');
   expect(lost.exitCode).toBe(1);
-  expect(lost.stdout).toContain('✗ address: cannot reach https://tests.invalid');
+  expect(lost.stdout).toMatch(/✗ address: cannot reach https:\/\/tests\.invalid.*correct `address` in server\.yml/);
   await own.stop();
   expect((await act('check')).stdout).toContain('✗ server: nothing listens');
 });
@@ -141,6 +141,6 @@ test('check says what works, and what does not', async ({ own, act }) => {
 test('check notices a client secret that the service refuses', async ({ own, terminal }) => {
   const { stdout, exitCode } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: { ...own.env, STAND_IN_SECRET: 'another' } });
   expect(exitCode).toBe(1);
-  expect(stdout).toContain('✗ sign-in with stand-in');
+  expect(stdout).toMatch(/✗ sign-in with stand-in: .*Look at `stand-in` in server\.yml/);
   expect(stdout).not.toContain('another');
 });

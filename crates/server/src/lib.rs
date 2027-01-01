@@ -31,5 +31,5 @@ pub use checkup::check as check_up;
 pub use client::{allow, login, login_by_link, logout, show};
 pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;
-pub use send::{Proof, Sender, tell};
+pub use send::{Proof, Sender, tell, tell_if_kept_back};
 pub use setup::{Answers, link, setup};

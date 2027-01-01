@@ -47,6 +47,7 @@ struct Service {
     token_url: Url,
     /// Tells about the person who has the token.
     person_url: Url,
+    #[serde(default)]
     scope: String,
     /// Which field of that has what never changes.
     #[serde(default = "sub")]

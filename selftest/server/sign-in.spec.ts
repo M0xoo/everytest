@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, next, onDisk, SECRET, test } from './team';
+import { ended, everytest, expect, next, onDisk, SECRET, serve, started, test } from './team';
 
 const bearer = (token?: string) => ({ headers: { authorization: `Bearer ${token}` } });
 const hash = (secret: string) => createHash('sha256').update(secret).digest('base64url');
@@ -115,4 +115,24 @@ test('says what is missing', async ({ server, person }) => {
   const none = await alan.run(['server'], { ...server.env, STAND_IN_SECRET: '' });
   expect(none.stderr).toContain('the variable STAND_IN_SECRET is not set');
   expect(none.exitCode).toBe(1);
+});
+
+test('the log says that the secret of the server is wrong, once', async ({ request }) => {
+  const own = await serve('server');
+  await own.stop();
+  const { process: running, address } = await started([everytest, 'server'], own.folder, { ...own.env, STAND_IN_SECRET: 'another' });
+  let log = '';
+  running.stderr!.on('data', data => (log += data));
+  try {
+    for (const _ of [1, 2]) {
+      const service = await next(request, `${address}/v1/sign-in/stand-in?port=9&challenge=${hash('x')}`);
+      await next(request, await next(request, service, 'rosa'));
+    }
+    await expect.poll(() => log).toContain('! sign-in with stand-in: ');
+    expect(log.match(/sign-in with stand-in/g)).toHaveLength(1);
+    expect(log).not.toContain('another');
+  } finally {
+    await ended(running);
+    await own.end();
+  }
 });

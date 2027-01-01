@@ -10,6 +10,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Result};
+use everytest_protocol::PluginError;
 use tokio::{
     net::{TcpListener, lookup_host},
     time::timeout,
@@ -19,6 +20,7 @@ use url::Url;
 #[cfg(unix)]
 use crate::service;
 use crate::{
+    checkup,
     config::{self, Config, is_safe},
     owner::{self, GOOD_FOR},
     store::Store,
@@ -40,6 +42,14 @@ pub struct Answers {
 /// Writes the file `config`, and shows how to go on.
 pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
     if answers.service { write(&service_file()?, answers).await } else { write(config, answers).await }
+}
+
+#[cfg(unix)]
+pub use service::named;
+
+#[cfg(not(unix))]
+pub fn named(config: &Path) -> PathBuf {
+    config.to_owned()
 }
 
 /// The file of a server that starts with the computer, which has a folder of its own.
@@ -90,7 +100,7 @@ async fn write(config: &Path, answers: Answers) -> Result<()> {
     let mut file = File::create_new(config).map_err(|source| Error::Io { context: context(), source })?;
     let written = file.write_all(text(listen, &address).as_bytes()).map_err(|source| Error::Io { context: context(), source });
     let link = match written {
-        Ok(()) => make_link(config, name).await,
+        Ok(()) => make_link(config, Some(name)).await,
         Err(error) => Err(error),
     };
     #[cfg(unix)]
@@ -114,16 +124,27 @@ async fn write(config: &Path, answers: Answers) -> Result<()> {
 
 /// Makes a new link for the owner, and shows it.
 pub async fn link(config: &Path, name: Option<String>) -> Result<()> {
-    show(&make_link(config, name.unwrap_or_else(user)).await?);
+    let config = named(config);
+    let read = config::read(&config)?;
+    if checkup::is_elsewhere(&read.reached_at(read.listen)?).await {
+        let wrong = "is not where this server is, so the link does not work yet. Correct `address` in";
+        println!("  ! {} {wrong} {}, or your DNS", read.reached_at(read.listen)?, config.display());
+    }
+    show(&make_link(&config, name).await?);
     Ok(())
 }
 
-async fn make_link(config: &Path, name: String) -> Result<String> {
-    let config = config::read(config)?;
-    let address = config.reached_at(config.listen)?;
-    let Config { storage, files, directory, .. } = config;
+async fn make_link(config: &Path, name: Option<String>) -> Result<String> {
+    let read = config::read(config)?;
+    let address = read.reached_at(read.listen)?;
+    let Config { storage, files, directory, .. } = read;
     let store = Store::open(storage, files, &directory).await?;
-    owner::make(&store, &address, name).await.map_err(|error| Error::Setup(error.to_string()))
+    let told = |error: PluginError| Error::Setup(error.to_string());
+    let name = match name {
+        Some(name) => name,
+        None => owner::name(&store).await.map_err(told)?.unwrap_or_else(user),
+    };
+    owner::make(&store, &address, name).await.map_err(told)
 }
 
 fn show(link: &str) {

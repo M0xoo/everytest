@@ -22,8 +22,9 @@ use url::Url;
 
 use crate::{
     api::{Claim, Leaving, SIGNED_IN, Token, Way},
+    checkup,
     config::Clock,
-    http::Refused,
+    http::{Refused, log},
     limits::Limits,
     machines::Machines,
     secret::{hash, random},
@@ -120,6 +121,13 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// What somebody is called who signed in this way before.
+pub async fn name_of(store: &Store, way: &str, id: &str) -> Result<Option<String>, PluginError> {
+    let Some(login) = store.read::<Login>(format!("login/{way}/{id}")).await? else { return Ok(None) };
+    let somebody = store.read::<Somebody>(format!("person/{}", login.value.person)).await?;
+    Ok(somebody.map(|found| found.value.name))
+}
+
 /// What is kept of a token.
 fn signed_in(token: &str, person: String) -> Change {
     new(format!("token/{}", hash(token)), &Login { person }, Some(now() + SIGNED_IN_FOR))
@@ -189,7 +197,12 @@ impl Accounts {
         let finish = Finish { back: self.back(way), kept: pending.kept, query };
         let person = match plugin.ask::<Person>(FINISH, &finish).await {
             Ok(person) => Ok(self.person(way, person).await?),
-            Err(error) if error.code == ErrorCode::Invalid => Err(error.message),
+            Err(error) if error.code == ErrorCode::Invalid => {
+                if checkup::is_of_server(&error) {
+                    log(format!("sign-in with {way}: {}. `everytest server check` says more", error.message));
+                }
+                Err(error.message)
+            }
             Err(error) => return Err(error.into()),
         };
         match (pending.then, person) {

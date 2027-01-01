@@ -16,6 +16,7 @@ use crate::{
     accounts::now,
     config::{self, Config},
     limits::day,
+    setup::named,
     store::{Store, changed, new},
 };
 
@@ -86,6 +87,7 @@ pub async fn is_known(store: &Store) -> Result<()> {
 /// Copies everything to a new folder. The server can go on meanwhile.
 pub async fn backup(config: &Path, to: Option<PathBuf>) -> Result<()> {
     let to = to.unwrap_or_else(|| format!("everytest-backup-{}-{}", day(now()), now() % (24 * 60 * 60)).into());
+    let config = &named(config);
     let Config { storage, files, directory, .. } = config::read(config)?;
     let plugin = storage.plugin.clone();
     let store = Store::open(storage, files, &directory).await?;

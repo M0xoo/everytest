@@ -163,7 +163,11 @@ test('no trouble with the server makes a test fail', async ({ server, person, re
   const nowhere = await check({ EVERYTEST_KEY: key });
   expect(nowhere.exitCode, nowhere.said).toBe(0);
   expect(nowhere.stderr).toContain('--server');
+  const keyless = await check({ EVERYTEST_SERVER: server.address });
+  expect(keyless.exitCode, keyless.said).toBe(0);
+  expect(keyless.stderr).toContain(`! this run is not sent to ${server.address}, as EVERYTEST_KEY is not set: the page \`Projects and keys\` of the server makes one`);
   // Whoever wants nothing kept wants nothing sent either.
+  expect((await check({ EVERYTEST_SERVER: server.address }, '--record', 'false')).stderr).not.toContain('is not sent');
   const unkept = await check({ EVERYTEST_KEY: key, EVERYTEST_SERVER: server.address }, '--record', 'false');
   expect(unkept.exitCode, unkept.said).toBe(0);
   expect(unkept.stderr).not.toContain('This run');

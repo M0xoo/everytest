@@ -1,6 +1,14 @@
 //! Answers the requests.
 
-use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    io::ErrorKind,
+    path::Path,
+    str::FromStr,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
@@ -79,7 +87,7 @@ impl Refused {
 
     /// Only who runs the server gets to know more.
     fn broken(problem: &impl std::fmt::Display) -> Self {
-        eprintln!("  ! {problem}");
+        log(problem.to_string());
         Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: "the server has a problem, and its log says which".into() }
     }
 }
@@ -96,12 +104,30 @@ impl From<Error> for Refused {
     }
 }
 
+/// Says what went wrong, and the same thing again only after a minute: each request of a run can meet it.
+pub fn log(problem: String) {
+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.as_ref().is_some_and(|(said, since)| *said == problem && since.elapsed() < Duration::from_secs(60)) {
+        return;
+    }
+    eprintln!("  ! {problem}");
+    *last = Some((problem, Instant::now()));
+}
+
 pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Runs the server that `file` describes, until it is interrupted.
 pub async fn serve(file: &Path) -> Result<()> {
     let config = config::read(file)?;
-    let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
+    let listening = |source: std::io::Error| match source.kind() {
+        ErrorKind::AddrInUse => Error::Setup(format!(
+            "another program uses {} already. End it, or name another port as `listen` in {}",
+            config.listen,
+            file.display()
+        )),
+        _ => Error::Io { context: format!("cannot listen on {}", config.listen), source },
+    };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
     let here = listener.local_addr().map_err(listening)?;
     let address = config.reached_at(here)?;

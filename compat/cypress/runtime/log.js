@@ -2,6 +2,7 @@
 
 let entries = 0;
 let failures = 0;
+let lastFailed = null;
 /** The entries that others stand under, the innermost last. */
 let groups = [];
 const endGroup = (log) => {
@@ -14,7 +15,7 @@ const surroundings = () => {
   const now = new Date();
   const testId = state.test && attributesOf(state.test).id;
   return {
-    alias: undefined, aliasType: undefined, referencesAlias: undefined, err: undefined, hidden: false, isCrossOriginLog: false, ...(isVersion(15) && { defaultCollapsedState: 'collapsed' }),
+    alias: undefined, aliasType: undefined, referencesAlias: undefined, err: undefined, hidden: false, isCrossOriginLog: false, ...(isVersion(15) && { defaultCollapsedState: 'open' }),
     chainerId: state.current?.chain, url: placeInLog(), timeout: setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'),
     testId, hookId: state.hook ? `h${state.hook}` : testId, testCurrentRetry: state.test?.attempt ?? 0, wallClockStartedAt: now.toJSON(), createdAtTimestamp: now.getTime(), updatedAtTimestamp: now.getTime(), renderProps: () => ({}),
   };
@@ -41,6 +42,7 @@ const logged = (options = {}) => {
     snapshot: () => log,
     error(error) {
       failures++;
+      lastFailed = log;
       return log.set({ state: 'failed', ended: true, error, err: error });
     },
     end: () => log.set({ state: 'passed', ended: true }),
@@ -56,6 +58,9 @@ const logged = (options = {}) => {
   tell('log:added', shown(), log);
   return log;
 };
+
+/** What went wrong is said in more words than when its entry was told. */
+const sayAgain = (error) => lastFailed?.get('err') === error && lastFailed.set({});
 
 const inLog = (value) => {
   if (isElements(value)) return describeElements(value);
@@ -78,6 +83,7 @@ const messageFor = ({ name, args }) => {
   if (name === 'its') return `.${args.find((one) => !isOptions(one))}`;
   if (name === 'invoke') return `.${args.find((one) => !isOptions(one))}()`;
   if (name === 'request' || name === 'within') return '';
+  if (name === 'session' && wrongInSession(...args)) return inLog(args);
   if (name === 'visit') return String(isOptions(args[0]) ? args[0].url : args[0]);
   if (['readFile', 'writeFile', 'screenshot', 'session'].includes(name)) return args.length && !isOptions(args[0]) ? inLog(args[0]) : '';
   if (name === 'wrap') return inLog(args[0]);
@@ -99,6 +105,8 @@ const typeFor = ({ name, definition, isFirst }) => {
   return definition.subject === false ? 'parent' : 'child';
 };
 
+/** Such a text keeps its quotes. */
+const isNumeric = (text) => text.trim() !== '' && !Number.isNaN(Number(text));
 const TELLS_SELECTOR = / to (exist in the DOM|contain|have a length of|have property) ?/;
 /** What `contains` has not found: Cypress before 16 has no name for it. */
 const missedBy = ({ args }) => (isVersion(16) ? args.filter((one) => !isOptions(one)).join(', ') : undefined);
@@ -110,26 +118,34 @@ const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}
   const words = (typeof message === 'function' ? message() : message) ?? '';
   // Why it did not hold is not said where it does.
   const text = (holds ? words.replace(/,? but\b.*|\n\n {4}The following calls[^]*/s, '') : words)
-    .replace(/'([^']*)'/g, '**$1**')
-    .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${typeof places[place] === 'string' ? places[place] : (shownInMessages(places[place])?.slice(1, -1) ?? chai.util.objDisplay(places[place]))}**`);
+    .replace(/'([^']*)'/g, (shown, inner) => `**${inner || shown}**`)
+    .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${typeof places[place] === 'string' && !isNumeric(places[place]) ? places[place] : (shownInMessages(places[place])?.slice(1, -1) ?? chai.util.objDisplay(places[place]))}**`);
   const prefix = flagOf(assertion, 'message');
   const elements = isJQuery(object) && object.length ? { numElements: object.length, visible: isSeen(object) } : {};
   if (elements.numElements && TELLS_SELECTOR.test(words)) elements.selector = state.current?.args?.[0];
   const isFound = isJQuery(object) && object.length > 0;
-  const details = { Message: text.replaceAll('**', ''), ...(isFound && { subject: object }), ...((!isFound || expected !== undefined) && { expected, actual: isJQuery(object) ? actual : actual ?? object }) };
+  const details = { Message: `${prefix ? `${prefix}: ` : ''}${text.replaceAll('**', '')}`, ...(isFound && { subject: object }), ...((!isFound || expected !== undefined) && { expected, actual: isJQuery(object) ? actual : actual ?? object }) };
   const said = { timeout: 0, consoleProps: () => details, name: 'assert', message: prefix ? `${prefix}: ${text}` : text, type: state.said ? 'child' : 'parent', instrument: 'command', event: false, ...elements, ...about, holds };
   if (state.said) state.said.push(said);
   else endAssertion(said);
 };
-const endAssertion = ({ holds, ...said }) => logged({ ...said, state: holds ? 'passed' : 'failed', ended: true });
+const endAssertion = ({ holds, rest, ...said }, error) => {
+  if (rest) ({ holds } = rest);
+  const log = logged({ ...said, ...(!holds && error && { error, err: error }), state: holds ? 'passed' : 'failed', ended: true });
+  if (!holds) lastFailed = log;
+  // Of several things that are checked at once the first is told, and then the last in its place.
+  if (rest) log.set({ message: rest.message, consoleProps: rest.consoleProps });
+};
 /** Ends what was said and logged while a command ran. */
 const endInLog = (command, error) => {
-  command.said?.forEach(endAssertion);
+  // A command is not to blame for what is said of what it found.
+  command.hasHeld = command.said?.at(-1)?.holds === false;
+  command.said?.forEach((said) => endAssertion(said, error));
   command.said = null;
   for (const log of command.logs ?? []) if (log.get('state') === 'pending') error ? log.error(error) : log.end();
 };
 
-const logDone = (name, message = '') => isLogHeard() && logged({ name, message, type: 'parent', instrument: 'command', event: false, state: 'passed', ended: true });
+const logDone = (name, message = '', details = {}) => isLogHeard() && logged({ name, message, consoleProps: () => details, type: 'parent', instrument: 'command', event: false, state: 'passed', ended: true });
 /** `Cypress.log()`: what is not said is taken from the command that runs, and with it the entry ends. */
 const logForPlugin = ({ groupStart, groupEnd, emitOnly: _, autoEnd = true, ...given } = {}) => {
   const command = state.running.at(-1) ?? state.current;
@@ -190,8 +206,14 @@ const pageInLog = {
     this.loading = null;
   },
   moves(url, by, given) {
+    // The log hears of these a little later, as when the same script leads the page on.
+    if (by === 'pushState' || by === 'replaceState') queueMicrotask(() => this.moved(url, by, given));
+    else this.moved(url, by, given);
+  },
+  moved(url, by, given) {
     this.url = url;
-    if (isLedByTest() || !isLogHeard()) return;
+    // Of a step back nothing is told.
+    if (by === 'popstate' || isLedByTest() || !isLogHeard()) return;
     logEvent('new url', url, { url, state: 'passed', ended: true, consoleProps: () => ({ 'New Url': url, 'Url Updated By': by, ...(given && { Args: given }) }) });
   },
   sends(event) {
@@ -275,6 +297,10 @@ const asksInLog = {
     if (this.seen.get(id)?.every(({ interception }) => interception.state === 'Complete') ?? true) this.end(id, { status, headers }, 'passed');
     else this.answers.set(id, { id, status, headers });
   },
+  /** A command has given a request its name. */
+  renamed(interception) {
+    for (const [id, all] of this.seen) if (all.some((one) => one.interception === interception)) this.known.get(id)?.log.set({});
+  },
   completed(seen) {
     for (const [id, all] of this.seen) {
       if (!all.some(({ interception }) => seen.includes(interception))) continue;
@@ -300,8 +326,8 @@ const routeInLog = (route, name) => {
   const { method = '*', url } = matcher;
   const body = answer?.body;
   route.log = logged({
-    name: 'route', instrument: 'route', method, url, status: answer ? (answer.statusCode ?? 200) : undefined, numResponses: 0, isStubbed: Boolean(answer || handler), renderProps: () => ({}),
-    response: handler ? '< callback function >' : !answer ? '< passthrough >' : body === undefined ? '< empty body >' : typeof body === 'string' ? body : '< callback function >',
+    name: 'route', instrument: 'route', method, url, ...(answer && { status: answer.statusCode ?? 200 }), snapshot: false, numResponses: 0, isStubbed: Boolean(answer || handler), renderProps: () => ({}),
+    response: handler ? '< callback function >' : !answer ? '< passthrough >' : body === undefined ? '< empty body >' : typeof body === 'string' ? body : (Array.isArray(body) && String(body)) || '< callback function >',
     ...(name && { alias: name, aliasType: 'primitive' }),
     consoleProps: () => ({ Method: method, URL: url, Status: answer ? (answer.statusCode ?? 200) : undefined, 'Route Matcher': matcher, 'Static Response': answer, Alias: name ?? undefined }),
   });
@@ -328,24 +354,25 @@ const detailsOf = (command) => {
   const subject = isOver ? command.result : undefined;
   const before = () => subjectOf(chainOf(chain).slice(0, definition.isQuery ? -1 : undefined));
   const from = command.appliedTo ?? null;
-  const yields = { Yielded: isOver && !(name === 'contains' && subject === null) ? inConsole(subject) : undefined };
+  const yields = { Yielded: name === 'wrap' && isOver && !isPromise(asked) ? inConsole(asked) : isOver && !(name === 'contains' && subject === null) ? inConsole(subject) : undefined };
   const pointed = { 'Applied To': from, ...(left.point && { Elements: 1, Coords: { x: left.point.x, y: left.point.y } }) };
-  const ownOptions = lodash.omit(options ?? {}, ['log']);
+  const ownOptions = lodash.omit(options ?? {}, ['log', ...(name === 'type' && isVersion(16) ? ['delay'] : [])]);
   const shownOptions = Object.keys(ownOptions).length ? ownOptions : undefined;
   const isAlias = typeof asked === 'string' && asked.startsWith('@');
   if (PRESSES.includes(name)) return left.point ? { ...pointed, Options: shownOptions, Yielded: undefined } : isOver || command.hasFailed ? { 'Applied To': from } : yields;
-  if (name === 'type') return left.point ? { Typed: asked, ...pointed, Options: shownOptions } : {};
+  if (name === 'type') return left.point || left.isThere ? { Typed: asked, ...pointed, Options: shownOptions } : {};
   if (name === 'clear' || name === 'check' || name === 'uncheck' || name === 'select') return { ...pointed, Options: shownOptions };
   if (name === 'focus' || name === 'blur') return { 'Applied To': from };
   if (name === 'submit') return { 'Applied To': from, Elements: 1 };
   if (name === 'trigger') return { Yielded: [from].flat(), 'Event options': left.event };
+  if (name === 'scrollTo') return { Position: asked, 'Scrolled Element': from ?? page.window };
   if (name === 'scrollIntoView') return { 'Applied To': from, 'Scrolled Element': from };
   if (name === 'task') return { task: asked, arg: args[1], ...(isOver && yields) };
   if (name === 'exec') return { 'Shell Used': undefined, ...(isOver && yields) };
   if (name === 'log') return { message: asked };
   if (name === 'viewport') return { Width: setting('viewportWidth'), Height: setting('viewportHeight'), ...left.size };
   if (name === 'visit') return left.visit ?? {};
-  if (name === 'session') return left.session ?? yields;
+  if (name === 'session') return left.session ?? (command.sessionInLog ? { Yielded: null } : {});
   if (name === 'wait' && left.waited) return { 'Waited For': left.waited, ...yields };
   if (name === 'request') return left.request ?? { Request: [], Yielded: {} };
   if (name === 'writeFile') return isOver ? { Contents: args[1], 'File Path': left.path } : {};
@@ -365,7 +392,7 @@ const detailsOf = (command) => {
     return isOver ? { Subject: before(), Function: `.${args[at]}()`, 'With Arguments': args.slice(at + 1), ...yields } : yields;
   }
   if (name === 'get' || definition.subject && definition.isQuery) {
-    if (!isOver && name === 'get' && subject === undefined && !command.isTried) return {};
+    if (!isOver && name === 'get' && subject === undefined && !command.hasFailed) return {};
     if (isAlias) return { Alias: asked, ...(isJQuery(subject) && { Elements: subject.length }), ...yields };
     const Elements = isJQuery(subject) ? subject.length : 0;
     if (name === 'get') return { Selector: asked, ...yields, Elements };
@@ -397,11 +424,43 @@ const timeoutFor = ({ name, args, extra }) => {
 /** The name that a command gives to what it found, and the one it asks for. */
 const aliasFor = ({ name, args, chain, subject }, next) => {
   const kindOf = (value) => (isJQuery(value) ? 'dom' : 'primitive');
-  const named = next?.name === 'as' && next.chain === chain && name !== 'intercept' ? { alias: next.args[0], aliasType: kindOf(subject) } : {};
+  const named = next?.name === 'as' && next.chain === chain && name !== 'intercept' ? { alias: `@${next.args[0]}`, aliasType: kindOf(subject) } : {};
   if (name !== 'get' || !String(args[0]).startsWith('@')) return named;
-  const asked = args[0].slice(1).replace(/\.(all|\d+)$/, (rest) => (state.aliases.has(args[0].slice(1)) ? rest : ''));
-  const isRoute = [...requests.routes.values()].some(({ alias }) => alias === asked);
+  const asked = args[0].slice(1);
+  const isRoute = [...requests.routes.values()].some(({ alias }) => [asked, asked.replace(/\.(all|\d+)$/, '')].includes(alias));
   return { ...named, referencesAlias: { name: asked }, aliasType: isRoute ? 'intercept' : typeof subject === 'function' ? 'agent' : kindOf(subject) };
+};
+
+const TABLED = [...PRESSES, 'type', 'clear'];
+const MODIFIERS_SHOWN = { altKey: 'alt', ctrlKey: 'ctrl', metaKey: 'meta', shiftKey: 'shift' };
+const modifiersInLog = () => Object.keys(MODIFIERS_SHOWN).filter((name) => keyboard.held[name]).map((name) => MODIFIERS_SHOWN[name]).join(', ') || null;
+/** The events that a command has sent, which Cypress shows as tables. */
+const tablesOf = ({ name, events }) => {
+  const table = {
+    ...(events?.mouse.length && { 1: () => ({ name: 'Mouse Events', data: events.mouse }) }),
+    ...(name === 'type' && events?.keys.length && { 2: () => ({ name: 'Keyboard Events', data: events.keys.map(({ fired, ...key }) => ({ ...key, 'Events Fired': fired.join(', ') })) }) }),
+  };
+  return Object.keys(table).length ? { table } : {};
+};
+/** Sends an event, and keeps it for the log where a command shows its events. Answers whether the browser may act on it. */
+const dispatched = (element, event) => {
+  const events = state.current?.events;
+  if (!events) return element.dispatchEvent(event);
+  if (/^(beforeinput|textInput|input|key)/.test(event.type)) events.keys.at(-1)?.fired.push(event.type);
+  const isShown = /^(pointer|mouse)(over|move|down|up)$|click$|^contextmenu$/.test(event.type);
+  // A click that a key makes is none of the mouse.
+  if (!isShown || events.keys.length) return element.dispatchEvent(event);
+  let isStopped = null;
+  for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+    const own = event[name];
+    event[name] = function () {
+      isStopped = true;
+      return own.call(this);
+    };
+  }
+  const isAllowed = element.dispatchEvent(event);
+  events.mouse.push({ 'Event Type': event.type, 'Target Element': element, 'Prevented Default': isAllowed ? null : true, 'Stopped Propagation': isStopped, 'Active Modifiers': modifiersInLog() });
+  return isAllowed;
 };
 
 /** Tells who listens that a command begins, and answers how to tell its end. */
@@ -422,11 +481,12 @@ const logCommand = (command, next) => {
       },
     };
   }
+  const isSession = name === 'session' && !wrongInSession(...args);
   const about = {
     name, message: messageFor(command), type: typeFor(command), instrument: 'command', chainerId: command.chain, url: placeInLog(), timeout: timeoutFor(command),
-    ...(name === 'wait' && typeof args[0] !== 'number' && { aliasType: 'route' }), ...(name === 'session' && { groupStart: true }), consoleProps: () => detailsOf(command),
+    ...(name === 'wait' && typeof args[0] !== 'number' && { aliasType: 'route' }), ...((name === 'within' || isSession) && { groupStart: true }), consoleProps: () => detailsOf(command),
     ...(name === 'request' && { renderProps: () => command.left?.shown ?? { indicator: 'pending', message: `${requestedBy(args).method} --- ${requestedBy(args).url}` } }),
-    ...(name === 'session' && { more: () => command.left?.held ?? {} }),
+    ...(isSession && { more: () => command.left?.held ?? {} }), ...(TABLED.includes(name) && { more: () => tablesOf(command) }),
     ...(name === 'log' && args.length > 1 && { more: () => ({ args: args.slice(1) }) }),
   };
   const before = about.type === 'child' && !definition.isQuery && !command.isFirst ? subjectOf(chainOf(command.chain)) : null;
@@ -435,20 +495,23 @@ const logCommand = (command, next) => {
   const isEach = PRESSES.includes(name) && args.some((one) => isOptions(one) && one.multiple);
   const isSaid = elements.length === 1 || isEach || !PRESSES.includes(name);
   const logs = (isEach ? elements : [elements]).map((one) => logged({ ...about, ...(elements.length && isSaid && { numElements: isEach ? 1 : elements.length, visible: isSeen($(one)) }) }));
-  if (name === 'within' || name === 'session') groups.push(logs[0]);
-  if (name === 'session') [command.sessionInLog] = logs;
+  if (name === 'within' || isSession) groups.push(logs[0]);
+  if (isSession) [command.sessionInLog] = logs;
+  if (TABLED.includes(name)) command.events = { mouse: [], keys: [] };
   return {
     passed() {
       command.isOver = true;
-      command.result = definition.isQuery ? command.subject : subjectOf(chainOf(command.chain));
+      command.result = definition.isQuery ? command.found : subjectOf(chainOf(command.chain));
       const seen = seenBy(command);
       const words = command.left?.words;
-      for (const log of logs) log.set({ ...seen, ...aliasFor(command, next), ...(words && { message: words }), ...(name === 'visit' && { url: command.left?.address ?? log.get('url') }), state: command.warns ? 'warned' : 'passed', ended: true });
+      for (const log of logs) log.set({ ...seen, ...aliasFor(command, next), ...(words && { message: words }), ...(command.left?.asked && { referencesAlias: command.left.asked }), ...(name === 'visit' && { url: command.left?.address ?? log.get('url') }), state: command.warns ? 'warned' : 'passed', ended: true });
       endGroup(logs[0]);
     },
     failed(error) {
+      if (command.hasHeld) return this.passed();
       command.hasFailed = true;
-      for (const log of logs) log.error(error);
+      if (isSession) logs[0].set({ sessionInfo: { ...logs[0].get('sessionInfo'), status: 'failed' }, state: 'failed', ended: true });
+      else for (const log of logs) log.error(error);
       endGroup(logs[0]);
     },
   };

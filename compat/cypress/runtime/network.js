@@ -40,6 +40,8 @@ const requests = {
   gone: new Set(),
   /** When each was over. */
   endedAt: new WeakMap(),
+  /** Requests whose time nobody has chosen. */
+  untimed: new WeakSet(),
   count: 0,
 
   forget() {
@@ -118,7 +120,7 @@ const requests = {
     const { origin } = request.headers;
     response.headers = { 'access-control-allow-origin': origin && origin !== 'null' ? origin : '*', 'access-control-allow-credentials': 'true', ...response.headers };
     if ((await call('answer', { id, status: response.statusCode, headers: response.headers, ...written(response.body), throttleKbps: answer.throttleKbps })) === false) return this.left({ id });
-    this.complete(seen, { ...response, body: parsed(typeof response.body === 'string' ? response.body : JSON.stringify(response.body) ?? '', response.headers), url: request.url, method: request.method, httpVersion: '1.1' });
+    this.complete(seen, { ...response, body: parsed(typeof response.body === 'string' ? response.body : JSON.stringify(response.body) ?? '', response.headers), url: request.url, method: null, httpVersion: null, statusMessage: null });
   },
 
   complete(seen, response) {
@@ -126,7 +128,11 @@ const requests = {
   },
 
   end(seen, how) {
-    for (const { request } of seen) request.responseTimeout ??= setting('responseTimeout');
+    for (const { request } of seen) {
+      if (request.responseTimeout !== undefined) continue;
+      request.responseTimeout = setting('responseTimeout');
+      this.untimed.add(request);
+    }
     for (const one of seen) this.endedAt.set(Object.assign(one, how), pristine.now());
     asksInLog.completed(seen);
     this.wake();
@@ -194,7 +200,10 @@ const requests = {
   called: new WeakSet(),
   call(interception, name) {
     const { request } = interception;
-    if (request.alias === undefined) this.called.add(Object.assign(request, { alias: name }));
+    if (request.alias === undefined) {
+      this.called.add(Object.assign(request, { alias: name }));
+      asksInLog.renamed(interception);
+    }
     return interception;
   },
   /** All requests with this name: of the routes that have it, and those that a function has given it. */
@@ -240,9 +249,9 @@ const requests = {
     if (!isKnown() && [...this.routes.values()].some(({ handler }) => handler)) await this.until(isKnown, options.requestTimeout ?? options.timeout ?? setting('requestTimeout'));
     const alias = state.aliases.get(name) ?? aliasNamed(state.aliases.has(plain) ? plain : name, 'wait');
     if (!alias.route) stop(`\`cy.wait()\` only accepts aliases for routes.\nThe alias: \`${name}\` did not match a route.`);
-    void command;
     const count = (this.waited.get(name) ?? 0) + 1;
     this.waited.set(name, count);
+    tellLater(command, { asked: [...(command.left?.asked ?? []), { cardinal: count, name, ordinal: ordinal(count) }] });
     const inTime = async (what, holds, timeout) => {
       if (!(await this.until(holds, timeout))) stop(`Timed out retrying after ${timeout}ms: \`cy.wait()\` timed out waiting \`${timeout}ms\` for the ${ordinal(count)} ${what} to the route: \`${name}\`. No ${what} ever occurred.`);
     };
@@ -254,10 +263,15 @@ const requests = {
       if (interception) interception.requestWaited = true;
       return interception;
     };
+    // Another that waits at the same time gets the next one.
+    const answered = () => {
+      interception = this.named(name).find(isAnswered);
+      if (interception) interception.responseWaited = true;
+      return interception;
+    };
     await inTime('request', take, options.requestTimeout ?? options.timeout ?? setting('requestTimeout'));
-    const { responseTimeout } = interception.request;
-    await inTime('response', () => (interception = this.named(name).find(isAnswered)), responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
-    interception.responseWaited = true;
+    const responseTimeout = this.untimed.has(interception.request) ? undefined : interception.request.responseTimeout;
+    await inTime('response', answered, responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
     // The page has yet to get the answer, and to do something with it.
     const left = this.endedAt.get(interception) + pace() - pristine.now();
     if (left > 0) await wait(left);
@@ -437,14 +451,15 @@ parent('request', async function (...given) {
   if (response.problem) {
     stop(`\`cy.request()\` failed trying to load:\n\n${target.href}\n\nWe attempted to make an http request to this URL but the request failed without a response.\n\nWe received this error at the network level:\n\n  > ${response.problem}\n\n${LINE}\n\n${about}\n\n${LINE}\n\nCommon situations why this would fail:\n  - you don't have internet access\n  - you forgot to run / boot your web server\n  - your web server isn't accessible\n  - you have weird network configuration settings on your computer`);
   }
+  tellLater(this, answeredInLog(response, method, target));
   if (failOnStatusCode && !response.isOkStatusCode) {
     stop(`\`cy.request()\` failed on:\n\n${target.href}\n\nThe response we received from your web server was:\n\n  > ${response.status}: ${response.statusText}\n\nThis was considered a failure because the status code was not \`2xx\` or \`3xx\`.\n\nIf you do not want status codes to cause failures pass the option: \`failOnStatusCode: false\`\n\n${LINE}\n\n${about}\nHeaders: ${shownHeaders(response.requestHeaders)}\n${sent.text ? `Body: ${sent.text}\n` : ''}\n${LINE}\n\nThe response we got was:\n\nStatus: ${response.status} - ${response.statusText}\nHeaders: ${shownHeaders(response.headers)}\nBody: ${typeof response.body === 'string' ? response.body : JSON.stringify(response.body, null, 2)}\n`);
   }
   if (response.bytes) {
     response.body = bytesOf(response.bytes).buffer;
     delete response.bytes;
+    tellLater(this, answeredInLog(response, method, target));
   }
-  tellLater(this, answeredInLog(response, method, target));
   this.keeps = response;
 });
 const formBytes = async (form) => {

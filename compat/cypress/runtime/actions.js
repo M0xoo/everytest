@@ -25,7 +25,7 @@ const placed = (given) => {
 const eventOf = (win, kind, type, init) => new win[kind](type, { bubbles: true, cancelable: true, composed: true, view: win, ...init });
 const send = (element, kind, type, init) => {
   const event = eventOf(element.ownerDocument.defaultView, kind, type, init);
-  return { event, isPrevented: !element.dispatchEvent(event) };
+  return { event, isPrevented: !dispatched(element, event) };
 };
 
 const sayMoved = (element, type, bubbling) => {
@@ -308,7 +308,7 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
   const click = eventOf(clicked.ownerDocument.defaultView, 'MouseEvent', 'click', { ...init, buttons: 0, detail: 0 });
   // The browser does not see this, and sends the field of a label a click with 0.
   Object.defineProperty(click, 'detail', { value: detail });
-  clicked.dispatchEvent(click);
+  dispatched(clicked, click);
 };
 /** A press puts the caret at the end, as nothing says between which letters it was. */
 const placeCaret = (element, before) => {

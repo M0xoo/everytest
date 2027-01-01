@@ -211,6 +211,11 @@ describe('waiting for requests', () => {
     cy.wait(['@users', '@users']).should('have.length', 2);
   });
 
+  it('takes each once, when several are waited for together', () => {
+    cy.intercept('/api/users*').as('each');
+    cy.window().then((win) => { win.fetch('/api/users?n=1'); win.fetch('/api/users?n=2'); });
+    cy.wait(['@each', '@each']).then((all) => note('each', all.map(({ request }) => request.query.n).sort()));
+  });
   it('gives up when none comes', () => {
     failsWith('No request ever occurred');
     cy.intercept('/api/never').as('never');

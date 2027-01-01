@@ -14,6 +14,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, room_in, session, session::Reply};
+use everytest_protocol::connection::PLACE;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -70,7 +71,8 @@ impl Home {
         }
         let home = env::home_dir().ok_or_else(|| Error::Setup("this user has no home directory".into()))?;
         // Not in a folder with a dot, as many tools leave out what is in one.
-        let base = home.join("everytest").join(&project.key);
+        let place = env::var(PLACE).ok().filter(|place| is_name(place)).map(|place| format!("-{place}")).unwrap_or_default();
+        let base = home.join("everytest").join(project.key.clone() + &place);
         // Next to it is what EveryTest keeps itself.
         let runs = base.join("runs");
         if let Some(run) = &project.joins {

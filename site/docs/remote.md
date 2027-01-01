@@ -113,7 +113,7 @@ This needs no more than `--on office` does: a login to the same account on the m
 
 ## Fix and carry on
 
-A test that fails waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
+Run a single test, and if it fails it waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
 
 ## Several runs at once
 
@@ -136,6 +136,8 @@ everytest check --on office --machines 2
 ```
 
 There is one output, one report and one result, as from one machine. A machine that is done early takes over tests from the others, so you do not cut the tests into parts yourself. Tests that run in order in one worker stay together. Projects that others depend on, the global setup and `webServer` run on every machine, as each has an app and data of its own.
+
+A single test runs on one machine, the first that answers. If it fails it waits there, and the next run [carries on from it](#fix-and-carry-on). In CI, where no test waits, it starts on all of them.
 
 If a machine is lost and does not come back within 30 seconds, the others run all its tests again, as the files that those left are lost with it. The output says how many. Such a test may have done something twice, for example in a database that all machines use.
 

@@ -145,11 +145,12 @@ test('an agent that fails says why', async ({ work }) => {
   expect(exitCode).toBe(1);
 });
 
-test('an agent that never ends is ended', async ({ work }) => {
+test('an agent that never ends is ended', async ({ work, project }) => {
   const fix = await work.fix('hangs', '--minutes', '0.05');
   expect(fix).toMatchObject({ exitCode: 1, answer: 'refused', why: 'The agent did not end within 0.05 minutes' });
   const [{ pid }] = work.heard();
-  await expect.poll(() => { try { return process.kill(pid, 0); } catch { return false; } }).toBe(false);
+  // Node looks for it, as EveryTest has no process.kill() on Windows yet. It exits with 0 while the agent runs.
+  await expect.poll(async () => (await project.run(['node', '-e', `process.kill(${pid}, 0)`])).exitCode).toBe(1);
 });
 
 test('an agent that leaves something running has ended all the same', async ({ work }) => {

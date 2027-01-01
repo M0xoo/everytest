@@ -101,15 +101,15 @@ test('costs five', () => { expect(price()).toBe(5); });\n`,
   expect((await work.case('--why')).cause).toMatchObject({ is: 'random', of: 3 });
 });
 
-for (const [what, slower, limits] of [
-  ['not once more', false, [12000, 12000, 5000, 5000, 5000, 5000, 5000]],
-  ['once for the commit that it names, and again where that was only slow', true, undefined],
+for (const [what, slower] of [
+  ['not once more', false],
+  ['once for the commit that it names, and again where that was only slow', true],
 ] as const) {
   test(`a test that hangs has its whole time ${what}`, async ({ work, project }) => {
     const page = (add: string) => `export const page = \`<p></p><script>${add}</script>\`;\n`;
     const button = `document.body.append(document.createElement('button'))`;
     await work.commit('a page', {
-      'everytest.config.ts': 'export default { timeout: 12000 };\n',
+      'everytest.config.ts': 'export default { timeout: 16000 };\n',
       'page.ts': page(button),
       'a.spec.ts': `import { appendFileSync } from 'node:fs';
 import { test } from '@playwright/test';
@@ -126,7 +126,11 @@ test('clicks', async ({ page }) => {
     if (slower) await work.commit('text', { 'readme.md': 'a' });
     await project.check();
     expect((await work.case('--why')).cause).toMatchObject({ is: 'commit', subject: 'gone', files: ['page.ts'] });
-    if (limits) expect(project.read('state').trim().split(' ').map(Number)).toEqual(limits);
+    if (slower) return;
+    const limits = project.read('state').trim().split(' ').map(Number);
+    expect(limits.slice(0, 2)).toEqual([16000, 16000]);
+    // A short limit is never more than half, and longer than 5 s where the test is slow to get to the step.
+    expect(limits.slice(2).map((limit) => limit >= 5000 && limit <= 8000)).toEqual([true, true, true, true, true]);
   });
 }
 

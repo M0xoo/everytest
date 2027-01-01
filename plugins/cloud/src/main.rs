@@ -105,7 +105,12 @@ impl Plugin for Cloud {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
         let Target { options, .. } = from_json(config)?;
         let run = options.get("host").and_then(|host| host.as_str()).unwrap_or_default().to_owned();
-        let http = Client::builder().connect_timeout(PATIENCE).redirect(Policy::none()).build().map_err(PluginError::internal)?;
+        let http = Client::builder()
+            .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(PATIENCE)
+            .redirect(Policy::none())
+            .build()
+            .map_err(PluginError::internal)?;
         let machine = Machine { http, pass: pass(&run)?, run, events, input: Mutex::default(), running: Held::default() };
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;

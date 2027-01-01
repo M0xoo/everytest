@@ -20,7 +20,7 @@ use everytest_protocol::{
     storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, ROOM, Read, Restore, WRITE, Write},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::{
     sync::{Mutex, mpsc::UnboundedReceiver},
     time::timeout,
@@ -43,6 +43,8 @@ const PATIENCE_FOR_COPY: Duration = Duration::from_secs(60 * 60);
 /// A plugin with the one session that the server has of it. If it ends, the next one who needs it starts it again.
 pub struct Opened {
     name: String,
+    /// What it calls itself. `name` can be a path, which is nobody else's business.
+    pub title: String,
     program: PathBuf,
     target: Target,
     kinds: Vec<String>,
@@ -110,11 +112,12 @@ impl Opened {
         }
         let target = Target { directory: directory.to_owned(), options };
         let running = Running::start(&name, &program, &target, &secrets).await?;
+        let title = running.plugin.manifest.name.clone();
         let kinds = running.plugin.manifest.kinds.clone();
         if !kinds.iter().any(|known| known == kind) {
             return Err(Error::Setup(format!("the plugin {name} cannot be used here: its `kinds` do not have \"{kind}\"")));
         }
-        Ok(Self { name, program, target, kinds, secrets, running: Mutex::new(Arc::new(running)) })
+        Ok(Self { name, title, program, target, kinds, secrets, running: Mutex::new(Arc::new(running)) })
     }
 
     pub fn is_also(&self, kind: &str) -> bool {
@@ -137,7 +140,8 @@ impl Opened {
         machine: &str,
         command: String,
     ) -> std::result::Result<(Joined, UnboundedReceiver<Event>), PluginError> {
-        let options = Map::from_iter([("machine".to_owned(), machine.into())]);
+        let mut options = self.target.options.clone();
+        options.insert("machine".to_owned(), machine.into());
         let target = Target { directory: self.target.directory.clone(), options };
         let running = self.running().await?;
         let (session, events) = running.answer(running.plugin.open(&target)).await?;

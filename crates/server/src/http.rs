@@ -11,7 +11,7 @@ use hyper::{
     body::{Bytes, Frame, Incoming},
     header::{
         AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN,
-        REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+        REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -35,6 +35,8 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    tested::Wanted,
+    versions::{self, OLDEST, OWN, VERSION},
     web,
 };
 
@@ -46,8 +48,8 @@ const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl Refused {
@@ -181,6 +183,7 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
+    answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
     answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
@@ -208,6 +211,9 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             return Ok(page);
         }
     }
+    if path != ABOUT {
+        versions::check(request.headers().get(USER_AGENT).and_then(|agent| agent.to_str().ok()))?;
+    }
     if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
         return Ok(by_link(accounts, request.method(), secret).await.unwrap_or_else(|refused| {
             // A person reads it, and not a program.
@@ -222,7 +228,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             let on = accounts.on.clone();
             let minutes =
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
+            Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
@@ -269,6 +275,13 @@ async fn reading(
             let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
             let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
             Ok(ok(&accounts.runs(&reader, account, number(&query, "before")?, limit, project).await?))
+        }
+        ["accounts", account, "tests"] => {
+            let query = query(request);
+            let given = |name: &str| query.get(name).map(String::as_str).filter(|given| !given.is_empty());
+            let runs = number(&query, "runs")?.unwrap_or(50).clamp(1, 50);
+            let wanted = Wanted { project: given("project"), branch: given("branch"), test: given("test"), runs };
+            Ok(ok(&accounts.tests(&reader, account, wanted).await?))
         }
         ["runs", id] => Ok(ok(&accounts.run(&reader, id).await?)),
         ["runs", id, "text"] => Ok(typed("text/plain; charset=utf-8", whole(accounts.text(&reader, id).await?.into_bytes()))),
@@ -322,9 +335,10 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("POST", ["runs", id, "shells", name]) => {
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
-            ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-                reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await
-            }
+            (
+                "GET",
+                ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+            ) => reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await,
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -338,9 +352,10 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
             Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
         }
-        ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-            reading(accounts, Reader::Somebody(me), &parts, &request).await
-        }
+        (
+            "GET",
+            ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+        ) => reading(accounts, Reader::Somebody(me), &parts, &request).await,
         ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
         ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),

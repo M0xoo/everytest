@@ -16,6 +16,7 @@ pub mod report;
 pub mod secrets;
 pub mod sign_in;
 pub mod storage;
+pub mod studio;
 
 use std::io::ErrorKind;
 
@@ -145,6 +146,8 @@ pub mod phase {
     pub const REQUEST: &str = "request";
     /// It reacts to input, or runs a script or a command for the test.
     pub const HANDLE: &str = "handle";
+    /// The detail when the app did not answer an action, which may have had no effect then. The step says so.
+    pub const UNANSWERED: &str = "the app did not answer in time";
 
     // The test's.
     /// A pause of a fixed length.
@@ -302,6 +305,18 @@ pub const TYPING: &[&str] = &["fill", "paste", "submit", "type"];
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Typed {
     /// Whether it went where a password goes.
+    pub is_secret: bool,
+}
+
+/// The event that says where a text is about to go, as soon as that is known. It has a [`Destination`].
+pub const TYPING_INTO: &str = "typing_into";
+
+/// A step that fails or hangs has no [`Typed`]. With this its report can still show what is no secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Destination {
+    /// All of what the action types.
+    pub text: String,
+    /// Whether that is where a password goes.
     pub is_secret: bool,
 }
 

@@ -886,10 +886,14 @@
   /** Changes of these leave an element where it is. */
   const STILL = /^(opacity|boxShadow|textShadow|fill|stroke|(background|outline).*|.*Color|color)$/;
 
+  function leavesInPlace(animation) {
+    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...(animation.effect?.getKeyframes() ?? []));
+    return Object.keys(changed).every((property) => STILL.test(property));
+  }
+
   function moves(animation) {
     if (animation.playState !== 'running' || !Number.isFinite(animation.effect?.getComputedTiming().endTime)) return false;
-    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...animation.effect.getKeyframes());
-    return Object.keys(changed).some((property) => !STILL.test(property));
+    return !leavesInPlace(animation);
   }
 
   /** Where an element that an animation runs on was last. */
@@ -919,11 +923,63 @@
   /** The elements being looked at, with where they stood still. */
   const looks = new WeakMap();
 
+  /** Whether the page changed since the last picture, and how often of its own accord: what a script moves does for each one. */
+  let isCalm = true;
+  let stirs = 0;
+  /** How many pictures without a change are still to come. */
+  let left = 0;
+  function change() {
+    if (isAnswering) return watch(1);
+    stirs++;
+    // A timer may leave a picture out.
+    watch(2);
+  }
+  function watch(pictures) {
+    left = Math.max(left, pictures);
+    if (!isCalm) return;
+    isCalm = false;
+    const look = (before) =>
+      whenDrawn(() => {
+        if (stirs !== before) return look(stirs);
+        if (--left > 0) return look(stirs);
+        isCalm = true;
+        for (const wake of waiting) wake();
+      });
+    look(stirs);
+  }
+
+  /** What changes in the same turn as an input is the answer to it. */
+  let isAnswering = false;
+  const turn = new MessageChannel();
+  turn.port1.onmessage = () => (isAnswering = false);
+  function answer({ type }) {
+    if (!isAnswering) {
+      turn.port2.postMessage(null);
+      // A picture may come before the message. This is asked for before the page's own.
+      requestAnimationFrame(() => (isAnswering = false));
+    }
+    isAnswering = true;
+    // A timer that a click starts may first move something after the next picture.
+    if (type !== 'pointermove') watch(PRESS_EVENTS.includes(type) ? 2 : 1);
+  }
+  const INPUT_EVENTS = ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'change', 'focusin', 'focusout'];
+  for (const name of INPUT_EVENTS) addEventListener(name, answer, true);
+  for (const name of WAKE_EVENTS) if (!INPUT_EVENTS.includes(name)) addEventListener(name, change, true);
+  new MutationObserver(change).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+
+  /** Whether nothing on the page can be moving. Changes in a shadow root are not told, and animations change nothing. */
+  function isAtRest() {
+    if (!isCalm || document.getAnimations().some((animation) => animation.playState === 'running' && !leavesInPlace(animation))) return false;
+    return ![...document.querySelectorAll('*')].some((element) => element.shadowRoot);
+  }
+
   /**
-   * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
-   * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   * Whether nothing moves an element: scripts and neighbors do too, not only animations. If the page keeps changing, it has to be
+   * in the same place in two pictures, one after the other: what has just begun to move is still where it was in the first. What
+   * waits looks again once it is known.
    */
   function stoodStill(element) {
+    if (isAtRest()) return true;
     const known = looks.get(element);
     hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
     if (known) return known.place === placeOf(element);
@@ -986,6 +1042,8 @@
     return holder;
   }
 
+  const isOutside = ({ x, y }) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+
   function reachablePoint(element, position) {
     const drawn = drawnOf(element);
     const center = () => {
@@ -997,7 +1055,7 @@
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
-    const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
+    const outside = isOutside(point);
     if (!outside && accepts(element, hitTest(point))) return point;
     // What covers it may stay where it is on the screen, so each place on the screen is tried, as Playwright does.
     for (const place of [...(outside ? ['center'] : []), 'end', 'center', 'start', 'center']) {
@@ -1014,12 +1072,25 @@
     return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
   }
 
+  /** Since when a forced action finds its element outside of the window. A menu that opens may be there for a moment, until its place is known. */
+  const strayed = new WeakMap();
+  const STRAYS_FOR = 1000;
+
   function aimAt({ target, position, force, enabled }, isFirstLook) {
     const element = one(target);
     if (!element) return 'no element matches';
     if (force) {
       if (!isVisible(element)) throw new Invalid(`${describe(element)} is not visible`);
-      return { element, point: reachablePoint(element, position) };
+      const point = reachablePoint(element, position);
+      if (!isOutside(point)) {
+        strayed.delete(element);
+        return { element, point };
+      }
+      if (!strayed.has(element)) strayed.set(element, performance.now());
+      const said = `${describe(element)} is outside of the window`;
+      if (performance.now() - strayed.get(element) < STRAYS_FOR) return said;
+      strayed.delete(element);
+      throw new Invalid(said);
     }
     hindrance = ['visible'];
     if (!isVisible(element)) return `${describe(element)} is not visible`;
@@ -1705,6 +1776,8 @@
 
   const FUNCTIONS = {
     aim: async (wanted, timeout) => {
+      // What the test ran itself may begin to move something with the next picture.
+      if (wanted.after_script) change();
       const end = performance.now() + timeout;
       let attempts = 0;
       let isFirstLook = true;
@@ -1882,6 +1955,14 @@
         else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
         return { value: [true, element.type === 'password'] };
       }, timeout, true),
+
+    /** Whether that field is for a password; `null` if there is no field yet. */
+    hides_text: (target) => {
+      const found = query(target);
+      const element = found.length === 1 ? controlOf(found[0]) : null;
+      const isField = element?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element?.nodeName);
+      return { ok: isField ? element.type === 'password' : null };
+    },
 
     /** Whether typing goes where a password goes; `null` if that is up to a frame. */
     types_secret: () => {

@@ -18,9 +18,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use everytest_protocol::phase;
 use reporters::{Format, Screen};
-pub use reporters::{Reporters, places};
-use serde::Serialize;
+pub use reporters::{Reporters, places, with_added};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use told::{Chosen, Known, Told};
 
@@ -29,9 +30,13 @@ use crate::{
     aside::Aside,
     event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
+    parts,
     run::{Again, Busy, Late},
     runtime,
-    worker::{Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestResult, Unloaded},
+    worker::{
+        Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestIndex, TestResult,
+        Unloaded, is_unanswered,
+    },
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -60,6 +65,8 @@ pub struct Report<'a> {
     color: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
+    /// Where the entry of a test is, by its project, its file and its place there.
+    places: HashMap<(usize, &'a Path, TestIndex), usize>,
     /// How many tests are over.
     done: usize,
     /// How many tests may run at once.
@@ -72,6 +79,8 @@ pub struct Report<'a> {
     pub stopped: Option<String>,
     /// Another file for what failed, as Playwright writes it.
     pub last_run: Option<PathBuf>,
+    /// Whether another machine makes the report, and is told everything.
+    pub is_told: bool,
     /// How long a report of Playwright may take.
     pub longest: Option<Duration>,
 }
@@ -101,11 +110,47 @@ pub fn is_out_of_time(message: &str) -> bool {
 }
 
 /// A test that ran once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "Whole", into = "Whole")]
 pub struct Run {
     pub result: TestResult,
     /// The worker's index and its parallel index.
     pub place: (usize, usize),
     pub began: SystemTime,
+}
+
+/// A run with everything that the file for agents leaves out of its result, but the index of the test.
+#[derive(Serialize, Deserialize)]
+struct Whole {
+    result: TestResult,
+    attachments: Vec<Value>,
+    video_starts: Vec<(PathBuf, f64)>,
+    said: Vec<Output>,
+    timeout: Option<u64>,
+    expected: String,
+    place: (usize, usize),
+    began: SystemTime,
+}
+
+impl From<Run> for Whole {
+    fn from(Run { mut result, place, began }: Run) -> Self {
+        Self {
+            attachments: std::mem::take(&mut result.attachments),
+            video_starts: std::mem::take(&mut result.video_starts),
+            said: std::mem::take(&mut result.said),
+            timeout: result.timeout,
+            expected: result.expected.clone(),
+            result,
+            place,
+            began,
+        }
+    }
+}
+
+impl From<Whole> for Run {
+    fn from(Whole { result, attachments, video_starts, said, timeout, expected, place, began }: Whole) -> Self {
+        Self { result: TestResult { attachments, video_starts, said, timeout, expected, ..result }, place, began }
+    }
 }
 
 impl Run {
@@ -263,6 +308,8 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
+        let place = |(at, test): (usize, &'a Test)| ((test.project, test.file.as_path(), test.index), at);
+        let places = tests.iter().enumerate().map(place).collect();
         Self {
             config,
             reporters,
@@ -271,6 +318,7 @@ impl<'a> Report<'a> {
             color,
             began: SystemTime::now(),
             entries,
+            places,
             done: 0,
             workers: 1,
             again: Again::default(),
@@ -278,23 +326,44 @@ impl<'a> Report<'a> {
             stopped: None,
             last_run: None,
             longest: None,
+            is_told: false,
         }
     }
 
-    /// Adds how a test went. `is_over` says that it is not tried again.
+    /// How often a test was tried.
+    pub fn attempt(&self, test: &Test) -> u32 {
+        let entry = self.entries.iter().find(|entry| std::ptr::eq(entry.test, test));
+        entry.map_or(0, |entry| u32::try_from(entry.runs.len() + entry.left_out.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Drops how a test went that was over, as it runs again on another machine.
+    pub fn forget(&mut self, test: &Test) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| std::ptr::eq(entry.test, test)) {
+            entry.runs.clear();
+            entry.left_out.clear();
+            self.done -= 1;
+        }
+    }
+
     /// Notes that a test did not get its next try, as one that it builds on failed.
     pub fn leave_out(&mut self, test: &Test) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| std::ptr::eq(entry.test, test)) {
             entry.left_out.push(entry.runs.len() + entry.left_out.len());
+            if self.is_told {
+                self.console.ran(parts::name(test, &self.config.projects, &self.config.root), None, false);
+            }
         }
     }
 
+    /// Adds how a test went. `is_over` says that it is not tried again.
     pub fn record(&mut self, project: usize, file: &Path, run: Run, is_over: bool) {
-        let is_it =
-            |entry: &Entry| entry.test.project == project && entry.test.index == run.result.index && entry.test.file == file;
-        let Some(position) = self.entries.iter().position(is_it) else { return };
+        let Some(&position) = self.places.get(&(project, file, run.result.index)) else { return };
         let duration = run.result.duration;
         let status = run.result.status;
+        if self.is_told {
+            let name = parts::name(self.entries[position].test, &self.config.projects, &self.config.root);
+            self.console.ran(name, Some(run.clone()), is_over);
+        }
         self.entries[position].runs.push(run);
         self.done += usize::from(is_over);
         let entry = &self.entries[position];
@@ -571,7 +640,8 @@ impl<'a> Report<'a> {
                     Step { kept: true, .. } => "kept".to_owned(),
                     _ => milliseconds(step.duration),
                 };
-                let _ = writeln!(text, "      {}{mark} {} {time}", "  ".repeat(*depth), step.title);
+                let note = if is_unanswered(&step.phases) { format!(", {}", phase::UNANSWERED) } else { String::new() };
+                let _ = writeln!(text, "      {}{mark} {} {time}{note}", "  ".repeat(*depth), step.title);
             }
         }
         if !result.page_errors.is_empty() {

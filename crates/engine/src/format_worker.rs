@@ -93,7 +93,7 @@ impl Desk {
                 ToWorker::Run { file, tests, limits, keep, .. } => {
                     self.run(&mut running, &mut mail, &file, &tests, &limits, keep).await
                 }
-                ToWorker::CarryOn {} => self.carry_on(&mut running, &mut mail).await,
+                ToWorker::CarryOn { .. } => self.carry_on(&mut running, &mut mail).await,
                 ToWorker::Stop {} => break,
                 _ => Ok(()),
             };
@@ -321,7 +321,7 @@ impl Desk {
                 }
             }
             USE => match from_json::<Call>(data) {
-                Ok(call) => self.plugins.call(self.id, &self.outbox, call, Some(&self.console)),
+                Ok(call) => self.plugins.call(self.id, &self.outbox, call, &self.console),
                 Err(error) => {
                     self.console.error_line(format_args!("  ! {} sent a `{USE}` that cannot be read: {error}", self.runner.name));
                 }
@@ -384,6 +384,7 @@ impl Desk {
             expected: if status == Status::Skipped { "skipped" } else { "passed" }.to_owned(),
             is_final: false,
             tries_again: false,
+            is_told: false,
             kept,
         }
     }

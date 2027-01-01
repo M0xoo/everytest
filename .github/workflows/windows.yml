@@ -2,7 +2,7 @@ name: Windows
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [plugins/desktop/**, plugins/chromium/**, plugins/terminal/**, compat/playwright/**, selftest/**, crates/**, examples/desktop/windows/**, Cargo.lock, .github/workflows/windows.yml]
+    paths: [plugins/desktop/**, plugins/chromium/**, plugins/terminal/**, compat/playwright/**, selftest/**, crates/**, examples/desktop/windows/**, examples/desktop/linux/board/**, Cargo.lock, .github/workflows/windows.yml]
   schedule:
     # main itself, every night: it is tested, and it saves the caches that pull requests read
     - cron: '7 3 * * *'
@@ -98,6 +98,30 @@ jobs:
       - run: ../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/api
+  web-view:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            examples/desktop/linux/board
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: cargo build --release --locked
+        working-directory: examples/desktop/linux/board
+      # in two workers, as two copies of the app would share what their browser keeps
+      - run: ../../../../target/release/everytest check --workers=2 --repeat-each=3
+        working-directory: examples/desktop/linux/board
+      - name: Nothing of their browsers is left
+        run: |
+          $left = Get-ChildItem $env:TEMP -Directory | Where-Object Name -Match '^everytest-\d+-\d+$'
+          $left; exit @($left).Count
   pages:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025

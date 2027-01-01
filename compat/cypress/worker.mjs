@@ -1,6 +1,6 @@
 // Runs the test files of a Cypress project. They run in the browser, next to the page; this is their way to Node.
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, matchesGlob, relative, resolve } from 'node:path';
@@ -50,7 +50,7 @@ const bundle = async (files) => {
   }
 };
 const keep = (file, text, modules) => {
-  const name = `${bundled.size}-${basename(file).replace(/[^\w.-]/g, '_').replace(/\.[^.]+$/, '')}.js`;
+  const name = `${scripts.size}-${basename(file).replace(/[^\w.-]/g, '_').replace(/\.[^.]+$/, '')}.js`;
   scripts.set(name, modules);
   bundled.set(file, { name, text });
 };
@@ -79,20 +79,35 @@ const specOf = (file) => {
   const name = basename(file);
   return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
 };
-const givenFor = (file, resumed = null) => {
+/** Pages are files of the project when it names no server. */
+const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder });
+const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isTriedOut = false } = {}) => {
   const { config, major, version } = project;
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
   if (major < 16) values.env = config.env;
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
   const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
-  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
+  return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut };
 };
 
 const openTab = async (heard) => {
   tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed }, heard);
-  if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
+  if (filesOf(project)) await tab.serve(filesOf(project));
 };
+
+// --- secrets ---
+
+const hidden = new Set();
+const hide = (values) => {
+  const more = values.filter((value) => !hidden.has(value));
+  for (const value of more) hidden.add(value);
+  if (more.length) connection.send({ secrets: more });
+};
+/** Every text and number in a value, with its name. */
+const textsIn = (value, name = '') =>
+  value && typeof value === 'object' ? Object.entries(value).flatMap(([key, one]) => textsIn(one, Array.isArray(value) ? name : key)) : ['string', 'number'].includes(typeof value) ? [[name, String(value)]] : [];
+const isSecret = (name) => /(password|passwd|passphrase|secret|token|(api|access|private)[_-]?key)$/i.test(name);
 
 // --- errors ---
 
@@ -109,7 +124,8 @@ const specFiles = () => {
   const excluded = [excludeSpecPattern].flat().filter(Boolean);
   const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
   const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
-  return [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+  return project.specs ? all.filter((path) => project.specs.some((spec) => path === spec || matchesGlob(path, spec))) : all;
 };
 const selects = ({ file }, path) => {
   if (path.includes(file)) return true;
@@ -124,7 +140,7 @@ const selects = ({ file }, path) => {
 const UNREAD = 1e9;
 
 const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = grepInvert }) => {
-  const files = specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
+  const files = project.live ? [project.live] : specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
   const { support } = project;
   const tests = [];
   const errors = [];
@@ -185,9 +201,10 @@ const sinceBegin = (steps, began) =>
   }));
 
 /** Answers which tests still have to run, in a page of their own. */
-const runFile = async ({ file, tests }) => {
+const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
   const { support, config } = project;
   const spec = specOf(file);
+  const isTriedOut = mayKeep && file === project.live;
   const chosen = tests.map(({ index }) => index);
   const left = new Set(chosen);
   const begun = new Map();
@@ -201,37 +218,88 @@ const runFile = async ({ file, tests }) => {
   const begin = (index) => {
     if (begun.has(index)) return;
     begun.set(index, performance.now());
+    running = index;
     connection.send({ begin: { index } });
   };
-  const tell = (index, status, errors, steps, isTriedAgain) => {
-    begin(index);
-    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null, tries_again: isTriedAgain } });
-    shown = null;
+  /** The test that runs now, for those who watch. */
+  let running = null;
+  const sinceItBegan = (time) => Math.max(0, time - performance.timeOrigin - begun.get(running));
+  let lastPicture = null;
+  let isDrawing = false;
+  const glance = async () => {
+    if (running === null || isDrawing) return;
+    isDrawing = true;
+    const index = running;
+    const at = performance.now() - begun.get(index);
+    const picture = await tab?.glance().catch(() => null);
+    isDrawing = false;
+    if (!picture || picture === lastPicture || running !== index) return;
+    lastPicture = picture;
+    connection.send({ screen: { index, at, picture } });
   };
-  const end = (index, status, errors = [], state = status, steps = []) => {
+  const resultOf = (index, status, errors, steps, more) => {
+    const result = { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' || isTriedOut ? shown : null, is_told: follow.steps, ...more };
+    shown = null;
+    running = null;
+    return result;
+  };
+  const tell = (index, status, errors, steps, more) => {
+    begin(index);
+    connection.send({ end: resultOf(index, status, errors, steps, more) });
+  };
+  /** Is told how a test went that was carried on. */
+  let carried = null;
+  const answer = (index, status, errors, steps, { problem, stuck, repeated }, kept) => {
+    carried?.({ problem, stuck, repeated, result: problem ? null : resultOf(index, status, errors, steps, { kept }) });
+    carried = null;
+  };
+  const end = (index, status, errors = [], state = status, steps = [], kept = false) => {
     if (!left.delete(index)) return;
-    tell(index, status, errors, steps, false);
+    tell(index, status, errors, steps, { kept });
     seen.push({ index, state });
   };
   /** How often each test has failed and was tried again. */
   const failures = new Map();
   const again = ({ index, errors, steps }) => {
-    tell(index, 'failed', errors, steps, true);
+    tell(index, 'failed', errors, steps, { tries_again: true });
     failures.set(index, (failures.get(index) ?? 0) + 1);
     begun.delete(index);
     begin(index);
   };
   const load = async (origin, resumed) => {
-    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
+    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed, { keepAfter: mayKeep && !isTriedOut ? project.keepAfter : null, follows: follow.steps, isTriedOut }));
     await tab.send('Runtime.evaluate', { expression: `__everytest_run(${JSON.stringify(chosen)})` });
   };
   const says = {
     begin: ({ index }) => begin(index),
-    end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
+    end: ({ index, errors, steps, outcome }) => {
+      const status = errors.length ? 'failed' : 'passed';
+      if (carried && outcome) answer(index, status, errors, steps, outcome, false);
+      else end(index, status, errors, undefined, steps);
+    },
+    held: ({ index, errors, steps, outcome, isWorth }) => {
+      if (isTriedOut) outcome = carried && { problem: null, stuck: false, repeated: null };
+      const status = errors.length ? 'failed' : 'passed';
+      if (outcome) return answer(index, status, errors, steps, outcome, isWorth);
+      end(index, status, errors, undefined, steps, true);
+      stopped = { file, index, letGo, goOn };
+      held.resolve();
+    },
     again,
-    skip: ({ index }) => end(index, 'skipped', [], 'pending'),
+    secrets: ({ values }) => hide(values),
+    log: ({ text }) => isTriedOut && console.log(text),
+    stepBegan: ({ start, ...step }) => {
+      if (running !== null) connection.send({ step_began: { index: running, start: sinceItBegan(start), ...step } });
+    },
+    stepEnded: (step) => {
+      if (running === null) return;
+      connection.send({ step_ended: { index: running, ...step } });
+      if (follow.pictures) glance();
+    },
+    skip: ({ index }) => (carried ? answer(index, 'skipped', [], [], { problem: null, stuck: false, repeated: null }, false) : end(index, 'skipped', [], 'pending')),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {
+      answer(0, 'failed', [], [], { problem: errors[0].message, stuck: false, repeated: null }, false);
       const [first, ...others] = [...left];
       if (first !== undefined) end(first, 'failed', errors);
       for (const index of others) end(index, 'skipped');
@@ -265,8 +333,13 @@ const runFile = async ({ file, tests }) => {
     readFile: (given) => readForTest(project, given),
     writeFile: (given) => writeForTest(project, given),
     fixture: (given) => readFixture(project, given),
-    request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major }),
-    env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
+    request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major, files: filesOf(project) }),
+    env: ({ names }) => {
+      const values = Object.fromEntries(names.map((name) => [name, config.env[name]]));
+      // They are meant to stay private, but an address alone tells a reader where the test was.
+      hide(textsIn(values).map(([, text]) => text).filter((text) => !/^https?:\/\/[^@?]*$/.test(text)));
+      return values;
+    },
     screenshot: picture,
     failed: async ({ titles, attempt, view, hasPicture }) => {
       if (view) shown = await tab.view(view.missing);
@@ -299,25 +372,94 @@ const runFile = async ({ file, tests }) => {
     return others;
   }
   tab.lost = (why) => says.broken({ errors: [{ message: `EveryTest lost the page that runs the tests: ${why}.` }] });
-  try {
-    await load(originOf(), null);
-    await over;
-  } finally {
+  const held = Promise.withResolvers();
+  const goOn = (hasTestChanged, wanted) =>
+    new Promise((resolve, reject) => {
+      follow = wanted;
+      carried = resolve;
+      begun.set(chosen[0], performance.now());
+      running = chosen[0];
+      tab.evaluate(isTriedOut ? `__everytest_try_next(${chosen[0]})` : `__everytest_carry_on(${chosen[0]}, ${hasTestChanged}, ${wanted.steps})`).then((problem) => problem && resolve({ problem }), reject);
+    });
+  const watching = follow.pictures ? setInterval(glance, 250) : null;
+  const close = async () => {
+    clearInterval(watching);
     await tab.close();
     tab = null;
+  };
+  const letGo = async () => {
+    try {
+      await tab.evaluate('__everytest_let_go()');
+      await over;
+    } finally {
+      await close();
+    }
+    await finished();
+  };
+  let isOpen = false;
+  try {
+    await load(originOf(), null);
+    await Promise.race([over, held.promise]);
+    isOpen = stopped !== null;
+  } finally {
+    if (!isOpen) await close();
   }
-  const count = (state) => seen.filter((one) => one.state === state).length;
-  const endedAt = new Date();
-  const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
-  const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
-  await told('after:spec', spec, results);
-  totals.runs.push(results);
-  totals.totalTests += stats.tests;
-  totals.totalPassed += stats.passes;
-  totals.totalFailed += stats.failures;
-  totals.totalPending += stats.pending;
-  totals.totalSkipped += stats.skipped;
+  if (!isOpen) await finished();
   return [];
+
+  async function finished() {
+    const count = (state) => seen.filter((one) => one.state === state).length;
+    const endedAt = new Date();
+    const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
+    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+    await told('after:spec', spec, results);
+    totals.runs.push(results);
+    totals.totalTests += stats.tests;
+    totals.totalPassed += stats.passes;
+    totals.totalFailed += stats.failures;
+    totals.totalPending += stats.pending;
+    totals.totalSkipped += stats.skipped;
+  }
+};
+
+// --- carrying on ---
+
+/** The test that failed and was kept, with its page still open. */
+let stopped = null;
+/** The files that say how the project runs, as they were. */
+const settings = new Map();
+const contentOf = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+const withoutMap = (text) => text.replace(/^\/\/# sourceMappingURL=.*$/gm, '');
+
+/** Steps that are tried out and cannot be read. What was open stays so. */
+const notRead = (error) => ({ result: { index: stopped.index, status: 'failed', duration: 0, errors: [ownError(error)], steps: [], page_errors: [], kept: true } });
+
+const carryOn = async (follow) => {
+  const { file, index } = stopped;
+  const { support } = project;
+  const other = [...settings].find(([path, text]) => contentOf(path) !== text);
+  if (other) return { problem: `${relative(project.root, other[0])} changed` };
+  const files = [...(support ? [support] : []), file];
+  const before = files.map((path) => bundled.get(path));
+  files.forEach((path) => bundled.delete(path));
+  try {
+    await bundle(files);
+  } catch (error) {
+    if (file === project.live) return notRead(error);
+    return { problem: `the test file no longer loads: ${error.message}` };
+  }
+  const now = files.map((path) => bundled.get(path));
+  const [old, text] = [before, now].map((all) => all.map((one) => withoutMap(one?.text ?? '')));
+  if (support && file !== project.live && old[0] !== text[0]) return { problem: `${relative(project.root, support)}, or a file it imports, changed` };
+  for (const one of now) tab.add(one.name, one.text);
+  const read = JSON.parse(await tab.evaluate(`__everytest_read_again(${index}, ${JSON.stringify(now.map(({ name }) => `/__everytest/${name}`))})`));
+  if (read.error && file === project.live) return notRead(new Error(read.error));
+  if (file === project.live) return stopped.goOn(true, follow);
+  if (read.error) return { problem: `the test file no longer loads: ${read.error}` };
+  const hasTestChanged = old.at(-1) !== text.at(-1);
+  // Hooks and helpers have already run as they were.
+  if (read.now === null || old.at(-1).replace(read.before, '') !== text.at(-1).replace(read.now, '')) return { problem: `${relative(project.root, file)}, or a file it imports, changed outside of this test` };
+  return stopped.goOn(hasTestChanged, follow);
 };
 
 /** The folder that all test files are in, as pictures are kept below it. */
@@ -332,12 +474,15 @@ const commonFolder = () => {
 };
 
 const HANDLERS = {
-  async start({ config: path, overrides, env, worker_index, parallel_index }) {
+  async start({ config: path, overrides, keep_after: keepAfter, live, env, worker_index, parallel_index }) {
     for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
-    project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
+    project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries }, overrides?.cypress);
+    Object.assign(project, { keepAfter, live });
+    for (const path of [project.config.configFile, join(project.root, 'cypress.env.json')]) if (path) settings.set(path, contentOf(path));
     project.headed = use?.headless === false;
+    hide(textsIn(project.config.env).filter(([name]) => isSecret(name)).map(([, text]) => text));
     connection.send({
       ready: {
         root: project.root, workers: String(workers), forbid_only: forbidOnly, max_failures: maxFailures, shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet, test_root: project.root, reporter, described: {},
@@ -357,7 +502,11 @@ const HANDLERS = {
     } catch (error) {
       connection.send({ end: { index: first.index, status: 'failed', duration: 0, errors: [ownError(error, group.file)], steps: [], page_errors: [], page: null } });
     }
-    connection.send({ done: { remaining, failed: remaining.length > 0, kept: false } });
+    connection.send({ done: { remaining, failed: remaining.length > 0, kept: stopped !== null } });
+  },
+  async carry_on({ follow }) {
+    const outcome = await carryOn(follow).catch((error) => ({ problem: error.message }));
+    connection.send({ carried_on: { problem: null, result: null, stuck: false, repeated: null, ...outcome } });
   },
   async global({ stage }) {
     const { config } = project;
@@ -366,6 +515,7 @@ const HANDLERS = {
     connection.send({ global_done: { env: { ...process.env } } });
   },
   async stop() {
+    await stopped?.letGo().catch((error) => console.error(error.message));
     process.exit(0);
   },
 };

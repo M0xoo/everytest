@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, phase, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -28,7 +28,9 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
+    schedule::{Group, Queue},
     selection::Listed,
+    starting,
     web_server::WebServer,
 };
 
@@ -69,6 +71,10 @@ pub enum FromWorker {
     Begin {
         index: TestIndex,
     },
+    /// What happens in a test, from a worker that tells it at once if somebody [follows](Follow).
+    StepBegan(StepBegan),
+    StepEnded(StepEnded),
+    Screen(Screen),
     End(Box<TestResult>),
     /// `kept`: the test that failed waits where it stopped, for [`ToWorker::CarryOn`].
     Done {
@@ -76,16 +82,60 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
+    /// All tests are over and passed, and the worker goes on with these.
+    #[serde(skip)]
+    GoesOn(Group),
     CarriedOn(Box<CarriedOn>),
     GlobalDone {
         env: HashMap<String, String>,
     },
     Broken(Failure),
+    /// A fixture that belongs to no single test could not end.
+    NotCleanedUp {
+        why: String,
+    },
+    /// Values to hide from now on.
+    Secrets(Vec<String>),
     /// This worker cannot run what it was asked to, and another kind may.
     #[serde(skip)]
     Untranslatable {
         reasons: Vec<String>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StepBegan {
+    pub index: TestIndex,
+    pub step: u64,
+    pub parent: u64,
+    pub title: String,
+    pub kind: String,
+    pub start: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StepEnded {
+    pub index: TestIndex,
+    pub step: u64,
+    pub duration: f64,
+    pub error: Option<String>,
+    pub kept: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Screen {
+    pub index: TestIndex,
+    /// Milliseconds since the test began.
+    pub at: f64,
+    /// A PNG or JPEG in base64.
+    pub picture: String,
+}
+
+/// What somebody wants to know of a test while it runs.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Follow {
+    pub steps: bool,
+    pub pictures: bool,
 }
 
 /// What a worker is busy with until it says something else.
@@ -136,9 +186,15 @@ pub enum ToWorker {
         limits: Vec<(u64, u32)>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
+        follow: Follow,
+        /// Where one of our own workers finds what comes after these.
+        #[serde(skip)]
+        queue: Queue,
     },
     /// Runs the kept test again, from where it stopped.
-    CarryOn {},
+    CarryOn {
+        follow: Follow,
+    },
     Global {
         stage: Stage,
     },
@@ -155,7 +211,6 @@ pub struct Start {
     pub overrides: serde_json::Value,
     pub keep_after: Option<u32>,
     /// The file whose test is done step by step, whatever else the config selects.
-    #[serde(skip)]
     pub live: Option<PathBuf>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
@@ -223,6 +278,9 @@ pub struct Config {
     /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
     #[serde(default)]
     pub secrets: serde_json::Value,
+    /// Plugins with pages for Studio, each as a report is named.
+    #[serde(default)]
+    pub studio: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,
@@ -407,7 +465,7 @@ pub struct CarriedOn {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TestResult {
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub index: TestIndex,
     pub status: Status,
     pub duration: f64,
@@ -445,6 +503,9 @@ pub struct TestResult {
     /// Its worker tries it again itself.
     #[serde(default, skip_serializing)]
     pub tries_again: bool,
+    /// Its worker told its steps when they happened.
+    #[serde(default, skip_serializing)]
+    pub is_told: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,
@@ -573,6 +634,11 @@ pub struct Step {
     pub steps: Vec<Step>,
 }
 
+/// Whether an action was over before the app answered it.
+pub fn is_unanswered(phases: &[Phase]) -> bool {
+    phases.iter().any(|phase| phase.detail.as_deref() == Some(phase::UNANSWERED))
+}
+
 impl FromWorker {
     /// Hands what a test printed to its result, and hides secrets in it. This has to happen where the worker's messages come
     /// from: once they reach the run, the worker may have printed more.
@@ -671,7 +737,8 @@ impl Launcher {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script(script)?;
-        let mut process = Command::new(&self.node)
+        let mut command = Command::new(&self.node);
+        command
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(runtime::script("start.cjs")?)
             .arg(script)
@@ -681,9 +748,8 @@ impl Launcher {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
+            .kill_on_drop(true);
+        let mut process = starting::start(&mut command).map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
         let ((out_ends, out_ended), (err_ends, err_ended)) = (watch::channel(0), watch::channel(0));
@@ -790,9 +856,10 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, console),
             // What was printed says itself which test it is of.
             FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
+            FromWorker::Secrets(values) => values.iter().for_each(|value| console.mask().add(value)),
             message => {
                 if let Some(ended) = &mut ended
                     && matches!(message, FromWorker::End(_) | FromWorker::CarriedOn(_))

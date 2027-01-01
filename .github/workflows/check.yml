@@ -32,6 +32,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: The npm package, without the programs
+        run: |
+          npm ci --prefix npm --ignore-scripts
+          node npm/build.mjs
+          npm test --prefix npm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -214,10 +219,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # two halves that take about as long, and a new part is in one of them
+        # a new part is in the last one
         include:
-          - name: server, remote, machine
-            parts: server remote machine
+          - name: server, remote
+            parts: server remote
+          - name: machine
+            parts: machine
           - name: all others
             parts: --but server remote machine
     steps:

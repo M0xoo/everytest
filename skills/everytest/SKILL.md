@@ -62,7 +62,7 @@ Most options of `playwright test` are there, with the same names; `everytest che
 `everytest mcp` is an MCP server with `run_tests`, `list_tests`, `try_steps`, `profile_run` and `read_docs`. If you have its tools, use them instead of the command line. `try_steps` does steps in a page, terminal or app that stays open from one call to the next, and shows what is there after each. If you do not have them, offer to add the server; in Claude Code:
 
 ```sh
-claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+claude mcp add everytest -- everytest mcp
 ```
 
 ## Fix a failure
@@ -117,7 +117,7 @@ test('asks for a name', async ({ terminal }) => {
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
-- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android` and `ios`, and land in `test-results`.
+- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android`, `ios` and `desktop`, and land in `test-results`.
 
 Options go in `use`, in the config or with `test.use`:
 

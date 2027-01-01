@@ -44,24 +44,39 @@ const SAID_LINES: usize = 12;
 
 /// What the connection, or the program over there, told people.
 #[derive(Clone, Default)]
-pub struct Told(Arc<Mutex<Vec<String>>>);
+pub struct Told(Arc<Mutex<Lines>>);
+
+#[derive(Default)]
+struct Lines {
+    all: Vec<String>,
+    /// How many of the last ones nobody has asked for yet.
+    new: usize,
+}
 
 impl Told {
-    fn add(&self, line: &str) {
+    pub fn add(&self, line: &str) {
         let mut lines = self.0.lock().unwrap();
         if !line.trim().is_empty() {
-            lines.push(line.trim_end().to_owned());
+            lines.all.push(line.trim_end().to_owned());
+            lines.new += 1;
         }
-        let extra = lines.len().saturating_sub(SAID_LINES);
-        lines.drain(..extra);
+        let extra = lines.all.len().saturating_sub(SAID_LINES);
+        lines.all.drain(..extra);
     }
 
     fn replace(&self, line: String) {
-        *self.0.lock().unwrap() = vec![line];
+        *self.0.lock().unwrap() = Lines { all: vec![line], new: 1 };
     }
 
     pub fn text(&self) -> String {
-        self.0.lock().unwrap().join("\n    ")
+        self.0.lock().unwrap().all.join("\n    ")
+    }
+
+    /// What came since this was asked last.
+    pub fn news(&self) -> String {
+        let mut lines = self.0.lock().unwrap();
+        let from = lines.all.len().saturating_sub(std::mem::take(&mut lines.new));
+        lines.all[from..].join("\n    ")
     }
 }
 
@@ -144,22 +159,23 @@ pub enum Way {
 }
 
 impl Way {
-    /// Starts `command`, a line for the shell of the machine.
-    pub async fn start(&self, command: &str) -> Attempt<Stream> {
+    /// Starts `command`, a line for the shell of the machine. What is said until then is in `told` at once.
+    pub async fn start(&self, command: &str, told: Told) -> Attempt<Stream> {
         match self {
-            Self::Command(way) => Ok(through_process(shell(way, command), way, true)?),
+            Self::Command(way) => Ok(through_process(shell(way, command), way, true, told)?),
             Self::Here(variables) => {
                 let program = env::current_exe()
                     .map_err(|source| Error::Io { context: "cannot tell where EveryTest is".into(), source })?;
                 let mut agent = Command::new(program);
                 agent.arg("agent").env_clear().envs(variables);
-                Ok(through_process(agent, "everytest agent", false)?)
+                Ok(through_process(agent, "everytest agent", false, told)?)
             }
             Self::Plugin { plugin, target } => {
                 let (ends, session, events) = open(plugin, target).await.map_err(refused)?;
+                let stream = through_plugin(Arc::clone(plugin), session, events, ends, told);
                 let start = Start { command: command.to_owned() };
                 plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(refused)?;
-                Ok(through_plugin(Arc::clone(plugin), session, events, ends))
+                Ok(stream)
             }
         }
     }
@@ -188,7 +204,7 @@ pub fn target(machine: &Machine, directory: &Path) -> Target {
     Target { directory: directory.to_owned(), options }
 }
 
-fn through_process(mut shell: Command, way: &str, is_tied: bool) -> Result<Stream> {
+fn through_process(mut shell: Command, way: &str, is_tied: bool, told: Told) -> Result<Stream> {
     shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     apart(&mut shell);
     let failed = |source| Error::Io { context: format!("cannot run `{way}`"), source };
@@ -197,7 +213,6 @@ fn through_process(mut shell: Command, way: &str, is_tied: bool) -> Result<Strea
     let (Some(input), Some(output), Some(errors)) = (process.stdin.take(), process.stdout.take(), process.stderr.take()) else {
         return Err(Error::Setup(format!("`{way}` has no stdin or stdout")));
     };
-    let told = Told::default();
     let listener = told.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(errors).lines();
@@ -222,8 +237,13 @@ fn shell(way: &str, command: &str) -> Command {
     shell
 }
 
-fn through_plugin(plugin: Arc<Plugin>, session: SessionId, mut events: mpsc::UnboundedReceiver<Event>, ends: Ends) -> Stream {
-    let told = Told::default();
+fn through_plugin(
+    plugin: Arc<Plugin>,
+    session: SessionId,
+    mut events: mpsc::UnboundedReceiver<Event>,
+    ends: Ends,
+    told: Told,
+) -> Stream {
     let (reader, mut arrives) = tokio::io::duplex(ROOM);
     let (writer, leaves) = tokio::io::duplex(ROOM);
     let listener = told.clone();
@@ -275,7 +295,7 @@ mod tests {
     #[tokio::test]
     async fn what_a_command_started_ends_with_it() {
         let way = "ping -n 60 127.0.0.1 &rem";
-        let Stream { mut reader, writer, ends, .. } = through_process(shell(way, ""), way, true).unwrap();
+        let Stream { mut reader, writer, ends, .. } = through_process(shell(way, ""), way, true, Told::default()).unwrap();
         reader.read_u8().await.unwrap();
         drop((writer, ends));
         timeout(Duration::from_secs(10), reader.read_to_end(&mut Vec::new())).await.expect("ping lives on").unwrap();

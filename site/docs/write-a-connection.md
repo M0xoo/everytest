@@ -3,7 +3,7 @@ title: Write a connection
 description: Teach EveryTest another way to reach a machine. A connection starts a program there and passes bytes both ways.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A connection does one thing: it starts a program on another machine and passes bytes in both directions. Files, results and everything else travel through that, and EveryTest takes care of them.
 
@@ -122,7 +122,7 @@ Events have no `id`. They say which session they are about. Pieces can have any 
 | Event | `data` | When |
 |---|---|---|
 | `data` | `{ "data": "aGVsbG8K" }` | The program wrote this to its stdout, in base64. Send it at once and in order |
-| `said` | `{ "text": "…" }` | The program wrote this to its stderr, or your tunnel has something to say. Shown when connecting fails |
+| `said` | `{ "text": "…" }` | The program wrote this to its stderr, or your tunnel has something to say. Shown when connecting fails or takes long |
 | `ended` | `{ "code": 0 }` | The program ended. Comes after its last `data` |
 | `ended` | `{ "lost": "build-box is gone" }` | The connection could not be made, or broke. The text says why |
 
@@ -132,6 +132,8 @@ Events have no `id`. They say which session they are about. Pieces can have any 
 ```
 
 A program that was ended by a signal has the code 128 + the number of the signal, as in a shell. If something that it started still holds its stdout open, do not wait for that: send `ended` a second after the program ended.
+
+If it takes long until the program runs, say what you are doing: after 30 seconds without a word, EveryTest gives up.
 
 If the program is not there, the machine's shell says so on its stderr. Pass that on as `said`, and then `ended`: EveryTest uses it to find out what the machine runs.
 
@@ -167,7 +169,7 @@ sandbox:
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after 15 minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
 - says which options it has
 - refuses an action it does not know

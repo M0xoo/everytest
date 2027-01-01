@@ -57,6 +57,8 @@ pub struct Service {
     pub name: String,
     pub plugin: String,
     pub options: Map<String, Value>,
+    /// The actions whose answers somebody wants to know besides the address, such as `management`.
+    pub asks: Vec<String>,
 }
 
 /// A command that gets the project ready.

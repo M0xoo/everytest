@@ -20,7 +20,7 @@ sandbox:
   secrets: [STRIPE_TEST_KEY]
 ```
 
-`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. The record of the run in `.everytest/runs` stays there, so [studio](/docs/studio/) does not show it yet. What `setup` made stays there too, and so does what the app wrote: if tests need a fresh database each time, fill it in a step with `when: always`. Your own `node_modules` and what is running already are not touched.
+`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. So does the record of the run, and [studio](/docs/studio/) shows it like any other. What `setup` made stays there too, and so does what the app wrote: if tests need a fresh database each time, fill it in a step with `when: always`. Your own `node_modules` and what is running already are not touched.
 
 Tests find the app with the variable you named:
 

@@ -45,6 +45,7 @@ pub use ground::{Ground, Server, Service, Step, made};
 pub use native::is_script;
 pub use node::version as node_version;
 pub use output::Output;
+pub use record::{Arrival, record_of};
 pub use report::show::show;
 pub use run::{Again, Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::{cache, is_cypress};

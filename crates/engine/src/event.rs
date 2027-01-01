@@ -132,6 +132,8 @@ pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
         commit: commit.map(ToOwned::to_owned),
         pull: pull(known),
         machine: machine(),
+        on: None,
+        place: None,
         person: known("GITHUB_ACTOR").or_else(|| known("USER")).or_else(|| known("USERNAME")),
         agent: first(&agents),
         ci: first(&services),

@@ -11,6 +11,7 @@ use std::{
         mpsc::{Receiver, RecvError, Sender, channel},
     },
     thread,
+    time::Duration,
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -25,6 +26,10 @@ const MOST: u64 = 256 << 20;
 const MOST_PICTURES: u64 = MOST / 2;
 /// What pictures may take in memory while the disk is slower than the run. More of them are left out.
 const MOST_WAITING: usize = 64 << 20;
+/// How the folder of an [`Arrival`] begins.
+const ARRIVAL: &str = "arriving-";
+/// Nothing takes this long to arrive.
+const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
 
 enum Note {
     Happened(Box<Event>),
@@ -89,10 +94,7 @@ fn write(
     let runs = root.join(RUNS);
     let folder = runs.join(format!("{:013}-{}", run.started, run.id));
     fs::create_dir_all(folder.join(PICTURES))?;
-    let ignored = runs.join(".gitignore");
-    if !ignored.exists() {
-        fs::write(ignored, "*\n")?;
-    }
+    ignore(&runs)?;
     thread::spawn(move || make_room(&runs, MOST));
     // Windows locks no file that is open for nothing but appending.
     let events = File::options().create(true).read(true).append(true).open(folder.join(EVENTS))?;
@@ -112,6 +114,90 @@ fn write(
     writer.write(&Event::Run(run))?;
     begun(&writer.folder);
     writer.listen(inbox, waiting)
+}
+
+/// Keeps Git away from the runs in this folder.
+fn ignore(runs: &Path) -> io::Result<()> {
+    let ignored = runs.join(".gitignore");
+    if ignored.exists() { Ok(()) } else { fs::write(ignored, "*\n") }
+}
+
+/// Which run a file in the folder of all runs belongs to, by the name of its folder.
+pub fn record_of(file: &Path) -> Option<&str> {
+    let mut parts = file.components();
+    let name = parts.next()?.as_os_str().to_str()?;
+    (parts.next().is_some() && is_run(name)).then_some(name)
+}
+
+fn is_run(name: &str) -> bool {
+    name.split_once('-').is_some_and(|(started, _)| started.len() == 13 && started.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
+/// What runs on another machine kept, on its way into the project. Nobody takes it for a run before all of it is here.
+pub struct Arrival {
+    runs: PathBuf,
+    folder: PathBuf,
+    name: String,
+}
+
+impl Arrival {
+    /// `name` is that of no other arrival.
+    pub fn begin(directory: &Path, name: &str) -> io::Result<Self> {
+        let runs = directory.join(RUNS);
+        fs::create_dir_all(&runs)?;
+        ignore(&runs)?;
+        for entry in fs::read_dir(&runs)?.flatten() {
+            let is_arrival = entry.file_name().to_string_lossy().starts_with(ARRIVAL);
+            let written = entry.metadata().and_then(|about| about.modified());
+            if is_arrival && written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > ABANDONED)) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        let name = format!("{ARRIVAL}{name}");
+        let folder = runs.join(&name);
+        fs::create_dir(&folder)?;
+        Ok(Self { runs, folder, name })
+    }
+
+    /// The folder in that of all runs where its files go, each below the name of its run.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Puts the runs where they can be found. What is there of one already is replaced file by file.
+    pub fn finish(self) -> io::Result<()> {
+        for run in fs::read_dir(&self.folder)? {
+            let run = run?;
+            let to = self.runs.join(run.file_name());
+            if to.exists() {
+                // Last, as it names the others.
+                let events = run.path().join(EVENTS);
+                let waiting = self.folder.join(EVENTS);
+                fs::rename(&events, &waiting)?;
+                merge(&run.path(), &to)?;
+                fs::rename(waiting, to.join(EVENTS))?;
+            } else if run.path().join(EVENTS).is_file() {
+                fs::rename(run.path(), to)?;
+            }
+        }
+        make_room(&self.runs, MOST)
+    }
+}
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn merge(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() { merge(&entry.path(), &to)? } else { fs::rename(entry.path(), to)? }
+    }
+    Ok(())
 }
 
 struct Writer {
@@ -248,11 +334,7 @@ impl Writer {
 /// Removes the oldest runs until the rest takes no more than `most`. The last one stays.
 fn make_room(runs: &Path, most: u64) -> io::Result<()> {
     // Whatever else is there belongs to someone else.
-    let is_run = |path: &PathBuf| {
-        let name = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.split_once('-'));
-        path.is_dir()
-            && name.is_some_and(|(started, _)| started.len() == 13 && started.bytes().all(|digit| digit.is_ascii_digit()))
-    };
+    let is_run = |path: &PathBuf| path.is_dir() && path.file_name().and_then(|name| name.to_str()).is_some_and(is_run);
     let mut folders: Vec<_> = fs::read_dir(runs)?.flatten().map(|entry| entry.path()).filter(is_run).collect();
     folders.sort();
     let mut taken = 0;
@@ -286,7 +368,7 @@ fn size_of(folder: &Path) -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::{env::temp_dir, time::Duration};
+    use std::env::temp_dir;
 
     use super::*;
 
@@ -354,6 +436,35 @@ mod tests {
         assert_eq!(events.matches(r#""event":"began""#).count(), 2);
         assert_eq!(events.matches(r#""event":"screen""#).count(), 3);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn takes_in_runs_from_elsewhere() {
+        let runs = project("arrival").join(RUNS);
+        let name = "0000000000007-ab";
+        let arrive = |files: &[(&str, &str)]| {
+            let arrival = Arrival::begin(runs.ancestors().nth(2).unwrap(), "x").unwrap();
+            for (file, text) in files {
+                let file = runs.join(arrival.name()).join(name).join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+            arrival
+        };
+        let read = |file: &str| fs::read_to_string(runs.join(name).join(file)).ok();
+        drop(arrive(&[(EVENTS, "half")]));
+        assert_eq!(read(EVENTS), None);
+        arrive(&[("pictures/1.png", "no events")]).finish().unwrap();
+        assert!(!runs.join(name).exists());
+        arrive(&[(EVENTS, "one"), ("pictures/1.png", "first")]).finish().unwrap();
+        arrive(&[(EVENTS, "one two"), ("pictures/2.png", "second"), ("sources/a.ts.txt", "a")]).finish().unwrap();
+        assert_eq!(read(EVENTS).as_deref(), Some("one two"));
+        assert_eq!(read("pictures/1.png").as_deref(), Some("first"));
+        assert_eq!(read("pictures/2.png").as_deref(), Some("second"));
+        assert_eq!(read("sources/a.ts.txt").as_deref(), Some("a"));
+        assert_eq!(fs::read_to_string(runs.join(".gitignore")).unwrap(), "*\n");
+        assert_eq!(fs::read_dir(&runs).unwrap().count(), 2);
+        fs::remove_dir_all(runs.ancestors().nth(2).unwrap()).unwrap();
     }
 
     #[tokio::test]

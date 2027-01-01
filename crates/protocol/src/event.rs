@@ -168,6 +168,12 @@ pub struct Run {
     pub pull: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// What `--on` named, if it ran there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// The plugin of its sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// Who started it, or for whom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,

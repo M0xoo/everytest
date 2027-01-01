@@ -144,6 +144,8 @@ pub enum Left {
     Report,
     /// Something in a folder for results.
     Artifact,
+    /// A part of what is kept of a run.
+    Record,
     /// Another file that is new or not as it was sent.
     Changed,
 }

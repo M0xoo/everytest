@@ -379,7 +379,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "content" | "get" | "list" | "number" | "part" | "text");
+        let is_read = matches!(operation, "content" | "count" | "get" | "list" | "number" | "part" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -691,7 +691,7 @@ impl Remote {
 
     pub async fn member(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
         let helper = self.helper()?;
-        if TYPED_ARRAYS.contains(&&*self.kind) {
+        if self.has_numbers() {
             let index = builtins::index(&name.into());
             if let Some(found) = self.known(helper.turn.get(), name, index) {
                 return Ok(found);
@@ -701,6 +701,11 @@ impl Remote {
             }
         }
         helper.ask(world, "get", json!({ "id": self.id, "name": name })).await
+    }
+
+    /// Whether it is an array of numbers.
+    pub fn has_numbers(&self) -> bool {
+        TYPED_ARRAYS.contains(&&*self.kind)
     }
 
     /// What `member` answers, if that takes no question to Node.
@@ -827,6 +832,16 @@ pub async fn number(world: &Rc<World>, value: &Value) -> Flow<f64> {
         },
         None => Ok(super::builtins::to_number(value)),
     }
+}
+
+/// Runs a function that only looks at its arguments in Node, and answers what it returns if that is a plain value.
+pub async fn count(world: &Rc<World>, code: &str, arguments: &[Value]) -> Flow<Option<Value>> {
+    let helper = world.bridge.helper(world).await?;
+    let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
+    let Value::List(answer) = helper.ask(world, "count", json!({ "code": code, "args": arguments })).await? else {
+        return Ok(None);
+    };
+    Ok(answer.borrow().first().cloned())
 }
 
 /// Waits for a value that is still to come, wherever that is.

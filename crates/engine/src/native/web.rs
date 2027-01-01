@@ -103,6 +103,10 @@ impl Bytes {
         bytes
     }
 
+    pub fn length(&self) -> usize {
+        self.length.get()
+    }
+
     pub fn is_unread(&self) -> bool {
         self.is_unread.get()
     }

@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use everytest_language::Name;
+use everytest_language::{Function, Name};
 use everytest_protocol::Json;
 use serde::Deserialize;
 use serde_json::json;
@@ -13,7 +13,7 @@ use super::{
     builtins::Collection,
     frames::Frame,
     selector::{self, Part},
-    value::{Flow, Host, Local, Stop, Value},
+    value::{Flow, Host, Local, Scope, Stop, Value},
     values::{number, pack_with, unpack},
 };
 
@@ -103,14 +103,16 @@ pub fn in_page(world: &World, function: &Value) -> Flow<String> {
 pub fn code_of(world: &World, function: &Value) -> Flow<Name> {
     match function {
         Value::InPage(source) => Ok(Arc::clone(source)),
-        Value::Function(closure) => {
-            let span = closure.function.span;
-            let source = world.modules.source(closure.scope.file());
-            let code = source.get(span.start..span.end).and_then(everytest_playwright::function_for_page);
-            code.map(Name::from).ok_or_else(|| Stop::gap("giving the page this kind of function"))
-        }
+        Value::Function(closure) => code_in(world, &closure.function, &closure.scope),
         _ => Err(Stop::gap("giving the page something that is no function of the test")),
     }
+}
+
+/// The JavaScript of a function that was written in the file of `scope`.
+pub fn code_in(world: &World, function: &Function, scope: &Scope) -> Flow<Name> {
+    let source = world.modules.source(scope.file());
+    let code = source.get(function.span.start..function.span.end).and_then(everytest_playwright::function_for_page);
+    code.map(Name::from).ok_or_else(|| Stop::gap("giving the page this kind of function"))
 }
 
 /// What the plugin says about an answer that stayed in the page.

@@ -66,3 +66,43 @@ test('the number of a decimal from a package', () => {
   expect(Number(price)).toBe(3);
   expect(Number(made(NaN).price)).toBeNaN();
 });
+
+test('functions that go through an array', () => {
+  const array = made(70_000);
+  write(array, 69_999, 7);
+  const dark = (numbers: Uint8Array, limit: number): number | undefined => {
+    for (let at = 0; at < numbers.length; at++) if (numbers[at] < limit) return at;
+  };
+  expect([dark(array, 250), dark(array, 5), dark(Buffer.from(array), 250)]).toEqual([69_999, undefined, 69_999]);
+  function difference(a: Uint8Array, b: Uint8Array) {
+    let sum = 0;
+    let at = 0;
+    while (at < a.length) { sum += Math.abs(a[at] - b[at]); at += 1; }
+    return sum;
+  }
+  expect(difference(array, made(70_000))).toBe(248);
+
+  let calls = 0;
+  const counted = (numbers: Uint8Array) => { for (let at = 0; at < 3; at++) calls += numbers[at]; return calls; };
+  expect([counted(array), counted(array), calls]).toEqual([765, 1530, 1530]);
+  const clear = (numbers: Uint8Array) => { for (let at = 0; at < 3; at++) numbers[at] = 0; return numbers[0]; };
+  expect([clear(array), array[1], array[3]]).toEqual([0, 0, 255]);
+  const same = (numbers: Uint8Array) => { for (let at = 0; at < 1; at++) if (numbers[at] === 0) return numbers; };
+  expect(same(array) === array).toBe(true);
+  const wrong = (numbers: Uint8Array, limit?: any) => { for (let at = 0; at < 1; at++) if (limit.size > numbers[at]) return at; };
+  expect(() => wrong(array)).toThrow(TypeError);
+});
+
+test('looks at 32 million numbers in no time', () => {
+  test.setTimeout(10_000);
+  const hasInk = (rgba: Uint8Array) => {
+    for (let index = 0; index < rgba.length; index += 4) {
+      if (rgba[index] < 250 || rgba[index + 1] < 250 || rgba[index + 2] < 250) return true;
+    }
+    return false;
+  };
+  const picture = made(32_000_000);
+  expect(hasInk(picture)).toBe(false);
+  write(picture, 31_999_996, 0);
+  expect(hasInk(picture)).toBe(true);
+});

@@ -130,7 +130,9 @@ const logDouble = (double, kind) => {
   const { invoke } = double;
   double.invoke = function (run, self, given) {
     const alias = double.__alias;
-    logged({ name, message: `${alias ?? double.displayName ?? name}(${[...given].map(shownInCall).join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true });
+    const called = [kind, undefined].includes(double.displayName) ? 'function' : double.displayName;
+    const shown = [...[...given].slice(0, 3).map(shownInCall), ...(given.length > 3 ? ['...'] : [])];
+    logged({ name, message: `${alias ?? called}(${shown.join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true });
     return invoke.call(this, run, self, given);
   };
   return double;

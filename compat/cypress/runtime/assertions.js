@@ -335,7 +335,10 @@ const checkAssertion = ({ args: [chainer, ...given], name }, subject) => {
     return subject;
   }
   if (typeof chainer !== 'string') stop(`\`cy.${name}()\` must be passed a chainer or a callback. You passed: \`${describeSubject(chainer)}\``, { isFinal: true });
+  const before = state.said?.length;
   const { _obj: value } = inOldWords(() => apply(subject, chainer, given));
+  // Of several things that one of them says the log has the first.
+  state.said?.splice(before + 1);
   // What should not be there and is not goes on as `null`.
   if (/^not(\.\w+)*\.exist$/.test(chainer) && isJQuery(subject) && !subject.length) return null;
   return NOTHING_CHANGES.test(chainer) ? subject : value;

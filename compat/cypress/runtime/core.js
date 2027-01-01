@@ -403,15 +403,62 @@ const refetch = async (command, fetch, timeout, onFail) => {
   return value;
 };
 
+/** `cy.retry`, with which commands of plugins ask again themselves: what went wrong last is in `options.error`. */
+const askAgain = async (ask, options = {}) => {
+  const command = state.running.at(-1);
+  const { run } = state;
+  const now = pristine.now();
+  const timeout = options.timeout ?? setting('defaultCommandTimeout');
+  options._start ??= now;
+  options.total = now - options._start;
+  if (options.total >= timeout) {
+    const error = toError(options.error ?? '');
+    throw reworded(error, `Timed out retrying after ${timeout}ms: ${error.message}`);
+  }
+  // From here on it is the plugin that counts the time.
+  if (command) command.until = options._start + timeout + command.timeout;
+  await wait(options.interval ?? REPEATS.at(-1));
+  await page.stable();
+  return state.run === run ? ask() : new Promise(() => {});
+};
+
+/** `cy.verifyUpcomingAssertions`: holds what is said behind a command of a plugin against `subject`, and lets the plugin find another one until it holds. */
+const verifyUpcoming = async (subject, options = {}, { onRetry, onFail, ensureExistenceFor = 'dom' } = {}) => {
+  const command = state.running.at(-1);
+  // Commands that it has put in line stand between it and what is said behind.
+  const assertions = command.nested.length ? [] : command.assertions;
+  await null;
+  try {
+    if (ensureExistenceFor === 'dom' && !asksForExistence(assertions) && isJQuery(subject)) {
+      if (!subject.length) stop(`Expected to find element: \`${subject.selector ?? ''}\`, but never found it.`, { name: 'AssertionError' });
+      checkAttached(command, subject);
+    }
+    const given = hold(assertions, subject, command);
+    assertions.forEach((assertion) => (assertion.isDone = true));
+    if (assertions.length) command.keeps = given;
+    return subject;
+  } catch (thrown) {
+    const error = toError(thrown);
+    if (error.isFinal || error.isMissing) throw error;
+    onFail?.call(command, error, false, assertions);
+    options.error = error;
+    if (!onRetry) throw error;
+    return askAgain(onRetry, options);
+  }
+};
+
 /** Waits for a promise no longer than the command may take. */
 const limited = (promise, command) => {
   const limit = command.limit ?? command.timeout;
   if (command.limit === Infinity) return promise;
   return new Promise((resolve, reject) => {
-    const timer = pristine.setTimeout(
-      () => reject(new CypressError(command.expired?.(limit) ?? `\`cy.${command.name}()\` timed out after waiting \`${limit}ms\`.\n\nYour callback function returned a promise that never resolved.\n\nThe callback function was:\n\n${command.args.find((one) => typeof one === 'function') ?? ''}`)),
-      limit,
-    );
+    let timer;
+    const expire = () => {
+      const left = (command.until ?? 0) - pristine.now();
+      if (left > 0) timer = pristine.setTimeout(expire, left);
+      else reject(new CypressError(command.expired?.(limit) ?? `\`cy.${command.name}()\` timed out after waiting \`${limit}ms\`.\n\nYour callback function returned a promise that never resolved.\n\nThe callback function was:\n\n${command.args.find((one) => typeof one === 'function') ?? ''}`));
+    };
+    timer = pristine.setTimeout(expire, limit);
     Promise.resolve(promise).then(resolve, reject).finally(() => pristine.clearTimeout(timer));
   });
 };

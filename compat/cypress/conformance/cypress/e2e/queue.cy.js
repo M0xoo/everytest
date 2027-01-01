@@ -220,3 +220,39 @@ describe('an element goes on wrapped', () => {
     cy.focusOnIt('#a').type('x').should('have.value', 'x');
   });
 });
+
+describe('a promise next to commands', () => {
+  const kinds = {
+    'of the browser': (work) => new Promise((done) => done(work())),
+    'of Cypress': (work) => Cypress.Promise.try(work),
+    'of an async function': async (work) => work(),
+  };
+  const works = {
+    'with a value': () => {
+      cy.wrap('inside', { log: false });
+      return 'given';
+    },
+    'with nothing': () => {
+      cy.wrap('inside', { log: false });
+    },
+    'that waits for them': () => cy.wrap('inside', { log: false }),
+    'that gets them later': () => Cypress.Promise.delay(20).then(() => void cy.wrap('inside', { log: false })),
+  };
+  Cypress.Commands.add('alone', (run) => run());
+  Cypress.Commands.add('behindOne', { prevSubject: 'optional' }, (subject, run) => run());
+  const hands = {
+    'a command': (run) => cy.alone(run),
+    'a command with a subject': (run) => cy.wrap('subject').behindOne(run),
+    then: (run) => cy.wrap('subject').then(run),
+  };
+  for (const [hand, start] of Object.entries(hands))
+    for (const [kind, promise] of Object.entries(kinds))
+      for (const [what, work] of Object.entries(works))
+        it(`${hand}, ${kind}, ${what}`, () => {
+          cy.on('fail', (error) => note('failure', error.message.split('\n')[0]));
+          start(() => promise(work)).then((value) => note('behind', value));
+        });
+  it('with an assertion behind', () => {
+    cy.alone(() => Cypress.Promise.try(works['with a value'])).should('eq', 'inside');
+  });
+});

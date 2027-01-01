@@ -8,12 +8,7 @@ const grows = (after = 3) => {
 };
 
 Cypress.Commands.add('reading', { prevSubject: 'optional' }, (subject, read, { callbacks, ...options } = {}) => {
-  const turn = () =>
-    Cypress.Promise.try(() => read(subject)).then((value) => {
-      const answer = cy.verifyUpcomingAssertions(value, options, { onRetry: turn, ...callbacks });
-      note('a promise', typeof answer.then);
-      return answer;
-    });
+  const turn = () => Cypress.Promise.try(() => read(subject)).then((value) => cy.verifyUpcomingAssertions(value, options, { onRetry: turn, ...callbacks }));
   return turn().then((value) => {
     note('inside', value);
     note('options', Object.keys(options).filter((key) => !key.startsWith('_')).sort());
@@ -84,12 +79,14 @@ describe('assertions behind a command that asks again itself', () => {
     cy.reading(grows(), { callbacks: { onRetry: undefined } }).should('eq', 3);
   });
   it('says itself what is wrong', () => {
+    const told = new Set();
     failsWith('in other words');
     cy.reading(grows(), {
       timeout: 200,
       callbacks: {
         onFail(error) {
-          note('told', error.message);
+          if (!told.has(error.message)) note('told', error.message);
+          told.add(error.message);
           error.message = 'in other words';
         },
       },

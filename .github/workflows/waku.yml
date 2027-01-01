@@ -17,15 +17,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
-          for one in after:20fc7019edfde65f3ff43027af8e855b5cad8626; do
+          for one in before:135d374f99484543fb4d9d17b146c83ef00c11e6 after:cb8352547604143f9b1e490d31193ed847508297; do
             git checkout -qf "${one#*:}"
-            sed -i 's/{first} (and {} more)", more.len()/{first} ;; {}", more.join(" ;; ")/; s/const SHOWN: usize = 5;/const SHOWN: usize = 500;/' crates/engine/src/run.rs
-            test "$(git diff --numstat | cut -f1)" = 3
             cargo build --release --locked -p everytest -p everytest-chromium
-            git checkout -q .
             mkdir -p "built/${one%%:*}"
             cp target/release/everytest target/release/everytest-chromium "built/${one%%:*}/"
           done
+          if cmp built/before/everytest built/after/everytest; then exit 1; fi
           tar -cf built.tar built
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -40,7 +38,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: waku-list, recipe: waku, shard: '', node: 26.15.1, rounds: 0 }
+          - { name: waku-1, recipe: waku, shard: '1/4', node: 26.15.1, rounds: 6 }
+          - { name: waku-2, recipe: waku, shard: '2/4', node: 26.15.1, rounds: 6 }
+          - { name: waku-3, recipe: waku, shard: '3/4', node: 26.15.1, rounds: 6 }
+          - { name: waku-4, recipe: waku, shard: '4/4', node: 26.15.1, rounds: 6 }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,8 +60,6 @@ jobs:
           SHARD: ${{ matrix.shard }}
           RECIPE: ${{ matrix.recipe }}
           ROUNDS: ${{ matrix.rounds }}
-          TOOLS: everytest
-          LIST: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

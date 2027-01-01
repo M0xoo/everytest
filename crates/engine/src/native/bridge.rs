@@ -13,7 +13,7 @@ use std::{
     task::Poll,
 };
 
-use everytest_language::Name;
+use everytest_language::{Function, Name};
 use serde_json::{Map, Value as Json, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -25,7 +25,7 @@ use super::{
     World,
     bigint::Big,
     builtins, date,
-    interpret::{call_and_wait, start},
+    interpret::{call_on_and_wait, start},
     journal::perform,
     steps::record,
     value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
@@ -35,7 +35,7 @@ use crate::{
     door::{self, Door},
     node,
     output::Output,
-    runtime,
+    runtime, starting,
     worker::forward,
 };
 
@@ -81,6 +81,8 @@ struct Helper {
     _process: Child,
     outgoing: mpsc::UnboundedSender<Json>,
     next: Cell<u64>,
+    /// How often Node was given something to do. Until the next time, nothing changes there.
+    turn: Cell<u64>,
     waiting: RefCell<HashMap<u64, oneshot::Sender<Json>>>,
     /// Nothing more will come from Node.
     is_gone: Cell<bool>,
@@ -104,7 +106,32 @@ pub struct Remote {
     pub is_pending: bool,
     /// How often the helper told of it. It is kept there until all of them are taken back.
     received: Cell<u64>,
+    part: RefCell<Option<Part>>,
 }
+
+/// Some numbers of an array, as they are in one turn of the helper.
+struct Part {
+    turn: u64,
+    /// Of the whole array.
+    length: Value,
+    from: usize,
+    items: Vec<Value>,
+}
+
+/// Arrays of numbers, whose items are asked for many at once.
+const TYPED_ARRAYS: &[&str] = &[
+    "BigInt64Array",
+    "BigUint64Array",
+    "Float32Array",
+    "Float64Array",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+];
 
 impl Drop for Remote {
     fn drop(&mut self) {
@@ -171,7 +198,8 @@ impl Helper {
         let environment = environment_of(world);
         let named = environment.get(node::NAMED).map(Value::to_text);
         let program = node::program(named.as_deref());
-        let mut process = Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(start)
             .arg(script)
@@ -183,9 +211,8 @@ impl Helper {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Stop::error(node::complaint(&program)))?;
+            .kill_on_drop(true);
+        let mut process = starting::start(&mut command).map_err(|_| Stop::error(node::complaint(&program)))?;
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             tokio::task::spawn_local(forward(out, Output::Out, world.console.clone(), None));
             tokio::task::spawn_local(forward(err, Output::Err, world.console.clone(), None));
@@ -205,6 +232,7 @@ impl Helper {
             _process: process,
             outgoing,
             next: Cell::default(),
+            turn: Cell::default(),
             waiting: RefCell::default(),
             is_gone: Cell::default(),
             remotes: RefCell::default(),
@@ -242,6 +270,7 @@ impl Helper {
             message["env"] = changed.into();
             *known = environment;
         }
+        self.turn.set(self.turn.get() + 1);
         self.outgoing.send(message).map_err(|_| Stop::error("the helper in Node is gone"))
     }
 
@@ -277,7 +306,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "get" | "list" | "number" | "text");
+        let is_read = matches!(operation, "get" | "list" | "number" | "part" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -342,7 +371,8 @@ impl Helper {
                 json!({ "$": "object", "entries": entries.collect::<Flow<Vec<_>>>()? })
             }
             Value::Function(function) => {
-                json!({ "$": "callback", "id": self.callback(value), "is_async": function.function.is_async })
+                let Function { is_async, has_this, .. } = *function.function;
+                json!({ "$": "callback", "id": self.callback(value), "is_async": is_async, "has_this": has_this })
             }
             Value::Host(_) => {
                 if let Some(remote) = value.as_host::<Remote>() {
@@ -420,6 +450,7 @@ impl Helper {
             is_callable: holds("callable"),
             is_error: holds("error"),
             is_pending: holds("thenable"),
+            part: RefCell::default(),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
         Ok(Value::Host(remote))
@@ -469,13 +500,18 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
             world.blame(stop);
         }
         if let Some(call) = message["reply"].as_u64() {
+            let stands_still = message["stands_still"] == true;
             if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
                 let _ = waiting.send(message);
+            }
+            if !stands_still {
+                continue;
             }
             // Node stands still after an answer. This runs once the test waits for something, unless that is Node again.
             let asked = helper.next.get();
             tokio::task::spawn_local(async move {
                 if helper.next.get() == asked {
+                    helper.turn.set(helper.turn.get() + 1);
                     let _ = helper.outgoing.send(json!({ "go_on": true }));
                 }
             });
@@ -490,7 +526,8 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
                     let function = index.and_then(|index| helper.callbacks.borrow().get(index).cloned()).unwrap_or_default();
                     let arguments = callback["args"].as_array().into_iter().flatten();
                     let arguments = arguments.map(|argument| helper.unpack(argument)).collect::<Flow<Vec<_>>>()?;
-                    let value = call_and_wait(&world, &function, arguments).await?;
+                    let this = callback.get("this").map(|this| helper.unpack(this)).transpose()?;
+                    let value = call_on_and_wait(&world, &function, this, arguments).await?;
                     helper.pack(&value).map(|packed| (value, packed))
                 };
                 let mut outcome = pin!(tokio::task::unconstrained(outcome));
@@ -539,7 +576,44 @@ impl Remote {
     }
 
     pub async fn member(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
-        self.helper()?.ask(world, "get", json!({ "id": self.id, "name": name })).await
+        let helper = self.helper()?;
+        if TYPED_ARRAYS.contains(&&*self.kind) {
+            let index = builtins::index(&name.into());
+            if let Some(found) = self.known(helper.turn.get(), name, index) {
+                return Ok(found);
+            }
+            if let Some(index) = index {
+                return self.item(world, &helper, index).await;
+            }
+        }
+        helper.ask(world, "get", json!({ "id": self.id, "name": name })).await
+    }
+
+    /// An item or the length, if it came along with another item and Node did nothing since.
+    fn known(&self, turn: u64, name: &str, index: Option<usize>) -> Option<Value> {
+        let part = self.part.borrow();
+        let part = part.as_ref().filter(|part| part.turn == turn)?;
+        if name == "length" {
+            return Some(part.length.clone());
+        }
+        part.items.get(index?.checked_sub(part.from)?).cloned()
+    }
+
+    /// An item, for which those after it come along: a loop over a picture reads millions.
+    async fn item(&self, world: &Rc<World>, helper: &Rc<Helper>, index: usize) -> Flow<Value> {
+        const COUNT: usize = 1024;
+        // How often it has to ask depends on what else goes on.
+        helper.cannot_repeat(world);
+        let turn = helper.turn.get() + 1;
+        let found = helper.ask(world, "part", json!({ "id": self.id, "from": index, "count": COUNT })).await?;
+        let Value::List(found) = found else { return Ok(Value::Undefined) };
+        let (length, items) = match &found.borrow()[..] {
+            [length, items @ ..] => (length.clone(), items.to_vec()),
+            [] => return Ok(Value::Undefined),
+        };
+        let item = items.first().cloned().unwrap_or_default();
+        *self.part.borrow_mut() = Some(Part { turn, length, from: index, items });
+        Ok(item)
     }
 
     pub async fn set(&self, world: &Rc<World>, name: &str, value: &Value) -> Flow<()> {

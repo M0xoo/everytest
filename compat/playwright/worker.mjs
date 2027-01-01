@@ -81,12 +81,15 @@ function companyOf(test, project, index) {
 
 /** Whether a filter, a part of a path or a regular expression for one, is about a file. */
 function selects({ file }, path) {
-  if (path.includes(file)) return true;
-  try {
-    return new RegExp(file, 'i').test(path);
-  } catch {
-    return false;
-  }
+  // Windows knows two ways to write a path.
+  return [path, path.replaceAll(sep, '/')].some((spelled) => {
+    if (spelled.includes(file)) return true;
+    try {
+      return new RegExp(file, 'i').test(spelled);
+    } catch {
+      return false;
+    }
+  });
 }
 
 const writes = [process.stdout, process.stderr].map((stream) => stream.write.bind(stream));
@@ -290,7 +293,9 @@ class RunningTest {
   }
 
   obey(type, description) {
-    if (type === 'skip' || type === 'fixme') throw new Skipped(description ?? '');
+    const expected = { skip: 'skipped', fixme: 'skipped', fail: 'failed' }[type];
+    if (expected) this.info.expectedStatus = expected;
+    if (expected === 'skipped') throw new Skipped(description ?? '');
     if (type === 'fail') this.expected = 'failed';
     if (type === 'slow') this.setTimeout(this.limit * 3);
   }
@@ -777,7 +782,17 @@ const HANDLERS = {
       await stopped.run.finish();
       await stopped.leave();
     }
-    for (const { message } of await workerPool.tearDown()) current.connection.send({ not_cleaned_up: { why: message } });
+    const problems = await workerPool.tearDown();
+    // Now, as the engine may end the process once the connection is closed.
+    for (const listener of process.rawListeners('exit')) {
+      process.off('exit', listener);
+      try {
+        listener.call(process, 0);
+      } catch (error) {
+        problems.push(error);
+      }
+    }
+    for (const problem of problems) current.connection.send({ not_cleaned_up: { why: problem?.message ?? String(problem) } });
     await current.connection.end();
     process.exit(0);
   },

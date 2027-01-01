@@ -23,7 +23,7 @@ You need no Xcode project and no test bundle, only an app built for the simulato
 
 ## Its own simulators
 
-EveryTest makes simulators of its own, named `EveryTest 1 (iPhone 18 Pro)` and so on. They have no window. Yours are left alone unless `udid` names one.
+EveryTest makes simulators of its own, named `EveryTest 1 (iPhone 18 Pro)` and so on. They have no window, and Safari shows no tips over a page there. Yours are left alone unless `udid` names one.
 
 ## Choose a model
 

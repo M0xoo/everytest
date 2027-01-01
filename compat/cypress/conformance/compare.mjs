@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { PROJECTS } from './components.mjs';
 import { lines } from './options/lines.mjs';
 import { serve } from './server.mjs';
 import { begin, seenIn } from './witness.mjs';
@@ -57,8 +58,8 @@ async function everytest() {
     if (!one) unfinished.push(`line ${index + 1} of the options`);
     else others.push({ ...named(line, one), told: [] });
   }
-  for (const name of COMPONENTS) {
-    const one = await check(name, asComponents(name), 90, join(directory, 'components'));
+  for (const { name, folder, config } of PROJECTS) {
+    const one = await check(name, asComponents(config), 90, join(directory, folder));
     if (!one) unfinished.push(`the component tests with ${name}`);
     else others.push(named(`${name}: `, one));
   }
@@ -79,9 +80,7 @@ async function everytest() {
   }
   return others.reduce(joined, whole);
 }
-/** The projects with component tests. */
-const COMPONENTS = ['react', 'vue', 'broken', 'react-webpack', 'vue-webpack', 'broken-webpack', 'react-server'];
-const asComponents = (name) => ['--component', '--config-file', `${name}.config.js`];
+const asComponents = (config) => ['--component', '--config-file', config];
 const named = (prefix, one) => ({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${prefix}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${prefix}${entry.title}` })) });
 const joined = (all, more) => (more ? { ...all, effects: { ...more.effects, ...all.effects }, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
 const unfinished = [];
@@ -187,8 +186,8 @@ writeFileSync(opens, opening);
 
 plant();
 const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
-for (const [name, file] of [['react', 'react/effects.cy.jsx'], ['vue', 'vue/effects.cy.js'], ['react-webpack', 'react/effects.cy.jsx'], ['vue-webpack', 'vue/effects.cy.js'], ['react-server', 'react/effects.cy.jsx']]) {
-  const one = await check(`planted-${name}`, [...asComponents(name), file], 60, join(directory, 'components'));
+for (const { name, folder, config, effects: file } of PROJECTS.filter(({ effects }) => effects)) {
+  const one = await check(`planted-${name}`, [...asComponents(config), file], 60, join(directory, folder));
   for (const [test, end] of one?.tests ?? []) idle.tests.set(`${name}: ${test}`, end);
   Object.assign(idle.effects, one?.effects);
 }

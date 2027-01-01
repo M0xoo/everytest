@@ -1,4 +1,3 @@
-const { major } = require('../version');
-const { bundlers, project } = require('./project');
+const { bundlers, project, reactMount } = require('./project');
 
-module.exports = project('react', bundlers.withServer('@vitejs/plugin-react'), major < 14 ? 'cypress/react18' : 'cypress/react');
+module.exports = project('react', bundlers.withServer('@vitejs/plugin-react'), reactMount);

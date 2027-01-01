@@ -612,7 +612,7 @@ impl Worker {
             let shown = title.trim_end_matches(" hook").to_owned();
             let exceeded = move |time: Duration| format!("\"{shown}\" hook timeout of {}ms exceeded", time.as_millis());
             // It hears of what fails where nothing waits.
-            let alone = RunningTest::new(info.clone(), Duration::ZERO, |_, _| {});
+            let alone = RunningTest::new(info.clone(), Duration::ZERO, false, |_, _| {});
             *self.world.hook.borrow_mut() = Some(Rc::clone(&alone));
             let work = async {
                 tokio::select! {
@@ -705,7 +705,7 @@ impl Worker {
 
     fn running(&self, info: Value, limit: Duration) -> Rc<RunningTest> {
         let world = Rc::downgrade(&self.world);
-        RunningTest::new(info, limit, move |what, left| {
+        RunningTest::new(info, limit, self.world.console.is_debugged(), move |what, left| {
             if let Some(world) = world.upgrade() {
                 world.line.doing(what, left);
             }

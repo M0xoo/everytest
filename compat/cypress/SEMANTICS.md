@@ -191,3 +191,21 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
   A page that is missing is named with `/` and without its drive.
 - `configFile` is what `--config-file` says, as it was typed.
 - `--headed` and `--headless` together are an error. With `--headed`, `Cypress.browser` says `isHeaded`.
+
+## Tests of components (`components/`)
+
+Seen with React 18 in 13.17, 15.21 and 16.7, and with Vue 3 in 16.7.
+
+- The test file and the component share one window. All tests of a file share one page: what a test leaves in `window` or in the body is there in the next one. `localStorage`, `sessionStorage`, cookies and the size of the page begin anew.
+- The page is 500 by 500 pixels, unless the config says otherwise. It is `/__cypress/iframes/index.html?specPath=…`, made from `indexHtmlFile`. `baseUrl` is the server of the bundler, and its files are below `/__cypress/src/`.
+- `window` has `cy`, `Cypress`, `expect`, `assert`, `chai` and Mocha's functions, but neither `$` nor `_`.
+- A component goes away before the first `beforeEach` of the next test, not at the end of its own. That of the last test stays. A second `mount` takes the first component away, `rerender` keeps its state.
+- `mount` waits for its turn in the queue. In the log it is `mount` with `<Name ... />`, or `<Unknown ... />` without a name.
+- React: `mount` gives `component` and `rerender`, in 13 also `unmount`. Vue: `wrapper` and `component`.
+- Without `[data-cy-root]` in the page `mount` fails. A root that a test has removed is missing in the tests behind it too.
+- An error while React renders fails the test as one of the application. One in the `setup` of a Vue component comes out of `mount` as it is.
+- `cy.visit`, `cy.origin` and `cy.session` fail with "cy.visit from a component spec is not allowed".
+- `cy.reload` loads the test file again, which begins anew, without an end. EveryTest stops the test instead.
+- `testIsolation` cannot be set for a test.
+- A file that cannot be read or that throws is one failed test, "An uncaught error was detected outside of a test". The files behind it run.
+- Cypress 16 takes only Vite 8.

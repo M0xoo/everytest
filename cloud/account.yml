@@ -79,13 +79,14 @@ Resources:
                   - lambda:GetMicrovmImageVersion
                   - lambda:ListMicrovmImageVersions
                   - lambda:DeleteMicrovmImageVersion
-                  - lambda:TagResource
                 Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:everytest*'
-              # AWS knows no narrower resource for these two.
+              # AWS checks these with no narrower resource.
               - Effect: Allow
-                Action: lambda:CreateMicrovmImage
+                Action: ['lambda:CreateMicrovmImage', 'lambda:TagResource']
                 Resource: '*'
-                Condition: { StringEquals: { 'aws:RequestTag/project': everytest } }
+                Condition:
+                  StringEquals: { 'aws:RequestTag/project': everytest }
+                  'ForAllValues:StringEquals': { 'aws:TagKeys': [project] }
               - Effect: Allow
                 Action: lambda:PassNetworkConnector
                 Resource: '*'

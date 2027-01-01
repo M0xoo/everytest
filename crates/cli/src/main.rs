@@ -1,3 +1,4 @@
+mod appium;
 mod flows;
 mod mcp;
 
@@ -19,7 +20,7 @@ use everytest_engine::{
     Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
     plugin::farewell,
     profile::{Profile, Run, compare, trace},
-    session,
+    services, session, show,
 };
 use everytest_proof::prove::{Answer, Asked, TIMES};
 use everytest_remote as remote;
@@ -46,9 +47,19 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 33 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 34 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
+    /// Open the HTML report of the last run, or the one in a folder
+    ShowReport {
+        report: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        host: Option<String>,
+        #[arg(long, hide = true)]
+        port: Option<String>,
+    },
+    /// Answer tests that were written for Appium, in any language, in its place
+    Appium(appium::AppiumArgs),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
     /// Stop the background session that is kept ready for the next run in this folder
@@ -401,6 +412,21 @@ struct CheckArgs {
     /// name of a plugin
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
+    /// Reporters beside those of the config, separated by commas
+    #[arg(long, value_name = "NAMES")]
+    add_reporter: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    ui: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    ui_host: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    ui_port: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    debug: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    run_agents: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    update_source_method: Option<String>,
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
@@ -461,6 +487,8 @@ async fn act(command: Command, again: Again) -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match command {
         Command::Check(args) => check(*args, again).await,
+        Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
+        Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
@@ -599,9 +627,15 @@ impl Sandbox {
 /// Puts what `everytest.yml` asks for into `options`, and answers where. None without such a file.
 fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     // Looking for tests starts nothing.
-    let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
-    let Some(recipe) = recipe else { return Ok(None) };
+    let Some(recipe) = (if options.list { None } else { sandbox::find(directory)? }) else { return Ok(None) };
+    if !recipe.needs.is_empty() {
+        eprintln!("  ! `needs` of {} does nothing yet, so all tests run on the same machine", sandbox::FILE);
+    }
+    if recipe.is_empty() {
+        return Ok(None);
+    }
     options.ground = recipe.ground()?;
+    services::agree(&options.ground, &recipe.folder.join(sandbox::FILE))?;
     let given = recipe.secrets(&options.env)?;
     Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
 }
@@ -649,6 +683,9 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let proof = server::Proof::from_env();
+    if let Some(missing) = missing(&args) {
+        return Err(Error::Setup(missing));
+    }
     if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
@@ -859,6 +896,30 @@ fn seed(given: String) -> String {
     if given.is_empty() { (RandomState::new().build_hasher().finish() % 1_000_000_000).to_string() } else { given }
 }
 
+fn show_report(report: Option<&Path>, is_served: bool, directory: &Path) -> Result<bool> {
+    if is_served {
+        return Err(Error::Setup("no server is needed for the report, so --host and --port are not there".into()));
+    }
+    let file = show(report, directory, &env::vars().collect())?;
+    println!("  The report: {}", file.display());
+    Ok(true)
+}
+
+/// What `playwright test` has and we do not, with what there is instead.
+fn missing(args: &CheckArgs) -> Option<String> {
+    let interactive = "--headed shows the browser, and at a terminal a failed test stays open to carry on";
+    let all = [
+        ("--ui", &args.ui, interactive),
+        ("--ui-host", &args.ui_host, interactive),
+        ("--ui-port", &args.ui_port, interactive),
+        ("--debug", &args.debug, interactive),
+        ("--run-agents", &args.run_agents, "tests start no agents, and agents run tests with `everytest mcp`"),
+        ("--update-source-method", &args.update_source_method, "-u writes snapshots to files, and never into a test"),
+    ];
+    let (name, _, instead) = all.into_iter().find(|(_, given, _)| given.is_some())?;
+    Some(format!("EveryTest does not have {name}: {instead}"))
+}
+
 /// Whether to write in color, as Playwright decides it.
 fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
     let is_no = |name| ["0", "false"].contains(&variable(name).as_str());
@@ -932,6 +993,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         last_failed: args.last_failed,
         last_run: args.last_failed_file.map(|file| directory.join(file)),
         shuffle: args.shuffle.map(seed),
+        add_reporters: args.add_reporter.iter().flat_map(|names| names.split(',')).map(str::to_owned).collect(),
         only_changed: args.only_changed,
         changed: None,
         kept_back: Vec::new(),

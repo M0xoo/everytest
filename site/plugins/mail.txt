@@ -1,0 +1,4 @@
+expect(mail.to('ada@example.com')).toContainMessage() failed
+Expected: a message like {"subject":"Order 1043"}
+Received:
+  ada@example.com: {"from":"shop@example.com","subject":"Order 1042","text":"It is on its way."}

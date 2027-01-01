@@ -57,6 +57,22 @@ for (const size of SIZES) {
     expect(both.parts[0] === both.buffer).toBe(true);
   });
 
+  test(`expects something of a buffer of ${size} that nobody looked into`, async ({ page }) => {
+    expect([madeInNode(size), madeInNode(size)]).toHaveLength(2);
+    expect(madeInNode(size)).toEqual(Buffer.alloc(size, 1));
+    await expect(Promise.resolve(madeInNode(size))).resolves.toHaveLength(size);
+    await expect.poll(() => madeInNode(size)).toHaveLength(size);
+    const response = { status: () => 201, headers: () => ({ 'content-type': 'text/plain' }), body: async () => madeInNode(size) };
+    await page.route('**/answer', (route) => route.fulfill({ response: response as any }));
+    await page.route('**/start', (route) => route.fulfill({ body: '', contentType: 'text/html' }));
+    await page.goto('http://localhost/start');
+    const answer = await page.evaluate(async () => {
+      const given = await fetch('/answer');
+      return [given.status, (await given.arrayBuffer()).byteLength];
+    });
+    expect(answer).toEqual([201, size]);
+  });
+
   test(`sends a buffer of ${size} that Node made`, async ({ page }) => {
     const buffer = madeInNode(size);
     await test.info().attach('bytes', { body: buffer, contentType: 'application/octet-stream' });

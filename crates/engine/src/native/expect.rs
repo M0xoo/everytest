@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     World,
-    bridge::{Remote, only_local},
+    bridge::{self, Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, finish, wait},
@@ -582,6 +582,7 @@ impl Expectation {
             }
             (_, received) => received.clone(),
         };
+        bridge::read(world, std::slice::from_ref(&received)).await?;
         let matcher = self.matchers.borrow().get(method).cloned();
         if let Some(matcher) = matcher {
             return self.check_own(world, &matcher, received, method, arguments).await;

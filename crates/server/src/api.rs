@@ -453,6 +453,9 @@ pub struct Bounds {
 pub struct Runs {
     pub runs: Vec<Run>,
     pub more: bool,
+    /// What `before` has to be for the ones before these. Missing if there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
 }
 
 /// `GET /v1/accounts/{account}/tests?project=…&branch=…&test=…&runs=…`: how each test went in the last finished runs.

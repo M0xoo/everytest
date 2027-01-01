@@ -173,6 +173,18 @@ Nothing is made for the log unless somebody listens to `log:added` or `log:chang
 - A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.
 - Not told by EveryTest: requests of the page (`request` with `event: true`), `page load`, `new url` and `form sub`, and what is inside `session`.
 
+## What a reporter hears (`options/reporter.js`)
+
+A reporter is made for each file, with the runner and `{ reporterOptions }` alone. Those of the command line have their kinds: `yes=true` is no text.
+
+- The events are `start`, `suite`, `test`, `hook`, `hook end`, `pass`, `fail`, `pending`, `retry`, `test end`, `suite end`, `end`. The file itself is a suite without a title. A suite without tests is not told.
+- `pass` comes after the hooks of `afterEach`, `fail` and `retry` before them.
+- The last test of a suite with an `after` ends when that is over. When it fails, `fail` is told of `"after all" hook for "title"`, and there is no `pass`.
+- A test that is skipped is `pending` and then `test`, without an end. One that skips itself has both, and its hooks.
+- After a hook that fails, the tests that are left out are not told.
+- `before` and `after` run also in a suite whose tests are all skipped. A `before` that fails is the failure of the first test, also of one that is skipped or has no body. The hooks inside a `describe.skip` do not run.
+- `done` is called with 0 failures, however many there are, and the run goes on when it calls back.
+
 ## Windows, and a window (`options/`)
 
 - On Windows `Cypress.spec.relative`, `projectRoot` and the folders are written with `\`, `absolute` and `relativeToCommonRoot` with `/`.

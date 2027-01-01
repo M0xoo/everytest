@@ -790,6 +790,45 @@ fn the_runs_of_a_team_can_be_limited_and_go_back_in_time() {
 }
 
 #[test]
+fn a_test_over_time_says_since_when_it_fails_and_opens_there() {
+    let (mut answers, root) = team_answers();
+    let went = |verdict: &str, error: Value| json!({ "verdict": verdict, "duration": 900.0, "error": error });
+    let test = |id: &str, title: &str, runs: Value| json!({ "test": id, "project": "", "file": "a.spec.ts", "line": 5, "titles": [title], "runs": runs });
+    let passed = went("passed", Value::Null);
+    let tests = json!({
+        "runs": [team_run("r_2", 2, 60, &json!({ "state": "failed", "failed": 1 })), team_run("r_1", 1, 120, &json!({})), team_run("r_0", 0, 180, &json!({}))],
+        "tests": [
+            test("opens", "opens", json!([passed, went("flaky", "Error: late".into()), null])),
+            test("saves", "saves for later", json!([went("failed", "Error: no answer".into()), went("failed", "Error: no answer".into()), passed])),
+        ],
+    });
+    answers.insert(0, ("/v1/accounts/tinmug/tests?project=shop", tests));
+    let mut window = team_window(answers);
+    window.click_by_role("button", "Tests");
+    window.frame(1.0);
+    assert!(
+        shows(&window, "option", "saves for later, fails since run 1") && shows(&window, "option", "opens, second try, 1 of 2")
+    );
+    for said in ["“saves for later” fails since run 1.", "shop, the last 3 runs", "No answer", "2 of 2"] {
+        assert!(reads(&window, said), "{said}");
+    }
+    assert!(shows(&window, "button", "Run 1, began to fail") && shows(&window, "button", "Run 0, passed"));
+    window.update(|state, _| state.step_through_team(false));
+    window.frame(2.0);
+    assert!(reads(&window, "“opens” passed only on a second try in 1 of 2 runs."));
+    window.click_by_role("option", "saves for later, fails since run 1");
+    window.frame(3.0);
+    window.click_by_role("button", "Open the last one");
+    window.update(|state, _| state.wait_for_opened());
+    window.frame(4.0);
+    assert_eq!(window.state.selected.as_deref(), Some("saves"));
+    window.click_by_role("button", "Back to the team");
+    window.frame(5.0);
+    assert!(reads(&window, "“saves for later” fails since run 1."));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn says_what_to_do_when_nobody_is_signed_in() {
     let mut state = State::default();
     state.team.places = Some(Vec::new());

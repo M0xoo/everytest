@@ -139,6 +139,56 @@ pub struct Project {
     pub failing: usize,
 }
 
+/// How each test of a project went in its last runs, which come newest first.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Tests {
+    pub runs: Vec<Run>,
+    pub tests: Vec<OverTime>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OverTime {
+    pub test: String,
+    pub file: String,
+    pub line: u32,
+    pub titles: Vec<String>,
+    /// One for each run, missing where it was not among the tests.
+    pub runs: Vec<Option<Outcome>>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Outcome {
+    pub verdict: Verdict,
+    pub duration: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verdict {
+    Passed,
+    Flaky,
+    Failed,
+    Aside,
+    Skipped,
+    NotRun,
+    #[serde(other)]
+    Other,
+}
+
+impl Verdict {
+    pub fn said(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Flaky => "passed on a second try",
+            Self::Failed => "failed",
+            Self::Aside => "set aside",
+            Self::Skipped => "skipped",
+            Self::NotRun | Self::Other => "did not run to its end",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Runs {
     pub runs: Vec<Run>,
@@ -204,6 +254,12 @@ impl Server {
     /// What the newest run of each project and branch says.
     pub fn fixes(&self, account: &str) -> Result<Fixes, Problem> {
         self.ask(&format!("/v1/accounts/{account}/fixes"), &[])
+    }
+
+    pub fn tests(&self, account: &str, project: &str, branch: Option<&str>) -> Result<Tests, Problem> {
+        let branch = branch.map(|branch| ("branch", branch));
+        let asked: Vec<_> = [("project", project)].into_iter().chain(branch).collect();
+        self.ask(&format!("/v1/accounts/{account}/tests"), &asked)
     }
 
     pub fn run(&self, id: &str) -> Result<Run, Problem> {

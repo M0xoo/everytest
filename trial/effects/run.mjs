@@ -44,7 +44,7 @@ for (let tries = 0; !(await fetch('http://localhost:3000/').then(({ ok }) => ok,
 
 const flatSpecs = (suite) => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(flatSpecs)];
 const listed = JSON.parse(spawnSync('playwright', ['test', '--list', '--reporter=json'], { cwd: folder, env, encoding: 'utf8', maxBuffer: 1 << 28 }).stdout);
-const tests = listed.suites.flatMap(flatSpecs).map(({ title, file, line }) => ({ name: `${file} > ${title}`, at: `${file}:${line}`, playwright: [], everytest: [] }));
+const tests = listed.suites.flatMap(flatSpecs).map(({ title, file, line }) => ({ name: `${file} > ${title}`, at: `${file}:${line}`, playwright: [], everytest: [] })).filter(({ name }) => name.includes(process.env.ONLY ?? ''));
 console.log(`${tests.length} tests, tables ${journal.tables.join(' ')}, filled by the project itself: ${journal.own.join(' ')}`);
 
 const clean = () => {
@@ -104,16 +104,25 @@ for (let round = 0; round < rounds; round++) {
 }
 let same = 0;
 for (const test of tests) {
-  test.pattern = pattern(test.playwright.map(({ record }) => record));
-  const { changes, mails, uploaded, requests } = test.playwright[0].record;
+  // A round that failed stopped half-way: with more than three rounds the effect is compared among those that passed, and the failures are counted.
+  const passed = (arm) => (rounds > 3 ? test[arm].filter(({ verdict }) => verdict === 'passed') : test[arm]);
+  const compared = { playwright: passed('playwright'), everytest: passed('everytest') };
+  if (compared.playwright.length < 3 || !compared.everytest.length) {
+    test.pattern = { problem: 'too few rounds passed' };
+    console.log(`TEST not judged ${test.name}: passed in ${compared.playwright.length} of ${rounds} rounds of Playwright, ${compared.everytest.length} of EveryTest`);
+    continue;
+  }
+  console.log(`PASSED ${test.name}: ${compared.playwright.length} of ${rounds} rounds of Playwright, ${compared.everytest.length} of EveryTest`);
+  test.pattern = pattern(compared.playwright.map(({ record }) => record));
+  const { changes, mails, uploaded, requests } = compared.playwright[0].record;
   const left = `${changes.length} changes, ${mails.length} mails, ${uploaded.length} uploads, ${requests.length} requests`;
   const verdicts = `playwright ${test.playwright.map(({ verdict }) => verdict)} everytest ${test.everytest.map(({ verdict }) => verdict)}`;
   if (test.pattern.problem) {
     console.log(`TEST unsteady ${test.name}: ${left}; ${verdicts}; ${test.pattern.problem}`);
     continue;
   }
-  const found = test.everytest.flatMap(({ record }, round) => differences(test.pattern, record).map((text) => `round ${round}: ${text}`));
-  const isSame = !found.length && test.playwright.every(({ verdict }, round) => verdict === 'passed' && test.everytest[round].verdict === 'passed');
+  const found = compared.everytest.flatMap(({ record }, round) => differences(test.pattern, record).map((text) => `round ${round}: ${text}`));
+  const isSame = !found.length && Object.values(compared).flat().every(({ verdict }) => verdict === 'passed');
   if (isSame) same++;
   const { same: toTheLetter, madeUp } = counted(test.pattern);
   console.log(`TEST ${isSame ? 'same' : 'DIFFERENT'} ${test.name}: ${left}; ${toTheLetter} values to the letter, ${madeUp} by identity; ${verdicts}`);

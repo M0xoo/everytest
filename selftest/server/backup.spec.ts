@@ -1,6 +1,6 @@
 // What a server keeps outlives its computer, an update and a mistake.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dynamo } from './aws';
 import { enter, ended, everytest, expect, onlyWithFile, SECRET, serve, started, test as base, type Server } from './team';
@@ -74,7 +74,7 @@ test('refuses half a backup, and leaves what is there', async ({ own, act, perso
   expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
 });
 
-test('an update keeps a copy of what was there, and an older version refuses what is newer', async ({ own, act, person, request }) => {
+test('an update keeps a copy of what was there, and an older version refuses what is newer', async ({ own, act, person, request, terminal }) => {
   onlyWithFile(own.folder);
   const rosa = await enter(own, person, request, 'rosa');
   await own.stop();
@@ -85,6 +85,17 @@ test('an update keeps a copy of what was there, and an older version refuses wha
   await own.start();
   expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
   expect(existsSync(join(own.folder, 'before-update/about.json'))).toBe(true);
+
+  // Who starts the old version again keeps the only copy from before the update.
+  const about = join(own.folder, 'before-update/about.json');
+  const version = (await terminal.exec([everytest, '--version'])).stdout.trim().split(' ')[1];
+  expect(JSON.parse(readFileSync(about, 'utf8'))).toEqual({ format: 1, by: '0.0.0' });
+  await own.stop();
+  writeFileSync(about, JSON.stringify({ format: 1, by: version }));
+  by('99.0.0', 1);
+  const { mtimeMs } = statSync(join(own.folder, 'before-update/entries'));
+  await own.start();
+  expect(statSync(join(own.folder, 'before-update/entries')).mtimeMs).toBe(mtimeMs);
 
   await own.stop();
   by('99.0.0', 2);
@@ -124,16 +135,39 @@ test('an update needs no folder where the storage makes no backups', async ({ sh
   expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
 });
 
+test('restore finds the copy of an update from anywhere, and says when a backup belongs to somebody else', async ({ shape, own, act, person, request, terminal }, info) => {
+  test.skip(shape === 'aws', 'its own service makes the backups');
+  const rosa = await enter(own, person, request, 'rosa');
+  expect((await act('backup', '--to', 'before-update')).exitCode).toBe(0);
+  await own.stop();
+  const elsewhere = info.outputPath('elsewhere');
+  mkdirSync(elsewhere, { recursive: true });
+  const restore = () => terminal.exec([everytest, 'server', 'restore', join(own.folder, 'server.yml'), '--from', 'before-update', '--replace'], { cwd: elsewhere, env: own.env });
+  if (process.platform !== 'win32') {
+    const copy = join(own.folder, 'before-update');
+    chmodSync(copy, 0o000);
+    const closed = await restore();
+    chmodSync(copy, 0o700);
+    expect(closed.exitCode).not.toBe(0);
+    expect(closed.stderr).toContain('belongs to somebody else');
+  }
+  const done = await restore();
+  expect(done.exitCode, done.stderr).toBe(0);
+  expect(readdirSync(elsewhere)).toEqual([]);
+  await own.start();
+  expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
+});
+
 test('check says what works, and what does not', async ({ own, act }) => {
   const well = await act('check');
   expect(well.exitCode, well.stdout).toBe(0);
-  for (const line of ['✓ server', '✓ address', '✓ storage', '✓ sign-in with stand-in', '✓ machines']) expect(well.stdout).toContain(line);
+  for (const line of ['✓ server', '✓ address', '✓ storage', '✓ sign-in with stand-in', '✓ ci with stand-in', '✓ machines']) expect(well.stdout).toContain(line);
 
   const config = join(own.folder, 'server.yml');
   writeFileSync(config, `${readFileSync(config, 'utf8')}address: https://tests.invalid\n`);
   const lost = await act('check');
   expect(lost.exitCode).toBe(1);
-  expect(lost.stdout).toContain('✗ address: cannot reach https://tests.invalid');
+  expect(lost.stdout).toMatch(/✗ address: cannot reach https:\/\/tests\.invalid.*correct `address` in server\.yml/);
   await own.stop();
   expect((await act('check')).stdout).toContain('✗ server: nothing listens');
 });
@@ -141,6 +175,18 @@ test('check says what works, and what does not', async ({ own, act }) => {
 test('check notices a client secret that the service refuses', async ({ own, terminal }) => {
   const { stdout, exitCode } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: { ...own.env, STAND_IN_SECRET: 'another' } });
   expect(exitCode).toBe(1);
-  expect(stdout).toContain('✗ sign-in with stand-in');
+  expect(stdout).toMatch(/✗ sign-in with stand-in: the client or its secret is wrong \(invalid_client.*It is `stand-in` in server\.yml/);
   expect(stdout).not.toContain('another');
+});
+
+test('check notices a CI service that cannot be reached, or is not known', async ({ own, act }) => {
+  const config = join(own.folder, 'server.yml');
+  const before = readFileSync(config, 'utf8');
+  const ci = (what: string) => writeFileSync(config, before.replace(/^( {2}stand-in: \{ plugin: oidc, ).*$/m, `$1${what} }`));
+  ci('issuer: "http://127.0.0.1:9", repository: repository, id: repository_id');
+  const { stdout, exitCode } = await act('check');
+  expect(exitCode).toBe(1);
+  expect(stdout).toMatch(/✗ ci with stand-in: cannot reach http:\/\/127\.0\.0\.1:9\/\.well-known\/openid-configuration: .*refused.*It is `stand-in` below `ci` in server\.yml/i);
+  ci('service: gitlub');
+  expect((await act('check')).stdout).toMatch(/✗ ci with stand-in: .*gitlub/);
 });

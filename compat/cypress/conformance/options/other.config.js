@@ -11,7 +11,7 @@ const written = () => {
       .replace(/(time|timestamp)="[^"]*"/g, '$1="…"')
       .replace(/"(duration|start|end)": ?("[^"]*"|\d+)/g, '"$1":"…"')
       // Each prints the code of a test with its own quotes and lines.
-      .replace(/("code": )"((?:[^"\\]|\\.)*)"/g, (_, name, code) => `${name}"${code.replace(/\\[nt"]|['\s]/g, '')}"`)
+      .replace(/("code": )"((?:[^"\\]|\\.)*)"/g, (_, name, code) => `${name}"${code.replace(/\\[nt"]|['()\s]/g, '')}"`)
       .replace(/(\n|\\n)\s+at .*?(?=\n|\\n|"|\]\])/g, '')
       .replaceAll(JSON.stringify(__dirname).slice(1, -1), '');
   return readdirSync(folder).map((name) => [name.replace(/[0-9a-f]{32}/, 'hash'), steady(readFileSync(join(folder, name), 'utf8'))]).sort((one, other) => (one.join() < other.join() ? -1 : 1));

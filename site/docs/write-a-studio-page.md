@@ -55,7 +55,7 @@ Comes once, after `open`. Name the pages for the side bar:
 { "id": 3, "result": { "pages": [{ "id": "tickets", "name": "Tickets" }] } }
 ```
 
-With `"replaces": "fixes"` a page takes the place of `To fix`. `tests` and `machines` can be replaced too, and the list of runs cannot. The person is asked first.
+With `"replaces": "fixes"` a page takes the place of `To fix`. `tests` and `machines` can be replaced too, and the list of runs cannot. Studio shows it below the others until the person presses `Use it for “To fix”`.
 
 ### page
 
@@ -85,7 +85,7 @@ Texts are shown as they are, without HTML. A block or a field that Studio does n
 
 ### about
 
-A run or a test is open. `params` has the `run` and its `commit` if they are known, and `test` if it is about one:
+A run or a test is open. `params` has the `run` of a server, its `project` there and its `commit`, if they are known, and `test` if it is about one. Its `status` is `passed` or `failed`:
 
 ```json
 { "id": 5, "method": "call", "session": 1, "action": "about", "params": { "run": "r_…", "test": { "file": "checkout.spec.ts", "line": 4, "titles": ["places an order"], "status": "failed", "error": "no element matches" } } }

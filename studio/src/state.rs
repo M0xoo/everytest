@@ -20,6 +20,7 @@ use rune::{AppHandle, FileDialogOptions, Image, ImageCache, TextEdit, Tx};
 use crate::{
     code::{self, Line},
     model::{Look, Status, Step, Test, about, short},
+    pages::Pages,
     past::{End, Folder, Past, Runs},
     runner::{self, News, Run},
     saves,
@@ -103,6 +104,7 @@ pub struct State {
     pub opened: Option<Opened>,
     openings: usize,
     pub team: Team,
+    pub pages: Pages,
     keeper: Option<Arc<dyn Runs>>,
     /// What the last run in this window calls itself.
     pub current: Option<String>,
@@ -164,6 +166,7 @@ impl Default for State {
             opened: None,
             openings: 0,
             team: Team::default(),
+            pages: Pages::default(),
             keeper: None,
             current: None,
             run: None,
@@ -198,7 +201,7 @@ impl Default for State {
 }
 
 /// Where the folders that were open are noted.
-fn notes() -> Option<PathBuf> {
+pub fn notes() -> Option<PathBuf> {
     let home = env::home_dir()?;
     let folder = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
@@ -263,6 +266,10 @@ impl State {
         }
         self.root = Some(root);
         self.list();
+        // The plugins with pages are programs of their own, and tests start them themselves.
+        if self.handle.is_some() {
+            self.start_pages();
+        }
     }
 
     pub fn ask_for_folder(&mut self, tx: &mut Tx) {
@@ -309,6 +316,11 @@ impl State {
     }
 
     // --- earlier runs ---
+
+    /// What a file is called in the project.
+    pub fn name_of(&self, file: &Path) -> String {
+        file.strip_prefix(&self.base).unwrap_or(file).to_string_lossy().replace('\\', "/")
+    }
 
     fn swap(&mut self, shows: &mut Shows) {
         swap(&mut self.base, &mut shows.base);

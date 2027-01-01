@@ -70,7 +70,7 @@ pub enum Own {
     Unknown,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
     pub page: String,
     /// From the [`Target::Page`] that led here.
@@ -87,11 +87,14 @@ pub struct Page {
 }
 
 /// What `about` is asked for.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Subject {
     /// The run of a server; one on this computer has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// What the server calls the project of the run, which may be another one than that of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// Without it, the whole run is meant.
@@ -99,12 +102,12 @@ pub struct Subject {
     pub test: Option<Test>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Test {
     pub file: String,
     pub line: u32,
     pub titles: Vec<String>,
-    /// As in `ended` of the [events](crate::event), such as `passed` or `failed`.
+    /// `passed` or `failed`.
     pub status: String,
     /// Why it failed, without secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]

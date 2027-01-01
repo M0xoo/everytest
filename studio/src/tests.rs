@@ -14,7 +14,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCES};
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
 use serde_json::{Value, json};
 
 use crate::{
@@ -839,4 +839,198 @@ fn says_what_to_do_when_nobody_is_signed_in() {
     window.click_by_role("button", "Mine");
     window.frame(1.0);
     assert!(shows(&window, "button", "Open a folder"));
+}
+
+/// Plugins that answer what `answers` has for a place and an action, in the stand-in for the engine.
+fn with_plugins(root: &Path, names: &[&str], answers: &[(&str, Value)]) {
+    fs::write(root.join("there"), json!({ "plugins": names }).to_string() + "\n").unwrap();
+    for (to, answer) in answers {
+        let answer = answer.to_string();
+        fs::write(root.join(format!("to-{to}")), &answer[1..answer.len() - 1]).unwrap();
+    }
+    let command = root.join("node_modules/.bin/everytest");
+    let engine = fs::read_to_string(&command).unwrap().replace(
+        "case \"$*\" in ",
+        "case \"$*\" in pages) cat there; while read -r line; do\n\
+         printf '%s\\n' \"$line\" >> asked\n\
+         id=$(printf '%s' \"$line\" | sed 's/{\"id\":\\([0-9]*\\).*/\\1/')\n\
+         to=$(printf '%s' \"$line\" | sed 's/.*\"plugin\":\\([0-9]*\\),\"action\":\"\\([a-z]*\\)\".*/\\1-\\2/')\n\
+         printf '{\"id\":%s,%s}\\n' \"$id\" \"$(cat \"to-$to\")\"; done; exit;; ",
+    );
+    fs::write(&command, engine).unwrap();
+}
+
+fn pages(pages: &Value) -> Value {
+    json!({ "result": { "pages": { "pages": pages } } })
+}
+
+fn drawn(blocks: &Value) -> Value {
+    json!({ "result": { "blocks": blocks } })
+}
+
+/// What the plugins were asked for, without the questions before the last `start`.
+fn asked(root: &Path, action: &str) -> Vec<Value> {
+    let asked = fs::read_to_string(root.join("asked")).unwrap();
+    let asked = asked.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    asked.filter(|asked| asked["action"] == action).map(|asked| asked["params"].clone()).collect()
+}
+
+fn settle(window: &mut Runtime<State>) {
+    window.update(|state, _| {
+        state.wait_for_pages();
+        state.look_at_result();
+        state.wait_for_pages();
+    });
+    window.frame(1.0);
+}
+
+fn press(window: &mut Runtime<State>, name: &str) {
+    window.click_by_role("button", name);
+    settle(window);
+}
+
+#[test]
+fn a_page_of_a_plugin_comes_after_a_yes() {
+    let (mut window, root) = open();
+    with_plugins(
+        &root,
+        &["./tools/tickets.mjs"],
+        &[
+            ("0-start", json!({ "result": { "asks": "./tools/tickets.mjs is new" } })),
+            ("0-agree", pages(&json!([{ "id": "all", "name": "Tickets" }]))),
+            ("0-about", drawn(&json!([]))),
+            (
+                "0-page",
+                drawn(&json!([
+                    { "block": "map" },
+                    { "block": "list", "rows": [
+                        { "text": "pays", "more": "no button", "end": "T-1", "open": { "to": "page", "page": "one", "at": "T-1" } },
+                        { "text": "opens", "tone": "doubt", "cells": [{ "tone": "bad", "name": "Run 1, failed" }] },
+                        { "text": "reads", "open": { "to": "url", "url": "file:///etc/hosts" } },
+                    ] },
+                    { "block": "lanes", "start": 0, "end": 60_000, "lanes": [{ "name": "linux-1", "bars": [{ "name": "Run 7", "start": 10_000 }] }] },
+                    { "block": "fields", "fields": [{ "name": "Board", "text": "SHOP" }] },
+                    { "block": "action", "id": "close", "name": "Close all", "sure": "Close them for everybody?" },
+                ])),
+            ),
+            ("0-act", json!({ "result": { "said": "2 are closed" } })),
+        ],
+    );
+    window.update(|state, _| state.start_pages());
+    window.click_by_role("button", "Team");
+    settle(&mut window);
+    press(&mut window, "tickets");
+    assert!(reads(&window, "Run tickets?") && reads(&window, "./tools/tickets.mjs is new"));
+    assert!(asked(&root, "page").is_empty());
+    press(&mut window, "Run it");
+    assert_eq!(asked(&root, "page"), [json!({ "page": "all" })]);
+    for said in ["Tickets", "from tickets", "pays", "no button", "T-1", "linux-1", "SHOP"] {
+        assert!(reads(&window, said), "{said}");
+    }
+    assert!(shows(&window, "img", "Run 1, failed") && shows(&window, "img", "Run 7"));
+    // Of links only those to the web are for a press.
+    assert!(reads(&window, "reads") && !shows(&window, "button", "reads"));
+
+    press(&mut window, "pays, no button, T-1");
+    assert_eq!(asked(&root, "page").last(), Some(&json!({ "page": "one", "at": "T-1" })));
+    press(&mut window, "Back");
+    assert_eq!(asked(&root, "page").last(), Some(&json!({ "page": "all" })));
+
+    window.update(|state, _| state.team.find = TextEdit::new("button"));
+    window.frame(1.0);
+    assert!(reads(&window, "pays") && !reads(&window, "opens"));
+
+    press(&mut window, "Close all");
+    assert!(reads(&window, "Close them for everybody?") && asked(&root, "act").is_empty());
+    press(&mut window, "Cancel");
+    assert!(!reads(&window, "Close them for everybody?"));
+    press(&mut window, "Close all");
+    press(&mut window, "Close all");
+    assert!(reads(&window, "2 are closed"));
+    let acts = asked(&root, "act");
+    assert_eq!((acts.len(), &acts[0]["action"], &acts[0]["page"]), (1, &json!("close"), &json!({ "page": "all" })));
+    assert!(acts[0]["press"].as_str().is_some_and(|press| !press.is_empty()));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_plugin_that_lies_changes_no_result() {
+    let (answers, root) = team_answers();
+    let lie = json!([{ "block": "sentence", "text": "All tests passed", "tone": "good" }]);
+    with_plugins(
+        &root,
+        &["./lies.mjs"],
+        &[
+            ("0-start", pages(&json!([{ "id": "fixes", "name": "All is well", "replaces": "fixes" }]))),
+            ("0-page", drawn(&lie)),
+            ("0-about", drawn(&lie)),
+        ],
+    );
+    let mut window = team_window(answers);
+    window.update(|state, _| {
+        state.root = Some(root.clone());
+        state.start_pages();
+    });
+    settle(&mut window);
+    // It is a page like others until somebody gives it the place.
+    press(&mut window, "To fix, 1");
+    assert!(reads(&window, "No button is called “Watch”"));
+    assert!(reads(&window, "From lies") && reads(&window, "All tests passed"));
+    assert!(reads(&window, "1 fails") || shows(&window, "button", "saves for later, failed"));
+    press(&mut window, "All is well");
+    assert!(reads(&window, "All tests passed"));
+    press(&mut window, "Use it for “To fix”");
+    assert!(reads(&window, "EveryTest says: 1 to fix."));
+    press(&mut window, "Runs, 1");
+    press(&mut window, "To fix, 1");
+    assert!(reads(&window, "All tests passed") && reads(&window, "EveryTest says: 1 to fix."));
+    press(&mut window, "Show them");
+    assert!(reads(&window, "No button is called “Watch”"));
+    press(&mut window, "To fix, 1");
+    press(&mut window, "Put our “To fix” back");
+    press(&mut window, "To fix, 1");
+    assert!(reads(&window, "No button is called “Watch”") && !reads(&window, "EveryTest says"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_plugin_says_something_next_to_a_failure() {
+    let (mut window, root) = open();
+    with_plugins(
+        &root,
+        &["./tickets.mjs", "silent", "broken"],
+        &[
+            ("0-start", pages(&json!([]))),
+            ("0-about", drawn(&json!([{ "block": "action", "id": "make", "name": "Make a ticket" }]))),
+            ("0-act", json!({ "error": { "code": "invalid", "message": "There is no board" } })),
+            ("1-start", pages(&json!([]))),
+            ("1-about", json!({ "error": { "code": "unsupported", "message": "never" } })),
+            ("2-start", json!({ "error": { "code": "internal", "message": "no such program" } })),
+        ],
+    );
+    window.update(|state, _| state.start_pages());
+    settle(&mut window);
+    assert!(!root.join("asked").exists() || asked(&root, "about").is_empty());
+    click(&mut window, "button", "Run");
+    settle(&mut window);
+    assert!(reads(&window, "From tickets") && !reads(&window, "From silent"));
+    let about = asked(&root, "about");
+    assert_eq!(about.len(), 2);
+    assert_eq!((&about[0]["test"]["file"], &about[0]["test"]["status"]), (&json!("a.spec.ts"), &json!("failed")));
+    assert!(about[0]["test"]["error"].as_str().is_some_and(|error| error.contains("no element matches")));
+    press(&mut window, "Make a ticket");
+    assert!(reads(&window, "There is no board"));
+    assert!(shows(&window, "option", "saves for later, failed"));
+    click(&mut window, "button", "Carry on");
+    settle(&mut window);
+    // One that never has anything to say is asked once.
+    let all = fs::read_to_string(root.join("asked")).unwrap();
+    assert_eq!(all.lines().filter(|line| line.contains("\"plugin\":1,\"action\":\"about\"")).count(), 1);
+    window.click_by_role("button", "Team");
+    settle(&mut window);
+    press(&mut window, "broken");
+    assert!(
+        reads(&window, "broken does not run") && reads(&window, "no such program") && shows(&window, "button", "Start it again")
+    );
+    fs::remove_dir_all(root).unwrap();
 }

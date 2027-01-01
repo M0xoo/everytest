@@ -313,7 +313,7 @@ fn strip(paint: Paint, test: &OverTime, runs: &[Run], wide: f32) -> El {
     strip
 }
 
-fn mark(paint: Paint, verdict: Verdict, wide: f32) -> El {
+pub fn mark(paint: Paint, verdict: Verdict, wide: f32) -> El {
     let mark = el().size(wide, 16.0).radius(2.5f32.min(wide / 2.0));
     match verdict {
         Verdict::Passed => mark.fill(paint.bar),

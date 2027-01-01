@@ -41,6 +41,12 @@ After `everytest login`, `Team` shows the runs on your [server](/docs/server/): 
 
 `Tests` shows how each test of a project went in its last runs, 50 at most: a mark for each run, and how long it takes. Choose a test, and Studio says since which run it fails, why, and what each run made of it. Press a run to open the test there.
 
+## Pages of plugins
+
+A project can add pages, such as the tickets of your team: they are below `Tests`, and what they say about a failure is below it, with the name of the plugin. Before a plugin runs for the first time, and after it changed, Studio asks you. [Write your own](/docs/write-a-studio-page/) in a few lines.
+
+A page may offer to take the place of `To fix` or `Tests`. It does so when you press `Use it for “To fix”`. Studio's own count stays above it, and `Show them` opens Studio's own page.
+
 ## Fix a failure
 
 1. Studio says what the failed step looked for, and what is closest to it on the screen.

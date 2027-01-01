@@ -52,6 +52,7 @@ pub struct Run {
     pub number: u64,
     pub project: String,
     pub branch: Option<String>,
+    pub commit: Option<String>,
     pub by: By,
     /// Milliseconds since 1970.
     pub started: u64,

@@ -34,6 +34,6 @@ pub use checkup::check as check_up;
 pub use client::{allow, login, login_by_link, logout};
 pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;
-pub use look::{runs, show, stop, wait};
+pub use look::{runs, show, stop, tests, wait};
 pub use send::{Proof, Sender, tell};
 pub use setup::{Answers, link, setup};

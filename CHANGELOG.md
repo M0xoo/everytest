@@ -57,6 +57,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server.
 - `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
+- `everytest cloud again` runs the tests of such a run again in your project, all or with `--failed` those that failed.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.

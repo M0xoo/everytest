@@ -5,7 +5,7 @@ mod mcp;
 mod recorder;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -197,6 +197,19 @@ enum CloudCommand {
         run: String,
         #[command(flatten)]
         look: LookArgs,
+    },
+    /// Run the tests of a run again, as they are in this project now
+    Again {
+        /// Its id or the address of its page
+        run: String,
+        /// Only those that failed, or did not get their turn
+        #[arg(long)]
+        failed: bool,
+        /// Where to run them, as with `check`
+        #[arg(long, value_name = "WHERE")]
+        on: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
     },
     /// Stop a run
     Stop {
@@ -605,7 +618,7 @@ fn asked() -> (Command, Again) {
 async fn act(command: Command, again: Again) -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match command {
-        Command::Check(args) => check(*args, again).await,
+        Command::Check(args) => check(*args, again, None).await,
         Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
         Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
@@ -645,6 +658,16 @@ async fn act(command: Command, again: Again) -> ExitCode {
                     eprintln!("  Error: {error}");
                     return ExitCode::from(4);
                 }
+            }
+        }
+        Command::Cloud(CloudCommand::Again { run, failed, on, server }) => {
+            match server::tests(server.server.as_deref(), &run, failed).await {
+                Ok(tests) if tests.is_empty() => {
+                    println!("  there is nothing to run again");
+                    Ok(true)
+                }
+                Ok(tests) => check_again(tests, on).await,
+                Err(error) => Err(error),
             }
         }
         Command::Cloud(CloudCommand::Stop { run, look: LookArgs { json, server } }) => {
@@ -849,7 +872,18 @@ async fn fix(args: FixArgs) -> Result<u8> {
     Ok(code_of(fix.answer))
 }
 
-async fn check(args: CheckArgs, again: Again) -> Result<bool> {
+/// Runs only these tests, and all else as `check` does.
+async fn check_again(tests: HashSet<String>, on: Option<String>) -> Result<bool> {
+    let words = ["everytest", "check"].into_iter().map(str::to_owned);
+    let given = Cli::command().get_matches_from(words.chain(on.into_iter().flat_map(|on| ["--on".to_owned(), on])));
+    let again = again(&given);
+    match Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command {
+        Command::Check(args) => check(*args, again, Some(tests)).await,
+        _ => unreachable!("it was asked for `check`"),
+    }
+}
+
+async fn check(args: CheckArgs, again: Again, only: Option<HashSet<String>>) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let (on, machines, app_here) = (args.on.clone(), args.machines, args.app_here);
@@ -860,7 +894,7 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
-    let mut options = options(args, again, &directory)?;
+    let mut options = Options { only, ..options(args, again, &directory)? };
     let sandbox = prepare(&directory, &mut options)?;
     if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
         eprintln!(

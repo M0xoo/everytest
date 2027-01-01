@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const [everytest, rounds] = [process.argv[2], Number(process.argv[3])];
 const cwd = new URL('price/', import.meta.url).pathname;
 const docker = (...given) => execFileSync('docker', given, { encoding: 'utf8' }).trim();
-docker('run', '-d', '--rm', '--name', 'direct-db', '-e', 'POSTGRES_PASSWORD=word', 'postgres:17');
+docker('run', '-d', '--rm', '--name', 'direct-db', '-e', 'POSTGRES_PASSWORD=word', '--tmpfs', '/var/lib/postgresql/data', 'postgres:17',
+  '-c', 'fsync=off', '-c', 'synchronous_commit=off', '-c', 'full_page_writes=off', '-c', 'max_connections=500');
 await new Promise((done) => setTimeout(done, 8000));
 const address = docker('inspect', 'direct-db', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}');
 const yml = readFileSync(`${cwd}everytest.yml`, 'utf8');

@@ -12,13 +12,15 @@ use everytest_app_sdk::Area;
 use everytest_plugin_sdk::{PluginError, Result};
 use windows::{
     Win32::{
+        Foundation::{HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
             Variant::VARIANT,
         },
         UI::Accessibility::*,
     },
-    core::{BSTR, Interface, Ref, implement},
+    core::{BSTR, Interface, Ref, implement, w},
 };
 
 use super::window::{Window, area_of};
@@ -27,6 +29,8 @@ use super::window::{Window, area_of};
 const LONGEST_TEXT: i32 = 100_000;
 /// How long to wait for an app to begin with a click. Longer than an action takes, so that this ends without an answer.
 const BEGINS_WITHIN: Duration = Duration::from_secs(3);
+/// A look that waits longer for its turn goes beside the others.
+const TURN_WITHIN_MS: u32 = 2_000;
 
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_AriaRolePropertyId,
@@ -143,10 +147,41 @@ impl IUIAutomationEventHandler_Impl for Begins_Impl {
     }
 }
 
+/// The turn of one look among those of all tests on this desktop.
+///
+/// Windows answers them one at a time in any case, and looks that go on at once hold each other up at every question:
+/// each takes several times as long as alone.
+struct Turn(HANDLE);
+
+impl Turn {
+    fn wait() -> Option<Self> {
+        // The number of a handle that stays open.
+        static LOOKS: LazyLock<Option<usize>> = LazyLock::new(|| {
+            // SAFETY: makes or opens an object by its name.
+            let mutex = unsafe { CreateMutexW(None, false, w!("Local\\everytest-desktop-look")) };
+            mutex.ok().map(|mutex| mutex.0 as usize)
+        });
+        let mutex = HANDLE((*LOOKS)? as _);
+        // SAFETY: the handle stays open.
+        let answer = unsafe { WaitForSingleObject(mutex, TURN_WITHIN_MS) };
+        // A test that ended during its look left the turn to the next.
+        matches!(answer, WAIT_OBJECT_0 | WAIT_ABANDONED).then(|| Self(mutex))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: it stays with the thread that waited for it.
+        let _ = unsafe { ReleaseMutex(self.0) };
+    }
+}
+
 impl Node {
     /// A window with all that is in it.
     pub fn of(window: Window) -> Result<Option<Self>> {
         let Automation { client, everything } = automation()?;
+        // A busy app would keep the others waiting.
+        let _turn = window.answers().then(Turn::wait).flatten();
         // A window can go away at any time.
         Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self))
     }
@@ -369,5 +404,22 @@ impl Node {
         let texts =
             (0..count).filter_map(|at| element!(ranges.GetElement(at).and_then(|range| range.GetText(LONGEST_TEXT))).ok());
         Some(texts.map(|text| text.to_string()).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn looks_take_turns() {
+        let first = Turn::wait().unwrap();
+        let (sender, second) = channel();
+        thread::spawn(move || sender.send(Turn::wait().is_some()));
+        assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(first);
+        assert_eq!(second.recv_timeout(Duration::from_secs(1)), Ok(true));
     }
 }

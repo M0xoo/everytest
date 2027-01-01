@@ -96,6 +96,7 @@ const PAGES: &[(&str, &str)] = pages![
     "profile",
     "remote",
     "server",
+    "webhooks",
     "skill",
     "mcp",
     "extend",
@@ -263,6 +264,7 @@ struct ReadDocs {
     /// - profile
     /// - remote
     /// - server
+    /// - webhooks
     /// - skill
     /// - mcp
     /// - extend

@@ -1,5 +1,5 @@
 import { mount } from 'the-mount';
-import { StrictMode } from 'react';
+import { StrictMode, version } from 'react';
 import { Counter as Aliased } from '@parts/Counter';
 import * as theMount from 'the-mount';
 import { Broken, BrokenLater, Counter } from './Counter';
@@ -82,12 +82,14 @@ describe('mount', () => {
     cy.then(() => note('root', root()));
   });
 
-  it('has its root in the page', () => {
+  // With React 17 Cypress waits without an end before the test behind one that took the root away.
+  const itHasRoot = Number.parseInt(version, 10) < 18 ? it.skip : it;
+  itHasRoot('has its root in the page', () => {
     failsWith();
     document.querySelector('[data-cy-root]').removeAttribute('data-cy-root');
     cy.mount(<Counter />);
   });
-  it('has none in the next test', () => {
+  itHasRoot('has none in the next test', () => {
     note('roots', document.querySelectorAll('[data-cy-root]').length);
     document.querySelector('#around + div').setAttribute('data-cy-root', '');
   });

@@ -1,7 +1,7 @@
 // Serves tests of components with the webpack of the project.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { SourceMap } from 'node:module';
+import { createRequire, SourceMap } from 'node:module';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, packageOf, PAGE, withLoader } from './components.mjs';
@@ -13,8 +13,15 @@ const BEYOND = ['proxy', 'historyApiFallback', 'setupMiddlewares', 'onBeforeSetu
 /** They make pages, or clean the folder that the page is not in here. */
 const NOT_OURS = ['HtmlWebpackPlugin', 'CleanWebpackPlugin', 'PreloadPlugin'];
 
-const configOf = async (root, given) => {
-  let own = given;
+const configOf = async (root, { framework, webpackConfig }) => {
+  let own = webpackConfig;
+  if (!own && framework === 'create-react-app') {
+    // It reads the variables of `.env` for the kind of build that it is asked for.
+    process.env.NODE_ENV ??= 'development';
+    process.env.BABEL_ENV ??= 'development';
+    const scripts = createRequire(join(root, 'package.json'));
+    own = scripts('react-scripts/config/webpack.config')('development');
+  }
   if (!own) {
     const upwards = (folder) => {
       const found = ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map((end) => join(folder, `webpack.config.${end}`)).find(existsSync);
@@ -120,7 +127,7 @@ export const serveWithWebpack = async (project, html) => {
   const { root, config, support } = project;
   const { default: webpack } = await importFrom(root, 'webpack');
   if (majorOf(root, 'webpack') !== 5) throw new Error('component tests with webpack 4 and older are not supported yet');
-  const own = await configOf(root, config.devServer.webpackConfig);
+  const own = await configOf(root, config.devServer);
   const { alias, externals } = mounts(project);
   const vue = packageOf(root, 'vue');
   const wanted = new Set(support ? [support] : []);

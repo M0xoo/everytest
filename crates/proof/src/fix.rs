@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{
     case::{Case, Cause, case, clean},
     copy::{Copy, git, git_names, git_text},
-    prove::{Answer, Asked, Proof, Runner, TIMES, is_code, is_setting, is_snapshot, prove},
+    prove::{Answer, Asked, Proof, Runner, TIMES, Wait, is_code, is_setting, is_snapshot, prove},
 };
 
 /// Where the last repair is, from the project.
@@ -79,7 +79,7 @@ pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &d
     plugin.manifest.accepts(by.options.keys()).map_err(refused)?;
 
     show("Runs the test again, to see why it fails");
-    let case = case(directory, wanted, true)?;
+    let case = case(directory, wanted, Some(Wait::Whole))?;
     let mut fix = Fix {
         answer: Answer::NeedsPerson,
         test: case.title.clone(),
@@ -283,6 +283,7 @@ impl Ground {
             since: Some(self.since.clone()),
             times: if matches!(case.cause, Some(Cause::Random { .. })) { MANY_TIMES } else { TIMES },
             only_code: false,
+            wait: Wait::Whole,
         })
     }
 

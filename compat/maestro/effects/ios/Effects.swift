@@ -71,6 +71,8 @@ final class Watched: UIWindow {
 final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate {
     var window: UIWindow?
     private let places = CLLocationManager()
+    private var been: Set<[Double]> = []
+    private var began = Date()
     private let page = Page()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
@@ -117,6 +119,13 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
         guard let place = locations.last?.coordinate else { return }
         let sides = [place.latitude, place.longitude].map { ($0 * 10_000).rounded() / 10_000 }
         Told.tell("place", sides)
+        // Where the phone is before every flow.
+        if sides != [1, 1] {
+            if been.isEmpty { began = Date() }
+            been.insert(sides)
+            Told.tell("on the way", been.count > 2)
+            Told.tell("took long", Date().timeIntervalSince(began) > 40)
+        }
         page.late.text = "Now at \(sides[0]) and \(sides[1])"
     }
 
@@ -203,6 +212,7 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
         let locked = UISwitch()
         locked.accessibilityLabel = "Locked"
         locked.isEnabled = false
+        locked.isOn = true
 
         let near = button("Near") { Told.tell("side", "near") }
         near.isSelected = true

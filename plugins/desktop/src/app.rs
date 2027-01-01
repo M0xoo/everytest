@@ -5,6 +5,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::PathBuf,
     sync::{Arc, Mutex},
+    thread,
     time::Duration,
 };
 
@@ -209,6 +210,29 @@ impl App {
             has_menu
         };
         act(open).await?.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
+    }
+
+    /// Waits until a menu is closed, as an app only does then what was chosen in it.
+    async fn closes(&self, menu: Node, owner: Node) -> Result<()> {
+        let root = self.root.clone();
+        let end = Instant::now() + ANSWERS_WITHIN;
+        let closes = move || {
+            while owner.know().is_some_and(|known| known.children.contains(&menu)) {
+                if Instant::now() > end {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            // It has done that before the first answer by the time of the second.
+            let _ = root.windows().is_some() && root.windows().is_some();
+            true
+        };
+        // An app that answers nothing is at it.
+        let is_closed = timeout(ANSWERS_WITHIN * 2, spawn_blocking(closes)).await.unwrap_or(Ok(true));
+        is_closed
+            .map_err(PluginError::internal)?
+            .then_some(())
+            .ok_or_else(|| PluginError::invalid("the menu stays open, so it is not known whether the app does what was chosen"))
     }
 
     async fn focused(&self) -> Result<Option<Node>> {
@@ -520,6 +544,15 @@ impl Driver for App {
         if is_slider.is_some() {
             return Ok(true);
         }
+        let knows = |node: &Node, role| node.know().filter(|known| known.role == role);
+        let menu = match &*nodes {
+            [item, menu, owner, ..]
+                if knows(item, "AXMenuItem").is_some_and(|item| item.children.is_empty()) && knows(menu, "AXMenu").is_some() =>
+            {
+                Some((menu.clone(), owner.clone()))
+            }
+            _ => None,
+        };
         let mouse = self.mouse(&nodes);
         let point = *from;
         let touch = move || {
@@ -555,6 +588,9 @@ impl Driver for App {
         };
         if let Some(used) = act(touch).await? {
             *self.used.lock().unwrap() = used?;
+        }
+        if let Some((menu, owner)) = menu {
+            self.closes(menu, owner).await?;
         }
         Ok(true)
     }

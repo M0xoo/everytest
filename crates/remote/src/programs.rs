@@ -10,7 +10,6 @@ use std::{
 };
 
 use everytest_engine::{Error, Result, VERSION, cache};
-use everytest_protocol::program;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -74,7 +73,7 @@ async fn shell() -> std::result::Result<PathBuf, String> {
 /// Windows has no shell for the installer, but Git brings one along, with all that the installer calls.
 #[cfg(windows)]
 async fn shell() -> std::result::Result<PathBuf, String> {
-    let git = program::output(Command::new("git").arg("--exec-path")).await;
+    let git = everytest_protocol::program::output(Command::new("git").arg("--exec-path")).await;
     let git = git.map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())).unwrap_or_default();
     let shell = git.ancestors().map(|folder| folder.join(r"bin\sh.exe")).find(|shell| shell.is_file());
     shell.ok_or_else(|| "downloading needs the shell that comes with Git for Windows, which is not here".to_owned())

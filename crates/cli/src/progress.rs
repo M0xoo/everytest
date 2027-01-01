@@ -104,11 +104,15 @@ impl Progress {
                 text += "\n    Nothing on the page matches.\n";
             } else {
                 text += "\n    Nothing on the page matches. The closest:\n";
-                stuck.view.similar.iter().for_each(|element| drop(writeln!(text, "      {element}")));
+                for element in &stuck.view.similar {
+                    let _ = writeln!(text, "      {element}");
+                }
             }
             let _ =
                 writeln!(text, "\n    The page now: {} {:?}", stuck.view.url.as_deref().unwrap_or_default(), stuck.view.title);
-            stuck.view.lines.iter().take(LINES).for_each(|line| drop(writeln!(text, "      {line}")));
+            for line in stuck.view.lines.iter().take(LINES) {
+                let _ = writeln!(text, "      {line}");
+            }
             if let Some(more @ 1..) = stuck.view.lines.len().checked_sub(LINES) {
                 let _ = writeln!(text, "      … {more} more lines");
             }

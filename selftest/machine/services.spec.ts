@@ -1,8 +1,8 @@
 // Services beside a machine or a container: what runs in there reaches their ports, and nothing else of this computer.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, connect } from 'node:net';
 import { everytest } from '../project';
 import { expect, test } from './computer';
 
@@ -63,6 +63,15 @@ const PLACES = {
   machine: { machine: 'machine: vm', setup: NODE, isOpen: false },
 };
 
+const docker = (...given: string[]) => execFileSync('docker', given, { encoding: 'utf8' }).split('\n').filter(Boolean);
+const left = () => docker('ps', '-a', '--filter', 'name=everytest-', '--format', '{{.Names}}');
+const answers = (host: string, port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = connect({ host, port, timeout: 3000 });
+    const is = (open: boolean) => () => resolve((socket.destroy(), open));
+    socket.on('connect', is(true)).on('error', is(false)).on('timeout', is(false));
+  });
+
 for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
   test(`a ${name} reaches its services alone`, async ({ project, machines }) => {
     const decoy = createServer((_, response) => response.end('decoy')).listen(0, '127.0.0.1');
@@ -95,10 +104,45 @@ for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
       expect(said).toContain(isOpen ? '1 failed' : '1 passed');
       expect(exitCode).toBe(isOpen ? 1 : 0);
       expect(project.read('seen')).toBe('open\nclosed\n'.repeat(run));
-      const left = execFileSync('docker', ['ps', '-a', '--filter', 'name=everytest-', '--format', '{{.Names}}'], { encoding: 'utf8' });
-      expect(left).toBe('');
+      expect(left()).toEqual([]);
     }
     await project.run([everytest, 'stop', '--all']);
     decoy.close();
+  });
+}
+
+for (const signal of ['SIGINT', 'SIGKILL'] as const) {
+  test(`a port is open inside of its container alone, and nowhere after ${signal}`, async ({ project }) => {
+    const checksums = [createHash('sha256').update(STORE).digest('hex')];
+    project.write({
+      'config/everytest/agreed.json': JSON.stringify({ checksums }),
+      'store.mjs': STORE,
+      'a.spec.ts': `import { test } from 'everytest';
+import { writeFileSync } from 'node:fs';
+test('waits', async () => { writeFileSync('/tmp/port', process.env.PORT); await new Promise((resolve) => setTimeout(resolve, 60_000)); });`,
+      'everytest.yml': `sandbox:
+  machine: { plugin: container, image: "node:24-trixie-slim" }
+  services:
+    store: { plugin: ./store.mjs, seen: ${project.at('seen')} }
+  env: { PORT: "{store.port}" }
+`,
+    });
+    const env = { ...process.env, ...project.env, XDG_CONFIG_HOME: project.at('config') } as any;
+    const running = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: 'ignore' });
+    const ended = new Promise((resolve) => running.on('exit', resolve));
+    await expect.poll(() => docker('exec', left()[0], 'sh', '-c', 'cat /tmp/port || true').join(), { timeout: 60_000 }).toMatch(/^\d+$/);
+    const [name] = left();
+    const port = Number(docker('exec', name, 'cat', '/tmp/port')[0]);
+    const inside = docker('exec', name, 'node', '-e', `fetch('http://127.0.0.1:${port}').then((answer) => console.log(answer.status))`);
+    expect(inside).toEqual(['401']);
+    const [address] = docker('inspect', name, '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}');
+    expect(address).toMatch(/^\d+\./);
+    expect(await answers(address, port)).toBe(false);
+    expect(await answers('127.0.0.1', port)).toBe(true);
+    running.kill(signal);
+    await ended;
+    await expect.poll(left, { timeout: 20_000 }).toEqual([]);
+    await expect.poll(() => answers('127.0.0.1', port), { timeout: 20_000 }).toBe(false);
+    expect(project.read('seen')).toBe('open\nclosed\n');
   });
 }

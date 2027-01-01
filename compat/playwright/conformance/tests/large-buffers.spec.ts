@@ -57,6 +57,14 @@ for (const size of SIZES) {
     expect(both.parts[0] === both.buffer).toBe(true);
   });
 
+  test(`expects something of a buffer of ${size} that nobody looked into`, async () => {
+    expect([madeInNode(size), madeInNode(size)]).toHaveLength(2);
+    expect(madeInNode(size)).toEqual(Buffer.alloc(size, 1));
+    expect(madeInNode(size)).toHaveProperty('length', size);
+    await expect(Promise.resolve(madeInNode(size))).resolves.toHaveLength(size);
+    await expect.poll(() => madeInNode(size)).toHaveLength(size);
+  });
+
   test(`sends a buffer of ${size} that Node made`, async ({ page }) => {
     const buffer = madeInNode(size);
     await test.info().attach('bytes', { body: buffer, contentType: 'application/octet-stream' });

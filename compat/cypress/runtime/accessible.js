@@ -151,7 +151,7 @@ const accessibleName = (root) => {
     return isNested && !isReferred ? '' : (node.getAttribute('title') ?? '');
   };
   const { role, isNative } = roleOf(root);
-  return !isNative && NAMELESS.has(role) ? '' : tidy(partOf(root, {}));
+  return !isNative && NAMELESS.has(role) ? '' : partOf(root, {}).trim().replace(/\s\s+/g, ' ');
 };
 
 // --- what was asked for ---

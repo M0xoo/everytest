@@ -48,9 +48,14 @@ const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
 const TAKES_A_LINK: &str = "UIOpenURLAction";
 /// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
 const RECEIVED: &str = "Received action(s)";
-/// What WebKit logs when a page is laid out, or will not be.
+/// What WebKit logs when a page is asked for, and when it replaces the one before.
+const PAGE_STARTS: &str = "::didStartProvisionalLoadForFrame";
+const PAGE_COMES: &str = "::didCommitLoadForFrame";
+/// What it logs when a page is laid out, or will not be.
 const PAGE_IS_READY: &[&str] =
     &["DidFirstLayoutForFrame", "::didFinishLoadForFrame", "::didFailLoadForFrame", "::processDidTerminate", "::close:"];
+/// How often the screen has to answer after that. The first frame comes a little later, and later on a slow Mac.
+const LOOKS_AT_A_PAGE: u32 = 2;
 /// How long the log is listened to after a link, for what becomes of its pages.
 const FOLLOWS_PAGES_FOR: Duration = Duration::from_secs(600);
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
@@ -121,10 +126,17 @@ impl Way {
     }
 }
 
-/// The web pages that are not laid out yet, each with the process of its app. WebKit tells their elements before that,
-/// and loses every touch.
+/// What the log says about web pages, each with the process of its app. WebKit tells their elements before it lays them
+/// out, and loses every touch until the first frame after that is there.
 #[derive(Debug, Default, PartialEq)]
-struct Pages(HashSet<(u64, u64)>);
+struct Pages {
+    started: HashSet<(u64, u64)>,
+    waiting: HashSet<(u64, u64)>,
+    /// How many were laid out so far.
+    laid_out: u64,
+    /// How often the screen was looked at since the last one was.
+    looks: u32,
+}
 
 impl Pages {
     /// Goes on with a line that the system logged.
@@ -133,10 +145,25 @@ impl Pages {
         let said = line["eventMessage"].as_str().unwrap_or_default();
         let page = said.split_once("webPageID=").and_then(|(_, page)| page.split([',', ']']).next()?.parse().ok());
         let (Some(app), Some(page)) = (line["processID"].as_u64(), page) else { return };
-        if said.contains("::didCommitLoadForFrame") && said.contains("isMainFrame=1") {
-            self.0.insert((app, page));
+        let page = (app, page);
+        if said.contains("isMainFrame=0") {
+            return;
+        }
+        if said.contains(PAGE_STARTS) {
+            self.started.insert(page);
+        } else if said.contains(PAGE_COMES) {
+            // A quick one is laid out before the log says that it came.
+            if self.started.remove(&page) {
+                self.waiting.insert(page);
+            }
         } else if PAGE_IS_READY.iter().any(|ready| said.contains(ready)) {
-            self.0.remove(&(app, page));
+            // The end of the load before may come after the start of the next one.
+            if !said.contains("LoadForFrame") {
+                self.started.remove(&page);
+            }
+            self.waiting.remove(&page);
+            self.laid_out += 1;
+            self.looks = 0;
         }
     }
 }
@@ -412,7 +439,7 @@ impl Device {
     /// Listens to what becomes of a link that is opened next, for at most `limit`.
     pub async fn follow<'a>(&self, url: &'a str, limit: Duration) -> Result<Link<'a>> {
         self.forget_pages();
-        let of_pages = ["::didCommitLoadForFrame"].iter().chain(PAGE_IS_READY);
+        let of_pages = [PAGE_STARTS, PAGE_COMES].iter().chain(PAGE_IS_READY);
         let of_pages = of_pages.map(|said| format!("eventMessage CONTAINS \"{said}\"")).collect::<Vec<_>>().join(" OR ");
         let wanted = format!(
             "eventMessage BEGINSWITH \"Opening URL (\" OR eventMessage CONTAINS \"{TAKES_A_LINK}\" \
@@ -441,7 +468,7 @@ impl Device {
                 pages.lock().unwrap_or_else(PoisonError::into_inner).follow(&line);
             }
             // What becomes of them now is not known.
-            pages.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
+            *pages.lock().unwrap_or_else(PoisonError::into_inner) = Pages::default();
         });
         *self.reader.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader.abort_handle());
     }
@@ -450,7 +477,7 @@ impl Device {
         if let Some(reader) = self.reader.lock().unwrap_or_else(PoisonError::into_inner).take() {
             reader.abort();
         }
-        self.pages.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
+        *self.pages.lock().unwrap_or_else(PoisonError::into_inner) = Pages::default();
     }
 
     /// Whether the finger is for a page that would not feel it yet.
@@ -462,7 +489,8 @@ impl Device {
             None => finger.path.first().is_some_and(|(point, _)| area.has(*point)),
         };
         let pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
-        pages.0.iter().any(|(of, _)| Some(*of) == *app) && elements.iter().any(is_for)
+        let is_new = pages.laid_out > 0 && pages.looks < LOOKS_AT_A_PAGE;
+        (is_new || pages.waiting.iter().any(|(of, _)| Some(*of) == *app)) && elements.iter().any(is_for)
     }
 
     /// Deletes all that an app stored, by installing it anew.
@@ -620,7 +648,14 @@ async fn bundle_of(app: &Path) -> Result<String> {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
+        let laid_out = self.pages.lock().unwrap_or_else(PoisonError::into_inner).laid_out;
         let seen = self.see().await?;
+        {
+            let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+            if pages.laid_out == laid_out {
+                pages.looks = pages.looks.saturating_add(1);
+            }
+        }
         let (screen, on_a_page) = screen::screen(&seen);
         *self.on_a_page.lock().unwrap_or_else(PoisonError::into_inner) = (seen["pid"].as_u64(), on_a_page);
         let switches = screen.elements.iter().filter(|element| element.role == "switch").map(|element| element.area);
@@ -634,6 +669,7 @@ impl Driver for Device {
 
     async fn touch(&self, finger: &Finger) -> Result<bool> {
         if self.is_too_early(finger) {
+            self.look().await?;
             return Ok(false);
         }
         self.touched();
@@ -794,22 +830,32 @@ mod tests {
     #[test]
     fn follows_a_page_until_it_is_laid_out() {
         let line = |app: u64, said: &str| json!({ "processID": app, "eventMessage": said }).to_string();
-        let commit = "0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::didCommitLoadForFrame: frameID=4, isMainFrame=1";
-        let mut pages = Pages::default();
-        pages.follow("Filtering the log data");
-        pages.follow(&line(7, &commit.replace("isMainFrame=1", "isMainFrame=0")));
-        assert_eq!(pages, Pages::default());
-        for ready in [
-            "WebContent[9]: [webFrameID=4, webPageID=12] WebLocalFrameLoaderClient::dispatchDidReachLayoutMilestone: dispatching DidFirstLayoutForFrame",
-            "0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::didFinishLoadForFrame: frameID=4, isMainFrame=1",
-            "0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::close:",
-        ] {
-            pages.follow(&line(7, commit));
-            pages.follow(&line(8, ready));
-            pages.follow(&line(7, &ready.replace("webPageID=12", "webPageID=120")));
-            assert_eq!(pages, Pages(HashSet::from([(7, 12)])));
-            pages.follow(&line(7, ready));
-            assert_eq!(pages, Pages::default());
+        let of_page = |said: &str, is_main: u8| {
+            format!("0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::{said}: frameID=4, isMainFrame={is_main}")
+        };
+        let (start, commit) = (of_page("didStartProvisionalLoadForFrame", 1), of_page("didCommitLoadForFrame", 1));
+        let layout = "WebContent[9]: [webFrameID=4, webPageID=12] WebLocalFrameLoaderClient::dispatchDidReachLayoutMilestone: \
+                      dispatching DidFirstLayoutForFrame";
+        let waits = |log: &[String]| {
+            let mut pages = Pages::default();
+            log.iter().for_each(|line| pages.follow(line));
+            !pages.waiting.is_empty()
+        };
+        assert!(!waits(&["Filtering the log data".to_owned(), line(7, &start)]));
+        assert!(waits(&[line(7, &start), line(7, &commit)]));
+        assert!(!waits(&[line(7, &start), line(7, layout), line(7, &commit)]));
+        assert!(waits(&[line(7, &start), line(7, &of_page("didFinishLoadForFrame", 1)), line(7, &commit)]));
+        assert!(!waits(&[
+            line(7, &of_page("didStartProvisionalLoadForFrame", 0)),
+            line(7, &of_page("didCommitLoadForFrame", 0))
+        ]));
+        for ready in
+            [layout, &of_page("didFinishLoadForFrame", 1), "0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::close:"]
+        {
+            let other = ready.replace("webPageID=12", "webPageID=120");
+            let inner = of_page("didFinishLoadForFrame", 0);
+            assert!(waits(&[line(7, &start), line(7, &commit), line(8, ready), line(7, &other), line(7, &inner)]));
+            assert!(!waits(&[line(7, &start), line(7, &commit), line(7, ready)]));
         }
     }
 

@@ -95,7 +95,7 @@ test('Studio gets the pages of a plugin once somebody agreed to it, with its sec
 
 test('Studio hears why a plugin has no pages', async ({ project }) => {
   await project.run(create);
-  project.trust(TICKETS);
+  project.agree(TICKETS);
   project.write({ 'everytest.config.ts': `export default { studio: '${TICKETS}' };\n` });
   let pages = await studio(project);
   expect(await pages.ask('start')).toMatchObject({ code: 'invalid', message: expect.stringContaining('the option `file` is missing') });

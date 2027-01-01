@@ -5,11 +5,14 @@ use std::{array, collections::BTreeSet, fs, iter::successors};
 use rune::{
     Color, Cx, El, Env, Runtime,
     color::{srgb_decode, srgb_encode},
-    el, text,
+    el, row, text,
 };
 use serde_json::{Value, json};
 
-use super::{began, click, ended, finished, keep, lines, list_runs, open, step, step_ended, team_answers, team_window};
+use super::{
+    began, click, drawn, ended, finished, keep, lines, list_runs, open, pages, press, settle, step, step_ended, team_answers,
+    team_run, team_window, with_plugins,
+};
 use crate::state::{Panel, State};
 
 const SIZES: [(f32, f32); 3] = [(900.0, 560.0), (1440.0, 900.0), (2560.0, 1300.0)];
@@ -45,6 +48,10 @@ fn faults<S>(window: &Runtime<S>) -> BTreeSet<String> {
             text.trim_end_matches(['”', ')', '\'']).chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
         if one.text_cut && !up(at).any(|at| elements[at].help.as_ref().is_some_and(|help| help.contains(&end))) {
             faults.insert(format!("cut off: {} “{short}”, and nothing says the rest", place(at)));
+        }
+        // No hint helps where hardly a letter is left.
+        if one.text_cut && one.rect[2] < 16.0 {
+            faults.insert(format!("cut to nothing: {} “{short}” has {:.0} left", place(at), one.rect[2]));
         }
         let wide = if one.text_cut { one.rect[2] } else { one.text_size.map_or(one.rect[2], |size| size[0].max(one.rect[2])) };
         for holder in up(at).skip(1).map(|at| &elements[at]) {
@@ -193,6 +200,63 @@ fn every_word_fits_in_the_runs_of_a_team() {
     assert!(all.is_empty(), "{}", all.join("\n"));
 }
 
+#[test]
+fn every_word_fits_in_tests_over_time() {
+    let mut all = Vec::new();
+    for words in WORDS {
+        let (mut answers, root) = team_answers();
+        let went = |verdict: &str| json!({ "verdict": verdict, "duration": 900.0, "error": format!("Error: {words}") });
+        let runs: Vec<_> = (0..12).map(|at| team_run(&format!("r_{at}"), 12 - at, 60, &json!({ "branch": words }))).collect();
+        let tests: Vec<_> = ["failed", "flaky", "passed"]
+            .map(|verdict| json!({ "test": verdict, "project": words, "file": format!("{words}.spec.ts"), "line": 5, "titles": [words, words], "runs": vec![went(verdict); 12] }))
+            .into();
+        answers.insert(0, ("/v1/accounts/tinmug/tests?project=shop", json!({ "runs": runs, "tests": tests })));
+        let mut window = team_window(answers);
+        window.update(|state, _| state.root = Some(root.clone()));
+        window.click_by_role("button", "Tests");
+        all.extend(everywhere(&mut window, "tests over time"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+#[test]
+fn every_word_fits_in_a_page_of_a_plugin() {
+    let mut all = Vec::new();
+    for words in WORDS {
+        let (mut window, root) = open();
+        let blocks = json!([
+            { "block": "sentence", "text": words, "tone": "bad" },
+            { "block": "list", "title": words, "rows": [
+                { "text": words, "more": words, "end": words, "open": { "to": "page", "page": "one" } },
+                { "text": words, "tone": "doubt", "cells": [{ "tone": "bad", "name": words }] },
+            ] },
+            { "block": "strip", "name": words, "cells": [{ "tone": "good", "name": words }] },
+            { "block": "lanes", "start": 0, "end": 60_000, "lanes": [{ "name": words, "bars": [{ "name": words, "start": 10_000 }] }] },
+            { "block": "fields", "fields": [{ "name": words, "text": words }] },
+            { "block": "action", "id": "close", "name": format!("{words}!"), "sure": words },
+        ]);
+        let plugins = [
+            ("0-start", json!({ "result": { "asks": words } })),
+            ("0-agree", pages(&json!([{ "id": "all", "name": words }]))),
+            ("0-page", drawn(&blocks)),
+            ("0-about", drawn(&blocks)),
+        ];
+        with_plugins(&root, &["./tickets.mjs"], &plugins);
+        window.update(|state, _| state.start_pages());
+        window.click_by_role("button", "Team");
+        settle(&mut window);
+        press(&mut window, "tickets");
+        all.extend(everywhere(&mut window, "a plugin asks"));
+        press(&mut window, "Run it");
+        all.extend(everywhere(&mut window, "a page of a plugin"));
+        press(&mut window, &format!("{words}!"));
+        all.extend(everywhere(&mut window, "a plugin's question"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
 /// What `faults` says of a window with only this in it.
 fn alone(view: fn(&(), &mut Cx<()>) -> El) -> Vec<String> {
     let mut window = Runtime::new((), view, (400.0, 300.0), Env::new(false, 1.0));
@@ -202,6 +266,13 @@ fn alone(view: fn(&(), &mut Cx<()>) -> El) -> Vec<String> {
 
 fn line() -> El {
     text(WORDS[1]).color(Color::srgb(0)).max_lines(1)
+}
+
+/// A name that is at least so wide, next to a long one.
+fn beside(wide: f32) -> El {
+    let name = text("Tinmug").color(Color::srgb(0)).max_lines(1).truncate().help("Tinmug").min_w(wide);
+    // What is outermost is as wide as the window.
+    el().child(row().w(200.0).child(name).child(line().truncate().help(WORDS[1]).min_w(0.0)))
 }
 
 fn word(left: f32) -> El {
@@ -217,6 +288,8 @@ fn each_kind_of_fault_is_seen_and_what_is_meant_is_not() {
     let nothing: [&str; 0] = [];
     assert_eq!(alone(|_, _| el().w(120.0).child(line().truncate())), ["cut off"]);
     assert_eq!(alone(|_, _| el().w(120.0).help(WORDS[1]).child(line().truncate())), nothing);
+    assert_eq!(alone(|_, _| beside(0.0)), ["cut to nothing"]);
+    assert_eq!(alone(|_, _| beside(80.0)), nothing);
     assert_eq!(alone(|_, _| el().w(120.0).child(text(WORDS[0]).color(Color::srgb(0)).w_full().wrap())), ["sticks out"]);
     assert_eq!(alone(|_, _| el().w(120.0).child(text(WORDS[0]).color(Color::srgb(0)).w_full().wrap_anywhere())), nothing);
     assert_eq!(alone(|_, _| el().size(300.0, 60.0).child(word(10.0)).child(word(20.0))), ["on top of each other"]);

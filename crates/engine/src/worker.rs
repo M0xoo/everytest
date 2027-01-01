@@ -62,6 +62,12 @@ pub struct Call {
 #[serde(rename_all = "snake_case")]
 pub enum FromWorker {
     Call(Call),
+    /// Waits for a [`ToWorker::Reply`] before it does what this line says. The answer is whether the test goes on by itself.
+    Pause {
+        id: u64,
+        file: PathBuf,
+        line: u32,
+    },
     Ready(Box<Config>),
     /// The same from a worker that does not read the config.
     #[serde(skip)]
@@ -212,6 +218,8 @@ pub struct Start {
     pub keep_after: Option<u32>,
     /// The file whose test is done step by step, whatever else the config selects.
     pub live: Option<PathBuf>,
+    /// Whether to ask before each step, with [`FromWorker::Pause`].
+    pub debug: bool,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
     pub worker_index: usize,
@@ -857,6 +865,13 @@ async fn receive(
         match message {
             // Calls go straight to the plugin; the run never sees them.
             FromWorker::Call(call) => plugins.call(id, outbox, call, console),
+            FromWorker::Pause { id, file, line } => {
+                let (outbox, console) = (outbox.clone(), console.clone());
+                tokio::spawn(async move {
+                    let result = serde_json::value::to_raw_value(&console.pause(&file, line).await).ok();
+                    let _ = outbox.send(ToWorker::Reply { id, result, error: None, phases: Vec::new() });
+                });
+            }
             // What was printed says itself which test it is of.
             FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
             FromWorker::Secrets(values) => values.iter().for_each(|value| console.mask().add(value)),

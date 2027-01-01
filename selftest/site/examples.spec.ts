@@ -61,7 +61,7 @@ test('the project of Cypress runs, with the options that the docs name', async (
   const file = 'site/docs/cypress.md';
   for (const { name, code } of blocks(file).filter(({ name }) => name)) shop.write(name, code);
   shop.write('package.json', '{ "devDependencies": { "cypress": "16.7.0" } }');
-  const server = spawn(process.execPath, ['server.mjs'], { cwd: shop.folder, env: { ...process.env, PORT: shop.port }, stdio: 'ignore' });
+  const server = spawn('node', ['server.mjs'], { cwd: shop.folder, env: { ...process.env, PORT: shop.port }, stdio: 'ignore' });
   try {
     await expect.poll(() => fetch(`http://localhost:${shop.port}/`).then(({ ok }) => ok, () => false)).toBe(true);
     for (const options of [[], ['--spec', 'cypress/e2e/cart*', '--env', 'stage=test', '--config', 'retries=2']]) {
@@ -166,7 +166,8 @@ test('the options are there, and those said to be missing are not', async ({ sho
   const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--strip-components', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
-    const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));
+    const own = file === 'site/docs/cypress.md' ? read('crates/cli/src/cypress.rs').match(/(?<![\w-])--[a-z][a-z-]*/g)! : [];
+    const wrong = said.filter((option) => !known.has(option) && !own.includes(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));
     expect(wrong, file).toEqual([]);
   }
   // `everytest profile` has a `--trace` of its own.

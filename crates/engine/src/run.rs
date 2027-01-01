@@ -628,7 +628,7 @@ async fn read_config(crew: &mut Crew, options: &Options) -> Result<Read> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
-    let is_cypress = runtime::is_cypress(&directory, options.config.as_deref());
+    let is_cypress = runtime::runs_cypress(&directory, options.config.as_deref(), &options.overrides);
     crew.longest = options.stage_timeout.map_or(Some(STAGE_TIMEOUT), |ms| (ms > 0).then(|| Duration::from_millis(ms.into())));
     let mut first = crew.hire(if is_cypress || asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
@@ -664,7 +664,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
     let Read { mut config, mut idle, first } = read_config(crew, options).await?;
-    let is_cypress = || runtime::is_cypress(&directory, options.config.as_deref());
+    let is_cypress = || runtime::runs_cypress(&directory, options.config.as_deref(), &options.overrides);
     if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) && !is_cypress() {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
@@ -1670,8 +1670,11 @@ impl Crew {
     fn launch(&mut self, runtime: Runtime) -> Result<(WorkerId, Worker)> {
         let id = self.next;
         self.next += 1;
-        let config = self.run.as_ref().and_then(|run| run.config.as_deref());
-        let is_cypress = runtime::is_cypress(&self.launcher.directory, config);
+        let directory = &self.launcher.directory;
+        let is_cypress = match &self.run {
+            Some(run) => runtime::runs_cypress(directory, run.config.as_deref(), &run.overrides),
+            None => runtime::is_cypress(directory, None),
+        };
         Ok((id, self.launcher.launch(id, runtime, if is_cypress { "cypress/worker.mjs" } else { "worker.mjs" })?))
     }
 

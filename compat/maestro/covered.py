@@ -75,7 +75,7 @@ QUIET = set("""swipe.duration swipe.waitToSettleTimeoutMs scrollUntilVisible.tim
 CSS = "selector.css"  # finds nothing on a phone
 NOT_THERE = {
     "android": {"clearKeychain", "launchApp.clearKeychain", CSS},
-    "ios": {"back", "toggleAirplaneMode", "setAirplaneMode", "setAirplaneMode.value", "openLink.browser", "openLink.autoVerify", CSS},
+    "ios": {"back", "toggleAirplaneMode", "setAirplaneMode", "setAirplaneMode.value", "openLink.browser", "openLink.autoVerify", "tap.retryTapIfNoChange", CSS},
     "web": {
         "addMedia", "addMedia.files", "clearKeychain", "hideKeyboard", "killApp", "killApp.appId", "launchApp.clearKeychain",
         "launchApp.permissions", "launchApp.stopApp", "openLink.autoVerify", "openLink.browser", "setAirplaneMode",

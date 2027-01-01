@@ -33,6 +33,16 @@ Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
 EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
 
+See whether a machine is ready, before you run anything there:
+
+```sh
+everytest machine office
+```
+
+It says how fast each machine of the group answers, its system, its versions of EveryTest and Node, how much of its disk is free, and which runs go on there now. It sees only runs of the account you connect with. Like a first run, it sets up EveryTest there if this version is missing. It fails if one of the machines cannot be reached, so a script can ask it too.
+
+A run warns you as well when less than 1 GB is free there.
+
 ### A machine with another system
 
 From a Mac to a Linux machine, say, EveryTest needs its programs for that system. It downloads them once from the release of its own version, says so, and keeps them in `~/.cache/everytest/programs`.
@@ -118,6 +128,23 @@ There is one output, one report and one result, as from one machine. A machine t
 If a machine is lost and does not come back within 30 seconds, the others run all its tests again, as the files that those left are lost with it. The output says how many. Such a test may have done something twice, for example in a database that all machines use.
 
 What tests write comes back from every machine. A file that several of them changed in different ways, such as the log of your app, comes from the first one, and the output names it for the others.
+
+## Leave the app on your computer
+
+If only your computer can run the app, or you want to test it as it runs there, leave it where it is:
+
+```sh
+everytest check --on office --app-here
+```
+
+What [`webServer`](/docs/api/) starts then runs on your computer. Tests on the machine use the same address as always, such as `http://localhost:3000`: EveryTest opens that port there and passes on what goes through it, over the connection it has anyway. An app that runs already is used if its `webServer` has `reuseExistingServer: true`.
+
+- **Each `webServer` needs a `url` or `port` on `localhost`.** Only these ports of your computer can be reached from there, by everyone who uses that machine, and only while the run lasts.
+- **Pages load more slowly**, as everything they fetch comes from your computer.
+- **Your computer has to stay awake.** When the connection breaks, the run goes on, but tests that need the app in that time can fail.
+- **A failed test does not wait** to be carried on, as the app ends with the run.
+
+It does not go with `--machines`, or with an app, services or `machine` in `everytest.yml` yet.
 
 ## Other ways to connect
 

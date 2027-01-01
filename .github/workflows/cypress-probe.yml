@@ -28,9 +28,12 @@ jobs:
           node-version: 24
       - run: |
           npm pkg set dependencies.cypress=${{ matrix.version }}
+          # Cypress 16 takes only Vite 8, the older ones do not know it.
+          ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
-      - run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/queue.cy.js'
+      - timeout-minutes: 8
+        run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/queue.cy.js'
         env:
           BROWSER: ${{ startsWith(matrix.version, '13') && 'electron' || 'chrome' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

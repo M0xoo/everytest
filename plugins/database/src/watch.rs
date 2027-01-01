@@ -106,7 +106,9 @@ impl Watch {
                 let is_written = self.files.iter().any(|file| file.is_written);
                 let is_after_a_write = has_changed && !is_written;
                 let quiet = if is_written { QUIET } else { SETTLED };
-                if is_after_a_write || now - self.changed >= quiet || now - *due.get_or_insert(now) >= HOLDS_OFF {
+                // Nobody else writes to what is only in memory.
+                let is_ours = self.files.is_empty();
+                if is_ours || is_after_a_write || now - self.changed >= quiet || now - *due.get_or_insert(now) >= HOLDS_OFF {
                     break;
                 }
             }
@@ -126,6 +128,8 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use std::fs::OpenOptions;
+
+    use tokio::time::timeout;
 
     use super::*;
 
@@ -169,6 +173,16 @@ mod tests {
         }
         fs::remove_file(journal).unwrap();
         fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_is_only_in_memory_is_read_at_once_and_then_with_pauses() {
+        let mut watch = Watch::new(Vec::new());
+        let end = Instant::now() + Duration::from_secs(60);
+        assert!(timeout(Duration::ZERO, watch.until_due(end)).await.is_ok(), "the first read waited");
+        let begin = Instant::now();
+        watch.until_due(end).await;
+        assert!(begin.elapsed() >= PAUSE, "read again after {:?}", begin.elapsed());
     }
 
     #[tokio::test]

@@ -38,4 +38,3 @@ export function hidden(tools) {
   const sum = name => tools.reduce((all, tool) => all + tool[name], 0), results = sum('results'), losses = sum('losses');
   return `${tools.length} ${tools.length > 1 ? 'tools are' : 'tool is'} hidden, ${results ? `with ${results} ${results > 1 ? 'results' : 'result'}` : 'without a result'}.${losses ? ` EveryTest is slower in ${losses} of them.` : ''}`;
 }
-export const absent = names => names.length ? `Not measured yet on these tests: ${names.join(', ')}.` : '';

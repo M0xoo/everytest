@@ -109,5 +109,5 @@ input::placeholder{color:var(--soft)}
  .intro .pic{order:-1}.card{padding:0 22px 24px}.card .pic{margin:0 -22px 8px}
  .own .btn{justify-self:start}article h2{margin-top:46px}
 }
-@media(max-width:559px){nav.top{gap:12px}.brand span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
-@media(max-width:380px){nav.top{gap:10px;font-size:1rem}.find,.theme{width:34px}}
+@media(max-width:559px){nav.top{gap:0 12px}.brand span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+@media(max-width:380px){nav.top{gap:0 10px;font-size:1rem}.find,.theme{width:34px}}

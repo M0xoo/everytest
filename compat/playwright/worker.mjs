@@ -340,7 +340,8 @@ class RunningTest {
   }
 
   #wind() {
-    const { began, limit } = this.#slot ?? { began: this.#began + this.#apart, limit: this.limit };
+    const { began, limit: given } = this.#slot ?? { began: this.#began + this.#apart, limit: this.limit };
+    const limit = current.debug ? 0 : given;
     this.deadline = limit ? began + limit : Infinity;
     clearTimeout(this.#timer);
     if (this.#isFinished) return;
@@ -796,8 +797,9 @@ const HANDLERS = {
     await current.connection.end();
     process.exit(0);
   },
-  async start({ config: path, overrides, keep_after, env, worker_index, parallel_index }) {
+  async start({ config: path, overrides, keep_after, debug, env, worker_index, parallel_index }) {
     current.keepAfter = keep_after;
+    current.debug = debug;
     for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     current.workerIndex = worker_index;

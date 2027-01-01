@@ -85,6 +85,21 @@ test('one answer has all that is needed to mend a failure, and whether main has 
   expect(await ids(rosa.token)).toEqual([other, same, main]);
 });
 
+test('a key that only reads is enough, and hears how often it still can', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa');
+  await rosa.ask('POST', '/accounts/rosa/projects', { id: 'shop' });
+  const { key } = (await rosa.ask('POST', '/accounts/rosa/keys', { name: 'agent', project: 'shop', reads: true })).body;
+  const left = [];
+  for (const id of [1, 2]) {
+    const headers = { authorization: `Bearer ${key}` };
+    const answer = await fetch(`${server.address}/v1/mcp`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }) });
+    expect([answer.status, await answer.json()]).toEqual([200, { jsonrpc: '2.0', id, result: {} }]);
+    left.push(Number(answer.headers.get('ratelimit-remaining')));
+  }
+  // The minute may be over in between.
+  expect([left[0] - 1, 599]).toContain(left[1]);
+});
+
 test('an agent sees what its key opens, and nothing else', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa');
   const [shop, blog] = [await keyFor(rosa, 'shop'), await keyFor(rosa, 'blog')];

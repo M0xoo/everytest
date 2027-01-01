@@ -212,6 +212,7 @@ impl Accounts {
             name: allowed.name,
             account: running.account.clone(),
             project: running.project.clone(),
+            reads: false,
             ends: milliseconds(running.ends),
             job: Some(running),
         })

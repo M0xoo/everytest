@@ -34,6 +34,8 @@ struct File {
     #[serde(default)]
     limits: Limits,
     #[serde(default)]
+    private_webhooks: bool,
+    #[serde(default)]
     clock: Clock,
 }
 
@@ -82,6 +84,8 @@ pub struct Config {
     pub ci: BTreeMap<String, Chosen>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
+    /// Whether webhooks may lead into the network that this server is in.
+    pub private_webhooks: bool,
     pub clock: Clock,
 }
 
@@ -109,7 +113,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock } =
+    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, private_webhooks, clock } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if let Some(odd) = sign_in
         .keys()
@@ -125,6 +129,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     }
     let none = [
         ("longest", limits.longest == 0),
+        ("requests", limits.requests == 0),
         ("keep-runs", keep_runs == 0),
         ("runs", limits.runs == Some(0)),
         ("machines", limits.machines == Some(0)),
@@ -137,7 +142,21 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `tell` has to begin with https://".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock })
+    Ok(Config {
+        directory,
+        listen,
+        address,
+        on,
+        keep_runs,
+        storage,
+        files,
+        sign_in,
+        ci,
+        machines,
+        limits,
+        private_webhooks,
+        clock,
+    })
 }
 
 /// Whether nobody on the way can read what is sent there.
@@ -181,7 +200,7 @@ sign-in:
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
         assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
-        for name in ["longest", "runs", "machines"] {
+        for name in ["longest", "requests", "runs", "machines"] {
             assert!(problem(format!("{TEXT}limits: {{ {name}: 0 }}")).contains(name));
         }
         assert!(problem(format!("{TEXT}keep-runs: 0")).contains("keep-runs"));

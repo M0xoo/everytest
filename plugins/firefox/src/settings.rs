@@ -47,9 +47,11 @@ const MAKE_ROOM: &str = "({ embedderElement: page }) => {
     page.focus();
 }";
 
-/// Gives the browser's window the size back that it had before the pages of other tests.
-pub const AS_IT_WAS: &str = "({ embedderElement: page }) => {
+/// Waits until the window shows the page, as input goes to the one that is shown, and gives it the size back that it had
+/// before the pages of other tests.
+pub const AS_IT_WAS: &str = "async ({ embedderElement: page }) => {
     const window = page.ownerDocument.defaultView;
+    if (window.gBrowser._switcher) await new Promise((done) => window.addEventListener('TabSwitchDone', done, { once: true }));
     if (window.everytest) window.resizeTo(...window.everytest);
     delete window.everytest;
 }";

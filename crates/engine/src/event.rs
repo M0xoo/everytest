@@ -9,7 +9,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::mask::Mask;
+use everytest_protocol::{mask::Mask, program};
 use tokio::process::Command;
 
 pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
@@ -149,7 +149,7 @@ fn pull(known: impl Fn(&str) -> Option<String>) -> Option<String> {
 }
 
 async fn git(root: &Path, arguments: &[&str]) -> Option<String> {
-    let output = Command::new("git").arg("-C").arg(root).args(arguments).output().await.ok()?;
+    let output = program::output(Command::new("git").arg("-C").arg(root).args(arguments)).await.ok()?;
     let said = String::from_utf8(output.stdout).ok()?;
     output.status.success().then(|| said.trim_end().to_owned())
 }

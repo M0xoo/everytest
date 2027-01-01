@@ -11,6 +11,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Result, is_script};
+use everytest_protocol::program;
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use sha2::{Digest, Sha256};
 
@@ -54,7 +55,7 @@ pub fn address(root: &Path) -> Option<String> {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
-    let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
+    let output = program::output_blocking(Command::new("git").arg("-C").arg(directory).args(arguments));
     let output = output.map_err(|error| io::Error::other(format!("cannot run `git`: {error}")))?;
     if !output.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().replace('\n', "\n    ")));
@@ -455,8 +456,9 @@ pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
     let is_ignored = |path: &&&str| {
         let full = root.join(path);
         let folder = full.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(root);
-        let asked =
-            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full).output();
+        let asked = program::output_blocking(
+            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full),
+        );
         !asked.is_ok_and(|output| output.status.code() == Some(1))
     };
     paths.iter().filter(is_ignored).map(|path| (*path).to_owned()).collect()
@@ -471,7 +473,8 @@ fn ignored_at_once(root: &Path, paths: &[&str]) -> Option<HashSet<String>> {
     if let Some(mut input) = process.stdin.take() {
         std::thread::spawn(move || input.write_all(given.as_bytes()));
     }
-    let output = process.wait_with_output().ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
+    let output =
+        program::wait_with_output_blocking(process).ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
     Some(String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect())
 }
 

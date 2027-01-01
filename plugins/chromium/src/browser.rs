@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, program};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
@@ -427,7 +427,7 @@ impl Launch {
             // Asked for its version, it would open a window instead.
             return Some(PluginError::internal(format!("{} ended before it answered", executable.display())));
         }
-        let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
+        let said = program::output(Command::new(executable).arg("--version")).await.ok()?;
         if said.status.success() {
             return None;
         }

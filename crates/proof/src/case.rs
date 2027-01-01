@@ -33,6 +33,9 @@ pub struct Case {
     pub line: u32,
     /// The command that runs it again.
     pub again: String,
+    /// The config of that run, if one was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<PathBuf>,
     /// The steps up to the one that failed.
     pub steps: Vec<Step>,
     pub history: History,
@@ -163,6 +166,7 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
     let (file, line) = place_in(&whole).unwrap_or_default();
     let mut case = Case {
         again: test["again"].as_str().map_or_else(|| format!("everytest check {file}:{line}"), clean),
+        config: run["config"].as_str().map(PathBuf::from),
         others: failed.iter().map(|test| title(test)).filter(|other| *other != whole).collect(),
         id,
         title: clean(&whole),
@@ -197,20 +201,20 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
     case.uncommitted =
         changed.lines().filter_map(|line| line.get(3..).map(clean)).filter(|file| !file.contains(".everytest/")).collect();
     if why {
-        case.cause = Some(cause(directory, &case, run["config"].as_str().map(PathBuf::from), Hang::of(test))?);
+        case.cause = Some(cause(directory, &case, Hang::of(test))?);
     }
     keep(directory, &mut case, picture)?;
     Ok(case)
 }
 
 /// Runs the test again, in copies of the project: as it is now, as it was when it passed, and in between.
-fn cause(directory: &Path, case: &Case, config: Option<PathBuf>, hang: Option<Hang>) -> Result<Cause> {
+fn cause(directory: &Path, case: &Case, hang: Option<Hang>) -> Result<Cause> {
     let directory = directory.canonicalize().map_err(|source| Error::Io { context: "cannot find the project".into(), source })?;
     let top = PathBuf::from(git_text(&directory, &["rev-parse", "--show-toplevel"])?);
     let top = top.canonicalize().unwrap_or(top);
     let inside = directory.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     let place = Place { directory: inside.clone(), root: inside, top, tests: Vec::new() };
-    let runner = Runner::new(config)?;
+    let runner = Runner::new(case.config.clone())?;
     runner.make_way(&directory)?;
     // Its line may have been another one before.
     let run = |limit, copy: &Copy, times| runner.run_within(limit, copy, &place, std::slice::from_ref(&case.file), times);

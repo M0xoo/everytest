@@ -6,10 +6,17 @@ import { join, resolve } from 'node:path';
 
 const COMMIT = '3bdf15a6e251c469fea90cc613486b84272785a7';
 const SHA256 = '85e9e9fecb4ccfcb45271d563a928643750b6b6a556a97d8571f934999956dd6';
-const FOLDERS = [
+const BUILT_INS = [
   ...['Array', 'BigInt', 'Boolean', 'Date', 'Error', 'JSON', 'Map', 'Math', 'Number', 'Object', 'RegExp', 'Set', 'String', 'Symbol'],
   ...['WeakMap', 'WeakSet', 'decodeURI', 'decodeURIComponent', 'encodeURIComponent', 'parseFloat', 'parseInt'],
 ].map((name) => `built-ins/${name}`);
+/** Not those about modules and scripts, as a test is neither. */
+const LANGUAGE = [
+  ...['arguments-object', 'asi', 'block-scope', 'comments', 'computed-property-names', 'destructuring', 'expressions', 'function-code'],
+  ...['identifier-resolution', 'identifiers', 'keywords', 'line-terminators', 'literals', 'punctuators', 'reserved-words'],
+  ...['rest-parameters', 'statementList', 'statements', 'types', 'white-space'],
+].map((name) => `language/${name}`);
+const FOLDERS = [...BUILT_INS, ...LANGUAGE];
 /** Other files would need more of Test262 than `harness.ts` has. */
 const INCLUDES = ['assert.js', 'compareArray.js', 'sta.js'];
 const FLAGS = ['async', 'CanBlockIsFalse', 'module', 'noStrict', 'raw'];

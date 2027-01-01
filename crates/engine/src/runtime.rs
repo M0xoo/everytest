@@ -68,6 +68,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "runtime/elements.js",
     "runtime/errors.js",
     "runtime/events.js",
+    "runtime/journal.js",
     "runtime/keyboard.js",
     "runtime/matching.js",
     "runtime/modules.js",
@@ -98,6 +99,11 @@ pub fn is_cypress(directory: &Path, config: Option<&Path>) -> bool {
         ["ts", "js", "mjs", "cjs", "mts", "cts"].iter().any(|kind| directory.join(format!("{name}.config.{kind}")).is_file())
     };
     has("cypress") && !has("everytest") && !has("playwright")
+}
+
+/// As [`is_cypress`], where the command line may have said so, for a config with a name of its own.
+pub fn runs_cypress(directory: &Path, config: Option<&Path>, overrides: &serde_json::Value) -> bool {
+    overrides.get("cypress").is_some() || is_cypress(directory, config)
 }
 
 /// The variable that tells the runtime where this program is.

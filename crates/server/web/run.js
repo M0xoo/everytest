@@ -174,7 +174,7 @@ export async function run(server, me, id) {
     if (about.state === 'waiting') return middle('clock', called(about), why, ahead());
     if (about.state === 'refused') return middle('warn', 'Not started', why, h('p', {}, h('a', { href: `/${account.id}/machines` }, 'What is used, and what one run gets')), h('p', {}, 'Run it on your own computer:'), command('everytest check'));
     if (about.state === 'running') return middle('dot', total ? 'Running' : 'Starts');
-    if (about.state === 'stopped') return middle('warn', 'Stopped', why ?? h('p', {}, 'It ended before all of its tests did.'), total > 0 && h('p', {}, `${recording.done.length} of ${count(total, 'test')} ran.`),
+    if (about.state === 'stopped') return middle('warn', 'Stopped', why ?? h('p', {}, 'The server heard no more of it before all of its tests were done.'), total > 0 && h('p', {}, `${recording.done.length} of ${count(total, 'test')} ran.`),
       /^nothing was heard/.test(about.why) && [h('p', {}, 'The computer with the tests went off or lost its network, or the command was ended there. Run it again:'), command('everytest check')]);
     if (recording.problem) return middle('cross', about.state === 'failed' ? 'Failed' : 'No test ran', h('p', {}, recording.problem));
     if (!total) return middle('warn', 'No test ran', h('p', {}, 'Look at which files and names the command was given.'));

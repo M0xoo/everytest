@@ -310,7 +310,7 @@
   commands: [launchApp, scrollUntilVisible: {element: Never there, timeout: 1, optional: true}]
 # In an app that never stands still. `waited` is whether more than 24 seconds passed before the last touch.
 - name: waits-after-a-scroll
-  platforms: [ios]
+  platforms: [android, ios]
   reads: [waited]
   proves: [scrollUntilVisible.waitToSettleTimeoutMs]
   commands:
@@ -318,7 +318,7 @@
     - scrollUntilVisible: {element: Row 12, waitToSettleTimeoutMs: 29000, timeout: 120000}
     - tapOn: Row 12
 - name: waits-after-a-swipe
-  platforms: [ios]
+  platforms: [android, ios]
   reads: [waited]
   proves: [swipe.waitToSettleTimeoutMs]
   commands:
@@ -326,7 +326,7 @@
     - swipe: {start: "50%,50%", end: "50%,60%", waitToSettleTimeoutMs: 29000}
     - tapOn: Tap me
 - name: waits-after-a-tap
-  platforms: [ios]
+  platforms: [android, ios]
   reads: [waited]
   proves: [tapOn.waitToSettleTimeoutMs]
   commands:
@@ -334,7 +334,7 @@
     - tapOn: {text: Tap me, waitToSettleTimeoutMs: 29000}
     - tapOn: Tap me
 - name: waits-for-stillness
-  platforms: [ios]
+  platforms: [android, ios]
   reads: [waited]
   proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
   commands:
@@ -344,7 +344,7 @@
     - tapOn: Tap me
 # The same where no element changes, only the picture.
 - name: waits-for-a-picture
-  platforms: [ios]
+  platforms: [android, ios]
   reads: [waited]
   proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
   commands:
@@ -449,7 +449,7 @@
   proves: [startRecording]
   commands: [launchApp, startRecording: film, tapOn: Tap me, stopRecording]
 - name: film-ends
-  platforms: [ios]
+  platforms: [android, ios]
   reads: [is filmed, film is short]
   proves: [stopRecording]
   commands:

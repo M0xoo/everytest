@@ -183,7 +183,8 @@ def without(commands, wanted):
         if isinstance(command, dict) and name in command:
             if not option:
                 continue
-            command[name].pop(option, None)
+            if isinstance(command[name], dict):
+                command[name].pop(option, None)
             command = command if command[name] else name
         left.append(command)
     if left == commands:
@@ -197,7 +198,19 @@ def pictures_of(folders):
     shots = sorted((path for path in found if path.name == "shot.png"), key=lambda path: path.stat().st_mtime)
     size = shots and [int.from_bytes(shots[-1].read_bytes()[at : at + 4], "big") for at in (16, 20)]
     films = [path for path in found if path.name in ("film.mp4", "film.webm") and path.stat().st_size > 1000]
-    return {"picture": size or None, "is filmed": bool(films)}
+    return {"picture": size or None, "is filmed": bool(films), "film is short": bool(films) and seconds_of(films[-1]) < 30}
+
+
+def seconds_of(film):
+    """As the head of an MP4 says it, or 0 for another film."""
+    data = film.read_bytes()
+    at = data.find(b"mvhd") + 4
+    if at < 4:
+        return 0
+    wide = data[at] == 1
+    scale = at + (20 if wide else 12)
+    length = int.from_bytes(data[scale + 4 : scale + (12 if wide else 8)], "big")
+    return length / int.from_bytes(data[scale : scale + 4], "big")
 
 
 def run(options, phone, tool, effect, commands):
@@ -256,7 +269,7 @@ def both_ways(options, phone):
             for at, check in enumerate(checks):
                 for way in ("holds", "not"):
                     name = f"{way}-{at}"
-                    above = yaml.safe_dump({**head, "name": name, **check.get("head", {})}, sort_keys=False)
+                    above = yaml.safe_dump({**head, "name": name, **check.get("head", {}), **(check.get("head of not", {}) if way == "not" else {})}, sort_keys=False)
                     Path(folder, "flows", f"{name}.yaml").write_text(f"{above}---\n{yaml.safe_dump(check[way], sort_keys=False)}")
             done, _, cases = check_with(options, [str(Path(folder, "flows"))], folder)
         if not cases:
@@ -274,6 +287,40 @@ def both_ways(options, phone):
                     wrong.append(f"{tool} {'fails where it holds: ' + ' '.join(why.split())[:200] if why else 'passes where it does not hold'}")
         results.append({"proves": check["proves"], "wrong": wrong, "is alike": "never holds in" not in check})
     return results
+
+
+def told(options):
+    """Whether what a flow is called, and what it is about, comes out of both tools, and tags choose between flows."""
+    if not re.search(options.only, "flow.name flow.tags flow.properties any command.label"):
+        return []
+    head = {"url": PAGE} if options.platform == "web" else {"appId": APP}
+    about = {**head, "name": "Told by its name", "tags": ["kept"], "properties": {"owner": "Ada"}}
+    wrong = {"flow.name": [], "flow.tags": [], "flow.properties": [], "any command.label": []}
+    for tool, check_with in TOOLS.items():
+        with tempfile.TemporaryDirectory() as folder:
+            flows = Path(folder, "flows")
+            flows.mkdir()
+            Path(flows, "config.yaml").write_text(yaml.safe_dump({"excludeTags": ["left-out"]}))
+            Path(flows, "left.yaml").write_text(f"{yaml.safe_dump({**head, 'name': 'Left out', 'tags': ['left-out']})}---\n{yaml.safe_dump(NOTHING)}")
+            path = Path(flows, "file.yaml")
+            path.write_text(f"{yaml.safe_dump(about)}---\n{yaml.safe_dump([{'assertTrue': {'condition': '${false}', 'label': 'A step of its own'}}])}")
+            _, _, cases = check_with(options, [str(flows)], folder)
+            names = set(cases or {})
+            if "Told by its name" not in names or "file" in names:
+                wrong["flow.name"].append(f"{tool} tells {sorted(names)}")
+            if "Told by its name" not in names or "Left out" in names:
+                wrong["flow.tags"].append(f"{tool} runs {sorted(names)}")
+            theirs = Path.home() / ".maestro" / "tests"
+            before = set(theirs.glob("*"))
+            done, _, _ = check_with(options, [str(path)], folder)
+            # Where nobody watches, Maestro tells its steps only to its log.
+            logs = "".join(log.read_text(errors="replace") for run in set(theirs.glob("*")) - before for log in run.rglob("maestro.log"))
+            report = Path(folder, f"{tool.lower()}.xml").read_text()
+            if not re.search(r'<property name="owner" value="Ada"', report):
+                wrong["flow.properties"].append(f"{tool} reports {report[:600]}")
+            if "A step of its own" not in done.stdout + done.stderr + report + logs:
+                wrong["any command.label"].append(f"{tool} says {(done.stdout + done.stderr)[:600]}")
+    return [{"proves": [name], "wrong": [" ".join(why.split()) for why in whys], "is alike": True} for name, whys in wrong.items()]
 
 
 def bugs():
@@ -372,7 +419,7 @@ def main():
         proves, wrong = ", ".join(effect["proves"]), "<br>".join(results[-1]["wrong"])
         said = wrong.replace("|", "/") or ("differs on purpose: " + json.dumps(results[-1]["runs"]) if "on purpose" in effect else "same effect")
         print(f"| {effect['name']} | {proves} | {said} |", flush=True)
-    ways = both_ways(options, phone)
+    ways = [*both_ways(options, phone), *told(options)]
     save(options, results, ways)
     print("\n| check | |\n| --- | --- |")
     for way in ways:

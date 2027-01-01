@@ -146,7 +146,10 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
           rustup target add aarch64-unknown-linux-gnu
-      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+      # only what the examples below use, as each plugin is built for both processors
+      - run: >
+          cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+          -p everytest -p everytest-terminal -p everytest-database -p everytest-web-plugin -p everytest-chromium
       - run: |
           find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-arm64 {} +
           docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity

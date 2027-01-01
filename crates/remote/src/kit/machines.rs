@@ -250,15 +250,13 @@ impl Place<'_> {
     async fn straight(&self, checks: &mut Checks, name: &str, directory: &Path) {
         let opened = async {
             let program = locate(OURS, directory).ok_or_else(|| format!("there is no plugin \"{OURS}\""))?;
-            let door = Door::open().await.map_err(|error| error.to_string())?;
-            let options = door.options().map_err(|error| error.to_string())?;
-            Ok::<_, String>((program, door, options))
+            Ok::<_, String>((program, Door::open().await.map_err(|error| error.to_string())?))
         };
-        let (program, door, options) = match opened.await {
+        let (program, door) = match opened.await {
             Ok(opened) => opened,
             Err(problem) => return checks.tell("opens a way to the machine", Err(problem)),
         };
-        let target = Target { directory: directory.to_owned(), options };
+        let target = Target { directory: directory.to_owned(), options: door.options(false) };
         tokio::select! {
             () = on_it(checks, &program, OURS, target) => {}
             () = door.answer(async || self.reach(name).await) => {}

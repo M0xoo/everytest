@@ -138,6 +138,19 @@ for (const [what, pass, says, code] of [['gets to a machine at the address of it
   });
 }
 
+test('a way to the machine of a server is checked without one', async ({ run }) => {
+  test.setTimeout(120_000);
+  const ours = await run('plugin', 'check', 'cloud');
+  expect(ours.said).toContain('✓ gives up when the server refuses the run');
+  expect(ours.said).toContain('✓ carries on a run after it was killed three times');
+  expect(ours.said).not.toContain('✗');
+  expect(ours.exitCode).toBe(0);
+  // It asks the server only after it has answered `start`.
+  const another = await run('plugin', 'check', join(__dirname, '../strangers/programs/way.py'));
+  expect(another.said.match(/✗.*/g)).toEqual(['✗ gives up when the server refuses the run']);
+  expect(another.exitCode).toBe(1);
+});
+
 test('a plugin of several kinds is checked as each that its options are for', async ({ run, folder }) => {
   await run('plugin', 'new', 'storage', 'ours.mjs');
   const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');

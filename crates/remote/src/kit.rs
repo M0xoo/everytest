@@ -37,6 +37,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+use self::door::Door;
 use crate::{
     agent::Act,
     client::{self, Ending},
@@ -383,7 +384,14 @@ async fn examine_as(kind: &str, program: &Path, name: &str, target: &Target, fil
             let plugin = Plugin::start(program, name).await?;
             let mut checks = Checks { are_fine: true };
             checks.tell("says which options it has", options_of(&plugin.manifest));
-            Ok(ways(plugin, program, name, target.clone()).await? && checks.are_fine)
+            let options = plugin.manifest.options.iter().flatten().map(|option| option.name.as_str()).collect::<Vec<_>>();
+            let asks_a_server = door::ASKS.iter().all(|name| options.contains(name) && !target.options.contains_key(*name));
+            let are_fine = if asks_a_server {
+                from_server(plugin, program, name, target).await?
+            } else {
+                ways(plugin, program, name, target.clone()).await?
+            };
+            Ok(are_fine && checks.are_fine)
         }
     }
 }
@@ -394,6 +402,49 @@ async fn knows(plugin: &Plugin, target: &Target, action: &str) -> bool {
     let answer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(action), &json!({}))).await;
     plugin.tell(Method::Close, session);
     !matches!(answer, Ok(Err(error)) if error.code == ErrorCode::Unsupported)
+}
+
+/// The checks of a way to the machine that a server has for a run. This program stands in for both.
+async fn from_server(plugin: Plugin, program: &Path, name: &str, target: &Target) -> Result<bool> {
+    let door = Door::open().await.map_err(|source| Error::Io { context: "cannot stand in for a server".into(), source })?;
+    let to = |is_gone: bool| {
+        let mut options = target.options.clone();
+        options.extend(door.options(is_gone));
+        Target { directory: target.directory.clone(), options }
+    };
+    let checked = async {
+        let mut checks = Checks { are_fine: true };
+        checks.tell("gives up when the server refuses the run", refused(&plugin, &to(true)).await);
+        Ok(ways(plugin, program, name, to(false)).await? && checks.are_fine)
+    };
+    tokio::select! {
+        are_fine = checked => are_fine,
+        () = door.answer(async || Ok(Some(door.here()))) => Ok(false),
+    }
+}
+
+/// Whoever waits for a run that the server does not know would wait for nothing.
+async fn refused(plugin: &Plugin, target: &Target) -> Checked {
+    let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
+    let (what, error) = match opened {
+        Err(error) => ("open", error),
+        Ok((session, _events)) => {
+            let start = Start { command: "exit 0".into(), here: Vec::new() };
+            let started = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(START), &start)).await;
+            plugin.tell(Method::Close, session);
+            match started.map_err(|_| "`start` was not answered".to_owned())? {
+                Err(error) => ("start", error),
+                Ok(_) => return Err("the server knows no such run, and `start` was answered before that was clear".into()),
+            }
+        }
+    };
+    if error.code == ErrorCode::Invalid {
+        return Ok(String::new());
+    }
+    Err(format!(
+        "the server knows no such run, and `{what}` was answered with the code {:?} and not `invalid`: {error}",
+        error.code
+    ))
 }
 
 /// The checks of a plugin that is a way to a machine.
@@ -497,7 +548,7 @@ async fn endings(way: &Way) -> Checked {
         return if is_windows {
             Ok("not on Windows".to_owned())
         } else {
-            Err(format!("a program ended with 7, and `ended` said {ended:?}"))
+            Err(format!("a program ended with 7, and `ended` said {}", json!(ended)))
         };
     }
     if !said.contains("not today") {
@@ -507,7 +558,8 @@ async fn endings(way: &Way) -> Checked {
     match ended {
         Ended { lost: Some(_), .. } | Ended { code: Some(137), .. } => Ok(String::new()),
         _ => {
-            Err(format!("a program was killed with signal 9, and `ended` has to have the code 137 or `lost`; it said {ended:?}"))
+            let said = json!(ended);
+            Err(format!("a program was killed with signal 9, and `ended` has to have the code 137 or `lost`; it said {said}"))
         }
     }
 }

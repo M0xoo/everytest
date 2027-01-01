@@ -14,7 +14,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Result as Opening};
-use everytest_protocol::{PluginError, storage::Change};
+use everytest_protocol::{PluginError, is_here, storage::Change};
 use futures_util::future::join_all;
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,8 @@ const DUE: &str = "due";
 
 pub struct News {
     http: Client,
+    /// For what is on this computer, where no proxy leads.
+    here: Client,
     /// Whether it also calls addresses that only this network reaches.
     pub calls_private: bool,
     is_there: AtomicBool,
@@ -58,11 +60,14 @@ pub struct News {
 
 impl News {
     pub fn new(calls_private: bool) -> Opening<Self> {
-        let http = Client::builder().timeout(PATIENCE).redirect(Policy::none()).user_agent("EveryTest");
+        let client = || Client::builder().timeout(PATIENCE).redirect(Policy::none()).user_agent("EveryTest");
         // A proxy would look up the names itself.
-        let http = if calls_private { http } else { http.no_proxy().dns_resolver(Arc::new(Public(Arc::new(look_up)))) };
-        let http = http.build().map_err(|error| Error::Setup(format!("cannot call webhooks: {error}")))?;
-        Ok(Self { http, calls_private, is_there: AtomicBool::new(false), wake: Notify::new() })
+        let guarded = || client().no_proxy().dns_resolver(Arc::new(Public(Arc::new(look_up))));
+        let (http, here) = if calls_private { (client(), client().no_proxy()) } else { (guarded(), guarded()) };
+        let [http, here] =
+            [http, here].map(|http| http.build().map_err(|error| Error::Setup(format!("cannot call webhooks: {error}"))));
+        let (http, here) = (http?, here?);
+        Ok(Self { http, here, calls_private, is_there: AtomicBool::new(false), wake: Notify::new() })
     }
 
     /// Something is due now. Said once it is written, as whoever looks before that finds nothing.
@@ -78,7 +83,8 @@ impl News {
             return told(None, Some(NOT_PUBLIC));
         }
         let time = now();
-        let request = self.http.post(hook.url.clone()).header("content-type", "application/json");
+        let http = if hook.url.host_str().is_some_and(is_here) { &self.here } else { &self.http };
+        let request = http.post(hook.url.clone()).header("content-type", "application/json");
         let request = request
             .header("webhook-id", id)
             .header("webhook-timestamp", time)

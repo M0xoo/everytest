@@ -6,7 +6,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
-    from_json, serve,
+    from_json, is_here, serve,
     sign_in::{BEGIN, Begin, FINISH, Finish, KIND, Page, Person},
     to_json,
 };
@@ -20,6 +20,14 @@ const PATIENCE: Duration = Duration::from_secs(15);
 
 struct OAuth {
     http: reqwest::Client,
+    /// For a service on this computer, where no proxy leads.
+    here: reqwest::Client,
+}
+
+impl OAuth {
+    fn http(&self, service: &Url) -> &reqwest::Client {
+        if service.host_str().is_some_and(is_here) { &self.here } else { &self.http }
+    }
 }
 
 const OPTIONS: &[(&str, &str)] = &[
@@ -255,7 +263,7 @@ impl Plugin for OAuth {
     async fn call(&self, way: &Way, action: &str, params: Option<&RawValue>) -> Result<Json> {
         match action {
             BEGIN => to_json(&way.begin(&from_json(params)?)?),
-            FINISH => to_json(&way.finish(&self.http, &from_json(params)?).await?),
+            FINISH => to_json(&way.finish(self.http(&way.service.token_url), &from_json(params)?).await?),
             _ => Err(PluginError::unsupported(action)),
         }
     }
@@ -267,8 +275,9 @@ impl Plugin for OAuth {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    let http = reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
-    serve(OAuth { http: http.build().map_err(std::io::Error::other)? }).await
+    let client = || reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
+    let [http, here] = [client(), client().no_proxy()].map(|client| client.build().map_err(std::io::Error::other));
+    serve(OAuth { http: http?, here: here? }).await
 }
 
 #[cfg(test)]

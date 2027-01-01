@@ -8,7 +8,7 @@ use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
     ci::{CHECK, Check, Job, KIND, READY},
     connection::Target,
-    from_json, serve, to_json,
+    from_json, is_here, serve, to_json,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json, value::RawValue};
@@ -33,6 +33,14 @@ const OPTIONS: &[(&str, &str)] = &[
 
 struct Oidc {
     http: reqwest::Client,
+    /// For a service on this computer, where no proxy leads.
+    here: reqwest::Client,
+}
+
+impl Oidc {
+    fn http(&self, service: &Url) -> &reqwest::Client {
+        if service.host_str().is_some_and(is_here) { &self.here } else { &self.http }
+    }
 }
 
 /// What `server.yml` says, on top of what is known about the `service`.
@@ -280,8 +288,8 @@ impl Plugin for Oidc {
 
     async fn call(&self, tokens: &Tokens, action: &str, params: Option<&RawValue>) -> Result<Json> {
         match action {
-            CHECK => to_json(&tokens.check(&self.http, &from_json(params)?).await?),
-            READY => to_json(&tokens.ask(&self.http).await?),
+            CHECK => to_json(&tokens.check(self.http(&tokens.service.issuer), &from_json(params)?).await?),
+            READY => to_json(&tokens.ask(self.http(&tokens.service.issuer)).await?),
             _ => Err(PluginError::unsupported(action)),
         }
     }
@@ -293,8 +301,9 @@ impl Plugin for Oidc {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    let http = reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
-    serve(Oidc { http: http.build().map_err(std::io::Error::other)? }).await
+    let client = || reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
+    let [http, here] = [client(), client().no_proxy()].map(|client| client.build().map_err(std::io::Error::other));
+    serve(Oidc { http: http?, here: here? }).await
 }
 
 #[cfg(test)]

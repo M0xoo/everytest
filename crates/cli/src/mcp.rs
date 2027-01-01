@@ -87,6 +87,7 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "prove",
+    "fix",
     "carry-on",
     "everytest-yml",
     "studio",
@@ -107,6 +108,7 @@ const PAGES: &[(&str, &str)] = pages![
     "write-a-sign-in",
     "write-a-ci",
     "write-a-studio-page",
+    "write-an-agent",
     "write-a-machines-plugin",
     "protocol",
 ];
@@ -243,6 +245,7 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - prove
+    /// - fix
     /// - carry-on
     /// - everytest-yml
     /// - studio
@@ -263,6 +266,7 @@ struct ReadDocs {
     /// - write-a-sign-in
     /// - write-a-ci
     /// - write-a-studio-page
+    /// - write-an-agent
     /// - write-a-machines-plugin
     /// - protocol
     ///

@@ -1,5 +1,6 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod agent;
 mod ci;
 mod fixture;
 mod format;
@@ -47,7 +48,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -58,6 +59,7 @@ const KINDS: [&str; 11] = [
     sign_in::KIND,
     ci::KIND,
     studio::KIND,
+    agent::KIND,
     MACHINES,
 ];
 
@@ -74,6 +76,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         sign_in::KIND => include_str!("sign_in.mjs"),
         ci::KIND => include_str!("ci.mjs"),
         studio::KIND => include_str!("studio.mjs"),
+        agent::KIND => include_str!("agent.mjs"),
         MACHINES => include_str!("machines.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
@@ -160,6 +163,14 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} file=tickets.json\n\n  Then name it in the config:\n");
         println!("    studio: [{{ plugin: '{shown}', file: 'tickets.json' }}],");
+        return Ok(());
+    }
+    if kind == agent::KIND {
+        println!(
+            "  {shown} is an agent: a command that reads its task from stdin. Change `work` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} run='your-agent'\n\n  Then have it repair a test that failed:\n");
+        println!("    everytest fix --agent {shown} --option run='your-agent'");
         return Ok(());
     }
     if kind == MACHINES {
@@ -258,7 +269,7 @@ fn options_of(manifest: &Manifest) -> Checked {
 }
 
 /// Numbers, `true` and `false` are what they would be in a file, and everything else is a text.
-fn read_option(value: &str) -> Value {
+pub fn read_option(value: &str) -> Value {
     match serde_json::from_str(value) {
         Ok(read @ (Value::Number(_) | Value::Bool(_))) => read,
         _ => value.into(),
@@ -292,6 +303,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return ci::examine(&program, name, &Target { directory, options }).await;
     } else if is(studio::KIND) {
         return studio::examine(&program, name, &Target { directory, options }, files).await;
+    } else if is(agent::KIND) {
+        return agent::examine(&program, name, &Target { directory, options }).await;
     } else if is(MACHINES)
         && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
     {

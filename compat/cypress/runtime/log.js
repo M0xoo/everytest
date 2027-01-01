@@ -101,26 +101,22 @@ const typeFor = ({ name, definition, isFirst }) => {
 
 const TELLS_SELECTOR = / to (exist in the DOM|contain|have a length of|have property) ?/;
 /** What `contains` has not found: Cypress before 16 has no name for it. */
-const missedBy = ({ args }) => (isVersion(16) ? args.filter((one) => !isOptions(one)).join(', ') : 'undefined');
+const missedBy = ({ args }) => (isVersion(16) ? args.filter((one) => !isOptions(one)).join(', ') : undefined);
 /** What is said while a command waits for it can be said many times, and only the last time is told. */
 const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}) => {
   if (!isLogHeard()) return;
   const object = flagOf(assertion, 'object');
-  const missing = isJQuery(object) && !object.length && [state.current, state.current?.before].find((one) => one?.name === 'contains');
-  const isMissed = Boolean(missing);
-  const places = { this: isMissed ? missedBy(missing) : object, exp: expected, act: actual ?? object };
+  const places = { this: object, exp: expected, act: actual ?? object };
   const words = (typeof message === 'function' ? message() : message) ?? '';
   // Why it did not hold is not said where it does.
   const text = (holds ? words.replace(/,? but\b.*|\n\n {4}The following calls[^]*/s, '') : words)
-    .replace(isMissed ? `'${object.selector}'` : '', isMissed ? `'${missedBy(missing)}'` : '')
     .replace(/'([^']*)'/g, '**$1**')
     .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${typeof places[place] === 'string' ? places[place] : (shownInMessages(places[place])?.slice(1, -1) ?? chai.util.objDisplay(places[place]))}**`);
   const prefix = flagOf(assertion, 'message');
   const elements = isJQuery(object) && object.length ? { numElements: object.length, visible: isSeen(object) } : {};
   if (elements.numElements && TELLS_SELECTOR.test(words)) elements.selector = state.current?.args?.[0];
-  const details = {
-    Message: text.replaceAll('**', ''), ...(isJQuery(object) && object.length ? { subject: object, ...(expected !== undefined && { expected, actual }) } : { expected: isMissed && !isVersion(16) ? undefined : isMissed ? places.this : isJQuery(object) ? object.selector : expected, actual: isMissed && !isVersion(16) ? undefined : isMissed ? places.this : isJQuery(object) ? object.selector : actual ?? object }),
-  };
+  const isFound = isJQuery(object) && object.length > 0;
+  const details = { Message: text.replaceAll('**', ''), ...(isFound && { subject: object }), ...((!isFound || expected !== undefined) && { expected, actual: isJQuery(object) ? actual : actual ?? object }) };
   const said = { timeout: 0, consoleProps: () => details, name: 'assert', message: prefix ? `${prefix}: ${text}` : text, type: state.said ? 'child' : 'parent', instrument: 'command', event: false, ...elements, ...about, holds };
   if (state.said) state.said.push(said);
   else endAssertion(said);

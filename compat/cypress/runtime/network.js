@@ -122,11 +122,11 @@ const requests = {
   },
 
   complete(seen, response) {
-    for (const { request } of seen) request.responseTimeout ??= setting('responseTimeout');
     this.end(seen, { response, state: 'Complete' });
   },
 
   end(seen, how) {
+    for (const { request } of seen) request.responseTimeout ??= setting('responseTimeout');
     for (const one of seen) this.endedAt.set(Object.assign(one, how), pristine.now());
     asksInLog.completed(seen);
     this.wake();

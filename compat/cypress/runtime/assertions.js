@@ -204,8 +204,8 @@ Assertion.overwriteProperty('exist', (original) =>
     if (!isJQuery(object)) return original.call(this);
     const isThere = object.length > 0 && object.toArray().every((element) => isAttached(element));
     const isNegated = Boolean(flagOf(this, 'negate'));
-    const selector = state.current?.args?.[0] ?? state.current?.name;
-    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`);
+    const selector = state.current?.name === 'contains' ? missedBy(state.current) : state.current?.args?.[0] ?? state.current?.name;
+    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`, isThere ? {} : { expected: selector, actual: selector });
     if (isNegated && isThere) throw new chai.AssertionError(`Expected ${describeElements(object)} not to exist in the DOM, but it was continuously found.`);
     if (!isNegated && !isThere) throw new chai.AssertionError(state.current?.args?.length ? `Expected to find element: \`${state.current.args[0]}\`, but never found it.` : 'Expected the element to exist in the DOM, but never found it.');
   });

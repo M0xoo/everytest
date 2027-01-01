@@ -22,11 +22,10 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
         id: built
-      - run: bash trial/diag.sh
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs machine -- services.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: node trial/price.mjs /tmp/after/everytest 12
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: for n in 1 2 3; do node selftest/run.mjs services -- yml.spec.ts || bad=1; done; [ -z "$bad" ]
+      - run: node selftest/run.mjs core -- certificates.spec.ts
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      # Without the mend the new test has to fail.
+      - run: git show HEAD~2:crates/engine/src/web_server.rs > crates/engine/src/web_server.rs && cargo build --release --locked && ! node selftest/run.mjs core -- certificates.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

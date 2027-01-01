@@ -39,8 +39,9 @@ test('a run that is killed can be read up to there, and does not disturb the nex
   run.kill('SIGKILL');
   await ended;
   const [killed] = records(project);
-  expect(count(project, killed, 'step_ended')).toBe(1);
-  expect(count(project, killed, 'finished')).toBe(0);
+  const left = events(project, killed);
+  expect(left.find(({ event }) => event === 'step_ended')).toMatchObject({ step: 1, error: null });
+  expect(left.filter(({ event, passed, status }) => passed || (event === 'ended' && status === 'passed'))).toEqual([]);
   project.write({ 'a.spec.ts': WAITS('waits', 0) });
   expect((await project.run([everytest, 'check'])).exitCode).toBe(0);
   const all = records(project);
@@ -71,9 +72,10 @@ test('a kept test goes on in its record, and what is left of it can be read afte
   expect((await project.run(check)).exitCode).toBe(1);
   expect(records(project)).toEqual([kept]);
   expect(count(project, kept, 'finished')).toBe(2);
-  expect(existsSync(project.at('cleaned.txt'))).toBe(false);
+  // It started over, as it has a terminal, so it was cleaned up once before.
+  expect(project.read('cleaned.txt')).toBe('x');
   await project.stop();
-  await expect.poll(() => existsSync(project.at('cleaned.txt'))).toBe(true);
+  await expect.poll(() => project.read('cleaned.txt')).toBe('xx');
   expect(events(project, kept).filter(({ event }) => event === 'finished')).toHaveLength(2);
   project.edit('a.spec.ts', "'2'", "'1'");
   expect((await project.run(check)).exitCode).toBe(0);

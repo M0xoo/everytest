@@ -1261,6 +1261,11 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
+            if self.tells.is_some() {
+                let place = "in a `node_modules` of the home directory, or in the image if they have one";
+                tell(show, format!("  ! Packages are not sent. The machines of the server have to have them: {place}"));
+                return Ok(());
+            }
             if self.is_apart {
                 tell(
                     show,

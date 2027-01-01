@@ -13,7 +13,7 @@ use everytest_plugin_sdk::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Position, Url};
 
 /// How long a service may take to answer.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -47,6 +47,7 @@ struct Service {
     token_url: Url,
     /// Tells about the person who has the token.
     person_url: Url,
+    #[serde(default)]
     scope: String,
     /// Which field of that has what never changes.
     #[serde(default = "sub")]
@@ -199,7 +200,14 @@ impl Way {
     /// What the service says. An error never has what was sent, as that has secrets.
     async fn answer(&self, asked: reqwest::RequestBuilder) -> Result<Value> {
         let asked = asked.header("accept", "application/json").header("user-agent", "everytest");
-        let failed = |error: reqwest::Error| PluginError::internal(format!("the sign-in service: {}", error.without_url()));
+        let failed = |error: reqwest::Error| {
+            let mut reason: &dyn std::error::Error = &error;
+            while let Some(source) = reason.source() {
+                reason = source;
+            }
+            let place = error.url().map_or("the sign-in service", |url| url[..Position::AfterPath].trim_end_matches('/'));
+            PluginError::internal(format!("cannot reach {place}: {reason}"))
+        };
         let answer = asked.send().await.map_err(failed)?;
         let status = answer.status();
         let body = answer.bytes().await.map_err(failed)?;

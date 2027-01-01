@@ -50,8 +50,8 @@ Without `machine` among the options, the session is the place that has the machi
 
 | Action | It gets in `params` | It answers in `result` |
 |---|---|---|
-| `offer` | None | What a machine has if nobody wishes something else, and the most it can cost: `processors`, `memory` in GB, `start` in dollars for each start, `minute` in dollars for each minute, and `least`, the seconds that are paid for at least |
-| `start` | `owner`, `name`, `seconds`, `wants` | `{ "is_on": true }` once the machine can be used, and until then `{ "is_on": false }`, with a `why` if you can say what it waits for: the run shows it |
+| `offer` | None | What a machine has if nobody wishes something else, and the most it can cost: `processors`, `memory` in GB, `start` in dollars for each start, `minute` in dollars for each minute, and `least`, the seconds that are paid for at least. Can also have `problems`, a list of texts: what keeps machines from starting right now, for the log and for `everytest server check` |
+| `start` | `owner`, `name`, `seconds`, `wants` | `{ "is_on": true }` once the machine can be used, and until then `{ "is_on": false }`, if you can with `why`, a text that says what it waits for |
 | `stop` | `owner`, `name` | `{ "cost": 0.02 }` in dollars, or `{}` if you do not know |
 | `reach` | `owner`, `name` | `url` and `headers`, if a machine can be reached without the server; [see below](#straight-to-the-machine) |
 | `list` | `owner` | The names of all machines of this owner that are on or start |
@@ -66,7 +66,7 @@ Without `machine` among the options, the session is the place that has the machi
 - **A machine ends by itself** after `seconds`, even if your program and the server are gone. Give that to your cloud as a limit, so that no machine is forgotten and paid for.
 - **All machines taken?** Say `{ "is_on": false }`, and the run waits.
 - **`wants`** can have `system` such as `linux` or `macos`, `processor` such as `arm64` or `x64`, `memory` as the least GB, `region` as your place calls it, and `labels`, a list of which the machine has to have all. `everytest check` has no way to say a wish yet, so for now it is empty unless a program of yours asks the server. Refuse a wish that you do not know or cannot meet, with the code `invalid`, so that nobody gets something else without a word. The run is told what you say.
-- **Any other error of `start`** means that it can work later. The server tries again, and after three times tells the run that no machine could be started.
+- **Any other error of `start`** means that it can work later. The server tries again, and after three times tells the run that no machine could be started, and why.
 - **`stop`** also comes for a machine that is gone. That is no error.
 
 Answer any other action with the code `unsupported`:

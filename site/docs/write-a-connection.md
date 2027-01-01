@@ -160,7 +160,7 @@ sandbox:
 |---|---|
 | `check` | Whether this computer can start your machines. If not, fail with the reason. `everytest sandbox` asks this |
 | `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
-| `reach` | Gets `{ "ports": [40865] }`: [services](everytest-yml.md#services) on 127.0.0.1 of this computer. Answer `{ "places": { "40865": "172.17.0.3:5432" } }` for those that your machine reaches by itself. The tests still use 127.0.0.1:40865, and EveryTest passes on the others through your `write` and `data`, which takes longer |
+| `reach` | Gets `{ "ports": [40865] }`: [services](/docs/everytest-yml/#services) on 127.0.0.1 of this computer. Answer `{ "places": { "40865": "172.17.0.3:5432" } }` for those that your machine reaches by itself. The tests still use 127.0.0.1:40865, and EveryTest passes on the others through your `write` and `data`, which takes longer |
 
 - When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
 - If you list your options, list `from` as well, or EveryTest neither keeps nor asks for a machine.

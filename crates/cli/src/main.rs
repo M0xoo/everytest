@@ -301,6 +301,9 @@ struct CheckArgs {
     /// Share the tests between this many of the machines that `--on` names
     #[arg(long, value_name = "NUMBER", requires = "on", value_parser = clap::value_parser!(u16).range(1..))]
     machines: Option<u16>,
+    /// Leave the app on this computer: what `webServer` starts runs here, and the tests on the machine of `--on` reach it
+    #[arg(long, requires = "on", conflicts_with = "machines")]
+    app_here: bool,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -684,7 +687,7 @@ fn prove(args: ProveArgs) -> Result<u8> {
 async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
-    let (on, machines) = (args.on.clone(), args.machines);
+    let (on, machines, app_here) = (args.on.clone(), args.machines, args.app_here);
     let proof = server::Proof::from_env();
     if let Some(missing) = missing(&args) {
         return Err(Error::Setup(missing));
@@ -707,6 +710,12 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         if machines.is_some() && (is_cloud || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
             let with = if is_cloud { format!("--on {on}") } else { format!("`machine` in {}", sandbox::FILE) };
             return Err(Error::Setup(format!("--machines does not go with {with} yet")));
+        }
+        let has_app_in_file = !options.ground.servers.is_empty() || !options.ground.services.is_empty();
+        if app_here && (is_cloud || has_app_in_file || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
+            let with =
+                if is_cloud { format!("--on {on}") } else { format!("an app, services or `machine` in {}", sandbox::FILE) };
+            return Err(Error::Setup(format!("--app-here does not go with {with} yet")));
         }
         if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
             return Err(Error::Setup(format!(
@@ -743,6 +752,9 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
             shown_afar(match machines {
                 Some(count) if !options.list => {
                     remote::check_several(&on, count.into(), &directory, options.clone(), given.clone(), &show).await
+                }
+                _ if app_here && !options.list => {
+                    remote::check_app_here(&on, &directory, options.clone(), given.clone(), &show).await
                 }
                 _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
             })
@@ -1017,6 +1029,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         live: None,
         env: text_environment(),
         ground: Default::default(),
+        has_servers_afar: false,
         only_set_up: false,
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),

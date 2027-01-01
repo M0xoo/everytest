@@ -7,6 +7,8 @@ use everytest_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::tunnel::Piece;
+
 /// What the first line of an agent starts with, as shells may print before it.
 pub const GREETING: &str = "everytest-agent ";
 /// The same when there is no EveryTest yet; the system and the processor follow.
@@ -89,6 +91,10 @@ pub enum Order {
         bytes: usize,
         is_more: bool,
     },
+    /// Opens these ports there, on the machine alone. Answered with [`Answer::Open`].
+    Open(Vec<u16>),
+    /// Something of a connection to one of them.
+    App(Piece),
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
     Run {
         run: String,
@@ -147,6 +153,10 @@ pub enum Answer {
     Here(PathBuf),
     /// Another run uses the files.
     Waits {},
+    /// The ports are open, but `localhost` is something else for these, as its newer address was in use.
+    Open(Vec<u16>),
+    /// Something of a connection to one of them.
+    App(Piece),
     /// Which of the files are not there yet.
     Wants(Vec<usize>),
     /// The next [`everytest_engine::session::Reply`] of the run.
@@ -170,13 +180,19 @@ pub trait Frame: Serialize + DeserializeOwned {
 
 impl Frame for Order {
     fn bytes(&self) -> usize {
-        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+        match self {
+            Self::Content { bytes, .. } | Self::App(Piece::Said { bytes, .. }) => *bytes,
+            _ => 0,
+        }
     }
 }
 
 impl Frame for Answer {
     fn bytes(&self) -> usize {
-        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+        match self {
+            Self::Content { bytes, .. } | Self::App(Piece::Said { bytes, .. }) => *bytes,
+            _ => 0,
+        }
     }
 }
 

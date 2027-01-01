@@ -119,6 +119,23 @@ If a machine is lost and does not come back within 30 seconds, the others run al
 
 What tests write comes back from every machine. A file that several of them changed in different ways, such as the log of your app, comes from the first one, and the output names it for the others.
 
+## Leave the app on your computer
+
+If only your computer can run the app, or you want to test it as it runs there, leave it where it is:
+
+```sh
+everytest check --on office --app-here
+```
+
+What [`webServer`](/docs/api/) starts then runs on your computer. Tests on the machine use the same address as always, such as `http://localhost:3000`: EveryTest opens that port there and passes on what goes through it, over the connection it has anyway. An app that runs already is used if its `webServer` has `reuseExistingServer: true`.
+
+- **Each `webServer` needs a `url` or `port` on `localhost`.** Only these ports of your computer can be reached from there, by everyone who uses that machine, and only while the run lasts.
+- **Pages load more slowly**, as everything they fetch comes from your computer.
+- **Your computer has to stay awake.** When the connection breaks, the run goes on, but tests that need the app in that time can fail.
+- **A failed test does not wait** to be carried on, as the app ends with the run.
+
+It does not go with `--machines`, or with an app, services or `machine` in `everytest.yml` yet.
+
 ## Other ways to connect
 
 Any command that takes a line for the shell of the machine as its last argument is a connection. `{name}` is the name of the machine:

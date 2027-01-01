@@ -59,6 +59,7 @@ pub async fn check(
     given: Variables,
     show: &(dyn Fn(Output) + Sync),
 ) -> Result<Ending> {
+    everytest_remote::mark("begin");
     let proof = proof.ok_or_else(|| {
         Error::Setup(
             "--on everytest needs a key of a project in EVERYTEST_KEY. A page of the server makes one, under its keys".into(),
@@ -69,7 +70,9 @@ pub async fn check(
     options.tells_where = options.record && !options.list;
     let mut sending = Sending::new(server()?, proof, PathBuf::new());
     let run = describe(directory.to_owned(), options.env.clone()).await;
+    everytest_remote::mark("described");
     let id = sending.enlist(run, 1).await.map_err(setup)?;
+    everytest_remote::mark("enlisted");
     if let Some(page) = &sending.page
         && options.tells_where
     {
@@ -150,6 +153,7 @@ async fn on_machine(
     given: Variables,
     show: &(dyn Fn(Output) + Sync),
 ) -> Result<Ending> {
+    everytest_remote::mark("has a machine");
     let pass = Pass::new(id, sending)?;
     let token = sending.server.request(Method::POST, &format!("/v1/runs/{id}/token"));
     let JobKey { key } = sending.ask(token).await.map_err(setup)?;
@@ -161,10 +165,12 @@ async fn on_machine(
         output => show(output),
     };
     let ended = everytest_remote::check(NAME, &format!("cloud://{id}"), directory, options, given, Some(tells), &show).await;
+    everytest_remote::mark("closed");
     drop((beat, pass));
     let since = Instant::now();
     while matches!(ended, Ok(Ending::Passed | Ending::Failed)) && since.elapsed() < LAST {
         if matches!(state(sending, id).await, Some(State::Passed | State::Failed)) {
+            everytest_remote::mark("the server knows");
             say(Ok(sending.page.clone()));
             return ended;
         }

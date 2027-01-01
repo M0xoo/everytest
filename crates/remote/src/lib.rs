@@ -32,3 +32,11 @@ fn as_text(hash: &[u8]) -> String {
         text
     })
 }
+
+/// Only on the branch that measures: when something was done.
+pub fn mark(what: &str) {
+    if std::env::var_os("EVERYTEST_MARKS").is_some() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        eprintln!("MARK {} {what}", now.as_millis());
+    }
+}

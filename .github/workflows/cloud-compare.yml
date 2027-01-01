@@ -103,6 +103,7 @@ jobs:
         env:
           EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
           EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
+          EVERYTEST_MARKS: 1
           OPTIONS: ${{ matrix.options }}
         run: |
           # shellcheck disable=SC2086 # several words
@@ -188,6 +189,7 @@ jobs:
         env:
           EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
           EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
+          EVERYTEST_MARKS: 1
           OPTIONS: -c long.config.ts --shard=${{ matrix.shard }}
         run: |
           # shellcheck disable=SC2086 # several words
@@ -223,6 +225,7 @@ jobs:
         env:
           EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
           EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
+          EVERYTEST_MARKS: 1
           OPTIONS: -c long.config.ts --shard=${{ matrix.shard }}
         run: |
           # shellcheck disable=SC2086 # several words

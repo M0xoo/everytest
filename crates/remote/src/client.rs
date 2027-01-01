@@ -782,6 +782,7 @@ impl<'s> Run<'s> {
                 self.note(News::Away(false));
             }
             self.link = Some(link);
+            crate::mark("connected");
         }
         if self.finished.is_none() {
             if self.is_ordered {
@@ -810,6 +811,7 @@ impl<'s> Run<'s> {
         } else {
             self.bring_home().await?;
         }
+        crate::mark("results here");
         let ending = match self.finished.clone() {
             Some(Ok(true)) => return Ok(Ending::Passed),
             Some(Ok(false)) => Ok(Ending::Failed),
@@ -846,6 +848,7 @@ impl<'s> Run<'s> {
         if let Some(options) = &mut self.options {
             options.kept_back = scripts;
         }
+        crate::mark("files listed");
         let secrets = listing.secrets;
         for path in &listing.unnamed {
             tell(show, format!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it"));
@@ -876,6 +879,7 @@ impl<'s> Run<'s> {
                 _ => {}
             }
         };
+        crate::mark("files compared there");
         let there = link.folders.away(&root);
         if !secrets.is_empty() {
             tell(
@@ -901,6 +905,7 @@ impl<'s> Run<'s> {
                 }
             }
         }
+        crate::mark("files written");
         Ok(())
     }
 
@@ -942,7 +947,9 @@ impl<'s> Run<'s> {
         // From here on it may run, even if the connection breaks right now.
         self.is_ordered = true;
         let order = Order::Run { run: self.name.clone(), from: self.seen, options, tells: self.tells.clone() };
-        self.link()?.send(&order, &[]).await
+        let sent = self.link()?.send(&order, &[]).await;
+        crate::mark("run ordered");
+        sent
     }
 
     /// Leaves for `attach` what it has to know.
@@ -1090,6 +1097,9 @@ impl<'s> Run<'s> {
                 (Answer::Reply(mut reply), _) => {
                     self.link()?.folders.value_home(&mut reply);
                     self.seen += 1;
+                    if self.seen == 1 {
+                        crate::mark("first answer");
+                    }
                     if self.breaks.contains(&self.seen) {
                         self.link()?.ends.sever();
                     }
@@ -1102,7 +1112,10 @@ impl<'s> Run<'s> {
                             }
                             (self.show)(output);
                         }
-                        Ok(Reply::Finished(outcome)) => self.finished = Some(outcome),
+                        Ok(Reply::Finished(outcome)) => {
+                            crate::mark("finished");
+                            self.finished = Some(outcome);
+                        }
                         _ => {}
                     }
                 }

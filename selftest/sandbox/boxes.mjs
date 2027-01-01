@@ -23,11 +23,11 @@ const methods = {
   open({ id, params: { options } }) {
     const { folder, from, fault } = options;
     const kept = join(folder, `kept-${from}`);
-    if (from && !existsSync(kept)) throw failure('invalid', `nothing is kept as ${from}`);
+    if (from && !existsSync(kept) && fault !== 'pretends') throw failure('invalid', `nothing is kept as ${from}`);
     const isNew = !STAYS && !['shared', 'old'].includes(fault);
     const home = from && fault === 'linked' ? kept : join(folder, isNew || fault === 'gone' ? `box-${process.pid}-${id}` : 'box');
     mkdirSync(home, { recursive: true });
-    if (from && !['linked', 'forgets'].includes(fault)) cpSync(kept, home, { recursive: true });
+    if (from && existsSync(kept) && !['linked', 'forgets'].includes(fault)) cpSync(kept, home, { recursive: true });
     boxes.set(id, { ...options, home, isNew: isNew && home !== kept });
     return id;
   },

@@ -1,7 +1,7 @@
 // Somebody else's sandbox: what `everytest plugin check` finds, and that one that stays can take the place of ours.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, Shop, test as base } from './shop';
 
@@ -31,6 +31,25 @@ test('ours keeps what the checks ask for', async ({ shop }) => {
   expect(exitCode).toBe(0);
 });
 
+test('a new one passes, and runs what everytest.yml asks for', async ({ shop, project }) => {
+  test.setTimeout(240_000);
+  expect((await shop.run(['plugin', 'new', 'sandbox', 'ours.mjs'])).exitCode).toBe(0);
+  const checked = await shop.run(['plugin', 'check', './ours.mjs', `folder=${shop.seen}`]);
+  expect(checked.said).toContain('✓ goes on from what it kept, and changes do not come back\n');
+  expect(checked.said).not.toContain('✗');
+  expect(checked.exitCode).toBe(0);
+  shop.edit('everytest.yml', 'sandbox:\n', `sandbox:\n  machine: { plugin: ./ours.mjs, folder: ${shop.seen} }\n`);
+  const checksums = [createHash('sha256').update(project.read('shop/ours.mjs')).digest('hex')];
+  project.write({ 'config/everytest/agreed.json': JSON.stringify({ checksums }) });
+  for (const _ of [1, 2]) {
+    const { said, exitCode } = await shop.check();
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  }
+  expect(shop.setups()).toBe(1);
+  expect(readdirSync(shop.seen).filter((name) => name.startsWith('m-'))).toEqual([]);
+});
+
 test('one of somebody else can pass, too, with or without `keep`', async ({ shop }) => {
   test.setTimeout(240_000);
   const { said, exitCode } = await examine(shop, 'none');
@@ -45,6 +64,7 @@ test('one of somebody else can pass, too, with or without `keep`', async ({ shop
 for (const [fault, says] of Object.entries({
   shared: '✗ keeps two at once apart: the second one had a file that the first one wrote',
   old: '✗ begins as new each time: a file of the one before was still there',
+  pretends: '✗ refuses to begin as one that it never kept: it started one, though it has nothing with the name in `from`',
   linked: '✗ goes on from what it kept, and changes do not come back: one had what another one changed after `keep`',
   forgets: '✗ goes on from what it kept, and changes do not come back: with `from`, a file from before `keep` was not there',
   orphans: '✗ leaves nothing running after `close`: still running 20 s later: ',

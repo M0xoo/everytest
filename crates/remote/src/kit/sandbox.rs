@@ -9,8 +9,8 @@ use std::{
 };
 
 use everytest_protocol::{
-    Method, SessionId,
-    connection::{DATA, Data, ENDED, PLACE, SAID, STAYS, Said, Start, Target},
+    ErrorCode, Method, SessionId,
+    connection::{DATA, Data, ENDED, PLACE, SAID, START, STAYS, Said, Start, Target},
     from_json,
 };
 use tokio::{
@@ -71,6 +71,7 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
     } else {
         checks.tell("begins as new each time", anew(rooms, &folder).await);
         if can_keep {
+            checks.tell("refuses to begin as one that it never kept", never_kept(rooms, &mark).await);
             checks.tell("goes on from what it kept, and changes do not come back", kept(rooms, &folder, &mark).await);
         }
     }
@@ -100,6 +101,24 @@ async fn anew(rooms: &Rooms<'_>, folder: &str) -> Checked {
     rooms.run(&format!("mkdir -p {folder} && echo old > {folder}/old")).await?;
     let seen = rooms.run(&format!("ls {folder} || true")).await?;
     if seen.contains("old") { Err("a file of the one before was still there".into()) } else { Ok(String::new()) }
+}
+
+/// Only after `invalid` is the setup done. Whatever starts without a word has none.
+async fn never_kept(rooms: &Rooms<'_>, mark: &str) -> Checked {
+    let plugin = Arc::new(Plugin::start(rooms.program, rooms.name).await.map_err(|error| error.to_string())?);
+    let mut target = rooms.target.clone();
+    target.options.insert(FROM.to_owned(), format!("never-{mark}").into());
+    let refused = async {
+        let (_ends, session, _events) = open(&plugin, &target).await?;
+        let start = Start { command: "exit 0".to_owned(), here: Vec::new() };
+        plugin.ask(Method::Call, Some(session), Some(START), &start).await
+    };
+    match timeout(PATIENCE, refused).await {
+        Ok(Err(error)) if error.code == ErrorCode::Invalid => Ok(String::new()),
+        Ok(Err(error)) => Err(format!("it needs the code `invalid`, and not {:?}: {error}", error.code)),
+        Ok(Ok(_)) => Err(format!("it started one, though it has nothing with the name in `{FROM}`")),
+        Err(_) => Err(format!("it did not answer within {} s", PATIENCE.as_secs())),
+    }
 }
 
 async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
@@ -176,7 +195,6 @@ impl Rooms<'_> {
 
 impl Room {
     async fn does(&mut self, script: &str) -> Answer<String> {
-        use everytest_protocol::connection::START;
         let start = Start { command: format!("{{ {script}; }} && echo {DONE} && cat"), here: Vec::new() };
         let started = self.plugin.ask(Method::Call, Some(self.session), Some(START), &start).await;
         started.map_err(|error| format!("`start` failed: {error}"))?;

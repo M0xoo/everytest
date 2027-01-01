@@ -129,7 +129,7 @@ What the setup writes to its disk stays on your computer with it, a key too if a
 
 With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
 
-`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](/docs/write-a-connection/) that also has `sandbox` among its `kinds`.
+`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. [Write a sandbox](/docs/write-a-sandbox/) says how.
 
 ## Write it for a project you do not know
 

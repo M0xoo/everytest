@@ -33,3 +33,8 @@ An owner invites people with a link that works once, for 7 days. Members make pr
 CI cannot sign in, so it gets a key. A key is for one project and is shown once. It ends after 90 days, or when you say. [More about keys](/docs/server/#projects-and-keys)
 
 {{shot teams-keys "A project with its keys: who made each, when it was last used and when it ends"}}
+
+## Use the runs elsewhere
+
+- **In a chat or a tool of yours:** the server can tell it when a run fails or passes again. [Webhooks](/docs/webhooks/)
+- **In a terminal or a script:** `everytest cloud` lists runs, waits for one and stops it. [From the command line](/docs/server/#from-the-command-line)

@@ -6,7 +6,7 @@ use aws_lc_rs::{
     digest,
     hmac::{self, HMAC_SHA256},
 };
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, is_here};
 use everytest_service_sdk::CONNECTS_WITHIN;
 use jiff::Timestamp;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -61,9 +61,12 @@ impl Client {
         };
         let decoded = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
         let region = address.query_pairs().find(|(name, _)| name == "region").map(|(_, region)| region.into_owned());
-        let http = reqwest::Client::builder().connect_timeout(CONNECTS_WITHIN).timeout(ANSWERS_WITHIN).build();
+        let mut http = reqwest::Client::builder().connect_timeout(CONNECTS_WITHIN).timeout(ANSWERS_WITHIN);
+        if address.host_str().is_some_and(is_here) {
+            http = http.no_proxy();
+        }
         Ok(Self {
-            http: http.map_err(|error| PluginError::internal(error.to_string()))?,
+            http: http.build().map_err(|error| PluginError::internal(error.to_string()))?,
             origin: format!("{}://{host}", address.scheme()),
             host,
             user: decoded(address.username()),

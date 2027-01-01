@@ -297,6 +297,61 @@
   reads: [scrolled]
   proves: [scrollUntilVisible.speed]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, speed: 80, timeout: 60000}]
+# Anything below 100 is enough for it, so that it stops where only the top of the row is there.
+- name: scroll-to-a-part
+  platforms: [ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.visibilityPercentage]
+  commands: [launchApp, scrollUntilVisible: {element: Row 25, visibilityPercentage: 10, timeout: 60000}]
+- name: scroll-gives-up
+  platforms: [android, ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.timeout]
+  commands: [launchApp, scrollUntilVisible: {element: Never there, timeout: 1, optional: true}]
+# In an app that never stands still. `waited` is whether more than 24 seconds passed before the last touch.
+- name: waits-after-a-scroll
+  platforms: [ios]
+  reads: [waited]
+  proves: [scrollUntilVisible.waitToSettleTimeoutMs]
+  commands:
+    - launchApp: {arguments: {ticks: "yes"}}
+    - scrollUntilVisible: {element: Row 12, waitToSettleTimeoutMs: 29000, timeout: 120000}
+    - tapOn: Row 12
+- name: waits-after-a-swipe
+  platforms: [ios]
+  reads: [waited]
+  proves: [swipe.waitToSettleTimeoutMs]
+  commands:
+    - launchApp: {arguments: {ticks: "yes"}}
+    - swipe: {start: "50%,50%", end: "50%,60%", waitToSettleTimeoutMs: 29000}
+    - tapOn: Tap me
+- name: waits-after-a-tap
+  platforms: [ios]
+  reads: [waited]
+  proves: [tapOn.waitToSettleTimeoutMs]
+  commands:
+    - launchApp: {arguments: {ticks: "yes"}}
+    - tapOn: {text: Tap me, waitToSettleTimeoutMs: 29000}
+    - tapOn: Tap me
+- name: waits-for-stillness
+  platforms: [ios]
+  reads: [waited]
+  proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
+  commands:
+    - launchApp: {arguments: {ticks: "yes"}}
+    - tapOn: Tap me
+    - waitForAnimationToEnd: {timeout: 40000}
+    - tapOn: Tap me
+# The same where no element changes, only the picture.
+- name: waits-for-a-picture
+  platforms: [ios]
+  reads: [waited]
+  proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
+  commands:
+    - launchApp: {arguments: {flashes: "yes"}}
+    - tapOn: Tap me
+    - waitForAnimationToEnd: {timeout: 40000}
+    - tapOn: Tap me
 - name: scroll-back-until
   platforms: [android, ios, web]
   reads: [taps]
@@ -393,3 +448,12 @@
   reads: [is filmed]
   proves: [startRecording]
   commands: [launchApp, startRecording: film, tapOn: Tap me, stopRecording]
+- name: film-ends
+  platforms: [ios]
+  reads: [is filmed, film is short]
+  proves: [stopRecording]
+  commands:
+    - launchApp: {arguments: {ticks: "yes"}}
+    - startRecording: film
+    - stopRecording
+    - waitForAnimationToEnd: {timeout: 60000}

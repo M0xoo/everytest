@@ -1,4 +1,6 @@
 import { Buffer as NodeBuffer } from 'node:buffer';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { runInThisContext } from 'node:vm';
 import { expect, test } from '@playwright/test';
 
@@ -50,4 +52,42 @@ test('parts of a buffer are there at once, also in a function that Node calls', 
   const tell = inNode('(listener, buffer) => { listener(buffer); }') as (listener: (buffer: Buffer) => void, buffer: Buffer) => void;
   tell((buffer) => heard.push(hex(buffer)), made(4));
   expect(heard).toEqual(['0102']);
+});
+
+test('a buffer is filled, whole or in part', () => {
+  const hex = (buffer: Buffer) => buffer.toString('hex');
+  const buffer = Buffer.alloc(6);
+  expect(buffer.fill(7)).toBe(buffer);
+  expect(hex(buffer)).toBe('070707070707');
+  expect(hex(buffer.fill('ab'))).toBe('616261626162');
+  expect(hex(buffer.fill('0102', 'hex'))).toBe('010201020102');
+  expect(hex(buffer.fill(Buffer.from([9, 8, 7]), 1, 5))).toBe('010908070902');
+  expect(hex(buffer.fill('ff', 4, 'hex'))).toBe('01090807ffff');
+  expect(hex(buffer.fill(''))).toBe('000000000000');
+  expect(() => buffer.fill(1, 0, 7)).toThrow(RangeError);
+  const shared = made(3);
+  expect(shared.fill(5)).toBe(shared);
+  expect(hex(shared)).toBe('050505');
+});
+
+test('a buffer is made of typed arrays and of ArrayBuffers', async () => {
+  const numbers = new Uint8Array([1, 2, 3]);
+  expect(Buffer.from(numbers)).toEqual(Buffer.from([1, 2, 3]));
+  expect(Buffer.concat([Buffer.from('a'), numbers]).toString('hex')).toBe('61010203');
+  expect(Buffer.byteLength(numbers)).toBe(3);
+  expect(Buffer.from(new TextEncoder().encode('tea')).toString()).toBe('tea');
+  expect(Buffer.from(numbers.buffer).toString('hex')).toBe('010203');
+  expect(Buffer.from(numbers.buffer, 1, 1).toString('hex')).toBe('02');
+  expect(Buffer.from(await new Response('mug').arrayBuffer()).toString()).toBe('mug');
+});
+
+test('a server of the test makes buffers of ArrayBuffers too', async ({ request }) => {
+  const server = createServer(async (_, response) => {
+    const copy = await new Response('from the server').arrayBuffer();
+    response.end(Buffer.from(copy));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  expect(await (await request.get(`http://127.0.0.1:${port}/`)).text()).toBe('from the server');
+  server.close();
 });

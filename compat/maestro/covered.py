@@ -64,18 +64,19 @@ CHANGES = set("""tapOn doubleTapOn longPressOn back clearKeychain hideKeyboard p
     inputRandomEmail inputRandomPersonName inputRandomCityName inputRandomCountryName inputRandomColorName inputRandomText
     inputRandomNumber addMedia clearState copyTextFrom eraseText inputText killApp launchApp openLink pressKey scrollUntilVisible
     setAirplaneMode setClipboard setDarkMode setLocation setOrientation setPermissions startRecording stopRecording stopApp swipe
-    takeScreenshot travel tap""".split())
+    takeScreenshot travel tap waitForAnimationToEnd""".split())
 # Options that an effect only proves when it was taken out of the flow by itself, as the state is the same without them.
 QUIET = set("""swipe.duration swipe.waitToSettleTimeoutMs scrollUntilVisible.timeout scrollUntilVisible.speed
-    scrollUntilVisible.visibilityPercentage scrollUntilVisible.centerElement scrollUntilVisible.waitToSettleTimeoutMs travel.speed
+    scrollUntilVisible.visibilityPercentage scrollUntilVisible.centerElement scrollUntilVisible.waitToSettleTimeoutMs travel.speed waitForAnimationToEnd.timeout
     tap.delay tap.retryTapIfNoChange tap.waitUntilVisible tap.waitToSettleTimeoutMs tap.repeat launchApp.clearState launchApp.stopApp
     launchApp.permissions launchApp.arguments launchApp.clearKeychain eraseText.charactersToErase inputRandomText.length
     inputRandomNumber.length takeScreenshot.cropOn openLink.browser openLink.autoVerify""".split())
 # What Maestro 2.14.0 takes and then does nothing with there, by the code of its three drivers. EveryTest does the same.
 CSS = "selector.css"  # finds nothing on a phone
+URL = "flow.url"  # makes it a flow for the web
 NOT_THERE = {
-    "android": {"clearKeychain", "launchApp.clearKeychain", CSS},
-    "ios": {"back", "toggleAirplaneMode", "setAirplaneMode", "setAirplaneMode.value", "openLink.browser", "openLink.autoVerify", "tap.retryTapIfNoChange", CSS},
+    "android": {"clearKeychain", "launchApp.clearKeychain", CSS, URL},
+    "ios": {"back", "toggleAirplaneMode", "setAirplaneMode", "setAirplaneMode.value", "openLink.browser", "openLink.autoVerify", "tap.retryTapIfNoChange", CSS, URL},
     "web": {
         "addMedia", "addMedia.files", "clearKeychain", "hideKeyboard", "killApp", "killApp.appId", "launchApp.clearKeychain",
         "launchApp.permissions", "launchApp.stopApp", "openLink.autoVerify", "openLink.browser", "setAirplaneMode",

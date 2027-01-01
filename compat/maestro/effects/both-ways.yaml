@@ -1,5 +1,6 @@
 # What checks, finds and decides, once where the screen is as it says and once where it is not. `holds` has to pass in both
-# tools and `not` has to fail in both, and the two are the same but for that. `head` is what the flow has above its commands.
+# tools and `not` has to fail in both, and the two are the same but for that. `head` is what the flow has above its commands, and
+# `head of not` what only the other one has.
 - proves: [assertVisible, selector.text]
   holds: [launchApp, assertVisible: Tap me]
   not: [launchApp, assertVisible: Never there]
@@ -90,6 +91,16 @@
   head: {onFlowComplete: [assertTrue: "${output.done == 1}"]}
   holds: [evalScript: "${output.done = 1}"]
   not: [evalScript: "${output.done = 2}"]
+- proves: [flow.appId]
+  platforms: [android]
+  head of not: {appId: com.android.settings}
+  holds: [launchApp, assertVisible: Tap me]
+  not: [launchApp, assertVisible: Tap me]
+- proves: [flow.appId]
+  platforms: [ios]
+  head of not: {appId: com.apple.Preferences}
+  holds: [launchApp, assertVisible: Tap me]
+  not: [launchApp, assertVisible: Tap me]
 - proves: [selector.id]
   holds: [launchApp, extendedWaitUntil: {visible: {id: ".*pair"}, timeout: 5000}]
   not: [launchApp, extendedWaitUntil: {visible: {id: ".*none"}, timeout: 500}]

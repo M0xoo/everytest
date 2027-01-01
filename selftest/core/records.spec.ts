@@ -3,6 +3,7 @@ import { everytest, expect, Project, test } from '../project';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 
 const WAITS = (title: string, seconds: number) => `import { test } from 'everytest';
 test('${title}', async ({ terminal }) => {
@@ -98,4 +99,47 @@ test('a kept test goes on in its record, and what is left of it can be read afte
   const all = records(project);
   expect(all).toHaveLength(2);
   expect(events(project, all[1]).at(-1)).toMatchObject({ event: 'finished', passed: true });
+});
+
+/** Asks for `/0`, `/1` and so on, one after the other, without an end. */
+const ASKS = `import { test } from 'everytest';
+test('asks', async ({ request }) => {
+  for (let n = 0; ; n++) await request.get(\`\${process.env.ASKED}/\${n}\`);
+});
+`;
+
+for (const [how, options] of [['in a session', []], ['without a session', ['--no-session']]] as const) {
+  test(`what is interrupted ${how} has all steps that ended in its record`, async ({ project }) => {
+    test.skip(process.platform === 'win32', 'nobody can press Ctrl-C there for another program');
+    project.write({ 'a.spec.ts': ASKS });
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGINT', 'SIGINT'] as const) {
+      let asked = 0;
+      const server = createServer((_, response) => { asked++; response.end('ok'); });
+      await once(server.listen(0, '127.0.0.1'), 'listening');
+      const env = { ...process.env, ...project.env, ASKED: `http://127.0.0.1:${(server.address() as any).port}` };
+      const running = spawn(everytest, ['check', '--record', 'true', ...options], { cwd: project.directory, env: env as any, stdio: 'ignore' });
+      const ended = once(running, 'exit');
+      await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(300);
+      const before = asked;
+      running.kill(signal);
+      expect(await ended).toEqual([null, signal]);
+      // The answer to the last one may still have been on its way.
+      const kept = () => count(project, records(project).at(-1)!, 'step_ended');
+      await expect.poll(kept, { timeout: how === 'in a session' ? 5_000 : 1 }).toBeGreaterThanOrEqual(before - 1);
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+}
+
+test('a run that was told to ignore Ctrl-C goes on', async ({ project }) => {
+  test.skip(process.platform === 'win32', 'there are no signals');
+  project.write({ 'a.spec.ts': WAITS('waits', 1) });
+  const run = `trap '' INT HUP; exec "${everytest}" check --no-session --record true`;
+  const running = spawn('sh', ['-c', run], { cwd: project.directory, env: { ...process.env, ...project.env } as any, stdio: 'ignore' });
+  const ended = once(running, 'exit');
+  await expect.poll(() => records(project).length, { timeout: 20_000 }).toBe(1);
+  running.kill('SIGINT');
+  running.kill('SIGHUP');
+  expect(await ended).toEqual([0, null]);
 });

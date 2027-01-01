@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, aside, event, formats,
+    Error, Event, Result, aside, ending, event, formats,
     ground::Ground,
     keeper, native, node,
     output::{Console, Output},
@@ -521,9 +521,15 @@ impl Engine {
         })
     }
 
+    /// Has a signal that ends this process wait until what happened so far is in the record.
+    pub fn write_before_the_end(&self) {
+        ending::write_first(self.crew.launcher.console.clone());
+    }
+
     /// Ends what an interrupted run left, without waiting for its tests.
     pub async fn abandon(&mut self) {
         self.crew.workers.clear();
+        self.crew.launcher.console.settle().await;
         self.crew.stop().await;
     }
 

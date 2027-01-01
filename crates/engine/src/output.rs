@@ -324,16 +324,21 @@ impl Console {
         }
         // Nothing comes after it.
         self.happened(|| finished);
+        self.settle().await;
+        if !has_kept {
+            *self.shared.record.lock().unwrap() = None;
+        }
+        (is_told, said)
+    }
+
+    /// Waits until all that happened so far is in the record.
+    pub async fn settle(&self) {
         let settled = self.shared.record.lock().unwrap().as_ref().map(Record::settle);
         if let Some(settled) = settled
             && timeout(PATIENCE, settled).await.is_err()
         {
             self.error_line(format_args!("  ! this run is not kept: {RUNS} takes too long to write"));
         }
-        if !has_kept {
-            *self.shared.record.lock().unwrap() = None;
-        }
-        (is_told, said)
     }
 
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {

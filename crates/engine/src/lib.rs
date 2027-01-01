@@ -6,6 +6,7 @@
 mod aside;
 mod disk;
 mod door;
+mod ending;
 mod event;
 pub mod for_node;
 mod format_worker;

@@ -77,7 +77,7 @@ pub fn about(state: &State, paint: Paint, wide: f32) -> Option<El> {
         }
         let spot = Spot::About(subject.clone());
         let draw = Draw { state, paint, plugin: *plugin, spot, wide: wide - 32.0, wanted: String::new() };
-        all = all.child(el().w_full().h(1.0).shrink().fill(paint.line)).child(draw.blocks(blocks, inside, 16.0));
+        all = all.child(el().w_full().h(1.0).fill(paint.line)).child(draw.blocks(blocks, inside, 16.0));
     }
     (!is_empty).then_some(all)
 }

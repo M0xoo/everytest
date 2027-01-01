@@ -204,7 +204,8 @@ export const serveWithWebpack = async (project, html) => {
       modules.add(one);
       for (const { module, resolvedModule } of compilation.moduleGraph.getOutgoingConnections(one)) open.push(module, resolvedModule);
     }
-    const paths = new Set([...modules].flatMap(({ buildInfo }) => [...(buildInfo?.fileDependencies ?? [])]));
+    const paths = new Set();
+    for (const one of modules) one.addCacheDependencies?.(paths, new Set(), new Set(), new Set());
     return [...paths].filter((path) => isAbsolute(path) && path !== spec.resource && !/[/\\]node_modules[/\\]/.test(path) && !path.startsWith(OURS));
   };
   const hasChanged = (path) => (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > began;
@@ -252,7 +253,7 @@ export const serveWithWebpack = async (project, html) => {
       const module = moduleOf(requestOf(file));
       const [error] = module.getErrors() ?? [];
       if (error) return { error: new Error(stripVTControlCharacters(error.message)) };
-      const missing = [...helpers()].find((one) => !there.has(one));
+      const missing = [...helpers()].find((one) => one.startsWith('__webpack_require__.') && !there.has(one));
       if (missing) return { problem: `the test file now needs \`${missing}\` of webpack` };
       const { chunkGraph } = compilation;
       const [chunk] = chunkGraph.getModuleChunks(module);

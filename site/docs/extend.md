@@ -10,10 +10,12 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | What it adds | How it is named | Guide |
 |---|---|---|
 | Something to test, such as a database, a device or a queue | `plugins: { notes: './tools/notes.mjs' }`, and a test asks for `notes` | [Write a plugin](/docs/write-a-plugin/) |
+| The browser behind `page` | `plugins: { chromium: './tools/our-browser.mjs' }` | [Write a browser](/docs/write-a-browser/) |
 | A report of what happens in a run | `reporter: [{ plugin: './tools/report.mjs' }]` | [Write a report](/docs/write-a-report/) |
 | Another format of test files | `formats: ['./tools/cases.mjs']` | [Write a format](/docs/write-a-format/) |
 | Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
+| The way to a machine that a server gave | `machines: server` and a `connection` in `machines.yml` | [The machine of a server](/docs/write-a-connection/#the-machine-of-a-server) |
 | Where a server keeps what it knows | `storage: { plugin: ./tools/our-storage.mjs }` in `server.yml` | [Write a storage](/docs/write-a-storage/) |
 | Where a server keeps pictures | `files: { plugin: ./tools/our-files.mjs }` in `server.yml` | [Only the files](/docs/write-a-storage/#only-the-files) |
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
@@ -29,7 +31,7 @@ everytest plugin new fixture tools/notes.mjs
 everytest plugin check ./tools/notes.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio` or `machines` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio`, `agent`, `machines` or `browser` for the others.
 
 ## What is the same for all of them
 
@@ -54,9 +56,7 @@ This works with `terminal`, `android`, `ios`, `desktop`, `database`, `redis`, `m
 
 ### Another browser
 
-The browser is a plugin too, called `chromium`, and tests use it through `page`. The least work is to keep ours and stand in between: start `everytest-chromium`, which is next to `everytest`, pass on each line in both directions, and change only what you want.
-
-A browser of your own needs many more actions than any other plugin. An agent gets the whole list from [`read_docs`](/docs/mcp/) with the page `chromium`, and what most of them get is in [`params.rs`](https://github.com/M0xoo/everytest/blob/main/crates/web/src/params.rs). Answer those you do not have with the code `unsupported`: the step that asked for it fails. There is no example or check for a whole browser yet.
+The browser behind `page` is a plugin too, called `chromium`. It has more actions than all others, so the least work is to stand between EveryTest and ours. [Write a browser](/docs/write-a-browser/)
 
 ## What a plugin cannot do
 
@@ -72,4 +72,4 @@ Some plugins are your witness, though. A [format that runs its own tests](/docs/
 | The reports `list`, `line`, `dot`, `github`, `json`, `junit` and `blob` | They came first. `html` is a plugin like yours. Yours can be used beside them or instead of them |
 | The test files of Playwright and Cypress, and Maestro's flows | They came before plugins could do it. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
 | The server for [Appium tests](/docs/appium/) | It uses the plugins for Android and the iPhone |
-| What `page` can do | It is made for `chromium`. Another program can take that place, but what it has to answer is not written down yet |
+| What `page` can do | It is made for `chromium`. Another program can take that place, and `plugin check` tries the actions that most tests need. The rest is not written down as a guide yet |

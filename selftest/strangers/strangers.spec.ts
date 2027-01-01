@@ -277,6 +277,39 @@ test('holds', () => {});
   for (const outcome of ['1 failed', '1 passed at a later try', '1 skipped', '1 failed as expected', '1 passed']) expect(page).toContain(outcome);
 });
 
+test('another browser takes the place of chromium', async ({ shop }) => {
+  rmSync(shop.at('bin/everytest-chromium'));
+  cpSync(join(__dirname, 'programs/browser'), shop.at('tools/browser'), { recursive: true });
+  const files = readdirSync(shop.at('tools/browser')).map((name) => JSON.stringify([name, sha256(readFileSync(shop.at(`tools/browser/${name}`)))]));
+  shop.write({
+    'everytest.lock': JSON.stringify({ programs: { './tools/browser': { sha256: sha256(Buffer.from(files.sort().join('\n'))) } } }),
+    'everytest.config.ts': "export default { plugins: { chromium: './tools/browser' } };\n",
+    'shop.spec.ts': `import { expect, test } from 'everytest';
+test.beforeEach(async ({ page }) => {
+  await page.goto('data:text/html,<title>Shop</title><label>Name <input></label><button onclick="o.textContent = \\'Hello \\' + document.querySelector(\\'input\\').value">Greet</button><output id=o></output>');
+  await page.getByLabel('Name').fill('Ada');
+  await page.getByRole('button', { name: 'Greet' }).click();
+});
+test('greets Ada', async ({ page }) => {
+  await expect(page.getByRole('status')).toHaveText('Hello Ada');
+  await expect(page).toHaveTitle('Shop');
+  expect(await page.evaluate(() => 1 + 1)).toBe(2);
+});
+test('greets Bob', async ({ page }) => {
+  await expect(page.getByRole('status')).toHaveText('Hello Bob', { timeout: 300 });
+});
+test('mocks', async ({ page }) => {
+  await page.route('**/*', (route) => route.abort());
+});
+`,
+  });
+  const { said, exitCode } = await shop.tests();
+  expect(said).toContain('2 failed, 1 passed');
+  expect(said).toMatch(/Received: +'Hello Ada'/);
+  expect(said).toContain('page.route(): the browser answered `hold_requests`, which the test needs, with: ');
+  expect(exitCode).toBe(1);
+});
+
 test('letters arrive at a mail server that takes the place of mail', async ({ shop }) => {
   shop.take('mail.py');
   shop.write({
@@ -385,4 +418,44 @@ test_wrong() {
   expect(said).toContain('1 failed, 1 passed');
   expect(said).toMatch(/✗.*wrong/);
   expect(said).toContain('expected 6');
+});
+
+test('an agent repairs a test, and one that changes the app is refused', async ({ shop }) => {
+  shop.take('agent.py');
+  shop.write({
+    'everytest.config.ts': 'export default {};\n',
+    'slow.py': "import time\n\ntime.sleep(1)\nprint('Order 1042 placed')\n",
+    'receipt.py': "print('Totl: 12')\n",
+    'order.spec.ts': `import { expect, test } from 'everytest';
+
+test('places the order', async ({ terminal }) => {
+  await terminal.run('python3 slow.py');
+  expect(await terminal.output()).toContain('Order 1042 placed');
+});
+`,
+    'total.spec.ts': `import { expect, test } from 'everytest';
+
+test('prints the total', async ({ terminal }) => {
+  await terminal.run('python3 receipt.py');
+  await expect(terminal.getByText('Total: 12')).toBeVisible({ timeout: 500 });
+});
+`,
+  });
+  for (const words of ['init --quiet', 'add --all', '-c user.name=a -c user.email=a@example.com commit --quiet -m start']) {
+    expect((await shop.run(['git', ...words.split(' ')])).exitCode).toBe(0);
+  }
+  expect((await shop.tests()).said).toContain('2 failed');
+  const fix = (title: string) => {
+    const run = `run=python3 "${join(__dirname, 'programs/mender.py')}"`;
+    return shop.run([shop.everytest, 'fix', '--agent', './tools/agent.py', '--option', run, title]);
+  };
+  const repaired = await fix('places the order');
+  expect(repaired.exitCode, repaired.stdout + repaired.stderr).toBe(0);
+  expect(repaired.stdout).toContain('Proven');
+  expect(shop.read('.everytest/fix/repair.patch')).toContain('+  await terminal.waitForExit();');
+
+  const refused = await fix('prints the total');
+  expect(refused.exitCode, refused.stdout + refused.stderr).toBe(1);
+  expect(refused.stdout).toContain('Only files of tests may change');
+  expect(shop.read('receipt.py')).toContain('Totl');
 });

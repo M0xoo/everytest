@@ -1,6 +1,5 @@
 // What goes up to a server, and what the server says when it does not take it.
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -27,13 +26,9 @@ test('what waits for a slow server goes up in requests that it takes', async ({ 
     response.end('{}');
   });
   await new Promise<void>(resolve => service.listen(0, '127.0.0.1', resolve));
-  const home = info.outputPath('home');
-  mkdirSync(join(home, 'everytest/cloud'), { recursive: true });
   const { port } = service.address() as AddressInfo;
-  writeFileSync(join(home, 'everytest/cloud/run.json'), JSON.stringify({ server: `http://127.0.0.1:${port}`, key: 'none' }));
 
   const plugin = spawn(join(dirname(process.env.EVERYTEST_UNDER_TEST!), 'everytest-cloud'), [], {
-    env: { ...process.env, XDG_CONFIG_HOME: home },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const waiting = new Map<number, (message: any) => void>();
@@ -52,7 +47,7 @@ test('what waits for a slow server goes up in requests that it takes', async ({ 
   };
   try {
     await ask('hello', { params: { protocol: 1 } });
-    const session = await ask('open', { params: { directory: home, options: { host: 'run' } } });
+    const session = await ask('open', { params: { directory: info.outputDir, options: { server: `http://127.0.0.1:${port}`, run: 'run', key: 'none' } } });
     await ask('call', { session, action: 'start', params: { command: 'cat' } });
     const part = Buffer.alloc(1_100_000).toString('base64');
     for (let sent = 0; sent < 10; sent++) await ask('call', { session, action: 'write', params: { data: part } });

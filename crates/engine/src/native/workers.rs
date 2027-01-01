@@ -79,6 +79,12 @@ impl Emitter for Worker {
         }
     }
 
+    fn need(&self, event: &str) {
+        if let Some(page) = self.page.upgrade() {
+            page.need(event);
+        }
+    }
+
     fn patience(&self) -> Option<f64> {
         self.page.upgrade()?.patience()
     }

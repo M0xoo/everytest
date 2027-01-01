@@ -7,7 +7,7 @@ use everytest_protocol::{
     ErrorCode, PluginError,
     sign_in::{self, BEGIN, Begin, FINISH, Finish, Page, Person},
 };
-use reqwest::{Client, tls::TlsInfo};
+use reqwest::tls::TlsInfo;
 use tokio::net::TcpListener;
 use url::Url;
 use x509_cert::der::Decode;
@@ -84,7 +84,7 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
 
 /// Goes to the address as others do.
 async fn reach(address: &Url) -> (Found, Option<Found>) {
-    let client = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).tls_info(true).build();
+    let client = config::client(address).timeout(PATIENCE).tls_info(true).build();
     let client = match client {
         Ok(client) => client,
         Err(error) => return (Err(error.to_string()), None),

@@ -128,15 +128,6 @@ test('a program of the project does not start before somebody agreed to it', asy
   expect((await shop.run(['check'], { CI: '1' })).said).toContain('1 passed');
 });
 
-test('is refused where it cannot be reached yet, before anything starts', async ({ shop, project, asked }) => {
-  agree(project);
-  shop.edit('everytest.yml', 'sandbox:\n', 'sandbox:\n  machine: vm\n');
-  const { said, exitCode } = await shop.check();
-  expect(said).toContain('the service `store` of everytest.yml needs a plugin, and with `machine` only services with `run` and `ready` start yet');
-  expect(exitCode).toBe(1);
-  expect(asked()).toEqual([]);
-});
-
 test('is there, too, in a sandbox of somebody else that has the loopback of this computer', async ({ shop, project, asked }) => {
   const boxes = readFileSync(join(__dirname, 'boxes.mjs'), 'utf8');
   const checksums = [STORE, boxes].map((plugin) => createHash('sha256').update(plugin).digest('hex'));

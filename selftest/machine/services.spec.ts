@@ -68,8 +68,13 @@ const left = () => docker('ps', '-a', '--filter', 'name=everytest-', '--format',
 const answers = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {
     const socket = connect({ host, port, timeout: 3000 });
-    const is = (open: boolean) => () => resolve((socket.destroy(), open));
-    socket.on('connect', is(true)).on('error', is(false)).on('timeout', is(false));
+    const say = (open: boolean) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.on('connect', () => say(true));
+    socket.on('error', () => say(false));
+    socket.on('timeout', () => say(false));
   });
 
 for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {

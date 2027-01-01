@@ -11,7 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 33202ed34e70277f446787e1ba2888f9a3f198b1 }
+          - { name: ours, commit: 806da1838c38befe09dcf320a7e20be0933449c9 }
+          - { name: before, commit: 1b7207713918daaf25be2a17c811370e3bc58471 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,3 +64,4 @@ jobs:
           ONLY: ${{ matrix.only }}
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
           SHARED: ${{ matrix.rounds != 1 && '1' || '' }}
+          BEFORE: built/before/everytest

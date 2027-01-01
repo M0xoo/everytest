@@ -37,6 +37,7 @@ const all = (suite, titles = []) => [
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const tools = { playwright: ['playwright', 'test'], everytest: [resolve(everytest), 'check', '--no-session'] };
 if (process.env.SHARED) tools['shared browser'] = [...tools.everytest, '--isolate', 'false'];
+if (process.env.BEFORE) tools.before = [resolve(process.env.BEFORE), 'check', '--no-session'];
 const names = Object.keys(tools);
 const each = (make) => Object.fromEntries(names.map((name) => [name, make()]));
 const [seconds, inside, durations] = [each(() => []), each(() => []), new Map()];

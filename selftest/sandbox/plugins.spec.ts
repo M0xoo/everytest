@@ -38,6 +38,9 @@ test('a new one passes, and runs what everytest.yml asks for', async ({ shop, pr
   expect(checked.said).toContain('✓ goes on from what it kept, and changes do not come back\n');
   expect(checked.said).not.toContain('✗');
   expect(checked.exitCode).toBe(0);
+  // The check also kills one, which cannot tidy up any more.
+  const machines = () => readdirSync(shop.seen).filter((name) => name.startsWith('m-'));
+  const before = machines();
   shop.edit('everytest.yml', 'sandbox:\n', `sandbox:\n  machine: { plugin: ./ours.mjs, folder: ${shop.seen} }\n`);
   const checksums = [createHash('sha256').update(project.read('shop/ours.mjs')).digest('hex')];
   project.write({ 'config/everytest/agreed.json': JSON.stringify({ checksums }) });
@@ -47,7 +50,7 @@ test('a new one passes, and runs what everytest.yml asks for', async ({ shop, pr
     expect(exitCode).toBe(0);
   }
   expect(shop.setups()).toBe(1);
-  expect(readdirSync(shop.seen).filter((name) => name.startsWith('m-'))).toEqual([]);
+  expect(machines()).toEqual(before);
 });
 
 test('one of somebody else can pass, too, with or without `keep`', async ({ shop }) => {

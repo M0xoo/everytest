@@ -66,7 +66,7 @@ A setup such as `npm ci` takes long, so EveryTest does it once and keeps the mac
 
 1. It opens a session with the option `from`, the name of the machine that it wants. The name changes with the project, the options and the files that the setup reads.
 2. If you have none of that name, fail with the code `invalid`, in `open` or in `start`. EveryTest then opens a session without `from`, does the setup, and calls `keep` with the name.
-3. If you have it, start a new machine that begins as the kept one was. Several runs can ask for it at once, and none may see what another changes. So start from a copy.
+3. If you have it, start a new machine that begins as the kept one was. Several runs can ask for it at once, and none may see what another changes. So start from a copy. Programs have to find their home under the same path as before: the setup runs again if the project is somewhere else.
 
 ```json
 { "id": 7, "method": "call", "session": 2, "action": "keep", "params": { "name": "a-1" } }

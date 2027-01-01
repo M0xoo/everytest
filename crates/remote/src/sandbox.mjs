@@ -1,7 +1,7 @@
 // Machines for runs with an everytest.yml: a new one for each session, and nothing is left of it afterwards.
 // EveryTest writes a request per line to stdin, and reads answers and events from stdout, all in JSON.
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,9 +17,20 @@ function create(place, from) {
   const kept = join(place, 'kept', String(from));
   if (from && !existsSync(kept)) throw failure('invalid', `there is no machine ${from} any more`);
   mkdirSync(place, { recursive: true });
-  const machine = mkdtempSync(join(place, 'm-'));
+  // The first number that no other machine has: what a setup made is good only under the same path.
+  let machine;
+  for (let number = 1; !machine; number++) machine = take(join(place, `m-${number}`));
   if (from) cpSync(kept, machine, { recursive: true, verbatimSymlinks: true });
   return machine;
+}
+
+function take(folder) {
+  try {
+    mkdirSync(folder);
+    return folder;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
 }
 
 function connect(machine, command) {

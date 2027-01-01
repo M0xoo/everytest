@@ -3,7 +3,7 @@ title: Write a report
 description: A report of your own hears what happens in a run while it goes on, and can send it anywhere.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A report is a plugin that hears what happens in a run: which tests there are, when each begins and ends, and how the run went. It can write a file, post to a chat, or fill a dashboard. It only listens: nothing it says changes whether a test passed.
 

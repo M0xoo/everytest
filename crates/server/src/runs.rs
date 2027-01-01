@@ -61,7 +61,7 @@ pub struct Kept {
     pub id: String,
     number: u64,
     pub project: String,
-    branch: Option<String>,
+    pub branch: Option<String>,
     commit: Option<String>,
     #[serde(default)]
     message: Option<String>,
@@ -92,7 +92,7 @@ pub struct Kept {
     #[serde(default)]
     skipped: usize,
     lines: usize,
-    bytes: u64,
+    pub bytes: u64,
     #[serde(default)]
     rounds: usize,
 }
@@ -161,7 +161,7 @@ impl Kept {
         }
     }
 
-    fn shown(self, account: &str) -> Run {
+    pub fn shown(self, account: &str) -> Run {
         let state = self.state();
         let Self {
             id, number, project, branch, commit, message, by, started, duration, tests, done, failed, skipped, why, ..
@@ -288,7 +288,7 @@ fn newest_key(account: &str, project: &str, branch: Option<&str>) -> String {
 }
 
 /// What a run has as files: its pictures, and what is too large for an entry.
-fn file_name(id: &str, name: &str) -> String {
+pub fn file_name(id: &str, name: &str) -> String {
     format!("run/{id}/{name}")
 }
 
@@ -503,6 +503,7 @@ impl Accounts {
                 (run.tests, run.done, run.failed, run.skipped) = (story.tests(), story.done(), story.failed(), story.skipped());
                 if is_finished {
                     changes.extend(self.newest(&account, &mut run, &story).await?);
+                    changes.push(self.outcomes(&mut run, &story).await?);
                 }
             }
             if run.state == State::Waiting {
@@ -734,32 +735,53 @@ impl Accounts {
         limit: usize,
         project: Option<&str>,
     ) -> Result<Runs, Refused> {
-        let project = match reader {
+        let project = self.project_of(reader, account, project).await?;
+        let is_meant = |run: &Kept| project.is_none_or(|project| run.project == project);
+        let (runs, more) = self.newest_runs(account, before, limit, is_meant).await?;
+        Ok(Runs { runs: runs.into_iter().map(|run| run.shown(account)).collect(), more })
+    }
+
+    /// Of which project somebody sees the runs, if not of all.
+    pub async fn project_of<'a>(
+        &self,
+        reader: &'a Reader,
+        account: &str,
+        project: Option<&'a str>,
+    ) -> Result<Option<&'a str>, Refused> {
+        match reader {
             Reader::Somebody(me) => {
                 self.enter(me, account, Role::Viewer).await?;
-                project
+                Ok(project)
             }
             Reader::Project(key) if key.account == account && project.is_none_or(|project| project == key.project) => {
-                Some(key.project.as_str())
+                Ok(Some(key.project.as_str()))
             }
-            Reader::Project(_) => return Err(Refused::forbidden("a key is only for the runs of its project")),
-        };
+            Reader::Project(_) => Err(Refused::forbidden("a key is only for the runs of its project")),
+        }
+    }
+
+    /// Those that are meant, and whether there are more.
+    pub async fn newest_runs(
+        &self,
+        account: &str,
+        before: Option<u64>,
+        limit: usize,
+        is_meant: impl Fn(&Kept) -> bool,
+    ) -> Result<(Vec<Kept>, bool), PluginError> {
         let mut runs = Vec::new();
         let mut after = before.map(backwards);
         loop {
             let page = self.store.page::<Kept>(&format!("run/{account}/"), after.as_deref(), limit + 1).await?;
             let is_last = page.len() <= limit;
             after = page.last().map(|(key, _)| key.clone());
-            runs.extend(
-                page.into_iter().map(|(_, run)| run.value).filter(|run| project.is_none_or(|project| run.project == project)),
-            );
+            runs.extend(page.into_iter().map(|(_, run)| run.value).filter(&is_meant));
             if is_last || runs.len() > limit {
                 break;
             }
         }
         let more = runs.len() > limit;
         runs.truncate(limit);
-        Ok(Runs { runs: runs.into_iter().map(|run| run.shown(account)).collect(), more })
+        Ok((runs, more))
     }
 
     pub async fn fixes(&self, me: &str, account: &str) -> Result<Fixes, Refused> {
@@ -909,6 +931,7 @@ impl Accounts {
             let changes = lines.into_iter().map(|(from, lines)| removed(format!("events/{id}/{from}"), lines.version));
             self.store.write(changes.collect()).await?;
         }
+        self.without_outcomes(id).await?;
         self.store.drop(file_name(id, "")).await?;
         if let Some(left) = self.store.read::<Leaving>(leaving_key(id)).await? {
             self.store.write(vec![removed(leaving_key(id), left.version)]).await?;

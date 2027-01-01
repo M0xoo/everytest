@@ -244,6 +244,14 @@ for (const testDir of ['.', './', './tests', 'tests/', 'tests/../tests', '../pro
   });
 }
 
+test('a file that is left to Node is found by its path with slashes', async ({ project }) => {
+  project.write({ 'tests/a.spec.ts': plain('another') + GAP, 'tests/b.spec.ts': plain('in Node') + GAP });
+  const { stdout, exitCode } = await project.check('tests/b.spec.ts');
+  expect(stdout).toContain('in Node');
+  expect(stdout).toContain('  1 passed (');
+  expect(exitCode).toBe(0);
+});
+
 test('a file that is left to Node cannot come back without its tests', async ({ project }) => {
   // Whether none is there or none came back looks the same.
   project.write({ 'a.spec.ts': plain('in Rust'), 'b.spec.ts': "import '@playwright/test';\n" + GAP });

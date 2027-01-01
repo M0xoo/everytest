@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. What is described here works, and can still change.
+> This is new and can still change.
 
 A server is one program and one file. In an empty folder, on the computer where it will run:
 
@@ -223,7 +223,7 @@ With less than 320 MB free on its disk, the server takes no new runs and says wh
 
 ## Machines and limits
 
-The server can give a run a machine, take it back afterwards, and count the minutes. A plugin has the machines: `aws` has [those of AWS Lambda](#machines-of-aws-lambda), or you write one.
+The server can give a run a machine, take it back afterwards, and count the minutes. A plugin has the machines: [containers on the same computer](#machines-in-containers), [computers of yours over SSH](#machines-over-ssh), [AWS Lambda](#machines-of-aws-lambda), or one that you write.
 
 With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on such a machine:
 
@@ -255,6 +255,48 @@ What a run can use at most is set aside before it begins, so runs that come at t
 A run can have several machines; for now `everytest check --on everytest` uses one. Each counts for itself: eight machines for 20 seconds are 160 seconds. If a limit never allows as many as the run wants, it gets fewer and says why.
 
 Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. While `everytest check` sends its files to a machine through your server, all of its requests have to reach the same one, so tell a load balancer to keep them together. Machines that the command reaches directly do not need that. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+
+### Machines in containers
+
+Each run gets a new container on the computer of the server, and nothing of it is left afterwards. It needs Docker, and a server that runs [without Docker](#without-docker) itself:
+
+```yaml server.yml
+machines: { plugin: containers, image: "mcr.microsoft.com/playwright:v1.66.1-noble", processors: 2, memory: 4 }
+limits: { machines: 3 }
+```
+
+The image has to have what your tests need, such as Node, browsers and the packages of a project. EveryTest brings itself. Every run gets as many processors and GB of memory as you say, so set `machines` to how many of them the computer can carry.
+
+Let the user of the server use Docker:
+
+```sh
+sudo usermod --append --groups docker everytest
+sudo systemctl restart everytest
+```
+
+With that the server could do anything on this computer. The runs cannot: they see neither Docker, nor the files of the computer, nor each other. They do reach the network that the computer is in, and what listens there. All containers use one Linux kernel, so this is for the code of your team, not for that of strangers.
+
+### Machines over SSH
+
+Computers of your own, such as Macs in the office, take one run at a time each:
+
+```yaml server.yml
+machines: { plugin: ssh, hosts: [build-1, "ci@build-2:2222"] }
+limits: { machines: 2 }
+```
+
+They have Linux or macOS. The server gets to them with a key, which you make once:
+
+```sh
+sudo -u everytest ssh-keygen -t ed25519 -N "" -f /var/lib/everytest/.ssh/id_ed25519
+sudo cat /var/lib/everytest/.ssh/id_ed25519.pub
+```
+
+Put the line that the second command prints into `~/.ssh/authorized_keys` on each computer. Then connect once to each, as in `sudo -u everytest ssh build-1 true`, and say `yes` if it is the right one. Set `machines` to how many there are, so that a run waits until one is free and its minutes do not count yet.
+
+Give the runs an account of their own on each computer, one that is no administrator. A run gets an empty home directory there, `~/everytest-run`, and finds the programs that the login shell of the account finds, and the browsers that Playwright installed for it. When it is over, everything that was started with that home directory ends, and it is deleted, also if the server is gone by then.
+
+This keeps things tidy, but it is no wall: a test can do whatever the account may, also change it for the runs that come later. Where that matters, use containers.
 
 ### Machines of AWS Lambda
 
@@ -337,4 +379,4 @@ A command says which version it is, and a server takes those of at least two rel
 
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/) and [Write a way in for CI](/docs/write-a-ci/) say how. The messages of `machines` are in [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs), and can still change: a plugin either says how a machine is reached, or passes the bytes on itself, which needs one server that is always there. Ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. [Write a storage](/docs/write-a-storage/), [Write a way to sign in](/docs/write-a-sign-in/), [Write a way in for CI](/docs/write-a-ci/) and [Write a plugin for machines](/docs/write-a-machines-plugin/) say how. A plugin for machines either says how each is reached, or passes the bytes on itself, which needs one server that is always there. Ours use nothing else.

@@ -5,7 +5,7 @@ mod mcp;
 mod recorder;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -215,6 +215,22 @@ enum CloudCommand {
         run: String,
         #[command(flatten)]
         look: LookArgs,
+    },
+    /// Run the tests of a run again, as they are in this project now
+    Again {
+        /// Its id or the address of its page
+        run: String,
+        /// Only those that failed, or did not get their turn
+        #[arg(long)]
+        failed: bool,
+        /// Where to run them, as with `check`
+        #[arg(long, value_name = "WHERE")]
+        on: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+        /// The same as `check` with that.
+        #[arg(skip)]
+        check: Option<Box<Command>>,
     },
     /// Stop a run
     Stop {
@@ -619,6 +635,18 @@ fn asked() -> (Command, Again) {
         eprintln!("  Error: {error}");
         std::process::exit(1)
     });
+    match read(words) {
+        // The tests of a run are checked as any others.
+        (Command::Cloud(CloudCommand::Again { run, failed, on, server, .. }), _) => {
+            let asked = on.iter().flat_map(|on| ["--on", on]);
+            let (check, again) = read(["everytest", "check"].into_iter().chain(asked).map(OsString::from).collect());
+            (Command::Cloud(CloudCommand::Again { run, failed, on, server, check: Some(Box::new(check)) }), again)
+        }
+        asked => asked,
+    }
+}
+
+fn read(words: Vec<OsString>) -> (Command, Again) {
     let given = Cli::command().get_matches_from(words);
     let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
     (command, again(&given))
@@ -627,7 +655,7 @@ fn asked() -> (Command, Again) {
 async fn act(command: Command, again: Again) -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match command {
-        Command::Check(args) => check(*args, again).await,
+        Command::Check(args) => check(*args, again, None).await,
         Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
         Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
@@ -673,6 +701,16 @@ async fn act(command: Command, again: Again) -> ExitCode {
                     eprintln!("  Error: {error}");
                     return ExitCode::from(4);
                 }
+            }
+        }
+        Command::Cloud(CloudCommand::Again { run, failed, server, check: as_check, .. }) => {
+            match (server::tests(server.server.as_deref(), &run, failed).await, as_check.map(|command| *command)) {
+                (Ok(tests), Some(Command::Check(args))) if !tests.is_empty() => check(*args, again, Some(tests)).await,
+                (Ok(_), _) => {
+                    println!("  there is nothing to run again");
+                    Ok(true)
+                }
+                (Err(error), _) => Err(error),
             }
         }
         Command::Cloud(CloudCommand::Stop { run, look: LookArgs { json, server } }) => {
@@ -876,7 +914,7 @@ async fn fix(args: FixArgs) -> Result<u8> {
     Ok(code_of(fix.answer))
 }
 
-async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
+async fn check(mut args: CheckArgs, again: Again, only: Option<HashSet<String>>) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let is_debugged = debug(&mut args)?;
     let use_session = !args.no_session && env::var_os("CI").is_none();
@@ -892,7 +930,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
     if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
-    let mut options = options(args, again, &directory)?;
+    let mut options = Options { only, ..options(args, again, &directory)? };
     let sandbox = prepare(&directory, &mut options)?;
     if is_debugged {
         if let Some(Sandbox { machine: Some(_), .. }) = &sandbox {
@@ -1277,6 +1315,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         grep_invert: args.grep_invert,
         only_listed: args.test_list.map(|file| listed(&file, directory)).transpose()?,
         not_listed: args.test_list_invert.map(|file| listed(&file, directory)).transpose()?.unwrap_or_default(),
+        only: None,
         projects: args.project,
         no_deps: args.no_deps,
         last_failed: args.last_failed,

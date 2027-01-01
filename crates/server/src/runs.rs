@@ -344,7 +344,7 @@ fn short(text: String) -> String {
     if text.chars().count() > LONGEST { text.chars().take(LONGEST).collect() } else { text }
 }
 
-fn events(text: &str) -> impl Iterator<Item = Event> {
+pub fn events_in(text: &str) -> impl Iterator<Item = Event> {
     // A newer command may tell of something that is not known here.
     text.lines().filter_map(|line| serde_json::from_str(line).ok())
 }
@@ -516,7 +516,7 @@ impl Accounts {
             let mut is_finished = false;
             // It is carried on with, and finds tests that it had already.
             let mut is_again = false;
-            for event in events(text) {
+            for event in events_in(text) {
                 is_again |= run.tests > 0 && matches!(event, Event::Found { .. });
                 is_finished = matches!(event, Event::Finished { .. }) || is_finished && !matches!(event, Event::Began { .. });
                 run.hear(&event);
@@ -639,9 +639,9 @@ impl Accounts {
         let mut story = Story::default();
         for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
             let text = self.store.bring(lines.value.text).await?;
-            events(&text).for_each(|event| story.hear(event));
+            events_in(&text).for_each(|event| story.hear(event));
         }
-        events(text).for_each(|event| story.hear(event));
+        events_in(text).for_each(|event| story.hear(event));
         Ok(story)
     }
 

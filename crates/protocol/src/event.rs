@@ -12,8 +12,10 @@ pub const VERSION: u32 = 1;
 
 /// Where a project keeps its last runs, each in a folder of its own.
 pub const RUNS: &str = ".everytest/runs";
-/// The events of a run in its folder, a line of JSON each. Whoever writes them has it locked.
+/// The events of a run in its folder, a line of JSON each.
 pub const EVENTS: &str = "events.jsonl";
+/// A file beside them that whoever writes them has locked. On Windows nobody could read them if they were locked themselves.
+pub const LOCK: &str = "lock";
 /// The pictures they name, beside them.
 pub const PICTURES: &str = "pictures";
 /// The files of the project that ran, as they were, beside them. Their names end in [`SOURCE`], for no tool to take them

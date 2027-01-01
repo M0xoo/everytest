@@ -54,10 +54,14 @@ jobs:
     if: startsWith(github.event.head_commit.message, 'Compare')
     strategy:
       fail-fast: false
+      # As many machines as the test copy gives at once.
+      max-parallel: 2
       matrix:
         include:
           - { name: everytest, options: '' }
           - { name: everytest shared browser, options: --isolate false }
+          # Without the other files of the repository.
+          - { name: everytest alone, options: '', alone: yes }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -93,6 +97,8 @@ jobs:
           EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
           EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
           OPTIONS: ${{ matrix.options }}
+          ALONE: ${{ matrix.alone }}
         run: |
+          [ -z "$ALONE" ] || { cp -R . "$RUNNER_TEMP/suite"; cd "$RUNNER_TEMP/suite"; }
           # shellcheck disable=SC2086 # several words
           "$RUNNER_TEMP/everytest-linux-x86_64/everytest" check --on everytest $OPTIONS

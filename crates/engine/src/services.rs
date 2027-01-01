@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Method, Setup, from_json, to_json};
+use everytest_protocol::{ActionKind, Method, PluginError, Setup, from_json, to_json};
 use tokio::{task::JoinSet, time::timeout};
 use url::Url;
 
@@ -22,6 +22,8 @@ use crate::{
 
 /// What a plugin answers with where its server is.
 const ADDRESS: &str = "address";
+/// What an address is made of.
+const PARTS: [&str; 5] = ["host", "port", "user", "password", "name"];
 /// How long a server may take, which can be an image to download first.
 const PATIENCE: Duration = Duration::from_secs(600);
 /// How long it may take to end.
@@ -71,8 +73,8 @@ pub async fn start(
         });
     }
     let (mut served, mut known) = (Vec::new(), ground.known.clone());
-    for (_, password) in known.iter().filter(|(name, value)| name.ends_with(".password}") && !value.is_empty()) {
-        console.mask().add(password);
+    for password in answers(&known).filter_map(password) {
+        console.mask().add(&password);
     }
     while let Some(started) = starting.join_next().await {
         let (plugin, places) = started.map_err(|error| Error::Setup(error.to_string()))??;
@@ -89,12 +91,29 @@ pub async fn start_beside(ground: &Ground, env: &HashMap<String, String>) -> Res
 
 /// The addresses of those that are only reached from this computer.
 pub fn places(known: &[(String, String)]) -> Vec<String> {
-    let of = |name: &str| known.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
-    let hosts = known.iter().filter_map(|(name, host)| Some((name.strip_suffix(".host}")?, host)));
-    let near = hosts.filter(|(_, host)| {
-        *host == "localhost" || host.trim_matches(['[', ']']).parse().is_ok_and(|address: IpAddr| address.is_loopback())
-    });
-    near.filter_map(|(name, host)| Some(format!("{host}:{}", of(&format!("{name}.port}}"))?))).collect()
+    let is_near = |host: &str| {
+        host == "localhost" || host.trim_matches(['[', ']']).parse().is_ok_and(|address: IpAddr| address.is_loopback())
+    };
+    let mut places: Vec<_> = answers(known)
+        .filter_map(|answer| {
+            let url = parsed(answer)?;
+            let host = url.host_str().filter(|host| is_near(host))?;
+            Some(format!("{host}:{}", url.port_or_known_default()?))
+        })
+        .collect();
+    places.sort();
+    places.dedup();
+    places
+}
+
+/// What the plugins said, without the parts of it.
+fn answers(known: &[(String, String)]) -> impl Iterator<Item = &str> {
+    let is_part = |name: &str| name.trim_end_matches('}').rsplit_once('.').is_some_and(|(_, part)| PARTS.contains(&part));
+    known.iter().filter(move |(name, _)| !is_part(name)).map(|(_, answer)| answer.as_str())
+}
+
+fn password(address: &str) -> Option<String> {
+    parsed(address)?.password().filter(|password| !password.is_empty()).map(ToOwned::to_owned)
 }
 
 async fn serve(
@@ -103,7 +122,7 @@ async fn serve(
     env: HashMap<String, String>,
     console: &Console,
 ) -> std::result::Result<(Served, Vec<(String, String)>), String> {
-    let Service { name, plugin: called, options } = service;
+    let Service { name, plugin: called, options, asks } = service;
     let program = locate(called, &folder).ok_or_else(|| format!("there is no plugin \"{called}\""))?;
     if !is_ours(&program) {
         let content = read(called, &folder, &program).map_err(|error| error.to_string())?;
@@ -117,22 +136,34 @@ async fn serve(
         return Err(format!("the plugin {called} has no action `{ADDRESS}`, so it is not for services"));
     }
     plugin.manifest.accepts(options.keys()).map_err(|error| error.message)?;
+    for ask in asks {
+        if !plugin.manifest.actions.iter().any(|action| action.name == *ask && action.kind == ActionKind::Read) {
+            return Err(format!(
+                "there is no `{{{name}.{ask}}}`, as the plugin {called} has no action `{ask}` that reads something"
+            ));
+        }
+    }
     let mut options = options.clone();
     keeper::fill(&mut options, &env, |value| console.mask().add(value)).await?;
     let options = Some(to_json(&options).map_err(|error| error.message)?);
     let setup = Setup { directory: folder, env, options, timeout: None };
     let asking = async {
         let (session, _) = plugin.open(&setup).await?;
-        from_json::<String>(plugin.ask(Method::Call, Some(session), Some(ADDRESS), &()).await?.as_deref())
+        let mut answers = Vec::new();
+        for action in [ADDRESS].into_iter().chain(asks.iter().map(String::as_str)) {
+            answers.push(from_json::<String>(plugin.ask(Method::Call, Some(session), Some(action), &()).await?.as_deref())?);
+        }
+        Ok(answers)
     };
-    let address = timeout(PATIENCE, asking).await.map_err(|_| format!("it was not ready after {} s", PATIENCE.as_secs()))?;
-    let address = address.map_err(|error| error.message)?;
-    let parts = parts(&address);
-    if let Some((_, password)) = parts.iter().find(|(part, value)| *part == "password" && !value.is_empty()) {
-        console.mask().add(password);
+    let answers = timeout(PATIENCE, asking).await.map_err(|_| format!("it was not ready after {} s", PATIENCE.as_secs()))?;
+    let answers = answers.map_err(|error: PluginError| error.message)?;
+    for password in answers.iter().filter_map(|answer| password(answer)) {
+        console.mask().add(&password);
     }
-    let places = parts.into_iter().map(|(part, value)| (format!("{{{name}.{part}}}"), value)).collect();
-    Ok((Served { plugin }, places))
+    let asked = asks.iter().cloned().zip(answers[1..].iter().cloned());
+    let parts = parts(&answers[0]).into_iter().map(|(part, value)| (part.to_owned(), value));
+    let known = parts.chain(asked).map(|(part, value)| (format!("{{{name}.{part}}}"), value)).collect();
+    Ok((Served { plugin }, known))
 }
 
 fn read(name: &str, folder: &Path, program: &Path) -> Result<Vec<u8>> {
@@ -141,9 +172,8 @@ fn read(name: &str, folder: &Path, program: &Path) -> Result<Vec<u8>> {
 
 /// An address and what it is made of. Not every one has a scheme: that of Kafka is `127.0.0.1:9092`.
 fn parts(address: &str) -> Vec<(&'static str, String)> {
-    let full = if address.contains("://") { address.to_owned() } else { format!("tcp://{address}") };
     let mut parts = vec![("url", address.to_owned())];
-    if let Ok(url) = Url::parse(&full) {
+    if let Some(url) = parsed(address) {
         parts.extend([
             ("host", url.host_str().unwrap_or_default().to_owned()),
             ("port", url.port_or_known_default().map(|port| port.to_string()).unwrap_or_default()),
@@ -153,6 +183,10 @@ fn parts(address: &str) -> Vec<(&'static str, String)> {
         ]);
     }
     parts
+}
+
+fn parsed(address: &str) -> Option<Url> {
+    if address.contains("://") { Url::parse(address) } else { Url::parse(&format!("tcp://{address}")) }.ok()
 }
 
 #[cfg(test)]
@@ -177,5 +211,9 @@ mod tests {
             assert_eq!(places(&known(&format!("postgres://owner:word@{host}:5499/shop"))), [format!("{host}:5499")]);
         }
         assert!(places(&known("postgres://owner:word@db.example.com:5432/shop")).is_empty());
+        let mut queue = known("amqp://guest:word@127.0.0.1:5672/");
+        queue.push(("{db.management}".into(), "http://guest:word@127.0.0.1:15672/".into()));
+        queue.push(("{db.greeting}".into(), "hello there".into()));
+        assert_eq!(places(&queue), ["127.0.0.1:15672", "127.0.0.1:5672"]);
     }
 }

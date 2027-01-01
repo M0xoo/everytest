@@ -45,7 +45,7 @@ test.describe('the others', () => {
 });
 test.describe('with its management', () => {
   test.use({ rabbitmqOptions: { server: process.env.POST, management: process.env.POST_OFFICE } });
-  test('a test publishes', async ({ rabbitmq }) => { await rabbitmq.publish('things', { name: 'mine' }); await expect(rabbitmq.published('things')).toContainMessage({ name: 'mine' }); });
+  test('a test publishes', async ({ rabbitmq }) => { await rabbitmq.declare('things'); await rabbitmq.publish('things', { name: 'mine' }); await expect(rabbitmq.published('things')).toContainMessage({ name: 'mine' }); });
 });
 test('rabbitmq', async ({ terminal }) => {
   const { username, password, port, pathname } = new URL(process.env.POST!);

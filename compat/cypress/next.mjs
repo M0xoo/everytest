@@ -20,11 +20,21 @@ const rulesOf = (rules) =>
     return now;
   });
 
+const isPlain = (value) => value && Object.getPrototypeOf(value) === Object.prototype;
+/** The config of Next.js with what the project gives Cypress next to it. */
+const merged = (one, more) => {
+  const now = { ...one };
+  for (const [name, value] of Object.entries(more)) {
+    if (Array.isArray(now[name]) && Array.isArray(value)) now[name] = [...now[name], ...value];
+    else now[name] = isPlain(now[name]) && isPlain(value) ? merged(now[name], value) : value;
+  }
+  return now;
+};
+
 export const nextConfigOf = async (root, { webpackConfig }) => {
   const major = majorOf(root, 'next');
   if (!major) throw new Error(`the component tests of ${root} are of Next.js, and it is not installed there`);
   if (major < 14) throw new Error(`component tests with Next.js ${major} are not supported, only with 14 and newer`);
-  if (webpackConfig) throw new Error('component tests of Next.js with a `webpackConfig` of their own are not supported yet, only with the one in next.config');
   process.env.NODE_ENV ??= 'development';
   const load = createRequire(join(root, 'package.json'));
   const { COMPILER_NAMES } = load('next/dist/shared/lib/constants');
@@ -34,7 +44,8 @@ export const nextConfigOf = async (root, { webpackConfig }) => {
   // With Cypress it is no phase of Next.js, so `.env.development` is not read.
   const config = await loadConfig('development', root);
   await load('next/dist/build/swc').loadBindings();
-  const own = await make(root, {
+  const given = typeof webpackConfig === 'function' ? await webpackConfig() : webpackConfig;
+  const own = merged(await make(root, {
     ...(await loadProjectInfo({ dir: root, config, dev: true })),
     ...findPagesDir(root),
     buildId: 'development',
@@ -47,7 +58,7 @@ export const nextConfigOf = async (root, { webpackConfig }) => {
     originalRewrites: undefined,
     rewrites: { beforeFiles: [], afterFiles: [], fallback: [] },
     runWebpackSpan: load('next/dist/trace').trace('everytest'),
-  });
+  }), given ?? {});
   return {
     own: {
       ...own,

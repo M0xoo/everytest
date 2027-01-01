@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { place } from './aws';
-import { Store } from './store';
+import { Store } from './plugin';
 import { expect, test as base } from './team';
 
 const test = base.extend<{ open: (more?: { storage?: string }) => Promise<Store> }>({

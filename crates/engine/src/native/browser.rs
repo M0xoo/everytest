@@ -1587,7 +1587,6 @@ impl Page {
     /// Notes the answer that brings the next document into `frame`.
     pub fn watch_document(self: &Rc<Self>, world: &Rc<World>, frame: Option<&String>) -> Flow<()> {
         world.cannot_repeat();
-        self.need("response");
         self.expect(world, "response")?;
         self.traffic.forget_document(frame);
         Ok(())

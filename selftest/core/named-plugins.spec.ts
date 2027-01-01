@@ -203,7 +203,6 @@ for (const [what, change, said] of [
 for (const [action, step, where] of [
   ['hold_requests', "await page.route('**/*', (route) => route.fulfill({ body: 'mock' }));", 'page.route'],
   ['watch', "page.on('console', () => {});", 'page.goto'],
-  ['watch', "const answer = await page.goto('about:blank');", 'page.goto'],
   ['watch', "await page.waitForEvent('dialog', { timeout: 300 }).catch(() => {});", 'page.goto'],
 ]) {
   test(`a browser that refuses \`${action}\` fails the test that needs it: ${step}`, async ({ project }) => {

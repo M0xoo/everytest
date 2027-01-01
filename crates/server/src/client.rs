@@ -22,7 +22,9 @@ use url::Url;
 
 use crate::{
     api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
+    checkup::reason,
     config::{client, is_safe},
+    jobs::is_repository,
     secret::{hash, random},
     versions::{AGENT, Versions},
 };
@@ -78,11 +80,8 @@ impl Server {
 
     pub async fn bytes(&self, request: RequestBuilder) -> std::result::Result<Vec<u8>, Refused> {
         let failed = |error: reqwest::Error| {
-            let mut reason: &dyn std::error::Error = &error;
-            while let Some(source) = reason.source() {
-                reason = source;
-            }
-            Refused { status: None, said: format!("cannot reach {}: {reason}", self.address) }
+            let said = format!("cannot reach {}: {}", self.address, reason(&error.without_url()));
+            Refused { status: None, said }
         };
         let answer = request.send().await.map_err(failed)?;
         let status = answer.status();
@@ -202,8 +201,8 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Lets the CI jobs of a repository send runs to the account `to`, or to the only one that this user has.
-pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+/// The server, what this user shows there, and the account `to`, or the only one that this user has.
+async fn account(server: Option<&str>, to: Option<String>) -> Result<(Server, String, String)> {
     #[derive(Deserialize)]
     struct Me {
         accounts: Vec<One>,
@@ -215,12 +214,13 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
     let known = read(&file()?)?;
     let server = Server::at(&chosen(server, &known)?)?;
     let entry = known.0.get(&server.address);
-    let token =
-        &entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?.token;
+    let entry =
+        entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?;
+    let token = entry.token.clone();
     let to = match to {
         Some(to) => to,
         None => {
-            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(token)).await?;
+            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(&token)).await?;
             match me.accounts.as_slice() {
                 [only] => only.id.clone(),
                 several => {
@@ -230,6 +230,12 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
             }
         }
     };
+    Ok((server, token, to))
+}
+
+/// Lets the CI jobs of a repository send runs to an account.
+pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+    let (server, token, to) = account(server, to).await?;
     let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
     let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
     let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
@@ -237,6 +243,35 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
     println!("  CI jobs of {name} on {way} can send runs to {to}");
     if until.is_some() {
         println!("  The first one has to come within 7 days, or you allow it again");
+    }
+    Ok(())
+}
+
+/// Takes that back.
+pub async fn disallow(server: Option<&str>, repository: &str, to: Option<String>) -> Result<()> {
+    let (server, token, to) = account(server, to).await?;
+    if !is_repository(repository) {
+        return Err(Error::Setup(format!("{repository:?} is no repository, such as acme/shop")));
+    }
+    let request = server.request(Method::DELETE, &format!("/v1/accounts/{to}/repositories/{repository}"));
+    // A server from before January 2027 does not say where.
+    let ways = server.ask::<Option<Vec<String>>>(request.bearer_auth(token)).await?.unwrap_or_default();
+    let on = if ways.is_empty() { String::new() } else { format!(" on {}", ways.join(" and ")) };
+    println!("  CI jobs of {repository}{on} can not send runs to {to} any more");
+    Ok(())
+}
+
+/// Shows the repositories whose jobs get in.
+pub async fn allowed(server: Option<&str>, to: Option<String>) -> Result<()> {
+    let (server, token, to) = account(server, to).await?;
+    let request = server.request(Method::GET, &format!("/v1/accounts/{to}/repositories"));
+    let all: Vec<Repository> = server.ask(request.bearer_auth(token)).await?;
+    if all.is_empty() {
+        println!("  {to} allows no repository");
+    }
+    for Repository { name, way, by, until, .. } in all {
+        let waits = if until.is_some() { ", no job of it came yet" } else { "" };
+        println!("  {name} on {way}, allowed by {by}{waits}");
     }
     Ok(())
 }

@@ -69,4 +69,12 @@ Otherwise answer with the code `invalid`. Whoever sent the token reads the messa
 { "id": 3, "error": { "code": "invalid", "message": "the token is too old" } }
 ```
 
+### ready
+
+`everytest server check` asks with this whether you can reach what you check the tokens with. Answer `null`, or an error that says why not. You can leave it out:
+
+```json
+{ "id": 4, "method": "call", "session": 1, "action": "ready" }
+```
+
 Use `unsupported` for an action you do not know, and `internal` for the rest, such as a service that does not answer. `close` and `shutdown` come at the end, and your program has to end when its stdin does. Answer a method you do not know with `null`, as a later EveryTest may have more. All of that is in the [plugin protocol](/docs/protocol/).

@@ -24,6 +24,8 @@ pub const TOKENS: &str = "/v1/tokens";
 pub const OWNER: &str = "/v1/owner";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
+/// Followed by what `everytest server check` left in the storage, it answers whether this server has that storage.
+pub const HERE: &str = "/v1/here";
 /// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
 pub const CLOCK: &str = "/v1/clock";
 
@@ -704,14 +706,14 @@ pub struct Delivery {
 }
 
 /// How whoever began a run gets onto its machine.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct OnMachine {
     /// Whether it can be used. If not, ask again a moment later.
     pub is_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// If there is none, all goes through the server.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
 }
 

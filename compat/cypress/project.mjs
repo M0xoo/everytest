@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { arch, platform } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const STAND_IN = new URL('./module.mjs', import.meta.url).href;
@@ -96,7 +96,7 @@ export const loadProject = async (given, directory, overrides = {}, said = {}) =
   if (expose || said.expose) config.expose = { ...config.expose, ...expose, ...listed(said.expose) };
   if (config.testIsolation === 'on') config.testIsolation = true;
   for (const name of FOLDERS) if (config[name] !== false) config[name] = isAbsolute(config[name]) ? config[name] : join(root, config[name]);
-  Object.assign(config, { projectRoot: root, projectName: basename(root), configFile: path, version, isTextTerminal: true, isInteractive: false, testingType: 'e2e', platform: platform(), arch: arch(), browsers: [], cypressBinaryRoot: root });
+  Object.assign(config, { projectRoot: root, projectName: basename(root), configFile: given ? relative(directory, path) : path, version, isTextTerminal: true, isInteractive: false, testingType: 'e2e', platform: platform(), arch: arch(), browsers: [], cypressBinaryRoot: root });
 
   const handlers = new Map();
   const tasks = {};

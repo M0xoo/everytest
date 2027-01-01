@@ -74,13 +74,15 @@ const originOf = () => {
   const { baseUrl } = project.config;
   return baseUrl ? new URL(baseUrl).origin : 'http://localhost:4599';
 };
+/** Windows knows two ways to write a path. */
+const inSlashes = (path) => path.replaceAll(sep, '/');
 const specOf = (file) => {
   const local = relative(project.root, file);
   const name = basename(file);
-  return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
+  return { name, relative: local, relativeToCommonRoot: inSlashes(relative(commonFolder(), file)), absolute: inSlashes(file), fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
 };
 /** Pages are files of the project when it names no server. Cypress names them without their drive. */
-const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder, shown: config.fileServerFolder.replace(/^[A-Z]:/i, '').replaceAll(sep, '/') });
+const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder, shown: inSlashes(config.fileServerFolder.replace(/^[A-Z]:/i, '')) });
 const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isTriedOut = false } = {}) => {
   const { config, major, version } = project;
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
@@ -127,14 +129,15 @@ const specFiles = () => {
   const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split(sep).includes('node_modules')).sort().map((path) => join(project.root, path));
   return project.specs ? all.filter((path) => project.specs.some((spec) => path === spec || matchesGlob(path, spec))) : all;
 };
-const selects = ({ file }, path) => {
-  if (path.includes(file)) return true;
-  try {
-    return new RegExp(file, 'i').test(path);
-  } catch {
-    return false;
-  }
-};
+const selects = ({ file }, path) =>
+  [path, inSlashes(path)].some((spelled) => {
+    if (spelled.includes(file)) return true;
+    try {
+      return new RegExp(file, 'i').test(spelled);
+    } catch {
+      return false;
+    }
+  });
 
 /** Stands for the tests of a file that could not be read. */
 const UNREAD = 1e9;
@@ -480,7 +483,7 @@ const HANDLERS = {
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
     project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries }, overrides?.cypress);
     Object.assign(project, { keepAfter, live });
-    for (const path of [project.config.configFile, join(project.root, 'cypress.env.json')]) if (path) settings.set(path, contentOf(path));
+    for (const path of [project.path, join(project.root, 'cypress.env.json')]) if (path) settings.set(path, contentOf(path));
     project.headed = use?.headless === false;
     hide(textsIn(project.config.env).filter(([name]) => isSecret(name)).map(([, text]) => text));
     connection.send({

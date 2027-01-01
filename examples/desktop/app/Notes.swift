@@ -56,6 +56,13 @@ final class Window: NSWindow {
     override func constrainFrameRect(_ frame: NSRect, to _: NSScreen?) -> NSRect { frame }
 }
 
+private extension Binding {
+    /// Tells each change at once. A window that is drawn again later knows only the last one.
+    func telling(_ line: @escaping (Value) -> String) -> Self {
+        Self(get: { wrappedValue }, set: { tell(line($0)); wrappedValue = $0 })
+    }
+}
+
 struct NotesView: View {
     @Bindable var notes: Notes
     @State private var title = ""
@@ -65,16 +72,14 @@ struct NotesView: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            TextField("Title", text: $title).accessibilityIdentifier("title")
-            Toggle("Pinned", isOn: $isPinned)
-            Picker("Color", selection: $color) {
+            TextField("Title", text: $title.telling { "text of title=\($0)" }).accessibilityIdentifier("title")
+            Toggle("Pinned", isOn: $isPinned.telling { "Pinned is \($0)" })
+            Picker("Color", selection: $color.telling { "chose \($0)" }) {
                 ForEach(["Yellow", "Blue", "Green"], id: \.self) { Text($0) }
             }
-            Slider(value: $size, in: 8 ... 24, step: 1) { Text("Size") }
+            Slider(value: $size.telling { "value of size=\(Int($0))" }, in: 8 ... 24, step: 1) { Text("Size") }
             HStack {
                 Button("Add") {
-                    // Changes are told when the window is drawn again, which may be too late for the last letter.
-                    tell("text of title=\(title)")
                     tell("clicked Add")
                     notes.all.append(Note(title: title, isPinned: isPinned))
                     title = ""
@@ -99,9 +104,5 @@ struct NotesView: View {
             }
         }
         .padding()
-        .onChange(of: title) { tell("text of title=\(title)") }
-        .onChange(of: isPinned) { tell("Pinned is \(isPinned)") }
-        .onChange(of: color) { tell("chose \(color)") }
-        .onChange(of: size) { tell("value of size=\(Int(size))") }
     }
 }

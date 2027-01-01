@@ -64,12 +64,7 @@ impl Record {
             return;
         }
         self.waiting.fetch_add(size, Ordering::Relaxed);
-        // How a test ended is kept even if we are killed right after it.
-        let is_end = matches!(event, Event::Ended { .. });
         let _ = self.notes.send(Note::Happened(Box::new(event)));
-        if is_end {
-            self.writer.unpark();
-        }
     }
 
     /// Asks for what is still to be written, and answers when that is done.
@@ -331,8 +326,6 @@ mod tests {
 
     const FOUND: &str =
         r#"{"event":"found","tests":[{"id":"t","project":"","file":"tests/a.spec.ts","line":1,"titles":["a"],"plugins":[]}]}"#;
-    const ENDED: &str =
-        r#"{"event":"ended","test":"t","status":"passed","duration":1,"kept":false,"errors":[],"page_errors":[]}"#;
     const BEGAN: &str = r#"{"event":"began","test":"t","attempt":0,"carries_on":false,"at":0,"worker":0}"#;
 
     #[tokio::test]
@@ -354,7 +347,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writes_soon_what_happens_and_at_once_when_a_test_or_the_run_ends() {
+    async fn writes_soon_what_happens_and_at_once_when_the_run_ends() {
         let root = project("soon");
         let (record, folder) = record(&root, &[BEGAN]).await;
         let lines = || fs::read_to_string(folder.join(EVENTS)).unwrap().lines().count();
@@ -366,27 +359,17 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
-        let (mut tests, mut runs) = (Vec::new(), Vec::new());
-        for round in 0..21 {
+        let mut waits = Vec::new();
+        for _ in 0..21 {
             // By then it collects.
-            tokio::time::sleep(COLLECTS / 4).await;
-            let began = Instant::now();
-            record.add(event(ENDED));
-            while lines() < 6 + 2 * round {
-                assert!(began.elapsed() < Duration::from_secs(10), "the end of a test is not written");
-                std::thread::yield_now();
-            }
-            tests.push(began.elapsed());
             tokio::time::sleep(COLLECTS / 4).await;
             record.add(event(BEGAN));
             let began = Instant::now();
             let _ = record.settle().await;
-            runs.push(began.elapsed());
+            waits.push(began.elapsed());
         }
-        for mut waits in [tests, runs] {
-            waits.sort();
-            assert!(waits[10] < COLLECTS / 2, "{waits:?}");
-        }
+        waits.sort();
+        assert!(waits[10] < COLLECTS / 2, "{waits:?}");
         fs::remove_dir_all(root).unwrap();
     }
 

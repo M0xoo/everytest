@@ -12,6 +12,7 @@ import { keepPicture, Tab } from './browser.mjs';
 import { readFixture, readForTest, request, runProgram, runTask, writeForTest } from './node.mjs';
 import { placeOf, snippetAt } from './places.mjs';
 import { loadProject } from './project.mjs';
+import { Runner } from './reporter.mjs';
 
 let connection;
 let project;
@@ -85,12 +86,13 @@ const specOf = (file) => {
 const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder, shown: inSlashes(config.fileServerFolder.replace(/^[A-Z]:/i, '')) });
 const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isTriedOut = false } = {}) => {
   const { config, major, version } = project;
+  const isReported = Boolean(project.Reporter);
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
   if (major < 16) values.env = config.env;
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
   const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: !project.headed, isHeaded: Boolean(project.headed) };
-  return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut };
+  return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut, isReported };
 };
 
 const openTab = async (heard) => {
@@ -212,6 +214,8 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
   const left = new Set(chosen);
   const begun = new Map();
   const seen = [];
+  /** What the project's reporter listens to. */
+  let runner = null;
   /** What the application showed when the test failed. */
   let shown = null;
   let finish;
@@ -301,9 +305,17 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     },
     skip: ({ index }) => (carried ? answer(index, 'skipped', [], [], { problem: null, stuck: false, repeated: null }, false) : end(index, 'skipped', [], 'pending')),
     leave: ({ index }) => end(index, 'skipped'),
+    reported({ tree, ...heard }) {
+      if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, inSlashes(relative(project.root, file)));
+      else runner?.hear(heard);
+    },
     broken({ errors }) {
       answer(0, 'failed', [], [], { problem: errors[0].message, stuck: false, repeated: null }, false);
       const [first, ...others] = [...left];
+      if (project.Reporter && first !== undefined) {
+        if (!runner) says.reported({ tree: { title: '', suites: [], tests: [{ index: first, title: 'An uncaught error was detected outside of a test', body: '' }] } });
+        for (const event of ['fail', 'test end']) runner.hear({ event, test: first, error: errors[0], state: 'failed', duration: 0, attempt: 0 });
+      }
       if (first !== undefined) end(first, 'failed', errors);
       for (const index of others) end(index, 'skipped');
       finish.resolve();
@@ -414,7 +426,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     const count = (state) => seen.filter((one) => one.state === state).length;
     const endedAt = new Date();
     const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
-    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: config.reporter, reporterStats: (await runner?.end()) ?? null };
     await told('after:spec', spec, results);
     totals.runs.push(results);
     totals.totalTests += stats.tests;

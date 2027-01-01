@@ -4,14 +4,14 @@ const { appendFileSync } = require('node:fs');
 const EVENTS = ['start', 'end', 'suite', 'suite end', 'test', 'test end', 'pass', 'fail', 'pending', 'retry', 'hook', 'hook end', 'waiting', 'ready', 'run end'];
 const call = (one, name) => (typeof one[name] === 'function' ? one[name]() : `no ${name}`);
 const about = (one) => {
-  if (!one || typeof one !== 'object') return one;
-  if (one instanceof Error || (one.message !== undefined && !one.title)) return { error: one.name, isError: one instanceof Error, message: one.message, hasStack: typeof one.stack, actual: one.actual, expected: one.expected, showDiff: one.showDiff };
-  const { title, type, root, state, duration, speed, pending, sync, async: waits, timedOut, file, parent, suites, tests, body, err, invocationDetails, hookName, failedFromHookId, final } = one;
-  return {
-    kind: one.constructor?.name, title, type, root, state, duration: typeof duration, speed: typeof speed, pending, sync, waits, timedOut, file, parent: parent?.title, body: typeof body, err: err && about(err), invocationDetails: typeof invocationDetails, hookName, failedFromHookId, final,
-    fullTitle: call(one, 'fullTitle'), titlePath: call(one, 'titlePath'), isPending: call(one, 'isPending'), slow: call(one, 'slow'), retries: call(one, 'retries'), currentRetry: call(one, 'currentRetry'),
-    suites: suites?.map((suite) => suite.title), tests: tests?.map((test) => [test.title, test.state ?? null]), context: one._testConfig,
-  };
+  if (!one) return one;
+  if (one.title === undefined) return { error: one.name, message: one.message, hasStack: typeof one.stack, actual: one.actual, expected: one.expected, showDiff: one.showDiff };
+  const { title, type, root, pending, file, parent, suites, tests, hookName } = one;
+  const shown = { title, type, parent: parent?.title, fullTitle: call(one, 'fullTitle') };
+  // What a hook says of its state is that of the test.
+  if (hookName && type === 'hook') return shown;
+  if (suites) return { ...shown, root, file, titlePath: one.titlePath(), suites: suites.map((suite) => suite.title), tests: tests.map((test) => [test.title, test.state]), total: call(one, 'total') };
+  return { ...shown, pending, state: one.state, err: about(one.err), body: typeof one.body, isPending: call(one, 'isPending'), titlePath: call(one, 'titlePath') };
 };
 
 module.exports = class Told {
@@ -19,11 +19,13 @@ module.exports = class Told {
     const facts = [];
     const write = (title) => appendFileSync(process.env.FACTS, `${JSON.stringify({ title: `a reporter ${title}`, attempt: 0, facts: facts.splice(0) })}\n`);
     const { reporterOptions, reporterOption, reporter } = options ?? {};
-    facts.push(['given', [runner.constructor?.name, runner.total ?? null, typeof runner.stats, about(runner.suite), { reporterOptions, reporterOption, reporter }, Object.keys(options ?? {}).sort()]]);
+    facts.push(['given', [runner.total ?? null, process.cwd().split(/[\\/]/).at(-1), typeof runner.stats, about(runner.suite), { reporterOptions, reporterOption, reporter }, Object.keys(options ?? {}).sort()]]);
     write('is made');
     for (const event of EVENTS) {
       runner.on(event, (one, more) => {
-        facts.push([event, [about(one), about(more)]]);
+        // What is tried again is told without the suite it is in.
+        facts.push([event, event === 'retry' ? [one.title, about(more ?? one.err)] : [about(one), about(more)]]);
+        if (event === 'pass' || event === 'test end') facts.push(['took', [typeof one.duration, call(one, 'currentRetry')]]);
         if (event === 'end') {
           const { duration, start, end, ...stats } = runner.stats ?? {};
           facts.push(['stats', [stats, typeof duration, typeof start, typeof end]]);

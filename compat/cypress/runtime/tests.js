@@ -303,14 +303,41 @@ const withPlace = (error) => {
 
 const suitesAbove = (suite) => (suite ? [...suitesAbove(suite.parent), suite] : []);
 
+/** What a Mocha reporter of the project hears, in Mocha's words. */
+const allSuites = (suite = root) => [suite, ...suite.suites.flatMap((inner) => allSuites(inner))];
+const treeOf = (suite, chosen) => ({
+  title: suite.title,
+  suites: suite.suites.map((inner) => treeOf(inner, chosen)),
+  tests: suite.tests.filter((test) => chosen.has(test.index)).map((test) => ({ index: test.index, title: test.title, body: test.body, isPending: test.isPending() || !isForHere(test) })),
+});
+const inMocha = (value) => (value === undefined || typeof value === 'string' ? value : chai.util.inspect(value));
+const tellReporter = (event, { suite, test, hook, error, state }) => {
+  if (!window.__everytest_given.isReported) return;
+  const { name, message, stack, actual, expected, showDiff } = error ?? {};
+  say('reported', {
+    event, suite: suite && allSuites().indexOf(suite), test: test?.index, hook: hook?.hookName, state, duration: state && test.duration, attempt: state && test.attempt,
+    error: error && { name, message: String(message), stack: String(stack ?? ''), actual: inMocha(actual), expected: inMocha(expected), showDiff },
+  });
+};
+
 class Run {
   constructor(chosen, report) {
     this.chosen = chosen;
     this.report = report;
+    /** Suites that are over, but for the last test. */
+    this.ended = [];
   }
 
   async all() {
+    if (window.__everytest_given.isReported) say('reported', { tree: treeOf(root, this.chosen) });
     await this.suite(root);
+  }
+
+  skip(test) {
+    this.tellEnd();
+    tellReporter('pending', { test });
+    tellReporter('test', { test });
+    this.report.skip(test);
   }
 
   isAnyIn(suite) {
@@ -325,6 +352,8 @@ class Run {
     if (tests.every((test) => resumed.isDone(test))) return;
     const isAwake = (test) => !test.isPending() && isForHere(test);
     const first = tests.find((test) => isAwake(test) && !resumed.isDone(test));
+    this.tellEnd();
+    tellReporter('suite', { suite });
     if (first) {
       if (suite.hooks.before.length) this.begin(first);
       for (const hook of suite.hooks.before) {
@@ -333,8 +362,9 @@ class Run {
           // The first test takes the blame, and no other test of the suite runs.
           await this.finish(first, [error], hook);
           for (const test of tests) if (test !== first && isAwake(test)) this.report.leave(test);
-          for (const test of tests) if (!isAwake(test)) this.report.skip(test);
+          for (const test of tests) if (!isAwake(test)) this.skip(test);
           for (const last of suite.hooks.after) await this.hook(last, first);
+          tellReporter('suite end', { suite });
           return;
         }
       }
@@ -342,13 +372,13 @@ class Run {
     let stopped = null;
     for (const test of suite.tests) {
       if (!this.chosen.has(test.index) || resumed.isDone(test)) continue;
-      if (!isAwake(test)) this.report.skip(test);
+      if (!isAwake(test)) this.skip(test);
       else if (stopped || root.isStopped) this.report.leave(test);
       else stopped = await this.test(test);
     }
     for (const inner of suite.suites) {
       if (stopped) {
-        for (const test of inner.allTests()) if (this.chosen.has(test.index)) isAwake(test) ? this.report.leave(test) : this.report.skip(test);
+        for (const test of inner.allTests()) if (this.chosen.has(test.index)) isAwake(test) ? this.report.leave(test) : this.skip(test);
       } else stopped = await this.suite(inner);
     }
     if (first) {
@@ -360,6 +390,10 @@ class Run {
       }
       if (!suitesAbove(suite.parent).some((outer) => outer.hooks.after.length && isLastIn(outer, suite, this))) this.letGo();
     }
+    this.tellEnd();
+    // The end of a test is told before that of its suite.
+    if (this.held && !this.held.isTold) this.ended.push(suite);
+    else tellReporter('suite end', { suite });
     return stopped && stopped !== suite ? stopped : undefined;
   }
 
@@ -372,10 +406,28 @@ class Run {
     this.report.begin(test);
   }
 
+  /** Tells how the last test ended, unless a hook behind it can still make it fail. */
+  tellEnd() {
+    if (!this.held || this.held.isTold) return;
+    const { test, errors } = this.held;
+    const isLast = (suite) => ![...suite.allTests()].some((other) => other.index > test.index && this.chosen.has(other.index) && !other.isPending() && isForHere(other));
+    if (suitesAbove(test.parent).some((suite) => suite.hooks.after.length && isLast(suite))) return;
+    this.held.isTold = true;
+    this.tellResult(test, errors);
+  }
+
+  tellResult(test, errors) {
+    const state = errors.length ? 'failed' : 'passed';
+    if (!errors.length) tellReporter('pass', { test, state });
+    tellReporter('test end', { test, state, error: errors[0] });
+  }
+
   letGo() {
     if (!this.held) return;
-    const { test, errors, attempts, steps } = this.held;
+    const { test, errors, attempts, steps, isTold } = this.held;
     this.held = null;
+    if (!isTold) this.tellResult(test, errors);
+    for (const suite of this.ended.splice(0)) tellReporter('suite end', { suite });
     this.report.end(test, errors, attempts, steps);
   }
 
@@ -386,13 +438,16 @@ class Run {
     const context = hook.parent.ctx;
     context.currentTest = test;
     const { steps } = state;
+    tellReporter('hook', { test, hook });
     try {
       await noted(steps, `"${hook.hookName}" hook`, 'hook', async (step) => {
         state.steps = step.steps;
         const error = await run(hook, context);
         if (error) throw hookError(error, hook);
       });
+      tellReporter('hook end', { test, hook });
     } catch (error) {
+      if (!(error instanceof Skipped)) tellReporter('fail', { test, hook, error, state: 'failed' });
       return error;
     } finally {
       state.steps = steps;
@@ -416,6 +471,7 @@ class Run {
       applySettings(settingsOf(test));
       await isolate(test);
       tell('test:before:run', attributesOf(test), test);
+      if (!attempt) tellReporter('test', { test });
       let blamed = null;
       const errors = [];
       let isHeld = false;
@@ -438,6 +494,7 @@ class Run {
           const error = await run(test, test.parent.ctx);
           if (error) {
             errors.push(error);
+            tellReporter(attempt < retriesOf(test) ? 'retry' : 'fail', { test, error, state: 'failed' });
             if (!isTriedOut && attempt >= retriesOf(test)) isHeld = await journal.hold(test, errors, state.steps);
           }
           if (isTriedOut) {
@@ -449,7 +506,10 @@ class Run {
       } catch (skipped) {
         if (!(skipped instanceof Skipped)) throw skipped;
         test.pending = true;
+        test.duration = pristine.now() - began;
+        tellReporter('pending', { test, state: 'pending' });
         for (const suite of suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.hook(hook, test);
+        tellReporter('test end', { test, state: 'pending' });
         this.report.skip(test);
         return;
       }
@@ -484,6 +544,7 @@ class Run {
   async finish(test, errors) {
     test.state = 'failed';
     await endOfTest(test, errors);
+    this.tellResult(test, errors);
     this.report.end(test, errors, ['failed'], state.steps);
   }
 }

@@ -51,18 +51,20 @@ test.afterEach(({ server }) => callSignIn(server, 'GitHub', 'The stand-in'));
 test('pictures of a team that has something to fix', async ({ visit, server, folder }) => {
   test.setTimeout(240_000);
   const ada = await visit('Ada', '/ada/keys');
+  let bob = ada;
   await ask(ada, 'POST', '/accounts', { id: 'tinmug', name: 'Tinmug' });
   for (const [who, role] of [['Bob', 'member'], ['Cleo', 'viewer']]) {
     const { link } = await ask(ada, 'POST', '/accounts/tinmug/invitations', { who, how: 'stand-in', role });
     const guest = await visit(who, new URL(link).pathname);
     await guest.getByRole('button', { name: `Join as ${who}` }).click();
     await expect(title(guest)).toContainText('people');
+    if (who === 'Bob') bob = guest;
   }
   await ask(ada, 'POST', '/accounts/tinmug/invitations', { who: 'dan', how: 'stand-in', role: 'member' });
   const keys: Record<string, string> = {};
-  for (const [project, name] of [['tinmug', 'nightly-agent'], ['tinmug-cli', 'release-check'], ['tinmug-api', 'fix-agent']]) {
+  for (const [project, name, maker] of [['tinmug', 'nightly-agent', bob], ['tinmug-cli', 'release-check', bob], ['tinmug-api', 'fix-agent', ada]] as const) {
     await ask(ada, 'POST', '/accounts/tinmug/projects', { id: project });
-    keys[project] = (await ask(ada, 'POST', '/accounts/tinmug/keys', { name, project })).key;
+    keys[project] = (await ask(maker, 'POST', '/accounts/tinmug/keys', { name, project })).key;
   }
 
   const send = async (project: Project, id: string, person: string, passes: boolean) => {
@@ -98,7 +100,7 @@ test('ends without an error', async ({ terminal }) => {
 `,
   });
   await git(command, 'init', '-q', '-b', 'main');
-  for (const [person, words] of [['Bob', 'Order from a terminal'], ['Ada', 'Say what the mugs cost'], ['Bob', 'Print the total last']]) {
+  for (const [person, words] of [['Bob', 'Order from a terminal'], ['Ada', 'Show what mugs cost'], ['Bob', 'Print the total last']]) {
     command.write({ 'words.txt': words });
     await git(command, 'add', '.');
     await git(command, 'commit', '-q', '-m', words);
@@ -112,7 +114,7 @@ test('ends without an error', async ({ terminal }) => {
 
   await git(command, 'checkout', '-q', '-b', 'delivery');
   command.write(prints('           $4.00', '$60.00'));
-  await git(command, 'commit', '-q', '-a', '-m', 'Delivery costs the same for all');
+  await git(command, 'commit', '-q', '-a', '-m', 'Take $4 for delivery');
   await send(command, 'tinmug-cli', 'Bob', false);
 
   await git(shop, 'checkout', '-q', '-b', 'checkout-words');
@@ -132,6 +134,8 @@ test('ends without an error', async ({ terminal }) => {
         if (name === 'run') await expect(page.locator('.shot img')).toBeVisible();
         await expect.poll(() => page.evaluate(() => [...document.images].every(image => image.complete && image.naturalWidth > 0))).toBe(true);
         await page.evaluate(() => document.fonts.ready);
+        // On a phone the tests come first, and the screen where one failed is further down.
+        if (name === 'run' && size) await title(page).evaluate(heading => heading.parentElement!.scrollIntoView());
         // Neither a key nor the start of one is in a picture.
         expect(await page.content()).not.toContain('everytest_key_');
         await page.screenshot({ path: join(__dirname, `.everytest/pictures/site/teams-${name}${size}-${colorScheme}.png`) });

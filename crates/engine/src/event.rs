@@ -213,6 +213,9 @@ pub fn clean(event: &mut Event, mask: &Mask) {
             let Seen { title, url, lines, similar, .. } = view;
             [title].into_iter().chain(url).chain(lines).chain(similar).for_each(clean);
         }
+        Event::Stuck { covered, view: Seen { title, url, lines, similar, .. }, .. } => {
+            covered.iter_mut().chain([title]).chain(url).chain(lines).chain(similar).for_each(clean);
+        }
         Event::Ended { errors, page_errors, annotations, attachments, .. } => {
             errors.iter_mut().flat_map(|error| [&mut error.message].into_iter().chain(&mut error.snippet)).for_each(clean);
             page_errors.iter_mut().for_each(clean);

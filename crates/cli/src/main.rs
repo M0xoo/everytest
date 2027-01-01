@@ -2,6 +2,7 @@ mod appium;
 mod cypress;
 mod flows;
 mod mcp;
+mod progress;
 mod recorder;
 
 use std::{
@@ -1337,6 +1338,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
+        hints: false,
         record: args
             .record
             .as_ref()

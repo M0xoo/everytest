@@ -66,6 +66,19 @@ pub enum Event {
         /// Done by an earlier attempt, and not again.
         kept: bool,
     },
+    /// A step waits for something that is not there or lies under something, and nothing moves. It may still pass. Only
+    /// whoever asks for it hears of it.
+    Stuck {
+        test: String,
+        step: u64,
+        at: f64,
+        /// How long the test may take. Zero is no limit.
+        limit: f64,
+        /// What lies over what it waits for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        covered: Option<String>,
+        view: Seen,
+    },
     /// How the screen looks from here on.
     Screen { test: String, at: f64, shows: Shown },
     /// A page asked for something, and the answer has come or never will.
@@ -136,6 +149,7 @@ impl Event {
             Self::Began { .. } => "began",
             Self::StepBegan { .. } => "step_began",
             Self::StepEnded { .. } => "step_ended",
+            Self::Stuck { .. } => "stuck",
             Self::Screen { .. } => "screen",
             Self::Request { .. } => "request",
             Self::Seen { .. } => "seen",

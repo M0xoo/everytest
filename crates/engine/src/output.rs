@@ -164,7 +164,7 @@ impl Console {
         {
             self.printed(text, matches!(output, Output::Err(_)));
         }
-        if !self.is_watched() {
+        if !self.is_watched() || self.wants_hints() {
             self.tell(output);
         }
     }

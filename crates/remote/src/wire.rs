@@ -1,6 +1,6 @@
 //! What a computer and the agent on another machine say to each other: lines of JSON, some followed by bytes.
 
-use std::{io, path::PathBuf};
+use std::{collections::HashMap, io, path::PathBuf};
 
 use everytest_engine::{Options, parts::Line};
 use everytest_protocol::{read_frame, write_frame};
@@ -95,7 +95,15 @@ pub enum Order {
         is_more: bool,
     },
     /// Opens these ports there, on the machine alone. Answered with [`Answer::Open`].
-    Open(Vec<u16>),
+    Open {
+        ports: Vec<u16>,
+        /// A port of the other computer and the word it says. Whoever hears it there has the same ports anyway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign: Option<(u16, String)>,
+        /// Where some of them are reached from there without the other computer.
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        near: HashMap<u16, String>,
+    },
     /// Something of a connection to one of them.
     App(Piece),
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
@@ -139,6 +147,8 @@ pub enum Left {
     Report,
     /// Something in a folder for results.
     Artifact,
+    /// A part of what is kept of a run.
+    Record,
     /// Another file that is new or not as it was sent.
     Changed,
 }

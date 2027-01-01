@@ -58,6 +58,21 @@ If your agent does not find `everytest`, give it the whole path: `~/.everytest/b
 | `profile_run` | Says what the time of the last run [went on](/docs/profile/) |
 | `read_docs` | Reads a page of these docs, or all that a plugin can do |
 
+## The runs on your team's server
+
+A [server of your team](/docs/server/) speaks the same protocol at `/v1/mcp`, so an agent can read what failed in CI without having the tests or EveryTest. It needs a [key](/docs/server/#projects-and-keys) of the project:
+
+```sh
+claude mcp add --transport http team-tests https://tests.acme.com/v1/mcp --header "Authorization: Bearer $EVERYTEST_KEY"
+```
+
+| Tool | What it does |
+|---|---|
+| `list_runs` | Lists the last runs of the project, newest first |
+| `look_at_run` | Says all that is needed to mend what failed: the test with its file and line, the step and what was there instead, the screen, errors of the page, requests that failed, whether it fails on `main` too, and the command that runs it again |
+
+Both only read.
+
 ## Try steps before writing a test
 
 `try_steps` takes the code of a test, a few lines at a time:

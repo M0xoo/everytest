@@ -4,5 +4,6 @@ export default defineConfig({
   outputDir: '.everytest/results',
   timeout: 120_000,
   fullyParallel: true,
-  workers: process.env.CI ? '100%' : undefined,
+  // They also wait for pages to be still.
+  workers: process.env.CI ? '150%' : undefined,
 });

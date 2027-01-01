@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, env, path::PathBuf, process::Stdio, time::Duration};
 
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, program};
 use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 
@@ -84,8 +84,8 @@ async fn write(udid: &str, statement: &str) -> Result<()> {
     let known = home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data/Library/TCC/TCC.db");
     let mut command = Command::new("/usr/bin/sqlite3");
     command.args(["-bail", "-cmd", ".timeout 10000"]).arg(known).arg(statement);
-    command.stdin(Stdio::null()).kill_on_drop(true);
-    let output = timeout(WRITTEN_WITHIN, command.output()).await;
+    command.kill_on_drop(true);
+    let output = timeout(WRITTEN_WITHIN, program::output(&mut command)).await;
     let output = output.map_err(|_| PluginError::timeout("the permissions were not written"))?.map_err(PluginError::internal)?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);

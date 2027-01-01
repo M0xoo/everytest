@@ -25,11 +25,11 @@ export async function signIn() {
   alone('Sign in',
     on.has('port') && h('p', {}, 'This signs in the ', h('code', {}, 'everytest'), ' command on this computer. Go on only if you just started it.'),
     given.has('error') && h('p', { class: 'bad', role: 'alert' }, given.get('error')),
-    first ? link(first, 'button main', `Go on with ${first.name}`) : h('p', {}, 'This server has no way to sign in yet. Its ', h('code', {}, 'server.yml'), ' says which there are.'),
+    first ? link(first, 'button main', `Go on with ${first.name}`) : h('p', {}, 'This server has no way to sign in yet but the link of its owner, which ', h('code', {}, 'everytest server link'), ' makes there.'),
     last && h('p', { class: 'soft' }, 'You used it last time on this computer.'),
     others.length > 0 && others.map(way => link(way, 'button', `Go on with ${way.name}`)),
     h('p', { class: 'soft note' },
       minutes && (minutes.start === minutes.proven || !ways.length ? `You get ${minutes.proven} minutes a month. `
         : `You get ${minutes.proven} minutes a month, or ${minutes.start} while your account there is younger than 30 days. `),
-      'We read your profile and e-mail address, never your code.'));
+      'We read your profile, never your code.'));
 }

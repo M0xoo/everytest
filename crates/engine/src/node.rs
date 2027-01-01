@@ -1,6 +1,14 @@
 //! Which Node runs what has to run in Node.
 
-use std::process::Command;
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use crate::plugin::is_program;
+
+use everytest_protocol::program::output_blocking;
 
 /// The variable that names another one than that on the path.
 pub const NAMED: &str = "EVERYTEST_NODE";
@@ -9,9 +17,17 @@ pub fn program(named: Option<&str>) -> String {
     named.filter(|name| !name.is_empty()).unwrap_or("node").to_owned()
 }
 
+/// Where the system finds `program` from `directory` with this `PATH`. What a link there leads to is not asked: managers of
+/// versions have one program behind all of theirs, which goes by the name it is called with.
+pub fn locate(program: &str, path: &str, directory: &Path) -> Option<PathBuf> {
+    let file = format!("{}{}", program.strip_suffix(env::consts::EXE_SUFFIX).unwrap_or(program), env::consts::EXE_SUFFIX);
+    let folders = if program.contains(['/', '\\']) { vec![PathBuf::new()] } else { env::split_paths(path).collect() };
+    folders.into_iter().map(|folder| directory.join(folder).join(&file)).find(|path| is_program(path))
+}
+
 /// The version of the Node that would be used, if it starts.
 pub fn version(named: Option<&str>) -> Option<String> {
-    let said = Command::new(program(named)).arg("--version").output().ok().filter(|said| said.status.success())?;
+    let said = output_blocking(Command::new(program(named)).arg("--version")).ok().filter(|said| said.status.success())?;
     Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 
@@ -19,7 +35,7 @@ pub fn version(named: Option<&str>) -> Option<String> {
 pub fn complaint(program: &str) -> String {
     const WANTED: &str = "this needs Node.js 22.15 or newer";
     let other = format!("name another one with {NAMED}=/path/to/node");
-    match Command::new(program).arg("--version").output() {
+    match output_blocking(Command::new(program).arg("--version")) {
         Err(_) => format!("{WANTED}, and there is no `{program}` here; {other}"),
         Ok(said) => {
             let version = String::from_utf8_lossy(&said.stdout).trim().trim_start_matches('v').to_owned();

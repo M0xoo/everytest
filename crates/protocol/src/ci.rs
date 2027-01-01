@@ -2,7 +2,7 @@
 //! that runs the job gives it a token that says so, and that only this server can use.
 //!
 //! A session is one such service, and `open` gets [`Target`](crate::connection::Target) with what `server.yml` has for it. The
-//! action is [`CHECK`].
+//! actions are [`CHECK`] and, if the plugin has it, [`READY`].
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,10 @@ pub const KIND: &str = "ci";
 
 /// Gets [`Check`], answers [`Job`]. An error with the code `invalid` is shown to whoever sent the token.
 pub const CHECK: &str = "check";
+
+/// Gets nothing, answers `null` if the service can be asked for what proves its tokens. An error says why not, and
+/// `everytest server check` shows it. Can be left out.
+pub const READY: &str = "ready";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Check {

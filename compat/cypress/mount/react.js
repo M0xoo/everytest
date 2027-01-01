@@ -27,19 +27,30 @@ export const mounting = (createRoot) => {
   Cypress.on('test:before:run', clear);
   Cypress.on('test:after:run', clear);
 
+  const ours = {
+    render: (element, root) => {
+      shown ??= createRoot(root);
+      shown.render(element);
+    },
+    cleanup: clear,
+  };
+
   const nameOf = (type) => (typeof type === 'string' ? type : type?.displayName || type?.name) || 'Unknown';
 
-  const show = (element, options, key, isNew) =>
+  const show = (element, options, key, isNew, own = ours) =>
     cy.then({ log: false }, () => {
-      if (isNew) clear();
-      shown ??= createRoot(getContainerEl());
-      shown.render(createElement(options.strict ? StrictMode : Fragment, { key }, element));
+      if (isNew) own.cleanup?.();
+      own.render(createElement(options.strict ? StrictMode : Fragment, { key }, element), getContainerEl(), options.ReactDom ?? own.reactDom);
       if (options.log !== false) Cypress.log({ name: 'mount', message: [`<${nameOf(element?.type)} ... />`] });
-      return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key), ...(Number.parseInt(Cypress.version, 10) < 14 && { unmount }) }));
+      return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key, false, own), ...(Number.parseInt(Cypress.version, 10) < 14 && { unmount }) }));
     });
 
   const mount = (element, options = {}) => show(element, options, `everytest-${count++}`, true);
-  const makeMountFn = (_kind, element, options) => mount(element, options);
+  /** `mount` for who brings a `render` of their own. */
+  const makeMountFn = (kind, element, options = {}, key = `everytest-${count++}`, own = {}) => {
+    if (!own.render || !own.reactDom) throw new Error('internalMountOptions must be provided with `render` and `reactDom` parameters');
+    return show(element, options, key, kind === 'mount', own);
+  };
   const createMount = (defaults) => (element, options) => mount(element, { ...defaults, ...options });
   const makeUnmountFn = () => cy.then({ log: false }, clear);
   return { createMount, makeMountFn, makeUnmountFn, mount };

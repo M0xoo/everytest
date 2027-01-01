@@ -34,7 +34,8 @@ use windows::{
                 SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos,
                 WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP,
                 WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
-                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_TOPMOST, WS_HSCROLL, WS_VSCROLL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                WS_HSCROLL, WS_VSCROLL,
             },
         },
     },
@@ -154,6 +155,14 @@ impl Window {
             let _ = DwmGetWindowAttribute(self.handle(), DWMWA_CLOAKED, (&raw mut cloaked).cast(), size);
             IsWindowVisible(self.handle()).as_bool() && cloaked == 0 && !self.area().is_empty()
         }
+    }
+
+    /// Whether a person could do something with it. Some libraries keep a window for themselves that takes no clicks, and an
+    /// app that loses it never ends.
+    pub fn can_be_used(self) -> bool {
+        // SAFETY: only asks.
+        let style = unsafe { GetWindowLongW(self.handle(), GWL_EXSTYLE) };
+        !WINDOW_EX_STYLE(style.cast_unsigned()).contains(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)
     }
 
     /// Windows of an app are not while a dialog of it has to be answered first.

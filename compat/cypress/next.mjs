@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { majorOf } from './components.mjs';
 
 /** They reload a page, write for the server, or look for the pages of an app. */
-const NOT_OURS = ['BuildManifestPlugin', 'ClientReferenceManifestPlugin', 'CopyFilePlugin', 'EvalSourceMapDevToolPlugin', 'HotModuleReplacementPlugin', 'MemoryWithGcCachePlugin', 'NextFontManifestPlugin', 'NextJsRequireCacheHotReloader', 'ProfilingPlugin', 'ReactFreshWebpackPlugin', 'ReactLoadablePlugin'];
+const NOT_OURS = ['BuildManifestPlugin', 'ClientReferenceManifestPlugin', 'CopyFilePlugin', 'EvalSourceMapDevToolPlugin', 'HotModuleReplacementPlugin', 'MemoryWithGcCachePlugin', 'NextFontManifestPlugin', 'NextJsRequireCacheHotReloader', 'ReactFreshWebpackPlugin', 'ReactLoadablePlugin'];
 
 /** The rules without what refreshes a page, and with styles for the whole page wherever they are imported. */
 const rulesOf = (rules) =>

@@ -59,6 +59,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.
+- `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.

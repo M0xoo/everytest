@@ -192,6 +192,7 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
 - On Windows `Cypress.spec.relative`, `projectRoot` and the folders are written with `\`, `absolute` and `relativeToCommonRoot` with `/`.
   A page that is missing is named with `/` and without its drive.
 - `configFile` is what `--config-file` says, as it was typed.
+- With component tests `supportFile` is a whole path with `\`, and so is the file of a reporter's root suite, from the project on.
 - `--headed` and `--headless` together are an error. With `--headed`, `Cypress.browser` says `isHeaded`.
 
 ## Tests of components (`components/`)

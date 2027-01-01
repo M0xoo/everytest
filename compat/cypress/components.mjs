@@ -7,6 +7,8 @@ import { stripVTControlCharacters } from 'node:util';
 import { settledText } from './browser.mjs';
 
 export const BASE = '/__cypress/src/';
+/** Before the path of a file. One of Windows does not begin with a slash. */
+const FILES = `${BASE}@fs${sep === '/' ? '' : '/'}`;
 export const PAGE = '/__cypress/iframes/index.html';
 export const OURS = fileURLToPath(new URL('.', import.meta.url)).replace(/[/\\]$/, '');
 const MOUNTS = join(OURS, 'mount');
@@ -142,7 +144,7 @@ export const serveComponents = async (project, files, specs) => {
   let times = 0;
   return {
     origin: `http://localhost:${port}`,
-    given: { page: PAGE, files: `${BASE}@fs`, hasNode: true, support: support && `${BASE}@fs${encodeURI(inSlashes(support))}` },
+    given: { page: PAGE, files: FILES, hasNode: true, support: support && `${FILES}${encodeURI(inSlashes(support))}` },
     base: BASE.slice(0, -1),
     /** Vite reads a file when the page asks for it. */
     add: async () => {},
@@ -161,13 +163,13 @@ export const serveComponents = async (project, files, specs) => {
         return { error: new Error(stripVTControlCharacters(error.message)) };
       }
       const without = (text, test) => withoutPlaces(text).replace(withoutPlaces(test), '');
-      return { isSame: withoutPlaces(made.code) === withoutPlaces(code), address: `${BASE}@fs${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
+      return { isSame: withoutPlaces(made.code) === withoutPlaces(code), address: `${FILES}${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
     },
     /** Where in the project something in a stack was written. */
     placeOf(stack) {
       for (const [, address, line, column] of String(stack ?? '').matchAll(/\/__cypress\/src\/([^\s?()]+?)(?:\?[^\s:()]*)?:(\d+):(\d+)/g)) {
         const local = decodeURI(address);
-        const file = local.startsWith('@fs/') ? local.slice(3) : inSlashes(join(root, local));
+        const file = `${BASE}${local}`.startsWith(FILES) ? `${BASE}${local}`.slice(FILES.length) : inSlashes(join(root, local));
         if (file.includes('/node_modules/') || file.startsWith(inSlashes(OURS))) continue;
         const made = [...(graph.getModulesByFile(file) ?? [])].map(({ transformResult }) => transformResult).find(Boolean);
         if (!made) continue;

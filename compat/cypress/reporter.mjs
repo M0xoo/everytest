@@ -170,7 +170,7 @@ export class Runner extends EventEmitter {
       this.emit('suite end', ended);
       return;
     }
-    if (state) Object.assign(test, { state, attempt, duration });
+    if (state) Object.assign(test, { state, attempt, duration: Math.round(duration) });
     if (error) test.err = error;
     else if (state === 'passed') delete test.err;
     if (event === 'pending') {

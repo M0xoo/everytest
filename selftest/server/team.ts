@@ -95,7 +95,9 @@ export async function serve(shape: Shape, more: string | ((folder: string, table
   mkdirSync(results, { recursive: true });
   const folder = mkdtempSync(join(results, 'server-'));
   const kept = shape === 'aws' ? await place() : undefined;
-  const env = { STAND_IN_SECRET: SECRET, ...kept?.env };
+  // All that it asks is on this computer, where no proxy leads. Nobody listens at this one.
+  const nowhere = 'http://127.0.0.1:1';
+  const env = { STAND_IN_SECRET: SECRET, HTTP_PROXY: nowhere, http_proxy: nowhere, NO_PROXY: '', no_proxy: '', ...kept?.env };
   const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
   const rest = typeof more === 'string' ? more : await more(folder, kept?.name);
   writeFileSync(

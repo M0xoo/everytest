@@ -1,7 +1,7 @@
 //! Docker, or Podman, which takes the same commands.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     env,
     fmt::Write,
     hash::{BuildHasher, Hasher, RandomState},
@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, Command},
@@ -64,6 +65,59 @@ fn kept(name: &str) -> String {
 
 pub async fn find_kept(name: &str) -> Result<()> {
     ask(&["image", "inspect", &kept(name)]).await.map(|_| ()).map_err(|_| format!("nothing is kept as {name}"))
+}
+
+/// What the engine says about a container.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Seen {
+    name: String,
+    network_settings: Settings,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Settings {
+    /// The places on this computer that lead to a port like `5432/tcp`.
+    ports: Option<HashMap<String, Option<Vec<Published>>>>,
+    networks: Option<HashMap<String, Network>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Published {
+    host_port: String,
+}
+
+#[derive(Deserialize)]
+struct Network {
+    #[serde(rename = "NetworkID")]
+    id: String,
+    #[serde(rename = "IPAddress")]
+    address: String,
+}
+
+/// Where the container `name` reaches others that have one of `ports` on this computer: in a network that both are in.
+fn near(all: &[Seen], name: &str, ports: &[u16]) -> HashMap<u16, String> {
+    let networks = |seen: &Seen| -> Vec<(String, String)> {
+        let all = seen.network_settings.networks.iter().flatten();
+        all.filter(|(_, network)| !network.address.is_empty()).map(|(_, one)| (one.id.clone(), one.address.clone())).collect()
+    };
+    let Some(own) = all.iter().find(|seen| seen.name.trim_start_matches('/') == name).map(networks) else {
+        return HashMap::new();
+    };
+    let mut places = HashMap::new();
+    for seen in all {
+        let Some((_, address)) = networks(seen).into_iter().find(|(id, _)| own.iter().any(|(own, _)| own == id)) else {
+            continue;
+        };
+        for (inside, published) in seen.network_settings.ports.iter().flatten() {
+            let Some(inside) = inside.strip_suffix("/tcp") else { continue };
+            let here = published.iter().flatten().filter_map(|published| published.host_port.parse().ok());
+            places.extend(here.filter(|port| ports.contains(port)).map(|port| (port, format!("{address}:{inside}"))));
+        }
+    }
+    places
 }
 
 pub struct Container {
@@ -146,6 +200,15 @@ impl Container {
         program.spawn().map_err(|error| format!("cannot start a program in the container: {error}"))
     }
 
+    /// Where it reaches the containers that have one of `ports` on this computer.
+    pub async fn reach(&self, ports: &[u16]) -> Result<HashMap<u16, String>> {
+        let all = ask(&["ps", "-q"]).await?;
+        let mut given = vec!["container", "inspect"];
+        given.extend(all.lines());
+        let all = serde_json::from_str::<Vec<Seen>>(&ask(&given).await?).map_err(|error| error.to_string())?;
+        Ok(near(&all, &self.name, ports))
+    }
+
     pub async fn is_on(&self) -> bool {
         ask(&["container", "inspect", &self.name]).await.is_ok()
     }
@@ -167,5 +230,34 @@ impl Container {
     /// Ends it with all that runs in it. Once this is over, nothing of it is left.
     pub async fn end(self) {
         let _ = ask(&["rm", "-f", "-v", &self.name]).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{from_value, json};
+
+    use super::*;
+
+    #[test]
+    fn finds_who_is_in_the_same_network() {
+        let seen = |name: &str, network: &str, address: &str, inside: &str, here: &str| {
+            json!({ "Name": name, "NetworkSettings": {
+                "Ports": { inside: [{ "HostIp": "127.0.0.1", "HostPort": here }], "9/tcp": null },
+                "Networks": { "its name": { "NetworkID": network, "IPAddress": address } },
+            } })
+        };
+        let all = |own: &str, address: &str| {
+            let all = json!([
+                seen("/everytest-1", own, address, "80/tcp", "1"),
+                seen("/database", "a", "172.17.0.3", "5432/tcp", "40865"),
+                seen("/names", "a", "172.17.0.4", "53/udp", "40866"),
+                seen("/far", "b", "172.18.0.2", "6379/tcp", "40867"),
+            ]);
+            near(&from_value::<Vec<Seen>>(all).unwrap(), "everytest-1", &[40865, 40866, 40867])
+        };
+        assert_eq!(all("a", "172.17.0.2"), HashMap::from([(40865, "172.17.0.3:5432".to_owned())]));
+        // As without a network, and with one that only its own computer knows.
+        assert!(all("none", "").is_empty() && all("a", "").is_empty());
     }
 }

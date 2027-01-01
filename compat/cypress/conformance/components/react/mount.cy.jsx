@@ -1,5 +1,5 @@
 import { mount } from 'the-mount';
-import { StrictMode, version } from 'react';
+import { StrictMode, useEffect, useState, version } from 'react';
 import { Counter as Aliased } from '@parts/Counter';
 import * as theMount from 'the-mount';
 import { Broken, BrokenLater, Counter } from './Counter';
@@ -74,6 +74,20 @@ describe('mount', () => {
 
   it('is an alias for the bundler', () => {
     cy.mount(<Aliased />).get('output').should('exist');
+  });
+
+  (theMount.mountHook ? it : it.skip)('calls a hook', () => {
+    const useSteps = () => {
+      const [step, setStep] = useState('first');
+      useEffect(() => { setStep('second'); }, []);
+      return { step, setStep };
+    };
+    theMount.mountHook(useSteps).then((result) => {
+      note('result', [Object.keys(result).sort(), result.current?.step, result.error]);
+      result.current.setStep('third');
+      cy.wrap(result).its('current.step').should('equal', 'third');
+    });
+    theMount.mountHook(() => { throw new Error('the hook broke'); }).then((result) => note('broken', [result.current ?? null, result.error?.message ?? null]));
   });
 
   it('refuses what is no component', () => {

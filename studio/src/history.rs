@@ -3,7 +3,7 @@
 use std::{rc::Rc, sync::Arc, thread};
 
 use jiff::ZonedDateTime;
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::{
     board::{clock, line, marked},
@@ -246,7 +246,7 @@ pub fn list(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     }
     let lines = Rc::new(lines);
     let known = Rc::clone(&lines);
-    let rows = col().key("history-rows").w_full().virtual_rows(
+    let rows = col().key("history-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
         lines.len(),
         ROW,
         |_: &State, at| format!("history-{at}").into(),
@@ -266,7 +266,36 @@ pub fn list(state: &State, paint: Paint, wide: f32, high: f32) -> El {
         },
     );
     let list = col().key("team-list").role("listbox").label("Tests").w_full().grow(1.0).min_h(0.0);
-    col().size(wide, high).shrink().child(list.scroll(ScrollSpec::default()).child(rows)).child(legend(paint))
+    let runs = history.tests.as_ref().map_or(&[][..], |tests| &tests.runs);
+    let list = list.scroll(ScrollSpec::default()).child(rows);
+    col().size(wide, high).shrink().child(ends(paint, runs, wide)).child(list).child(legend(paint))
+}
+
+/// How wide the strips are, and what is said next to them.
+fn widths(runs: &[Run], wide: f32) -> (f32, f32) {
+    let rest = (wide - 32.0 - TIME - 36.0).max(0.0);
+    ((rest * 0.42).min(runs.len() as f32 * 10.0), (rest * 0.24).min(150.0))
+}
+
+/// Which runs the strips begin and end with.
+fn ends(paint: Paint, runs: &[Run], wide: f32) -> El {
+    let (strip, note) = widths(runs, wide);
+    let run =
+        |run: Option<&Run>| label(run.map_or_else(String::new, |run| format!("Run {}", run.number)), SMALL, paint.faint).shrink();
+    let ends = row().w(strip).shrink().justify_between();
+    // Both need their place.
+    let ends = if strip < 110.0 { ends.justify_end() } else { ends.child(run(runs.last())) };
+    row()
+        .h(ROW)
+        .w_full()
+        .shrink()
+        .px(16.0)
+        .gap(12.0)
+        .center_y()
+        .child(el().grow(1.0))
+        .child(ends.child(run(runs.first())))
+        .child(el().w(note).shrink())
+        .child(row().w(TIME).shrink().justify_end().child(label("time", SMALL, paint.faint)))
 }
 
 /// How it went, the newest at the right.
@@ -325,8 +354,7 @@ fn test_row(paint: Paint, test: &OverTime, runs: &[Run], is_chosen: bool, wide: 
     let (note, colour) = note(test, runs, paint);
     let time = test.time().map(words::time).unwrap_or_default();
     let said = format!("{}, {}", test.title(), if note.is_empty() { "passes" } else { &note });
-    let rest = (wide - 32.0 - TIME - 36.0).max(0.0);
-    let (strip_wide, note_wide) = ((rest * 0.42).min(runs.len() as f32 * 10.0), (rest * 0.24).min(150.0));
+    let (strip_wide, note_wide) = widths(runs, wide);
     let inside = row()
         .child(label(test.title(), BODY, paint.ink).pl(12.0).grow(1.0).min_w(0.0))
         .child(strip(paint, test, runs, strip_wide))

@@ -136,7 +136,6 @@ pub struct Fixes {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Project {
     pub id: String,
-    pub failing: usize,
 }
 
 /// How each test of a project went in its last runs, which come newest first.

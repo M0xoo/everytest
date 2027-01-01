@@ -128,7 +128,8 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
             let id = id.clone();
             state.limit_team(move |only| only.project = (!is_on).then_some(id));
         };
-        parts = parts.child(part(paint, &project.id, Icon::Folder, (project.failing, paint.red), is_on, choose));
+        let fixes = team.fixes.fixes.iter().filter(|fix| fix.project == project.id).count();
+        parts = parts.child(part(paint, &project.id, Icon::Folder, (fixes, paint.red), is_on, choose));
     }
     if team.page != Page::Tests && (!team.runs.is_empty() || team.only.by.is_some()) {
         parts = parts.child(heading("Started by"));

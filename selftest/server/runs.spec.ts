@@ -20,7 +20,8 @@ const test = base.extend<{ project: Project }>({
     for (const name of ['GITHUB_ACTIONS', 'GITLAB_CI', 'CLAUDECODE', 'CURSOR_AGENT', 'GEMINI_CLI', 'GITHUB_ACTOR']) project.env[name] = null;
     await use(project);
     await project.run([process.env.EVERYTEST_UNDER_TEST!, 'stop', '--all']);
-    rmSync(project.directory, { recursive: true, force: true });
+    // Windows may take seconds to clear away what was stopped in there.
+    rmSync(project.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   },
 });
 
@@ -137,6 +138,20 @@ test('a test that waited and is carried on with stays in its run', async ({ serv
   expect(runs).toHaveLength(1);
   expect(runs[0]).toMatchObject({ number: 1, state: 'passed', tests: 1, done: 1, failed: 0 });
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body).toMatchObject({ failing: 0, fixes: [] });
+});
+
+for (const where of ['session', 'no-session']) test(`a run is seen while it goes on, and ends when somebody stops it: ${where}`, async ({ server, person, request, project }) => {
+  const rosa = await enter(server, person, request, `rosa-live-${where}`);
+  const env = { EVERYTEST_KEY: await keyFor(rosa, rosa.account, 'shop'), EVERYTEST_SERVER: server.address };
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('waits', async () => { await new Promise(done => setTimeout(done, 25_000)); });\n" });
+  const checking = project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', ...(where === 'session' ? [] : ['--no-session'])], env);
+  const run = async () => (await rosa.ask('GET', `/accounts/${rosa.account}/runs`)).body.runs[0];
+  await expect.poll(run, { timeout: 15_000 }).toMatchObject({ state: 'running', tests: 1, done: 0 });
+  expect((await rosa.ask('POST', `/runs/${(await run()).id}/stop`)).status).toBe(200);
+  const { exitCode, said } = await checking;
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('somebody stopped this run on its page');
+  expect(await run()).toMatchObject({ state: 'stopped', done: 0 });
 });
 
 // What AWS Lambda says in place of the server.

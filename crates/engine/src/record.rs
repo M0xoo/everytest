@@ -14,7 +14,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCE, SOURCES};
+use everytest_protocol::event::{EVENTS, LOCK, PICTURES, RUNS, SOURCE, SOURCES};
 use tokio::sync::oneshot;
 
 use crate::event::{Event, Run, Shown};
@@ -94,13 +94,14 @@ fn write(
         fs::write(ignored, "*\n")?;
     }
     thread::spawn(move || make_room(&runs, MOST));
-    // Windows locks no file that is open for nothing but appending.
-    let events = File::options().create(true).read(true).append(true).open(folder.join(EVENTS))?;
-    events.lock()?;
+    let lock = File::create(folder.join(LOCK))?;
+    lock.lock()?;
+    let events = File::options().create(true).append(true).open(folder.join(EVENTS))?;
     let mut writer = Writer {
         root: root.to_owned(),
         folder,
         events: BufWriter::new(events),
+        lock,
         is_locked: true,
         is_empty: true,
         sources: HashSet::new(),
@@ -118,6 +119,7 @@ struct Writer {
     root: PathBuf,
     folder: PathBuf,
     events: BufWriter<File>,
+    lock: File,
     is_locked: bool,
     /// Whether nothing ran, and nothing went wrong.
     is_empty: bool,
@@ -159,8 +161,8 @@ impl Writer {
                     }
                     if self.is_locked {
                         // It can be read from now on, and is not removed as long as a test waits.
-                        self.events.get_ref().unlock()?;
-                        self.events.get_ref().lock_shared()?;
+                        self.lock.unlock()?;
+                        self.lock.lock_shared()?;
                         self.is_locked = false;
                     }
                     let _ = told.send(());
@@ -175,8 +177,8 @@ impl Writer {
     fn take_in(&mut self, mut event: Event) -> io::Result<()> {
         if !self.is_locked {
             // A kept test is carried on with.
-            self.events.get_ref().unlock()?;
-            self.events.get_ref().lock()?;
+            self.lock.unlock()?;
+            self.lock.lock()?;
             self.is_locked = true;
         }
         match &mut event {
@@ -262,13 +264,12 @@ fn make_room(runs: &Path, most: u64) -> io::Result<()> {
         if taken <= most || is_last {
             continue;
         }
-        let events = folder.join(EVENTS);
-        if File::open(&events).is_ok_and(|events| events.try_lock().is_err()) {
+        if File::open(folder.join(LOCK)).is_ok_and(|lock| lock.try_lock().is_err()) {
             // Someone still writes it, or may go on with it.
             continue;
         }
         // Without these it is no run any more, even if we are stopped before the rest is gone.
-        let _ = fs::remove_file(events);
+        let _ = fs::remove_file(folder.join(EVENTS));
         fs::remove_dir_all(folder)?;
     }
     Ok(())
@@ -360,17 +361,18 @@ mod tests {
     async fn is_locked_while_it_goes_on() {
         let root = project("lock");
         let (record, folder) = record(&root, &[BEGAN]).await;
-        let events = File::open(folder.join(EVENTS)).unwrap();
-        events.try_lock_shared().unwrap();
-        events.unlock().unwrap();
+        let lock = File::open(folder.join(LOCK)).unwrap();
+        lock.try_lock_shared().unwrap();
+        lock.unlock().unwrap();
         record.add(event(BEGAN));
         let is_locked = async {
-            while events.try_lock_shared().is_ok() {
-                events.unlock().unwrap();
+            while lock.try_lock_shared().is_ok() {
+                lock.unlock().unwrap();
                 tokio::task::yield_now().await;
             }
         };
         tokio::time::timeout(Duration::from_secs(10), is_locked).await.unwrap();
+        fs::read_to_string(folder.join(EVENTS)).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -391,7 +393,7 @@ mod tests {
             fs::write(runs.join(name).join(EVENTS), [0; 10]).unwrap();
         }
         let left = || names.map(|name| runs.join(name).exists());
-        let waiting = File::open(runs.join(names[0]).join(EVENTS)).unwrap();
+        let waiting = File::create(runs.join(names[0]).join(LOCK)).unwrap();
         waiting.lock_shared().unwrap();
         make_room(&runs, 20).unwrap();
         assert_eq!(left(), [true; 4]);

@@ -29,6 +29,7 @@ use super::{
     window::{Window, is_disabled, position},
 };
 use crate::{
+    film::Camera,
     seen::{Seen, meet},
     start::Start,
 };
@@ -142,6 +143,11 @@ impl App {
         } else {
             format!("The app crashed with exit code {code:#010X}")
         })
+    }
+
+    pub fn camera(&self) -> Camera {
+        let process = Arc::clone(&self.process);
+        Box::new(move || picture::take(front_of(&process)?))
     }
 
     pub fn logs(&self) -> String {
@@ -804,6 +810,6 @@ impl Driver for App {
 
     async fn picture(&self) -> Result<Vec<u8>> {
         let process = Arc::clone(&self.process);
-        blocking(move || picture::take(front_of(&process)?)).await?
+        blocking(move || picture::encode(picture::take(front_of(&process)?)?)).await?
     }
 }

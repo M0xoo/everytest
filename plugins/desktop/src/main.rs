@@ -7,10 +7,14 @@ mod app;
 mod ax;
 #[cfg(target_os = "macos")]
 mod crash;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod film;
 #[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod picture;
 #[cfg(target_os = "macos")]
 mod process;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

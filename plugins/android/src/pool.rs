@@ -391,7 +391,7 @@ mod tests {
     #[ignore = "starts an emulator"]
     async fn a_place_is_kept_and_the_device_finds_its_own_again() {
         let pool = Pool::default();
-        let own = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
+        let own = pool.take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
         let adb = &own.adb;
         let is_at = async |place: &str| {
             let said = adb.shell("dumpsys location").await.unwrap();

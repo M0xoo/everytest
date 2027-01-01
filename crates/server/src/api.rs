@@ -485,12 +485,12 @@ pub struct Tested {
 }
 
 /// How whoever began a run gets onto its machine.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct OnMachine {
     /// Whether it can be used. If not, ask again a moment later.
     pub is_on: bool,
     /// If there is none, all goes through the server.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
 }
 

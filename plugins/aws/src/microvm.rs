@@ -128,6 +128,7 @@ impl Microvms {
             start: options.start,
             minute: options.minute,
             least: 0,
+            problems: Vec::new(),
         };
         let table = Table::new(aws.clone(), options.table);
         let Options { image, image_version, processor, .. } = options;

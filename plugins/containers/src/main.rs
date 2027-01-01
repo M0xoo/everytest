@@ -81,6 +81,17 @@ async fn docker(words: &[&str]) -> Result<String> {
     Err(PluginError::internal(format!("docker {}: {}", words.first().unwrap_or(&""), said.trim())))
 }
 
+/// What keeps containers from starting.
+async fn problem(image: &str) -> Option<String> {
+    if let Err(error) = docker(&["version", "--format", "{{.Server.Version}}"]).await {
+        let is_denied = error.message.contains("permission denied");
+        let allow = ". Let the user of the server use Docker: sudo usermod --append --groups docker everytest";
+        return Some(format!("{}{}", error.message, if is_denied { allow } else { "" }));
+    }
+    let is_there = docker(&["image", "inspect", "--format", "{{.Id}}", image]).await.is_ok();
+    (!is_there).then(|| format!("the image {image} is not on this computer yet. `docker pull {image}` gets it, or says why not"))
+}
+
 /// What Docker calls the machine `name`.
 fn called(name: &str) -> Result<String> {
     let is_plain = !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || "_-.".contains(letter));
@@ -267,7 +278,8 @@ impl Plugin for Containers {
             Session::Place(options) => match action {
                 OFFER => {
                     let (processors, memory) = (options.processors, options.memory);
-                    to_json(&Offer { processors, memory, start: 0.0, minute: 0.0, least: 0 })
+                    let problems = problem(&options.image).await.into_iter().collect();
+                    to_json(&Offer { processors, memory, start: 0.0, minute: 0.0, least: 0, problems })
                 }
                 START => to_json(&self.start(options, from_json(params)?).await?),
                 STOP => {

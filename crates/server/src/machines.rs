@@ -282,7 +282,7 @@ impl Accounts {
                             Some(0),
                         ));
                     } else if going.failed >= FAILS {
-                        why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
+                        why = Some((format!("no machine could be started, which is not your fault: {error}"), None));
                     }
                 }
             }
@@ -338,6 +338,11 @@ impl Accounts {
         for ((name, going), ended) in all.iter().zip(ended) {
             match ended {
                 Ok(cost) => self.settle(machines, month, name, going, known.or(cost), why).await?,
+                // It never came, so its run must not wait for it to go.
+                Err(error) if why.is_some() => {
+                    eprintln!("  ! machines: {name} does not stop: {error}");
+                    self.settle(machines, month, name, going, known, why).await?;
+                }
                 Err(error) => problem = Some(error),
             }
         }

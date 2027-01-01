@@ -39,6 +39,10 @@ type Found = std::result::Result<String, String>;
 /// Prints what works and what does not, and answers whether all of it does.
 pub async fn check(config: &std::path::Path) -> Result<bool> {
     let config = &named(config);
+    #[cfg(unix)]
+    if let Some(is_well) = crate::service::checked(config).await {
+        return Ok(is_well);
+    }
     let read = config::read(config)?;
     let file = config.display();
     let address = read.reached_at(read.listen)?;
@@ -104,7 +108,11 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
         (None, _) => say("machines", Ok("none, so tests run where they are started".into())),
         (Some(machines), Some(store)) => {
             let machines = Machines::open(machines, &directory, &store).await;
-            say("machines", machines.map(|_| "the plugin has some to give".into()).map_err(|error| error.to_string()));
+            let machines = machines.map_err(|error| error.to_string()).and_then(|machines| match &machines.offer.problems[..] {
+                [] => Ok("the plugin has some to give".into()),
+                problems => Err(problems.join("\n    ")),
+            });
+            say("machines", machines);
         }
         (Some(_), None) => say("machines", Err("not tried, as the storage does not work".into())),
     }
@@ -112,7 +120,7 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
 }
 
 /// Whether a server of EveryTest is there.
-async fn answers(listen: SocketAddr) -> bool {
+pub async fn answers(listen: SocketAddr) -> bool {
     let Some(address) = local(listen) else { return false };
     reach(&address).await.0.is_ok()
 }

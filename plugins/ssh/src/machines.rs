@@ -113,18 +113,18 @@ impl Places {
 
     /// The least that any of them has. One that is off now does not keep the server from starting.
     pub async fn offer(&self, hosts: &[String]) -> Offer {
-        let mut least = None;
+        let (mut least, mut problems) = (None, Vec::new());
         for (_, look) in look_at(hosts).await {
             match look {
                 Ok(Look { processors, memory, .. }) => {
                     let (most_processors, most_memory) = least.unwrap_or((processors, memory));
                     least = Some((processors.min(most_processors), memory.min(most_memory)));
                 }
-                Err(error) => eprintln!("  ! machines: {error}"),
+                Err(error) => problems.push(error.message),
             }
         }
         let (processors, memory) = least.unwrap_or((1, 1));
-        Offer { processors, memory: memory.max(1), start: 0.0, minute: 0.0, least: 0 }
+        Offer { processors, memory: memory.max(1), start: 0.0, minute: 0.0, least: 0, problems }
     }
 
     pub async fn start(&self, hosts: &[String], start: Start) -> Result<Started> {
@@ -172,7 +172,10 @@ impl Places {
         let known = self.0.lock().unwrap().get(&name).cloned();
         let hosts = known.as_ref().map_or(hosts, std::slice::from_ref);
         for stopped in join_all(hosts.iter().map(|host| ask(host, &words))).await {
-            stopped?;
+            // What is on a computer that does not answer is stopped once the server finds it there again, or ends by itself.
+            if let Err(error) = stopped {
+                eprintln!("  ! machines: {error}");
+            }
         }
         self.0.lock().unwrap().remove(&name);
         Ok(())

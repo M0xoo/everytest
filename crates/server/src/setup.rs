@@ -13,7 +13,7 @@ use everytest_engine::{Error, Result};
 use everytest_protocol::PluginError;
 use tokio::{
     net::{TcpListener, lookup_host},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use url::Url;
 
@@ -112,6 +112,14 @@ async fn write(config: &Path, answers: Answers) -> Result<()> {
     let link = link.and_then(|link| if answers.service { service::start().map(|()| link) } else { Ok(link) });
     // Nothing is left half done, so that the same command can be tried again.
     let link = link.inspect_err(|_| drop(fs::remove_file(config)))?;
+
+    // So that what comes next finds it. If it takes longer, its log says why.
+    for _ in 0..50 {
+        if !answers.service || checkup::answers(listen).await {
+            break;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
 
     println!("  wrote {}", config.display());
     if !is_known {

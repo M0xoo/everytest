@@ -67,7 +67,7 @@ The server runs as a user of its own, `everytest`, and has its files in `/var/li
 sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 ```
 
-What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
+What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. Only root can read that file. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
 
 ## When something is wrong
 
@@ -281,7 +281,9 @@ machines: { plugin: containers, image: "mcr.microsoft.com/playwright:v1.66.1-nob
 limits: { machines: 3 }
 ```
 
-The image has to have what your tests need, such as Node, browsers and the packages of a project. EveryTest brings itself. Every run gets as many processors and GB of memory as you say, so set `machines` to how many of them the computer can carry.
+The image has to have what your tests need, such as Node, browsers and the packages of a project. EveryTest brings itself. Packages that your tests import are not sent either, so install them in the image, such as with `RUN npm install --prefix / …`. Every run gets as many processors and GB of memory as you say, so set `machines` to how many of them the computer can carry.
+
+The first run waits until the image is there, which can take minutes. To have it before, run `docker pull` with its name.
 
 Let the user of the server use Docker:
 
@@ -290,7 +292,7 @@ sudo usermod --append --groups docker everytest
 sudo systemctl restart everytest
 ```
 
-With that the server could do anything on this computer. The runs cannot: they see neither Docker, nor the files of the computer, nor each other. They do reach the network that the computer is in, and what listens there. All containers use one Linux kernel, so this is for the code of your team, not for that of strangers.
+With that the server could do anything on this computer. The runs cannot: they see neither Docker, nor the files of the computer, nor each other. They do reach the network that the computer is in, and what listens there. The tests send what they did to `address`, so the containers have to reach the server there: `localhost` is the container itself. All containers use one Linux kernel, so this is for the code of your team, not for that of strangers.
 
 ### Machines over SSH
 
@@ -308,9 +310,11 @@ sudo -u everytest ssh-keygen -t ed25519 -N "" -f /var/lib/everytest/.ssh/id_ed25
 sudo cat /var/lib/everytest/.ssh/id_ed25519.pub
 ```
 
-Put the line that the second command prints into `~/.ssh/authorized_keys` on each computer. Then connect once to each, as in `sudo -u everytest ssh build-1 true`, and say `yes` if it is the right one. Set `machines` to how many there are, so that a run waits until one is free and its minutes do not count yet.
+Put the line that the second command prints into `~/.ssh/authorized_keys` on each computer. Then connect once to each, as in `sudo -u everytest ssh build-1 true`, and say `yes` if it is the right one. Set `machines` to how many there are, so that a run waits until one is free and its minutes do not count yet. `sudo everytest server check` names each computer that cannot be reached, and why; runs go to the others meanwhile.
 
-Give the runs an account of their own on each computer, one that is no administrator. A run gets an empty home directory there, `~/everytest-run`, and finds the programs that the login shell of the account finds, and the browsers that Playwright installed for it. When it is over, everything that was started with that home directory ends, and it is deleted, also if the server is gone by then.
+The computers have to reach the server too, at its `address`, as the tests send what they did there.
+
+Give the runs an account of their own on each computer, one that is no administrator. A run gets an empty home directory there, `~/everytest-run`, and finds the programs that the login shell of the account finds, and the browsers that Playwright installed for it. Packages that your tests import are not sent: install them once in the home directory of the account, such as with `npm install --prefix ~ …`. When it is over, everything that was started with that home directory ends, and it is deleted, also if the server is gone by then.
 
 This keeps things tidy, but it is no wall: a test can do whatever the account may, also change it for the runs that come later. Where that matters, use containers.
 

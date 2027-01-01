@@ -162,9 +162,20 @@ test('says what cannot be, and goes on without a computer that is off', async ({
   await expect(server.call('start', run('a', { wants: { system: 'windows' } }))).rejects.toThrow('nobody');
   await expect(rack.begin(['one']).call('start', run('a', { wants: { system: 'windows' } }))).rejects.toThrow('invalid: ');
   await expect(server.call('start', run('a; touch x'))).rejects.toThrow('invalid: ');
-  const { memory } = await server.call('offer');
+  const { memory, problems } = await server.call('offer');
   expect(memory).toBeGreaterThan(1);
+  expect(problems).toEqual([expect.stringContaining('nobody')]);
   expect(await server.call('start', run('a', { wants: { memory: 1 } }))).toEqual({ is_on: true });
+  // It is over there too once it is off.
+  await server.call('stop', { owner: 'server', name: 'a' });
+});
+
+test('check names a computer that is off', async ({ rack, terminal }, info) => {
+  const folder = info.outputPath('server');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'server.yml'), `listen: 127.0.0.1:${await freePort()}\nstorage: { plugin: storage, file: everytest.db }\nmachines: { plugin: ssh, hosts: [nobody, one] }\n`);
+  const { stdout } = await terminal.exec([everytest, 'server', 'check'], { cwd: folder, env: rack.env });
+  expect(stdout).toMatch(/✗ machines: nobody: /);
 });
 
 test('a run of a team goes to one of its computers, through a server of its own', async ({ rack, terminal }, info) => {

@@ -27,7 +27,9 @@ test('one command makes a service that its owner is signed in to, and that comes
   await works('sh', '-c', `sudo cp '${dirname(everytest)}'/everytest* /usr/local/bin/`);
 
   const link = (await works('sudo', 'everytest', ...setup)).match(/http:\S+\/v1\/owner\/(\S+)/)!;
-  await expect.poll(status).toBe(200);
+  // It is there as soon as the command is done.
+  expect(await status()).toBe(200);
+  expect(await works('sudo', 'stat', '-c', '%U %a', '/etc/everytest.env')).toBe('root 600');
   const signedIn = await request.post(`${address}/v1/owner`, { data: { secret: link[1] } });
   expect(signedIn.status()).toBe(200);
   const headers = { authorization: `Bearer ${(await signedIn.json()).token}` };
@@ -53,6 +55,11 @@ test('one command makes a service that its owner is signed in to, and that comes
   expect(checked.said).toContain('✓ server: listens on');
   expect(checked.said).toContain('sign-in with acme');
   expect(checked.said).not.toContain('is not set');
+  // It looks with what the service has, and not with what root may.
+  await works('sudo', 'sh', '-c', `printf 'machines: { plugin: containers, image: "nobody-has-this:1" }\\n' >> /var/lib/everytest/server.yml`);
+  expect((await run('sudo', 'everytest', 'server', 'check')).said).toMatch(/✗ machines: .*permission denied.*usermod --append --groups docker everytest/s);
+  await works('sudo', 'usermod', '--append', '--groups', 'docker', 'everytest');
+  expect((await run('sudo', 'everytest', 'server', 'check')).said).toContain('✗ machines: the image nobody-has-this:1 is not on this computer yet');
   expect((await run('everytest', 'server', 'check')).said).toContain('cannot read /var/lib/everytest/server.yml without sudo in front');
   expect(await works('systemctl', 'show', '--property', 'StartLimitIntervalUSec', '--value', 'everytest')).toBe('0');
 

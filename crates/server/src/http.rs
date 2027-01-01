@@ -143,7 +143,11 @@ pub async fn serve(file: &Path) -> Result<()> {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
     let machines = match config.machines {
-        Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
+        Some(chosen) => {
+            let machines = Machines::open(chosen, &config.directory, &store).await?;
+            machines.offer.problems.iter().for_each(|problem| eprintln!("  ! machines: {problem}"));
+            Some(machines)
+        }
         None => None,
     };
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);

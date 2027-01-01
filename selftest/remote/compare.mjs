@@ -260,6 +260,7 @@ for (const folder of folders) {
     }
   }
   if (!here.found.size || !again.found.size || (here.code !== there.code && here.code === again.code)) different++;
+  if (different) console.log(`what it said there:\n${there.said}`);
   const passed = [...here.found.values()].filter(({ status }) => status === 'passed').length;
   console.log(`${folder}: ${here.found.size} runs, ${mine.size} files, ${passed} passed here, ${different} differences, ${shaky.size} shaky, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
   differences += different;

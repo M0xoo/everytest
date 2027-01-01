@@ -2,6 +2,7 @@
 import { $, ask, command, count, date, day, doing, form, h, hour, icon, middle, panel, Refused, say, show, side, sure, when } from './page.js';
 
 const LOOKS = 5000;
+const SOON = 1000;
 
 const EVENTS = { 'run.started': 'Run started', 'run.passed': 'Run passed', 'run.failed': 'Run failed', 'run.stopped': 'Run stopped', 'run.recovered': 'Passed again', 'test.flaky': 'Flaky tests' };
 const SECOND = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -69,6 +70,8 @@ export async function webhooks(server, me, account, projects) {
     const list = h('ol', { class: 'messages' });
     const none = h('p', { class: 'none' }, 'Nothing was sent yet. The next run is the first that it hears of.');
     let next;
+    let isSending = false;
+    let later;
 
     const at = time => `${day(time)}, ${SECOND.format(time)}`;
     function became({ state, next, tries }) {
@@ -91,6 +94,7 @@ export async function webhooks(server, me, account, projects) {
           h('div', { class: 'row' }, h('button', { class: 'button', disabled: !body, onclick: doing(async () => {
             await ask(`${path}/${encodeURIComponent(id)}/deliveries/${encodeURIComponent(delivery)}/again`, { method: 'POST' });
             await look();
+            wait();
             say('It is sent again');
           }) }, 'Send again'), h('a', { class: 'button', href: `/runs/${encodeURIComponent(run)}` }, 'To the run')),
           body ? h('pre', { tabindex: 0, 'aria-label': 'What was sent' }, JSON.stringify(body, null, 2)) : h('p', { class: 'soft' }, 'The run was removed, and with it what was sent.')),
@@ -128,10 +132,20 @@ export async function webhooks(server, me, account, projects) {
       }
       if (!known.size) ({ next } = page);
       add(page.deliveries, true);
+      isSending = page.deliveries.some(({ state, next }) => state === 'waiting' && !(next > Date.now()));
+    }
+
+    /** Looks again and again, sooner while a message is on its way. */
+    function wait() {
+      clearTimeout(later);
+      later = setTimeout(async () => {
+        if (!document.hidden) await look().catch(() => {});
+        wait();
+      }, isSending ? SOON : LOOKS);
     }
 
     await look();
-    setInterval(() => document.hidden || look().catch(() => {}), LOOKS);
+    wait();
     show('Messages of a webhook', left, panel([h('a', { class: 'back', href: page(), 'aria-label': 'Back to the webhooks' }, icon('left')), h('h1', { class: 'address', title: url }, url)], h('div', { class: 'flat' }, list, none, earlier)));
   }
 }

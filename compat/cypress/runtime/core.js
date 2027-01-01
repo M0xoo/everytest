@@ -217,12 +217,17 @@ const assertionsBehind = (list, at) => {
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
 const hold = (assertions, subject, command) => {
-  for (const assertion of assertions) {
-    assertion.before = command;
-    command.holds = { assertion, subject };
-    subject = assertion.definition.check(assertion, subject);
+  command.said = state.said = [];
+  try {
+    for (const assertion of assertions) {
+      assertion.before = command;
+      command.holds = { assertion, subject };
+      subject = assertion.definition.check(assertion, subject);
+    }
+    return subject;
+  } finally {
+    state.said = null;
   }
-  return subject;
 };
 
 /** Whether the test itself says something about how many there are, or whether there is one. */
@@ -470,7 +475,7 @@ const runList = async (list, outer) => {
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
       tell('command:start', command);
-      const log = logCommand(command);
+      const log = logCommand(command, list[at + 1]);
       try {
         await journal.step(command, list, at, async () => {
           if (isAssertion(command)) {
@@ -480,10 +485,12 @@ const runList = async (list, outer) => {
           else await runAction(command, list, at);
         });
       } catch (error) {
+        endInLog(command, error);
         log?.failed(error);
         throw error;
       }
       log?.passed();
+      endInLog(command);
       command.isDone = true;
       tell('command:end', command);
       const late = command.nested;

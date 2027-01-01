@@ -81,6 +81,7 @@ const Commands = {
     define(name, {
       ...old,
       isOwn: false,
+      isOverwritten: true,
       run(...args) {
         return fn.call(this, old.run, ...args);
       },
@@ -189,8 +190,8 @@ const Cypress = {
   Commands,
   Command,
   Chainer,
-  Log: { create: () => logged },
-  log: logged,
+  Log: { create: () => logForPlugin },
+  log: logForPlugin,
   isCy: (value) => value === cy || value instanceof Chainer,
   isBrowser,
   isChainer: (value) => value instanceof Chainer,

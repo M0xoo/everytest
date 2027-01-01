@@ -107,6 +107,20 @@ describe('the log', () => {
     cy.wrap({ a: 1 }).should('deep.equal', { a: 1 });
     cy.then(() => { expect(1, 'one').to.equal(1); expect({ a: 1 }).to.have.property('a', 1); assert.isTrue(true); });
   });
+  says('more assertions', () => {
+    cy.get('#a').should('have.text', 'A b').and('contain', 'b').and('not.have.class', 'two').and('have.attr', 'id', 'a');
+    cy.get('#a').invoke('text').should('include', 'b').and('not.be.empty').and('match', /^A/);
+    cy.get('.p').should('have.length', 2).and('have.length.gt', 1);
+    cy.wrap([1, 2]).should('have.length', 2).and('include', 1);
+    cy.wrap("it's 'so'").should('eq', "it's 'so'");
+    cy.wrap({ a: 1, b: 2 }).should('have.property', 'a').and('be.gt', 0);
+    cy.then(() => { expect(null).to.be.null; expect([1]).to.deep.include(1); expect(() => {}).not.to.throw(); assert.equal(1, 1, 'why'); });
+  });
+  says('an unnamed double', () => {
+    const one = { a: () => 1 };
+    cy.stub(one, 'a');
+    cy.then(() => { one.a(3, 'x', { a: 1 }); });
+  });
   says('names', () => {
     cy.get('#a').as('div');
     cy.get('@div');

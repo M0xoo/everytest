@@ -128,9 +128,13 @@ const ourServer = async ({ asked, folders, answer }) => {
 
 export const serveWithWebpack = async (project, html) => {
   const { root, config, support } = project;
-  const { default: webpack } = await importFrom(root, 'webpack');
-  if (majorOf(root, 'webpack') !== 5) throw new Error('component tests with webpack 4 and older are not supported yet');
-  const { own, path: configFile } = await configOf(root, config.devServer);
+  const isNext = config.devServer.framework === 'next';
+  const webpackOf = async () => {
+    const { default: webpack } = await importFrom(root, 'webpack');
+    if (majorOf(root, 'webpack') !== 5) throw new Error('component tests with webpack 4 and older are not supported yet');
+    return { ...(await configOf(root, config.devServer)), webpack };
+  };
+  const { own, path: configFile, webpack } = await (isNext ? (await import('./next.mjs')).nextConfigOf(root, config.devServer) : webpackOf());
   const { alias, externals } = mounts(project);
   const vue = packageOf(root, 'vue');
   const wanted = new Set(support ? [support] : []);

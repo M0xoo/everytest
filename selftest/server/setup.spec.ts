@@ -1,6 +1,7 @@
 // From an empty folder to a server that its owner is signed in to, with nothing but the command.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createProxy } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { createServer as createSafeServer } from 'node:tls';
@@ -10,6 +11,8 @@ import { ended, everytest, expect, started, test as base } from './team';
 interface Own {
   folder: string;
   address: string;
+  /** What its commands find in their environment. */
+  env: Record<string, string>;
   run(...given: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   /** Sets the server up and starts it, and answers the link of its owner. */
   begin(name?: string): Promise<string>;
@@ -22,12 +25,13 @@ const test = base.extend<{ own: Own }>({
     const folder = info.outputPath('own');
     mkdirSync(folder, { recursive: true });
     const address = `http://localhost:${await freePort()}`;
-    const env = { HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), USER: 'grace', EVERYTEST_SERVER: address };
+    const env: Record<string, string> = { HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), USER: 'grace', EVERYTEST_SERVER: address };
     const run = (...given: string[]) => terminal.exec([everytest, ...given], { cwd: folder, env });
     const servers: Awaited<ReturnType<typeof started>>[] = [];
     await use({
       folder,
       address,
+      env,
       run,
       async begin(name = 'grace') {
         const { stdout, stderr, exitCode } = await run('server', 'setup', '--address', address, '--name', name);
@@ -42,6 +46,24 @@ const test = base.extend<{ own: Own }>({
 
 // It has a server of its own, so the other shape has nothing to add.
 test.skip(({ shape }) => shape === 'calls', 'has a server of its own');
+
+test('the proxy of a company is not asked for a server on this computer', async ({ own }) => {
+  const link = await own.begin();
+  const asked: string[] = [];
+  const proxy = createProxy((request, response) => {
+    asked.push(`${request.method} ${request.url}`);
+    response.writeHead(502).end();
+  });
+  await new Promise<void>(done => proxy.listen(0, '127.0.0.1', done));
+  const { port } = proxy.address() as { port: number };
+  Object.assign(own.env, { HTTP_PROXY: `http://127.0.0.1:${port}`, http_proxy: `http://127.0.0.1:${port}`, NO_PROXY: '', no_proxy: '' });
+  const signedIn = await own.run('login', '--link', link);
+  const checked = await own.run('server', 'check');
+  proxy.close();
+  expect(asked).toEqual([]);
+  expect(signedIn.exitCode, signedIn.stderr).toBe(0);
+  expect(checked.stdout).toContain(own.address);
+});
 
 test('two commands make a server, and the command signs its owner in', async ({ own, request }) => {
   const link = await own.begin();

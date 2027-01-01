@@ -49,6 +49,7 @@ Cypress itself is not started. That covers:
 - **Network:** `cy.intercept` with its matchers and answers, `cy.request`, fixtures and `cy.wait`.
 - **Pages:** the clock, stubs and spies, cookies and storage, `cy.session` and `cy.origin`.
 - **Node:** `setupNodeEvents`, `cy.task`, `cy.exec`, files, `cypress.env.json` and `CYPRESS_` variables.
+- **Plugins that print the log:** `log:added` and `log:changed` tell of commands, assertions, page loads, requests and sessions, with their details.
 - **Files of the project:** without a `baseUrl`, `cy.visit('page.html')` opens a file.
 
 More comes with it:
@@ -83,7 +84,6 @@ Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in D
 - **Reporters that come with Cypress:** of `dot`, `json`, `junit` and the like in the config nothing is used. EveryTest prints its own list, and `--reporter junit` writes its own file. See [what there is](/docs/reports/). A reporter of your project or from npm runs as it is.
 - **Cypress Cloud:** nothing is recorded there. A run with `--record`, `--key`, `--parallel`, `--group`, `--tag`, `--ci-build-id` or `--auto-cancel-after-failures` goes on and says so. `--shard 1/4` gives each machine a part.
 - **Other options:** `--port` and `--runner-ui` do nothing, and the run says so. `--no-exit` is an error.
-- **Plugins that print the log:** `log:added` and `log:changed` tell of commands and assertions, but not of page loads, of the page's own requests or of what is inside `cy.session`.
 - **Carrying on:** a test starts over when one of its callbacks changes the page itself, or when it is inside `cy.origin`.
 
 ## Go further

@@ -308,6 +308,7 @@ sign-in:
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
+| `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read. If you name none, only the owner can sign in |
 
 ## Signing in
@@ -337,6 +338,16 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 
 A project belongs to an account, and is called `acme/shop`. Open the address of the server in your browser to make one: the first page after you sign in asks for its name. Runs are sent with a key, also by those who are signed in. The page `Projects and keys` makes one. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
+For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
+
+```sh
+curl https://tests.acme.com/v1/accounts/acme/keys \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{ "name": "board", "project": "shop", "reads": true }'
+```
+
+`TOKEN` is your own sign-in.
+
 ## Runs
 
 With a [key](#projects-and-keys), `everytest check` runs your tests where it is, and sends the run to the server while it goes on:
@@ -357,6 +368,28 @@ everytest show https://tests.acme.com/runs/r_…
 
 It prints what failed, where and why, and how to run it again. It needs `everytest login`, or the same two variables: a key opens the runs of its project, and only goes to the server that `EVERYTEST_SERVER` names.
 
+### From the command line
+
+```sh
+everytest cloud runs acme/shop
+everytest cloud run r_…
+everytest cloud wait r_…
+everytest cloud stop r_…
+```
+
+| | |
+|---|---|
+| `runs` | The last 20 runs of an account or a project, newest first; `--limit` takes up to 100 |
+| `run` | The same as `everytest show`. It takes the id of a run or the address of its page |
+| `wait` | Waits until the run is over, and shows it |
+| `stop` | Stops the run |
+
+With `--json` each prints what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
+
+```sh
+everytest cloud wait r_… && ./deploy.sh
+```
+
 ### From CI without a key
 
 GitHub Actions and GitLab can prove which repository a job belongs to, so you have no secret to keep. Name them in `server.yml`:
@@ -374,7 +407,7 @@ The project has to be there first: on the page `Projects and keys`, `Make the pr
 everytest cloud allow acme/shop-web --to acme
 ```
 
-If `server.yml` has more than one service, add `--at github`.
+If `ci` names several services, `--at github` says which one the repository is on.
 
 In GitHub Actions, the job asks for the right to prove itself, and says which project it is:
 
@@ -425,7 +458,7 @@ With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on suc
 everytest check --on everytest
 ```
 
-It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can do nothing else. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
+It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can do nothing else. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends; the command names that page when the run begins. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
 
 ```yaml server.yml
 machines: { plugin: ./our-machines.mjs }

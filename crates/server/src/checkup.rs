@@ -11,7 +11,7 @@ use everytest_protocol::{
     ci::{self, READY},
     sign_in::{self, BEGIN, Begin, FINISH, Finish, Page, Person},
 };
-use reqwest::{Client, Response, tls::TlsInfo};
+use reqwest::{Response, tls::TlsInfo};
 use serde::de::IgnoredAny;
 use tokio::net::TcpListener;
 use url::Url;
@@ -181,7 +181,7 @@ async fn ask(address: &Url, is_looking: bool) -> reqwest::Result<Response> {
 }
 
 async fn get(address: &Url, path: &str, is_looking: bool) -> reqwest::Result<Response> {
-    let client = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).tls_info(true);
+    let client = config::client(address).timeout(PATIENCE).tls_info(true);
     let client = client.tls_danger_accept_invalid_certs(is_looking).build()?;
     client.get(format!("{}{path}", address.as_str().trim_end_matches('/'))).send().await
 }

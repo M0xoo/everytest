@@ -10,9 +10,10 @@ use std::{
 
 use everytest_engine::{Error, Result};
 use everytest_remote::read_yaml;
+use reqwest::{Client, ClientBuilder, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use url::{Host, Url};
+use url::Url;
 
 use crate::limits::Limits;
 
@@ -34,6 +35,8 @@ struct File {
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
+    #[serde(default)]
+    private_webhooks: bool,
     #[serde(default)]
     clock: Clock,
 }
@@ -83,6 +86,8 @@ pub struct Config {
     pub ci: BTreeMap<String, Chosen>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
+    /// Whether webhooks may lead into the network that this server is in.
+    pub private_webhooks: bool,
     pub clock: Clock,
 }
 
@@ -112,7 +117,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock } =
+    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, private_webhooks, clock } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if let Some(odd) = sign_in
         .keys()
@@ -140,7 +145,21 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `tell` has to begin with https://".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock })
+    Ok(Config {
+        directory,
+        listen,
+        address,
+        on,
+        keep_runs,
+        storage,
+        files,
+        sign_in,
+        ci,
+        machines,
+        limits,
+        private_webhooks,
+        clock,
+    })
 }
 
 /// Whether nobody on the way can read what is sent there.
@@ -148,14 +167,15 @@ pub fn is_safe(address: &Url) -> bool {
     address.scheme() == "https" || (address.scheme() == "http" && is_here(address))
 }
 
+/// What asks `address`. On this computer it does not go through a proxy.
+pub fn client(address: &Url) -> ClientBuilder {
+    let client = Client::builder().redirect(Policy::none());
+    if is_here(address) { client.no_proxy() } else { client }
+}
+
 /// Whether it leads to this computer.
 pub fn is_here(address: &Url) -> bool {
-    match address.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+    address.host_str().is_some_and(everytest_protocol::is_here)
 }
 
 #[cfg(test)]

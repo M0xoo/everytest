@@ -104,7 +104,7 @@ jobs:
         if: steps.there.outputs.yes
         env:
           CLOUD_VERSION: ${{ needs.build.outputs.version }}
-          EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
+          CLOUD_PROJECT: ${{ vars.CLOUD_PROJECT }}
         run: |
           tar -xzf "$(find built -name 'everytest-*.tar.gz')" -C "$RUNNER_TEMP"
           export EVERYTEST_UNDER_TEST="$RUNNER_TEMP/everytest-linux-arm64/everytest"

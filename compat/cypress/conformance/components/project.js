@@ -20,7 +20,9 @@ const withWebpack = (rules, plugins = [], more = {}) => (folder, mount) => {
     webpackConfig: async () => ({ mode: 'development', resolve: { alias, extensions: ['.js', '.jsx', '.vue'] }, module: { rules: [css, ...rules] }, plugins: [new DefinePlugin(words), ...plugins], ...more }),
   };
 };
-exports.bundlers = { withVite, withWebpack };
+exports.bundlers = { withVite, withWebpack, withServer: (plugin) => (folder, mount) => require('./server').devServer(plugin, own(folder, mount, `${folder}-server`)) };
+
+const devServerOf = (framework, given) => (typeof given === 'function' ? given : { framework, ...given });
 
 exports.project = (framework, bundled, mount, folder = framework) =>
   defineConfig({
@@ -33,7 +35,7 @@ exports.project = (framework, bundled, mount, folder = framework) =>
       specPattern: `${folder}/*.cy.{js,jsx}`,
       supportFile: 'support/component.js',
       indexHtmlFile: 'support/index.html',
-      devServer: { framework, ...bundled(folder, mount) },
+      devServer: devServerOf(framework, bundled(folder, mount)),
       setupNodeEvents(on, config) {
         on('task', { facts: (entry) => (appendFileSync(process.env.FACTS, `${JSON.stringify(entry)}\n`), null) });
         return config;

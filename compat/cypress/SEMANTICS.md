@@ -194,7 +194,7 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
 
 ## Tests of components (`components/`)
 
-Seen with React 18 in 13.17, 15.21 and 16.7, and with Vue 3.
+Seen with React 18 and with Vue 3, each with Vite and with webpack 5, in 13.17, 15.21 and 16.7.
 
 - The test file and the component share one window. All tests of a file share one page: what a test leaves in `window` or in the body is there in the next one. `localStorage`, `sessionStorage`, cookies and the size of the page begin anew.
 - The page is 500 by 500 pixels, unless the config says otherwise. It is `/__cypress/iframes/index.html?specPath=…`, made from `indexHtmlFile`. `baseUrl` is the server of the bundler, and its files are below `/__cypress/src/`.
@@ -210,3 +210,6 @@ Seen with React 18 in 13.17, 15.21 and 16.7, and with Vue 3.
 - Files that `e2e.specPattern` names are left out.
 - A file that cannot be read or that throws is one failed test, "An uncaught error was detected outside of a test". The files behind it run.
 - Cypress 16 takes only Vite 8.
+- With webpack the page has neither `process` nor `global`, with Vite it has both. Of the config's `devServer` Cypress keeps `static`, `headers` and `proxy`; without `static` the folder `public` is there.
+- A file that webpack cannot put together fails when it is loaded, with webpack's own words: "Cannot find module", "Module build failed".
+- `cypress/react` and its like, and the config as a function, are the same with both.

@@ -8,6 +8,8 @@ import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, 
 
 const ENTRY = 'everytest';
 const TYPES = { '.css': 'text/css', '.gif': 'image/gif', '.html': 'text/html', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.js': 'text/javascript', '.json': 'application/json', '.map': 'application/json', '.mjs': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.webp': 'image/webp' };
+/** What of `devServer` only webpack-dev-server itself can do. */
+const BEYOND = ['proxy', 'historyApiFallback', 'setupMiddlewares', 'onBeforeSetupMiddleware', 'onAfterSetupMiddleware', 'before', 'after'];
 /** They make pages, or clean the folder that the page is not in here. */
 const NOT_OURS = ['HtmlWebpackPlugin', 'CleanWebpackPlugin', 'PreloadPlugin'];
 
@@ -58,6 +60,62 @@ const mounts = (project) => {
   return { alias, externals };
 };
 
+const typeOf = (path) => TYPES[extname(path)] ?? 'application/octet-stream';
+const headersOf = (given, request, response) => {
+  const said = typeof given === 'function' ? given(request, response) : given;
+  return Array.isArray(said) ? said.map(({ key, value }) => [key, value]) : Object.entries(said ?? {});
+};
+
+/** The server that the project has installed, with its settings. What it would put together itself is empty. */
+const theirServer = async ({ root, webpack, asked, folders, answer }) => {
+  if (majorOf(root, 'webpack-dev-server') < 4) throw new Error('component tests with webpack-dev-server 3 and older are not supported yet');
+  const { default: Server } = await importFrom(root, 'webpack-dev-server');
+  const { https: _, http2: __, ipc: ___, ...kept } = asked;
+  const server = new Server({
+    ...kept,
+    host: 'localhost',
+    port: 0,
+    server: 'http',
+    allowedHosts: 'all',
+    static: folders.length ? folders : false,
+    client: false,
+    hot: false,
+    liveReload: false,
+    webSocketServer: false,
+    open: false,
+    bonjour: false,
+    watchFiles: [],
+    setupMiddlewares: (middlewares, own) => [{ name: 'everytest', middleware: (request, response, next) => answer(request, response, () => next()) }, ...(asked.setupMiddlewares?.(middlewares, own) ?? middlewares)],
+  }, webpack({ mode: 'none', context: root, entry: {}, infrastructureLogging: { level: 'none' } }));
+  await server.start();
+  return { port: server.server.address().port, close: () => server.stop() };
+};
+
+/** For a project without one. Cypress brings its own there. */
+const ourServer = async ({ asked, folders, answer }) => {
+  const beyond = BEYOND.find((name) => asked[name]);
+  if (beyond) throw new Error(`\`devServer.${beyond}\` in the webpack config needs webpack-dev-server, and the project has none: npm install --save-dev webpack-dev-server@5`);
+  const server = createServer((request, response) =>
+    answer(request, response, (pathname, send) => {
+      for (const { directory, publicPath = '/' } of folders) {
+        const base = [publicPath].flat().find((one) => pathname.startsWith(one));
+        const file = base && join(directory, decodeURIComponent(pathname.slice(base.length)));
+        if (file?.startsWith(join(directory, sep)) && statSync(file, { throwIfNoEntry: false })?.isFile()) return send(typeOf(file), readFileSync(file));
+      }
+      response.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
+      response.end('<!DOCTYPE html><title>Error</title><pre>Cannot GET this path</pre>');
+    }),
+  );
+  await new Promise((done, failed) => server.once('error', failed).listen(0, 'localhost', done));
+  return {
+    port: server.address().port,
+    close: () => new Promise((done) => {
+      server.closeAllConnections();
+      server.close(done);
+    }),
+  };
+};
+
 export const serveWithWebpack = async (project, html) => {
   const { root, config, support } = project;
   const { default: webpack } = await importFrom(root, 'webpack');
@@ -101,23 +159,27 @@ export const serveWithWebpack = async (project, html) => {
   let built = Promise.resolve();
   const made = (address) => output.files.get(join(folder, ...address.split('/')));
 
-  const server = createServer((request, response) => {
+  const asked = own.devServer && typeof own.devServer === 'object' ? own.devServer : {};
+  const folders = asked.static === false ? [] : [asked.static ?? true].flat().map((one) => {
+    const { directory = 'public', ...others } = typeof one === 'string' ? { directory: one } : Object(one);
+    return { ...others, directory: resolve(root, directory), watch: false };
+  });
+  /** Answers what is asked of the tests. All else is for `next`. */
+  const answer = (request, response, next) => {
     const { pathname } = new URL(request.url, 'http://localhost');
-    const send = (status, type, content) => {
-      response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
+    const send = (type, content) => {
+      for (const [name, value] of headersOf(asked.headers, request, response)) response.setHeader(name, value);
+      response.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
       response.end(content);
     };
-    if (pathname === PAGE) return send(200, 'text/html; charset=utf-8', withLoader(readFileSync(html, 'utf8'), `<script src="${BASE}${ENTRY}.js"></script>`, '</head>'));
+    if (pathname === PAGE) return send('text/html; charset=utf-8', withLoader(readFileSync(html, 'utf8'), `<script src="${BASE}${ENTRY}.js"></script>`, '</head>'));
     const content = pathname.startsWith(BASE) && made(decodeURIComponent(pathname.slice(BASE.length)));
-    if (content) return send(200, TYPES[extname(pathname)] ?? 'application/octet-stream', content);
-    const open = join(root, 'public', decodeURIComponent(pathname));
-    if (open.startsWith(join(root, 'public', sep)) && statSync(open, { throwIfNoEntry: false })?.isFile()) return send(200, TYPES[extname(open)] ?? 'application/octet-stream', readFileSync(open));
-    send(404, 'text/html; charset=utf-8', '<!DOCTYPE html><title>Error</title><pre>Cannot GET this path</pre>');
-  });
-  await new Promise((done, failed) => server.once('error', failed).listen(0, 'localhost', done));
+    return content ? send(typeOf(pathname), content) : next(pathname, send);
+  };
+  const server = await (packageOf(root, 'webpack-dev-server') ? theirServer : ourServer)({ root, webpack, asked, folders, answer });
 
   return {
-    origin: `http://localhost:${server.address().port}`,
+    origin: `http://localhost:${server.port}`,
     given: { page: PAGE, files: '', hasNode: false, support: support && encodeURI(inSlashes(support)) },
     base: BASE.slice(0, -1),
     /** Puts together what these files need, next to what is there. */
@@ -143,9 +205,9 @@ export const serveWithWebpack = async (project, html) => {
       return null;
     },
     why: () => null,
-    close: () => new Promise((done) => {
-      server.closeAllConnections();
-      server.close(() => compiler.close(done));
-    }),
+    async close() {
+      await server.close();
+      await new Promise((done) => compiler.close(done));
+    },
   };
 };

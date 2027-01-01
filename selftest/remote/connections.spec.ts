@@ -58,20 +58,22 @@ test('goes on with a large result where the connection broke', async ({ office }
   office.write({
     'tests/sums.spec.ts': `import { test } from 'everytest';
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 test('records', ({}, testInfo) => {
-  writeFileSync(testInfo.outputPath('large.bin'), randomBytes(200 << 20));
+  for (let piece = 0; piece < 200; piece++) appendFileSync(testInfo.outputPath('large.bin'), randomBytes(1 << 20));
 });
 `,
   });
   const results = join(office.project, 'test-results');
-  const draft = () => {
-    const name = existsSync(results) && readdirSync(results, { recursive: true }).find(name => `${name}`.endsWith('.everytest-draft'));
-    return name ? statSync(join(results, `${name}`), { throwIfNoEntry: false }) : undefined;
+  let begun = { size: 0, ino: 0 };
+  const arrived = () => {
+    const names = existsSync(results) ? readdirSync(results, { recursive: true }).map(String) : [];
+    const name = names.find(name => /large\.bin\..*everytest-draft$/.test(name));
+    begun = (name && statSync(join(results, name), { throwIfNoEntry: false })) || begun;
+    return begun.size;
   };
   const run = office.run(AFAR);
-  await expect.poll(() => draft()?.size ?? 0, { intervals: [5], timeout: 60_000 }).toBeGreaterThan(8 << 20);
-  const begun = draft()!.ino;
+  await expect.poll(arrived, { intervals: [5], timeout: 60_000 }).toBeGreaterThan(8 << 20);
   await office.cut();
   const { stdout, stderr, exitCode } = await run;
   expect(exitCode, stdout + stderr).toBe(0);
@@ -79,7 +81,7 @@ test('records', ({}, testInfo) => {
   const large = 'find test-results -name "large.bin*" -exec cksum {} +';
   expect(await office.here(large)).toBe(await office.there(large));
   // The file that had begun to arrive is the one that is here now.
-  expect(await office.here('ls -i $(find test-results -name large.bin)')).toContain(`${begun} `);
+  expect(await office.here('ls -i $(find test-results -name large.bin)')).toContain(`${begun.ino} `);
 });
 
 test('is picked up after the terminal was closed', async ({ terminal, office }) => {

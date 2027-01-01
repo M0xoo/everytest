@@ -3,6 +3,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: [crates/**, plugins/**, selftest/remote/**, Cargo.lock, .github/workflows/remote.yml]
+  schedule:
+    # main itself, every night: it is tested, and it saves the caches that pull requests read
+    - cron: '7 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,12 +13,27 @@ concurrency:
   group: remote-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 jobs:
-  over-ssh:
+  systems:
     if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      systems: ${{ steps.systems.outputs.systems }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: systems
+        run: |
+          systems=$(node .github/systems.mjs remote)
+          echo "systems=$systems" | tee -a "$GITHUB_OUTPUT"
+  over-ssh:
+    needs: systems
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(needs.systems.outputs.systems) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -31,17 +49,25 @@ jobs:
           cache-on-failure: true
           # on Linux it is the cache that `build` in check.yml saves on main
           shared-key: build
-          save-if: ${{ runner.os != 'Linux' }}
+          save-if: ${{ runner.os != 'Linux' && github.ref == 'refs/heads/main' }}
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
         working-directory: compat/playwright/conformance
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
-      # main is the build that judges this one, built in a folder of its own, as cargo takes the two for the same
-      - run: |
-          git worktree add -q "$RUNNER_TEMP/main" origin/main
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/main/Cargo.toml" --target-dir target/main
-          mkdir "$RUNNER_TEMP/runner"
-          find target/main/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec mv {} "$RUNNER_TEMP/runner/" \;
+      # the build that judges this one, as in check.yml
+      - id: judge
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - if: steps.judge.outputs.cache-hit != 'true'
+        run: node selftest/run.mjs --judge
+      - if: steps.judge.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - run: ln -s "$PWD/target/selftest/$(cat selftest/runner)" "$RUNNER_TEMP/runner"
       - run: cargo build --release --locked
       - run: '"$RUNNER_TEMP/runner/everytest" check --no-session'
         working-directory: selftest/remote
@@ -63,6 +89,22 @@ jobs:
         run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
         env:
           EVERYTEST_RUNTIME: native
+      # three machines that share the tests
+      - if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/three"
+          node selftest/remote/machines.mjs "$RUNNER_TEMP/three" one two three
+          MACHINES="$RUNNER_TEMP/three/given" node selftest/remote/compare.mjs "$PWD/target/release/everytest" office selftest/remote/shop examples/terminal examples/pages compat/playwright/conformance
+      # how long that takes, and the same with one of them lost for good in the middle; on a Mac the self-tests lose one
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          node selftest/remote/shares.mjs "$PWD/target/release/everytest" "$RUNNER_TEMP/three"
+          mkdir "$RUNNER_TEMP/two"
+          node selftest/remote/machines.mjs "$RUNNER_TEMP/two" one two three
+          selftest/remote/lose.sh "$RUNNER_TEMP/two" two &
+          MACHINES="$RUNNER_TEMP/two/given" node selftest/remote/compare.mjs "$PWD/target/release/everytest" office compat/playwright/conformance
+          wait
+          test -e "$RUNNER_TEMP/two/two.gone"
       # the same over a long way that loses packets, and with the cable out for 20 s in the middle of a run
       - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
@@ -98,12 +140,16 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - run: |
           sudo apt-get update -q
           sudo apt-get install -qy qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
           rustup target add aarch64-unknown-linux-gnu
-      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+      # only what the examples below use, as each plugin is built for both processors
+      - run: >
+          cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+          -p everytest -p everytest-terminal -p everytest-database -p everytest-web-plugin -p everytest-chromium
       - run: |
           find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-arm64 {} +
           docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity
@@ -133,5 +179,11 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - run: cargo test --locked --no-fail-fast -p everytest-protocol -p everytest-plugin-sdk -p everytest-engine -p everytest-remote -p everytest-ssh -p everytest
+      - run: cargo build --locked -p everytest -p everytest-ssh
+      # this machine checks a project on itself over its own SSH server
+      - run: selftest/remote/windows.ps1 "$PWD/target/debug"
+        shell: pwsh
+        timeout-minutes: 15

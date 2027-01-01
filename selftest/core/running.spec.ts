@@ -1,4 +1,7 @@
 // How tests share a browser and workers.
+import { execFileSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { basename } from 'node:path';
 import { everytest, expect, freePort, type Project, test } from '../project';
 
 /** The first test leaves what it can in its page. The second one looks for it, and both say which tab they had. */
@@ -97,6 +100,17 @@ test.describe('two tests that wait for each other', () => {
       expect((await project.check(...given)).stdout).toContain('1 failed, 1 passed');
     });
   }
+
+  for (const runtime of ['native', 'node']) {
+    test(`run one after the other in a project with one worker, in ${runtime}`, async ({ project }) => {
+      project.env.EVERYTEST_RUNTIME = runtime;
+      project.env.PATIENCE = '300';
+      project.write({ 'everytest.config.ts': "export default { workers: 2, fullyParallel: true, projects: [{ name: 'few', workers: 1 }, { name: 'many' }] };" });
+      expect((await project.check('--project=few')).stdout).toContain('1 failed, 1 passed');
+      project.env.PATIENCE = '20000';
+      expect((await project.check('--project=many')).stdout).toContain('2 passed');
+    });
+  }
 });
 
 test('a session runs what changed, and stays until it is stopped', async ({ project }) => {
@@ -108,7 +122,96 @@ test('a session runs what changed, and stays until it is stopped', async ({ proj
   expect((await project.stop()).stdout).toBe('  no session\n');
 });
 
+/** Tests of one file that may run at once, each of which writes down that it ran. */
+const parallel = (count: number, body: string) => `import { test, expect } from 'everytest';
+import { appendFileSync } from 'node:fs';
+test.describe.configure({ mode: 'parallel' });
+for (let i = 0; i < ${count}; i++) test(\`number \${i}\`, async ({}, { retry }) => {
+  appendFileSync('ran', \`\${i} \`);
+  ${body}
+});
+`;
+
+test('workers that go on by themselves stop after enough failures', async ({ project }) => {
+  project.write({ 'a.spec.ts': parallel(8, 'expect(i).not.toBe(2);') });
+  expect((await project.check('-j', '1', '--max-failures=1')).said).toContain('1 failed');
+  expect(project.read('ran')).toBe('0 1 2 ');
+});
+
+test('workers that go on by themselves try a failed test again', async ({ project }) => {
+  project.write({ 'a.spec.ts': parallel(8, 'expect(i === 2 && !retry).toBe(false);') });
+  expect((await project.check('-j', '2', '--retries=1')).said).toMatch(/1 flaky[^]*7 passed/);
+  expect(project.read('ran').split(' ').filter(Boolean).sort()).toEqual(['0', '1', '2', '2', '3', '4', '5', '6', '7']);
+});
+
+test('workers that go on by themselves wait for the projects before', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': `export default { projects: [{ name: 'before', testMatch: 'a.spec.ts' }, { name: 'after', testMatch: 'b.spec.ts', dependencies: ['before'] }] };`,
+    'a.spec.ts': parallel(8, 'await new Promise((resolve) => setTimeout(resolve, i === 1 ? 300 : 0));\n  appendFileSync("over", "x");'),
+    'b.spec.ts': "import { test, expect } from 'everytest';\nimport { readFileSync } from 'node:fs';\ntest('last', () => expect(readFileSync('over', 'utf8')).toBe('xxxxxxxx'));\n",
+  });
+  const { said, exitCode } = await project.check('-j', '2');
+  expect(exitCode, said).toBe(0);
+  expect(said).toContain('9 passed');
+});
+
+test('nothing goes on after an interruption', async ({ project }) => {
+  const port = await freePort();
+  project.write({
+    'everytest.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false,
+  gracefulShutdown: { signal: 'SIGTERM', timeout: 3000 } } };`,
+    // The session waits for it, and its workers must not use the time.
+    'server.mjs': `import { createServer } from 'node:http';
+process.on('SIGTERM', () => setTimeout(process.exit, 1500));
+createServer((_, response) => response.end()).listen(${port});`,
+    'a.spec.ts': parallel(150, 'await new Promise((resolve) => setTimeout(resolve, 20));'),
+  });
+  const script = `"$0" check -j 1 & while ! test -s ran; do sleep 0.02; done; kill $!; sleep 0.3; cp ran then; sleep 1`;
+  await project.run(['sh', '-c', script, everytest]);
+  expect(project.read('ran')).toBe(project.read('then'));
+  expect(project.read('ran').split(' ').length).toBeLessThan(100);
+});
+
+/** Every process of this computer, as the system lists them. */
+function processes() {
+  const list = process.platform === 'win32'
+    ? ['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine }"]
+    : ['ps', '-A', '-ww', '-o', 'pid=,ppid=,args='];
+  const said = execFileSync(list[0], list.slice(1), { encoding: 'utf8', maxBuffer: 1 << 26 });
+  return [...said.matchAll(/^ *(\d+) +(\d+) (.*)/gm)].map(([, id, parent, line]) => ({ id: Number(id), parent: Number(parent), line }));
+}
+
+for (const [how, end] of [
+  ['is stopped', (project) => project.stop()],
+  ['is killed', (project, session) => project.run([...(process.platform === 'win32' ? ['taskkill', '/F', '/PID'] : ['kill', '-9']), String(session)])],
+] as [string, (project: Project, session: number) => Promise<unknown>][]) {
+  test(`the browser of a session outlives the command, and ends when the session ${how}`, async ({ project }) => {
+    project.write({
+      'temporary/.keep': '',
+      'a.spec.ts': "import { test } from 'everytest';\ntest('one', async ({ page }) => { await page.goto('data:text/html,one'); });\n",
+    });
+    // The browser has its profile in there, which tells it from all others.
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) project.env[name] = project.at('temporary');
+    const ours = () => processes().filter(({ line }) => line.includes('everytest-chromium-') && line.includes(basename(project.directory)));
+    const browser = () => ours().filter(({ line }) => !line.includes('--type=') && !line.includes('crashpad')).map(({ id }) => id);
+
+    expect((await project.checkAgain()).stdout).toContain('1 passed');
+    const [first, ...others] = browser();
+    expect(first).toBeGreaterThan(0);
+    expect(others).toEqual([]);
+    project.edit('a.spec.ts', 'html,one', 'html,two');
+    expect((await project.checkAgain()).stdout).toContain('1 passed');
+    expect(browser()).toEqual([first]);
+
+    const all = new Map(processes().map(({ id, parent }) => [id, parent]));
+    await end(project, all.get(all.get(first)!)!);
+    await expect.poll(ours, { timeout: 30_000 }).toEqual([]);
+    await expect.poll(() => readdirSync(project.at('temporary')).filter((name) => name.startsWith('everytest-chromium-')), { timeout: 30_000 }).toEqual([]);
+  });
+}
+
 test('interrupted, and run again at once', async ({ project }) => {
+  test.skip(process.platform === 'win32', 'its shells cannot interrupt a program, only end it');
   const port = await freePort();
   project.write({
     'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false } };`,
@@ -319,6 +422,18 @@ test('many files are read ahead by several workers, and each stays itself', asyn
   expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
 });
 
+test('a session has a console, so that Windows makes none for each program it starts', async ({ project }) => {
+  test.skip(process.platform !== 'win32', 'only Windows makes consoles');
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('one', () => { console.log(`session ${process.pid}.`); });\n" });
+  const [, session] = /session (\d+)\./.exec((await project.checkAgain()).stdout)!;
+  // Only who has a console can share it.
+  const share = `$kernel = Add-Type -PassThru -Name Kernel -MemberDefinition '
+    [DllImport("kernel32")] public static extern bool FreeConsole();
+    [DllImport("kernel32")] public static extern bool AttachConsole(uint id);'
+    $kernel::FreeConsole() | Out-Null; $shared = $kernel::AttachConsole(${session}); [Console]::Out.Write("shared: $shared")`;
+  expect(execFileSync('powershell', ['-NoProfile', '-Command', share], { encoding: 'utf8' })).toBe('shared: True');
+});
+
 test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
   const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
   project.write({
@@ -356,5 +471,39 @@ test('says', async ({ request${runtime ? '' : ', terminal'} }) => {
       const terminal = runtime ? '' : `terminal ${name}; `;
       expect(said).toContain(`test ${name}; setup ${name}; ${terminal}server ${name}, config ${name}, yes\n`);
     }
+  });
+}
+
+for (const runtime of ['native', 'node']) {
+  test(`a worker fixture that cannot end fails the run: ${runtime}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    for (const [end, message] of [[`throw new Error('mine')`, 'mine'], ['await new Promise(() => {})', 'Fixture "it" timeout of 500ms exceeded during teardown.'], ['', '']]) {
+      project.write({
+        'everytest.config.ts': 'export default { timeout: 500 };',
+        'a.spec.ts': `import { test } from '@playwright/test';
+          const own = test.extend({ it: [async ({}, use) => { await use(1); ${end} }, { scope: 'worker' }] });
+          own('a', ({ it }) => {});`,
+      });
+      const { said, exitCode } = await project.check();
+      expect(said).toContain('1 passed');
+      if (message) expect(said).toContain(`! ${message}`);
+      expect(exitCode).toBe(message ? 1 : 0);
+    }
+  });
+
+  test(`a forced click waits for a menu that is not in its place yet: ${runtime}`, async ({ project }) => {
+    project.write({
+      'a.spec.ts': `import { expect, test } from 'everytest';
+test('opens', async ({ page }) => {
+  await page.setContent('<div id="menu" style="position: fixed; top: 0; transform: translate(0, -200%)" onclick="this.dataset.pressed = 1">Hide</div>');
+  await page.evaluate(() => { setTimeout(() => { document.querySelector<HTMLElement>('#menu')!.style.transform = ''; }, 300); });
+  await page.locator('#menu').click({ force: true });
+  await expect(page.locator('#menu')).toHaveAttribute('data-pressed', '1');
+});
+`,
+    });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { said, exitCode } = await project.check();
+    expect(exitCode, said).toBe(0);
   });
 }

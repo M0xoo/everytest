@@ -5,10 +5,11 @@ use everytest_language::{
     MethodKind, Module, Name, Parameter, Pattern, Position, SYMBOL, Stmt, StmtKind, Unary,
 };
 use oxc_ast::ast;
+use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
-use crate::{GLOBAL, Obstacle, Translation, jsx, plain};
+use crate::{GLOBAL, OF_PROCESS, Obstacle, Translation, jsx, plain};
 
 /// Where the lines of a text begin.
 pub struct Lines<'s> {
@@ -39,17 +40,35 @@ fn number(value: usize) -> u32 {
 }
 
 pub fn program(program: &ast::Program, lines: Lines) -> Translation {
-    let mut translator =
-        Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new(), is_for_page: false };
+    let mut translator = Translator {
+        imports: Vec::new(),
+        lines,
+        out: Translation::default(),
+        used: HashSet::new(),
+        is_for_page: false,
+        variables: Vec::new(),
+        referred: Vec::new(),
+        fixed: HashSet::new(),
+        assigned: HashSet::new(),
+        private: 0,
+    };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
+    translator.declare_variables(&[], &mut module.body);
+    translator.keep_constants(program);
     // An import that is only used as a type is none at all.
     module.imports.append(&mut translator.imports);
     module.imports.retain(|import| translator.used.contains(&import.local));
+    let named = program.body.iter().filter_map(|statement| match statement {
+        ast::Statement::ImportDeclaration(import) => Some(translator.text(&import.source)),
+        _ => None,
+    });
+    module.types = named.filter(|from| module.imports.iter().all(|import| import.from != *from)).collect();
     let exported =
         |name: &Name| module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name));
     let mut out = translator.out;
     out.globals.retain(|(name, _)| !out.declared.contains(name) && !exported(name));
+    out.methods.retain(|(name, _)| !name.starts_with(OF_PROCESS) || !out.declared.contains("process"));
     Translation { module, ..out }
 }
 
@@ -60,12 +79,23 @@ struct Translator<'s> {
     out: Translation,
     /// Names something refers to as a value.
     used: HashSet<Name>,
+    /// The same, one for each time.
+    referred: Vec<Name>,
+    /// Names something declares with `const` or `using`.
+    fixed: HashSet<Name>,
+    /// Names something assigns to.
+    assigned: HashSet<Name>,
+    /// How many classes with private members the code is in.
+    private: usize,
     /// The function that is being translated uses something only a page has.
     is_for_page: bool,
+    /// What the function that is being translated declares with `var`.
+    variables: Vec<(Name, Position)>,
 }
 
 /// What a file still needed when a function in it began.
 struct Before {
+    variables: Vec<(Name, Position)>,
     is_for_page: bool,
     obstacles: usize,
     globals: usize,
@@ -108,6 +138,38 @@ fn made_up(target: Expr, targets: &mut Vec<(Name, Expr)>) -> Pattern {
     Pattern::Name(name)
 }
 
+/// Gives variables that are there already what a declaration says.
+fn assign(pattern: Pattern, at: Position, value: Expr) -> ExprKind {
+    let variable = |name: Name| Expr { at, kind: ExprKind::Name(name) };
+    let value = Box::new(value);
+    if let Pattern::Name(name) = pattern {
+        return ExprKind::Assign { target: Box::new(variable(name)), value };
+    }
+    let mut found = Vec::new();
+    names(&pattern, &mut found);
+    let targets = found.into_iter().map(|name| (Arc::clone(&name), variable(name))).collect();
+    ExprKind::TakeApart { pattern, targets, value }
+}
+
+fn patterns<'a>(parameters: &'a [Parameter], rest: Option<&'a Pattern>) -> Vec<&'a Pattern> {
+    parameters.iter().map(|parameter| &parameter.pattern).chain(rest).collect()
+}
+
+/// The names a pattern declares.
+fn names(pattern: &Pattern, found: &mut Vec<Name>) {
+    match pattern {
+        Pattern::Name(name) => found.push(Arc::clone(name)),
+        Pattern::Object { fields, rest } => {
+            fields.iter().for_each(|(_, part)| names(&part.pattern, found));
+            found.extend(rest.clone());
+        }
+        Pattern::List { items, rest } => {
+            items.iter().flatten().for_each(|part| names(&part.pattern, found));
+            rest.iter().for_each(|rest| names(rest, found));
+        }
+    }
+}
+
 /// `expect(call()).rejects` looks at how the call ends, so it must not end the test.
 fn begin_expected(object: &mut Expr) {
     if let ExprKind::Call { arguments, .. } = &mut object.kind
@@ -139,10 +201,26 @@ impl Translator<'_> {
     fn refer(&mut self, name: &str, span: Span) -> Name {
         self.is_for_page |= OF_PAGES.contains(&name) && !self.out.declared.contains(name);
         let name = Name::from(name);
+        self.referred.push(Arc::clone(&name));
         if self.used.insert(Arc::clone(&name)) {
             self.out.globals.push((Arc::clone(&name), self.at(span)));
         }
         name
+    }
+
+    /// Leaves it to Node to refuse a new value for a constant.
+    fn keep_constants(&mut self, program: &ast::Program) {
+        if self.fixed.is_disjoint(&self.assigned) {
+            return;
+        }
+        // The names alone do not say whether it is the same variable.
+        let known = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+        let scoping = known.scoping();
+        for symbol in scoping.symbol_ids().filter(|symbol| scoping.symbol_flags(*symbol).is_const_variable()) {
+            for reference in scoping.get_resolved_references(symbol).filter(|reference| reference.is_write()) {
+                self.obstacle(known.reference_span(reference), "a new value for a constant");
+            }
+        }
     }
 
     // --- statements ---
@@ -334,15 +412,15 @@ impl Translator<'_> {
             },
             ast::Statement::ForStatement(statement) => return self.counting_loop(statement, at, out),
             ast::Statement::ForOfStatement(statement) => {
-                let Some(pattern) = self.loop_variable(&statement.left) else { return };
-                StmtKind::ForEach { pattern, list: self.expression(&statement.right), body: self.body(&statement.body) }
+                let (pattern, body) = self.turns(&statement.left, &statement.body);
+                StmtKind::ForEach { pattern, list: self.expression(&statement.right), body }
             }
             ast::Statement::ForInStatement(statement) => {
-                let Some(pattern) = self.loop_variable(&statement.left) else { return };
+                let (pattern, body) = self.turns(&statement.left, &statement.body);
                 let object = Expr { at, kind: ExprKind::Name("Object".into()) };
                 let keys = member(at, object, "keys");
                 let list = Expr { at, kind: call(keys, vec![Item::One(self.expression(&statement.right))]) };
-                StmtKind::ForEach { pattern, list, body: self.body(&statement.body) }
+                StmtKind::ForEach { pattern, list, body }
             }
             ast::Statement::SwitchStatement(statement) => StmtKind::Switch {
                 value: self.expression(&statement.discriminant),
@@ -378,9 +456,7 @@ impl Translator<'_> {
             ast::Statement::LabeledStatement(labeled) => {
                 let mut body = self.body(&labeled.body);
                 // Going on with the next turn of a loop is leaving this one.
-                if let Some(StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. }) =
-                    body.last_mut().map(|statement| &mut statement.kind)
-                {
+                if let Some(body) = turn_of(&mut body) {
                     let label = next_turn(&labeled.label.name);
                     *body = vec![Stmt { at, kind: StmtKind::Labeled { label, body: std::mem::take(body) } }];
                 }
@@ -397,7 +473,12 @@ impl Translator<'_> {
     fn counting_loop(&mut self, statement: &ast::ForStatement, at: Position, out: &mut Block) {
         let mut block = Block::new();
         match &statement.init {
-            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => self.variables(declaration, &mut block),
+            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => {
+                if declaration.kind.is_using() {
+                    self.obstacle(declaration.span, "`using` in the head of a loop");
+                }
+                self.variables(declaration, &mut block);
+            }
             Some(other) => {
                 let value = other.as_expression().map(|value| self.expression(value));
                 block.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(value) }));
@@ -411,12 +492,29 @@ impl Translator<'_> {
         out.push(Stmt { at, kind: StmtKind::Block(block) });
     }
 
-    fn loop_variable(&mut self, left: &ast::ForStatementLeft) -> Option<Pattern> {
-        if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
-            return declaration.declarations.first().map(|variable| self.pattern(&variable.id));
-        }
-        self.obstacle(left.span(), "a loop over a variable declared outside of it");
-        None
+    /// What a loop over a list declares for each turn, and what each turn does.
+    fn turns(&mut self, left: &ast::ForStatementLeft, body: &ast::Statement) -> (Pattern, Block) {
+        let at = self.at(left.span());
+        let item = Name::from("item of this turn");
+        let value = Expr { at, kind: ExprKind::Name(Arc::clone(&item)) };
+        let kind = if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
+            let pattern = self.pattern(&declaration.declarations[0].id);
+            self.fix(declaration.kind, &pattern);
+            if declaration.kind.is_using() {
+                self.obstacle(declaration.span, "`using` in the head of a loop");
+            }
+            if !declaration.kind.is_var() {
+                return (pattern, self.body(body));
+            }
+            self.keep_variables(&pattern, declaration.declarations[0].id.span());
+            assign(pattern, at, value)
+        } else {
+            let mut targets = Vec::new();
+            let pattern = self.target_pattern(left.to_assignment_target(), &mut targets);
+            ExprKind::TakeApart { pattern, targets, value: Box::new(value) }
+        };
+        let body = StmtKind::Block(self.body(body));
+        (Pattern::Name(item), vec![Stmt { at, kind: StmtKind::Expr(Expr { at, kind }) }, Stmt { at, kind: body }])
     }
 
     fn declaration(&mut self, declaration: &ast::Declaration, out: &mut Block) {
@@ -469,15 +567,41 @@ impl Translator<'_> {
         for variable in &declaration.declarations {
             let at = self.at(variable.span);
             let pattern = self.pattern(&variable.id);
+            self.fix(declaration.kind, &pattern);
             let value = variable.init.as_ref().map(|value| self.expression(value));
-            out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
+            if !declaration.kind.is_var() {
+                out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
+                continue;
+            }
+            self.keep_variables(&pattern, variable.id.span());
+            out.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(Expr { at, kind: assign(pattern, at, value) }) }));
         }
+    }
+
+    fn fix(&mut self, kind: ast::VariableDeclarationKind, pattern: &Pattern) {
+        if kind.is_const() || kind.is_using() {
+            let mut found = Vec::new();
+            names(pattern, &mut found);
+            self.fixed.extend(found);
+        }
+    }
+
+    fn keep_variables(&mut self, pattern: &Pattern, span: Span) {
+        let at = self.at(span);
+        // It would keep the parts, and not the variables.
+        if ["=>", "function"].iter().any(|function| span.source_text(self.lines.source).contains(function)) {
+            self.obstacle(span, "a function in what a `var` takes apart");
+        }
+        let mut found = Vec::new();
+        names(pattern, &mut found);
+        self.variables.extend(found.into_iter().map(|name| (name, at)));
     }
 
     // --- functions and classes ---
 
     fn begin_function(&mut self) -> Before {
         Before {
+            variables: std::mem::take(&mut self.variables),
             is_for_page: std::mem::take(&mut self.is_for_page),
             obstacles: self.out.obstacles.len(),
             globals: self.out.globals.len(),
@@ -486,7 +610,7 @@ impl Translator<'_> {
     }
 
     /// What a function for the page needs does not matter here, unless it is called here all the same.
-    fn end_function(&mut self, before: &Before, body: &mut Block) {
+    fn end_function(&mut self, before: Before, body: &mut Block) {
         if std::mem::replace(&mut self.is_for_page, before.is_for_page) {
             if let Some(obstacle) = self.out.obstacles.drain(before.obstacles..).next() {
                 *body = vec![Stmt {
@@ -499,6 +623,27 @@ impl Translator<'_> {
             }
             self.out.methods.truncate(before.methods);
         }
+        self.variables = before.variables;
+    }
+
+    /// A `var` is there in the whole function, whatever block its line is in.
+    fn declare_variables(&mut self, parameters: &[&Pattern], body: &mut Block) {
+        let mut known = Vec::new();
+        for parameter in parameters {
+            names(parameter, &mut known);
+        }
+        known.extend(body.iter().filter_map(|statement| match &statement.kind {
+            StmtKind::Function(function) => function.name.clone(),
+            _ => None,
+        }));
+        let mut start = Block::new();
+        for (name, at) in std::mem::take(&mut self.variables) {
+            if !known.contains(&name) {
+                known.push(Arc::clone(&name));
+                start.push(Stmt { at, kind: StmtKind::Let { pattern: Pattern::Name(name), value: None } });
+            }
+        }
+        body.splice(0..0, start);
     }
 
     fn function(&mut self, function: &ast::Function) -> Option<Function> {
@@ -506,9 +651,13 @@ impl Translator<'_> {
         let body = function.body.as_ref()?;
         let before = self.begin_function();
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
-        let (parameters, rest, mut start) = self.parameters(&function.params);
-        start.extend(self.inner_block(&body.statements));
-        self.end_function(&before, &mut start);
+        let (parameters, rest, assignments) = self.parameters(&function.params);
+        let mut start = self.inner_block(&body.statements);
+        // There is no `this` before `super()`, which may also set the same fields.
+        let after = start.iter().position(is_super_call).map_or(0, |at| at + 1);
+        start.splice(after..after, assignments);
+        self.declare_variables(&patterns(&parameters, rest.as_ref()), &mut start);
+        self.end_function(before, &mut start);
         Some(Function {
             name,
             parameters,
@@ -535,7 +684,8 @@ impl Translator<'_> {
                 })
                 .unwrap_or_default(),
         };
-        self.end_function(&before, &mut body);
+        self.declare_variables(&patterns(&parameters, rest.as_ref()), &mut body);
+        self.end_function(before, &mut body);
         Function {
             name: None,
             parameters,
@@ -554,11 +704,15 @@ impl Translator<'_> {
         let items = parameters
             .items
             .iter()
-            .map(|item| {
-                let parameter = Parameter {
-                    pattern: self.pattern(&item.pattern),
-                    default: item.initializer.as_ref().map(|value| self.expression(value)),
-                };
+            .enumerate()
+            .map(|(at, item)| {
+                let known = self.referred.len();
+                let default = item.initializer.as_ref().map(|value| self.expression(value));
+                let mut later = parameters.items[at..].iter().flat_map(|item| item.pattern.get_binding_identifiers());
+                if later.any(|id| self.referred[known..].iter().any(|name| **name == *id.name)) {
+                    self.obstacle(item.span, "a default that names a parameter which is not there yet");
+                }
+                let parameter = Parameter { pattern: self.pattern(&item.pattern), default };
                 if (item.accessibility.is_some() || item.readonly)
                     && let Pattern::Name(name) = &parameter.pattern
                 {
@@ -583,6 +737,12 @@ impl Translator<'_> {
         let decorators = self.decorators(&class.decorators);
         let extends = class.heritage.as_ref().map(|heritage| self.expression(&heritage.expression));
         let mut translated = Class { name, decorators, extends, constructor: None, fields: Vec::new(), methods: Vec::new() };
+        let is_private =
+            class.body.body.iter().any(|element| element.property_key().is_some_and(ast::PropertyKey::is_private_identifier));
+        if is_private && self.private > 0 {
+            self.obstacle(class.span, "private members of a class in a class that has some");
+        }
+        self.private += usize::from(is_private);
         for element in &class.body.body {
             match element {
                 ast::ClassElement::MethodDefinition(method) => {
@@ -592,6 +752,12 @@ impl Translator<'_> {
                     };
                     let name = self.declare(&name);
                     let Some(function) = self.function(&method.value) else { continue };
+                    if method.kind == ast::MethodDefinitionKind::Constructor
+                        && class.heritage.is_some()
+                        && !method.span.source_text(self.lines.source).contains("super(")
+                    {
+                        self.obstacle(method.span, "a constructor without super()");
+                    }
                     let decorators = self.decorators(&method.decorators);
                     let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
                     match method.kind {
@@ -624,6 +790,7 @@ impl Translator<'_> {
                 other => drop(self.obstacle(other.span(), "this part of a class")),
             }
         }
+        self.private -= usize::from(is_private);
         translated
     }
 
@@ -687,7 +854,9 @@ impl Translator<'_> {
                     .iter()
                     .map(|item| match item {
                         ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
-                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        ast::ArrayExpressionElement::Elision(gap) => {
+                            Item::One(Expr { at, kind: self.obstacle(gap.span, "a list with an empty place") })
+                        }
                         other => Item::One(self.expression(other.to_expression())),
                     })
                     .collect(),
@@ -766,12 +935,13 @@ impl Translator<'_> {
             ])),
             ast::Expression::AssignmentExpression(assignment) => self.assignment(assignment),
             ast::Expression::UpdateExpression(update) => {
-                let operator = if update.operator == UpdateOperator::Increment { Binary::Add } else { Binary::Subtract };
+                // Adding to a text would write behind it.
+                let by = if update.operator == UpdateOperator::Increment { -1.0 } else { 1.0 };
                 match self.target(&update.argument) {
                     Some(target) => ExprKind::Update {
                         target: Box::new(target),
-                        operator,
-                        value: Box::new(Expr { at, kind: ExprKind::Number(1.0) }),
+                        operator: Binary::Subtract,
+                        value: Box::new(Expr { at, kind: ExprKind::Number(by) }),
                         answers_old: !update.prefix,
                     },
                     None => NOTHING,
@@ -825,7 +995,9 @@ impl Translator<'_> {
                     .iter()
                     .map(|item| match item {
                         ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
-                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        ast::ArrayExpressionElement::Elision(gap) => {
+                            Item::One(Expr { at, kind: self.obstacle(gap.span, "a list with an empty place") })
+                        }
                         other => Item::One(self.wait(other.to_expression())),
                     })
                     .collect(),
@@ -859,6 +1031,12 @@ impl Translator<'_> {
         let at = callee.at;
         let method = method_of(&callee).cloned();
         if let Some(method) = method {
+            if let ExprKind::Member { object, .. } = &callee.kind
+                && matches!(&object.kind, ExprKind::Name(name) if &**name == "process")
+                && !(matches!(&*method, "on" | "once" | "off") && is_exit(found))
+            {
+                self.out.methods.push((format!("{OF_PROCESS}{method}").into(), at));
+            }
             if PROMISE_METHODS.contains(&&*method)
                 && let ExprKind::Member { object, .. } = &mut callee.kind
                 && let ExprKind::Call { .. } | ExprKind::Chain(_) = object.kind
@@ -966,7 +1144,10 @@ impl Translator<'_> {
     fn target(&mut self, target: &ast::SimpleAssignmentTarget) -> Option<Expr> {
         match target {
             ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(name) => {
-                Some(Expr { at: self.at(name.span), kind: ExprKind::Name(self.refer(&name.name, name.span)) })
+                let at = self.at(name.span);
+                let name = self.refer(&name.name, name.span);
+                self.assigned.insert(Arc::clone(&name));
+                Some(Expr { at, kind: ExprKind::Name(name) })
             }
             other => match other.as_member_expression() {
                 Some(found) => Some(self.member(found)),
@@ -995,6 +1176,7 @@ impl Translator<'_> {
                     match property {
                         ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(field) => {
                             let name = self.refer(&field.binding.name, field.binding.span);
+                            self.assigned.insert(Arc::clone(&name));
                             let expr = Expr { at: self.at(field.binding.span), kind: ExprKind::Name(Arc::clone(&name)) };
                             let default = field.init.as_ref().map(|default| self.expression(default));
                             fields.push((name, Parameter { pattern: made_up(expr, targets), default }));
@@ -1215,13 +1397,13 @@ impl Translator<'_> {
         let at = self.at(template.span);
         let callee = Box::new(self.expression(&tagged.tag));
         let raw = template.quasis.iter().map(|part| part.value.raw.as_str().into()).collect();
-        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: texts_of(template), raw } });
+        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: self.texts_of(template), raw } });
         let values = template.expressions.iter().map(|value| Item::One(self.expression(value)));
         ExprKind::Call { callee, arguments: [texts].into_iter().chain(values).collect(), optional: false }
     }
 
     fn template(&mut self, template: &ast::TemplateLiteral) -> ExprKind {
-        let texts = texts_of(template);
+        let texts = self.texts_of(template);
         ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() }
     }
 
@@ -1237,13 +1419,43 @@ impl Translator<'_> {
     }
 
     fn text(&mut self, literal: &ast::StringLiteral) -> Name {
+        if literal.value.has_lone_surrogate() {
+            self.obstacle(literal.span, HALF);
+        }
         literal.value.display().to_string().into()
+    }
+
+    fn texts_of(&mut self, template: &ast::TemplateLiteral) -> Vec<Name> {
+        if template.quasis.iter().any(|part| part.value.cooked.is_some_and(|text| text.has_lone_surrogate())) {
+            self.obstacle(template.span, HALF);
+        }
+        let text = |part: &ast::TemplateElement| {
+            part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
+        };
+        template.quasis.iter().map(text).collect()
+    }
+}
+
+/// What texts cannot hold here.
+const HALF: &str = "a text with half of a character";
+
+/// What each turn of the loop does that `block` ends with. What a loop declares, and its other labels, are around it.
+fn turn_of(block: &mut Block) -> Option<&mut Block> {
+    match &mut block.last_mut()?.kind {
+        StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. } => Some(body),
+        StmtKind::Block(inner) | StmtKind::Labeled { body: inner, .. } => turn_of(inner),
+        _ => None,
     }
 }
 
 /// The label of a single turn of a loop that has a label.
 fn next_turn(label: &str) -> Name {
     format!("next turn of {label}").into()
+}
+
+fn is_super_call(statement: &Stmt) -> bool {
+    matches!(&statement.kind, StmtKind::Expr(Expr { kind: ExprKind::Call { callee, .. }, .. })
+        if matches!(&callee.kind, ExprKind::Name(name) if &**name == "super"))
 }
 
 fn member(at: Position, object: Expr, name: &str) -> Expr {
@@ -1253,6 +1465,11 @@ fn member(at: Position, object: Expr, name: &str) -> Expr {
 
 fn call(callee: Expr, arguments: Vec<Item>) -> ExprKind {
     ExprKind::Call { callee: Box::new(callee), arguments, optional: false }
+}
+
+/// Whether it is about the end of a process, the one event of it that needs no Node.
+fn is_exit(call: &ast::CallExpression) -> bool {
+    matches!(call.arguments.first(), Some(ast::Argument::StringLiteral(event)) if event.value == "exit")
 }
 
 /// The name in `object.name`.
@@ -1318,11 +1535,4 @@ fn element_of(at: Position, kind: ExprKind, properties: Vec<Entry>, key: Expr) -
         field(at, "props", ExprKind::Object(properties)),
         field(at, "key", key.kind),
     ])
-}
-
-fn texts_of(template: &ast::TemplateLiteral) -> Vec<Name> {
-    let text = |part: &ast::TemplateElement| {
-        part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
-    };
-    template.quasis.iter().map(text).collect()
 }

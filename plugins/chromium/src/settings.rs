@@ -1,5 +1,7 @@
 //! What a page sees of the world around it: its screen, language, place, permissions and connection.
 
+use std::mem;
+
 use everytest_plugin_sdk::{PluginError, Result};
 use everytest_web::{
     NO_SERVICE_WORKERS,
@@ -9,9 +11,46 @@ use serde_json::{Value, json};
 
 use crate::{cdp::ContextId, page::Page, tab::NO_SCRIPTS};
 
+/// What nearly all sessions of a run want the same, and what takes the place of an earlier one.
+pub fn usual(settings: &Settings) -> Settings {
+    Settings {
+        viewport: settings.viewport,
+        screen: settings.screen,
+        device_scale_factor: settings.device_scale_factor,
+        is_mobile: settings.is_mobile,
+        user_agent: settings.user_agent.clone(),
+        locale: settings.locale.clone(),
+        ..Settings::default()
+    }
+}
+
 impl Page {
+    /// Gives a page that nobody has asked for yet what the next session will most likely want.
+    pub async fn guess(&self, settings: Settings, context: &ContextId) -> Result<()> {
+        self.apply(&settings, context).await?;
+        *self.guessed.lock().unwrap() = Settings { follows_requests: false, ..settings };
+        Ok(())
+    }
+
+    /// Whether a session that wants this replaces all that the page was given. Nothing is taken back: the browser says that
+    /// the page has its own size again before it has.
+    pub fn suits(&self, settings: &Settings) -> bool {
+        let guessed = self.guessed.lock().unwrap();
+        (guessed.viewport.is_none() || settings.viewport.is_some())
+            && (guessed.user_agent.is_none() || settings.user_agent.is_some())
+            && (guessed.locale.is_none() || settings.locale.is_some())
+    }
+
     pub async fn apply(&self, settings: &Settings, context: &ContextId) -> Result<()> {
+        let guessed = mem::take(&mut *self.guessed.lock().unwrap());
         let mut sent = Vec::new();
+        let rest;
+        let settings = if guessed == usual(settings) {
+            rest = Settings { viewport: None, user_agent: None, locale: None, ..settings.clone() };
+            &rest
+        } else {
+            settings
+        };
         if let Some(viewport) = &settings.viewport {
             self.set_screen(settings.device_scale_factor.unwrap_or(1.0), settings.is_mobile);
             sent.push(self.set_viewport(viewport, settings.screen.as_ref()));
@@ -21,10 +60,8 @@ impl Page {
             sent.push(self.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
         if settings.user_agent.is_some() || settings.locale.is_some() {
-            let agent = match &settings.user_agent {
-                Some(agent) => agent.clone(),
-                None => self.user_agent().await?,
-            };
+            // An empty one leaves the browser its own.
+            let agent = settings.user_agent.as_deref().unwrap_or_default();
             let details = settings.user_agent.as_deref().map(|agent| describe_agent(agent, settings.is_mobile));
             let agent = json!({ "userAgent": agent, "acceptLanguage": settings.locale, "userAgentMetadata": details });
             sent.push(self.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));

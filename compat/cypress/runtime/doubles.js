@@ -7,6 +7,7 @@ const nameable = (double, kind) => {
     as(name) {
       if (typeof name !== 'string' || !name) stop(`\`cy.${kind}.as()\` cannot be passed an empty string.`);
       double.__alias = name;
+      double.inLog?.set({ alias: name, aliasType: 'agent' });
       double.named?.(name);
       state.aliases.set(name, { chain: [double] });
       if (state.context) state.context[name] = double;
@@ -30,9 +31,12 @@ const nameable = (double, kind) => {
   return double;
 };
 const boxes = {
-  stub: (...given) => nameable(box.stub(...given), 'stub'),
-  spy: (...given) => nameable(box.spy(...given), 'spy'),
-  restore: () => box.restore(),
+  stub: (...given) => journal.double(() => logDouble(nameable(box.stub(...given), 'stub'), 'stub', given[0])),
+  spy: (...given) => journal.double(() => logDouble(nameable(box.spy(...given), 'spy'), 'spy', given[0])),
+  restore() {
+    box.restore();
+    forgetLog();
+  },
 };
 
 const time = {
@@ -75,12 +79,20 @@ const time = {
     get now() {
       return time.clock?.now;
     },
-    tick: (ms = 0) => time.clock.tick(ms),
+    tick(ms = 0) {
+      const now = time.clock.tick(ms);
+      logDone('tick', `${ms}ms`, { ...time.shown(), Ticked: `${ms} milliseconds` });
+      return now;
+    },
     setSystemTime: (now) => time.clock.setSystemTime(now),
-    restore: () => time.restore(),
+    restore() {
+      logDone('restore', '', time.shown());
+      time.restore();
+    },
     uninstall: () => time.restore(),
     details: () => ({ now: time.clock?.now, methods: time.options?.functions }),
   },
+  shown: () => ({ Now: time.clock?.now, 'Methods replaced': time.options?.functions ?? ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }),
   restore() {
     this.leave();
     Object.assign(this, { clock: null, options: null, window: null, document: null });
@@ -93,7 +105,9 @@ parent('clock', function (now, functions) {
   if (now && typeof now === 'object') now = undefined;
   if (functions && !Array.isArray(functions)) functions = undefined;
   if (now !== undefined && typeof now !== 'number') stop(`\`cy.clock()\` only accepts a number or a \`Date\` object for its first argument. You passed: \`${describeSubject(now)}\``);
-  this.keeps = time.options ? time.given : time.start({ now: now ?? 0, functions });
+  const isNew = !time.options;
+  this.keeps = isNew ? time.start({ now: now ?? 0, functions }) : time.given;
+  if (isNew) logDone('clock', '', time.shown());
   state.aliases.set('clock', { chain: [this.keeps] });
   state.context.clock = this.keeps;
 });

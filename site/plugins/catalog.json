@@ -23,7 +23,7 @@
       "about": "Installs your app on an emulator and uses it the way a person does. Every test gets a fresh copy of the app.",
       "needs": "macOS or Linux, with the Android SDK",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ androidOptions: { app: 'build/app-debug.apk' } });", "", "test('keeps the address', async ({ android }) => {", "  await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');", "  await android.getByRole('button', { name: 'Save' }).tap();", "  await android.launch();", "  await expect(android.getByText('me@studio')).toBeVisible();", "});"],
-      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
+      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["leavesRunning", "Leave the app as it is when the test ends"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
     },
     {
       "id": "ios", "picture": "ios", "name": "iPhone and iPad", "program": "everytest-ios", "fixture": "ios", "guide": "ios", "actions": true, "tags": ["phone", "mobile", "simulator", "xcode", "app", "ios"],
@@ -42,7 +42,7 @@
       "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"], ["shown", "Opens the windows on the screen, which double clicks and drag and drop need"], ["display", "On Linux: <code>x11</code>, or <code>wayland</code>"]] }
     },
     {
-      "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "postgres", "postgresql", "mysql", "mariadb", "sql", "db", "s3"],
+      "id": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "postgres", "postgresql", "mysql", "mariadb", "sql", "db", "s3"],
       "summary": "What is in an SQLite, Postgres or MySQL database, and what your app writes to it.",
       "about": "Fills an SQLite, Postgres or MySQL database, runs statements, and waits until your app has written a row. Every test gets a database of its own.",
       "needs": "macOS, Linux",
@@ -50,7 +50,7 @@
       "options": { "under": "databaseOptions", "list": [["server", "Where every test gets a database of its own: a server that runs already, an image to start one from, or <code>postgres</code>, <code>mysql</code> or <code>mariadb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
     },
     {
-      "id": "redis", "picture": "database", "name": "Redis", "program": "everytest-redis", "fixture": "redis", "guide": "redis", "actions": true, "tags": ["redis", "valkey", "cache", "queue", "keys", "s3"],
+      "id": "redis", "name": "Redis", "program": "everytest-redis", "fixture": "redis", "guide": "redis", "actions": true, "tags": ["redis", "valkey", "cache", "queue", "keys", "s3"],
       "summary": "What your app keeps in Redis or Valkey.",
       "about": "Puts keys into Redis or Valkey, runs commands, and waits until your app has written a value. Every test gets an empty database.",
       "needs": "macOS, Linux",
@@ -58,7 +58,7 @@
       "options": { "under": "redisOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>redis</code> or <code>valkey</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all that is at the url before each test"]] }
     },
     {
-      "id": "mongodb", "picture": "database", "name": "MongoDB", "program": "everytest-mongodb", "fixture": "mongodb", "guide": "mongodb", "actions": true, "tags": ["mongodb", "mongo", "documents", "nosql", "db", "s3"],
+      "id": "mongodb", "name": "MongoDB", "program": "everytest-mongodb", "fixture": "mongodb", "guide": "mongodb", "actions": true, "tags": ["mongodb", "mongo", "documents", "nosql", "db", "s3"],
       "summary": "What is in MongoDB, and what your app writes to it.",
       "about": "Adds documents to MongoDB, runs commands, and waits until your app has written a document. Every test gets a database of its own.",
       "needs": "macOS, Linux",
@@ -66,7 +66,7 @@
       "options": { "under": "mongodbOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>mongodb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all documents at the url before each test"]] }
     },
     {
-      "id": "rabbitmq", "picture": "database", "name": "RabbitMQ", "program": "everytest-rabbitmq", "fixture": "rabbitmq", "guide": "rabbitmq", "actions": true, "tags": ["rabbitmq", "amqp", "queue", "messages", "events"],
+      "id": "rabbitmq", "name": "RabbitMQ", "program": "everytest-rabbitmq", "fixture": "rabbitmq", "guide": "rabbitmq", "actions": true, "tags": ["rabbitmq", "amqp", "queue", "messages", "events"],
       "summary": "What your app sends through RabbitMQ.",
       "about": "Sends messages through RabbitMQ, and waits until your app has sent or got one, without taking it from the queue. Every test gets a virtual host of its own.",
       "needs": "macOS, Linux",
@@ -74,7 +74,7 @@
       "options": { "under": "rabbitmqOptions", "list": [["server", "A server that runs already, or an image to start one from"], ["management", "Where the management plugin of that server is, if not at port 15672"]] }
     },
     {
-      "id": "kafka", "picture": "database", "name": "Kafka", "program": "everytest-kafka", "fixture": "kafka", "guide": "kafka", "actions": true, "tags": ["kafka", "topic", "queue", "messages", "events"],
+      "id": "kafka", "name": "Kafka", "program": "everytest-kafka", "fixture": "kafka", "guide": "kafka", "actions": true, "tags": ["kafka", "topic", "queue", "messages", "events"],
       "summary": "What your app sends through Kafka.",
       "about": "Sends messages through Kafka, and waits until your app has sent one. Every test gets a broker without topics.",
       "needs": "macOS, Linux",
@@ -82,7 +82,7 @@
       "options": { "under": "kafkaOptions", "list": [["server", "An image to start brokers from"], ["url", "The address of a broker that runs already, which one test at a time uses"]] }
     },
     {
-      "id": "mail", "picture": "page", "name": "E-mail", "program": "everytest-mail", "fixture": "mail", "guide": "mail", "actions": true, "tags": ["mail", "email", "smtp", "sign-up", "link"],
+      "id": "mail", "name": "E-mail", "program": "everytest-mail", "fixture": "mail", "guide": "mail", "actions": true, "tags": ["mail", "email", "smtp", "sign-up", "link"],
       "summary": "The mails your app sends.",
       "about": "Catches the mails your app sends, so that a test can read them and follow their links. Every test gets a mail server of its own, and nothing is delivered.",
       "needs": "macOS, Linux",
@@ -90,7 +90,7 @@
       "options": { "under": "mailOptions", "list": [["port", "Where to listen, for an app that was started before the test"]] }
     },
     {
-      "id": "s3", "picture": "database", "name": "Object storage", "program": "everytest-s3", "fixture": "s3", "guide": "s3", "actions": true, "tags": ["s3", "s3", "files", "bucket", "upload"],
+      "id": "s3", "name": "Object storage", "program": "everytest-s3", "fixture": "s3", "guide": "s3", "actions": true, "tags": ["s3", "s3", "files", "bucket", "upload"],
       "summary": "The files your app keeps in S3, or in what speaks like it.",
       "about": "Puts files into object storage, reads them, and waits until your app has written one. Every test gets a bucket of its own.",
       "needs": "macOS, Linux",

@@ -1,21 +1,27 @@
-//! Reaches the machine that a server of EveryTest gave a run, through that server.
+//! Reaches the machine that a server of EveryTest gave a run: by itself, if the server says how, or else through that server.
 //!
-//! What the program there writes comes as the body of one long answer; what it is to read goes up as one request after the other.
+//! Through the server, what the program there writes comes as the body of one long answer; what it is to read goes up as one
+//! request after the other.
 
-use std::{env, fs, io::ErrorKind, path::PathBuf, sync::Mutex as Held, time::Duration};
+mod socket;
+
+use std::{sync::Mutex as Held, time::Duration};
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
-    connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Start, Target, WRITE},
-    from_json, serve, to_json,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
+    connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
+    from_json, is_here,
+    machines::Reach,
+    serve, settings, to_json,
 };
-use reqwest::{Client, RequestBuilder, Response, redirect::Policy};
+use futures_util::StreamExt;
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 /// How long the server may take to answer.
@@ -27,20 +33,22 @@ const SILENCE: Duration = Duration::from_secs(15);
 /// How much goes up in one request at most, and how many parts wait for it.
 const MOST: usize = 4 << 20;
 const PARTS: usize = 64;
+/// Between two questions whether a machine is on.
+const PAUSE: Duration = Duration::from_millis(100);
 
 struct Cloud;
 
-/// What the command wrote down for its run.
+/// Where the machine of a run is: at a server, which gives it to whoever has the key.
 #[derive(Deserialize)]
 struct Pass {
     server: String,
+    run: String,
     key: String,
 }
 
 struct Machine {
     http: Client,
     pass: Pass,
-    run: String,
     events: Events,
     input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     running: Held<Vec<JoinHandle<()>>>,
@@ -55,6 +63,13 @@ struct Refusal {
 struct Heard {
     state: String,
     why: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OnMachine {
+    is_on: bool,
+    why: Option<String>,
+    reach: Option<Reach>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +95,14 @@ impl Plugin for Cloud {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("server", "The address of the server"),
+            ("run", "The run whose machine it is"),
+            ("key", "A key of the run's project, or what proves the job of a CI service"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         Vec::new()
     }
@@ -90,9 +113,18 @@ impl Plugin for Cloud {
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
         let Target { options, .. } = from_json(config)?;
-        let run = options.get("host").and_then(|host| host.as_str()).unwrap_or_default().to_owned();
-        let http = Client::builder().connect_timeout(PATIENCE).redirect(Policy::none()).build().map_err(PluginError::internal)?;
-        let machine = Machine { http, pass: pass(&run)?, run, events, input: Mutex::default(), running: Held::default() };
+        let pass: Pass = serde_json::from_value(options.into())
+            .map_err(|error| PluginError::invalid(format!("the machine of a run needs `server`, `run` and `key`: {error}")))?;
+        if pass.run.is_empty() || !pass.run.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')) {
+            return Err(PluginError::invalid("`run` has to be the id of a run, such as r_…"));
+        }
+        let http = client(&pass.server)
+            .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(PATIENCE)
+            .redirect(Policy::none())
+            .build()
+            .map_err(PluginError::internal)?;
+        let machine = Machine { http, pass, events, input: Mutex::default(), running: Held::default() };
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;
         let Heard { state, why } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
@@ -125,19 +157,10 @@ impl Plugin for Cloud {
     }
 }
 
-/// How to get to the machine of `run`.
-fn pass(run: &str) -> Result<Pass> {
-    if run.is_empty() || !run.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')) {
-        return Err(PluginError::invalid("cloud needs a run, such as cloud://r_…; `everytest check --on everytest` begins one"));
-    }
-    let settings = env::var_os("XDG_CONFIG_HOME").filter(|path| !path.is_empty()).map(PathBuf::from);
-    let settings = settings.or_else(|| Some(env::home_dir()?.join(".config")));
-    let settings = settings.ok_or_else(|| PluginError::invalid("there is no home directory"))?;
-    let text = fs::read(settings.join("everytest/cloud").join(format!("{run}.json"))).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => PluginError::invalid("this run is over, or another computer began it"),
-        _ => PluginError::internal(error),
-    })?;
-    serde_json::from_slice(&text).map_err(PluginError::internal)
+/// What asks `address`. On this computer it does not go through a proxy.
+fn client(address: &str) -> ClientBuilder {
+    let is_here = Url::parse(address).is_ok_and(|url| url.host_str().is_some_and(is_here));
+    if is_here { Client::builder().no_proxy() } else { Client::builder() }
 }
 
 fn lost(error: reqwest::Error) -> PluginError {
@@ -146,7 +169,10 @@ fn lost(error: reqwest::Error) -> PluginError {
 
 /// The answer to `request`. An error is `invalid` if it is of no use to ask again.
 async fn answered(request: RequestBuilder) -> Result<Response> {
-    let answer = request.send().await.map_err(lost)?;
+    accepted(request.send().await.map_err(lost)?).await
+}
+
+async fn accepted(answer: Response) -> Result<Response> {
     let status = answer.status();
     if status.is_success() {
         return Ok(answer);
@@ -159,27 +185,56 @@ async fn answered(request: RequestBuilder) -> Result<Response> {
 
 impl Machine {
     fn post(&self, path: &str) -> RequestBuilder {
-        self.http.post(format!("{}/v1/runs/{}/{path}", self.pass.server, self.run)).bearer_auth(&self.pass.key)
+        self.http.post(format!("{}/v1/runs/{}/{path}", self.pass.server, self.pass.run)).bearer_auth(&self.pass.key)
+    }
+
+    /// How to get to the machine without the server, once it is on. Until then it says what it waits for.
+    async fn reach(&self) -> Result<Option<Reach>> {
+        let mut told = None;
+        loop {
+            let answer = self.post("reach").timeout(PATIENCE).send().await.map_err(lost)?;
+            // An older server does not know the question. If it is the run that it does not know, it says so next.
+            if answer.status() == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            let answer = accepted(answer).await?.bytes().await.map_err(lost)?;
+            let OnMachine { is_on, why, reach } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
+            if is_on {
+                return Ok(reach);
+            }
+            if why.is_some() && why != told {
+                told.clone_from(&why);
+                self.events.emit(SAID, to_json(&Said { text: why.unwrap_or_default() })?);
+            }
+            sleep(PAUSE).await;
+        }
     }
 
     async fn start(&self, start: Start) -> Result<()> {
-        let body = serde_json::to_vec(&start).map_err(PluginError::internal)?;
-        let begun = async {
-            let mut answer = answered(self.post("shells").header("content-type", "application/json").body(body)).await?;
-            let mut lines = Lines::default();
-            let line = lines.next(&mut answer).await?;
-            let Shell { shell } = serde_json::from_slice(&line).map_err(PluginError::internal)?;
-            Ok::<_, PluginError>((answer, lines, shell))
-        };
-        let begun = timeout(PATIENCE_FOR_START, begun).await;
-        let (answer, lines, shell) = begun.map_err(|_| PluginError::closed("the machine does not start a program"))??;
+        let late = |_| PluginError::closed("the machine does not start a program");
         let (input, parts) = mpsc::channel(PARTS);
-        *self.input.lock().await = Some(input);
-        let up = self.post(&format!("shells/{shell}")).timeout(PATIENCE * 2);
         let events = self.events.clone();
-        let running = [tokio::spawn(pass_down(answer, lines, events.clone())), tokio::spawn(pass_up(up, parts, events))];
+        let running = if let Some(reach) = timeout(PATIENCE_FOR_START, self.reach()).await.map_err(late)?? {
+            let (up, down) = socket::open(reach, &start).await?.split();
+            [tokio::spawn(socket::pass_down(down, events)), tokio::spawn(socket::pass_up(up, parts))]
+        } else {
+            let (answer, lines, shell) = timeout(PATIENCE_FOR_START, self.shell(start)).await.map_err(late)??;
+            let up = self.post(&format!("shells/{shell}")).timeout(PATIENCE * 2);
+            [tokio::spawn(pass_down(answer, lines, events.clone())), tokio::spawn(pass_up(up, parts, events))]
+        };
+        *self.input.lock().await = Some(input);
         self.running.lock().unwrap().extend(running);
         Ok(())
+    }
+
+    /// Starts it through the server.
+    async fn shell(&self, start: Start) -> Result<(Response, Lines, String)> {
+        let body = serde_json::to_vec(&start).map_err(PluginError::internal)?;
+        let mut answer = answered(self.post("shells").header("content-type", "application/json").body(body)).await?;
+        let mut lines = Lines::default();
+        let line = lines.next(&mut answer).await?;
+        let Shell { shell } = serde_json::from_slice(&line).map_err(PluginError::internal)?;
+        Ok((answer, lines, shell))
     }
 }
 

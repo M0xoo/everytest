@@ -12,7 +12,7 @@ use everytest_plugin_sdk::{
     connection::Target,
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json, serve,
-    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, Read, Restore, WRITE, Write},
+    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, ROOM, Read, Restore, WRITE, Write},
     to_json,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -52,6 +52,8 @@ impl Entries {
         let connection = Connection::open(file)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         is_known(&connection, "main")?;
+        // Only does something in a new file.
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         connection.execute_batch(TABLES)?;
         connection.pragma_update(None, "user_version", FORMAT)?;
         Ok(Self(Mutex::new(connection)))
@@ -131,10 +133,30 @@ impl Entries {
 
     fn drop(&self, prefix: &str) -> rusqlite::Result<()> {
         let connection = self.0.lock().unwrap();
-        connection.execute("DELETE FROM files WHERE name >= ?1 AND substr(name, 1, length(?1)) = ?1", [prefix])?;
+        connection.execute(
+            "DELETE FROM files WHERE name >= ?1 AND name < ?1 || char(0x10ffff) AND substr(name, 1, length(?1)) = ?1",
+            [prefix],
+        )?;
+        // Gives the room back to the disk, one page with each step.
+        let mut giving = connection.prepare("PRAGMA incremental_vacuum")?;
+        let mut pages = giving.query([])?;
+        while pages.next()?.is_some() {}
         // Until then the file beside the database still has what was removed.
         connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
+}
+
+/// How many bytes the disk of this file still takes.
+#[cfg(unix)]
+fn room(entries: &Entries) -> Option<u64> {
+    let file = entries.0.lock().unwrap().path().filter(|file| !file.is_empty())?.to_owned();
+    let disk = rustix::fs::statvfs(file).ok()?;
+    Some(disk.f_bavail * disk.f_frsize)
+}
+
+#[cfg(not(unix))]
+fn room(_: &Entries) -> Option<u64> {
+    None
 }
 
 fn bring_back(connection: &mut Connection, replace: bool) -> rusqlite::Result<()> {
@@ -198,6 +220,8 @@ impl Plugin for Storage {
             action(KEEP, ActionKind::Act, "Keeps a file"),
             action(FETCH, ActionKind::Read, "What is in a file"),
             action(DROP, ActionKind::Act, "Removes the files whose names begin alike"),
+            action(COPY, ActionKind::Read, "Writes a copy of everything to a new file"),
+            action(RESTORE, ActionKind::Act, "Brings back what a copy has"),
         ]
     }
 
@@ -235,6 +259,7 @@ impl Plugin for Storage {
             }
             DROP => to_json(&entries.drop(&from_json::<Drop>(params)?.prefix).map_err(told)?),
             COPY => to_json(&entries.copy(&from_json::<Copy>(params)?.file).map_err(told)?),
+            ROOM => to_json(&room(entries)),
             RESTORE => {
                 let Restore { file, replace } = from_json(params)?;
                 to_json(&entries.restore(&file, replace).map_err(|error| PluginError::invalid(error.to_string()))?)

@@ -185,7 +185,7 @@ pub async fn screenshot(
 ) -> Flow<Value> {
     let options = match given {
         Value::Object(given) => given.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     };
     let path = options.get("path").and_then(Value::as_text).map(|path| world.directory.join(&**path));
     let mut asked = snapshots::picture(world, &options, &[])?;
@@ -283,7 +283,7 @@ impl Page {
                 ask("evaluate", own(world, EXPECT_MULTIPLE, "elements[0]", Value::Undefined)?).await?;
             }
             if !paths.is_empty() {
-                let paths: Vec<_> = paths.iter().map(|path| world.directory.join(&***path)).collect();
+                let paths: Vec<_> = paths.iter().map(|path| snapshots::normal(&world.directory.join(&***path))).collect();
                 if let Some(missing) = paths.iter().find(|path| !path.exists()) {
                     return Err(Stop::error(format!("{title}: there is no file {}", missing.display())));
                 }
@@ -292,7 +292,7 @@ impl Page {
             let content = |file: &Value| match file.field("buffer").as_host::<Bytes>() {
                 Some(content) => Ok(json!({
                     "name": file.field("name").to_text(), "type": file.field("mimeType").to_text(),
-                    "content": web::to_base64(&content.0),
+                    "content": web::to_base64(&content.content()),
                 })),
                 None => Err(Stop::error(format!("{title}: a file needs a path, or a name, a mimeType and a buffer"))),
             };

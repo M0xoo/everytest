@@ -62,6 +62,31 @@ pub async fn run_with(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     said(arguments, within(LONGEST, arguments, process.wait_with_output()).await?)
 }
 
+/// Ends an app without `simctl`, as the apps of a simulator are processes of the Mac.
+pub fn kill(udid: &str, pid: u64) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
+    // The app may be gone, and its number be that of another program by now.
+    if program(pid).is_some_and(|path| path.contains(&format!("/{udid}/"))) {
+        // SAFETY: it takes two numbers.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// The path of what runs as this process.
+#[cfg(target_os = "macos")]
+fn program(pid: libc::pid_t) -> Option<String> {
+    let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: it writes at most as much as the buffer is long.
+    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(length).ok().filter(|length| *length > 0)?);
+    String::from_utf8(path).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn program(_: libc::pid_t) -> Option<String> {
+    None
+}
+
 fn said(arguments: &[&str], output: Output) -> Result<Vec<u8>> {
     if output.status.success() {
         return Ok(output.stdout);
@@ -128,6 +153,32 @@ mod tests {
     use everytest_plugin_sdk::ErrorCode;
 
     use super::*;
+
+    /// The app of the next test, which runs a copy of this program.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "it only ends when it is ended"]
+    fn sleeps() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kills_only_what_runs_in_the_simulator() {
+        let folder = env::temp_dir().join(format!("everytest-kill-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("PHONE")).unwrap();
+        let app = folder.join("PHONE/app");
+        std::fs::copy(env::current_exe().unwrap(), &app).unwrap();
+        let mut running =
+            std::process::Command::new(&app).args(["--exact", "simctl::tests::sleeps", "--ignored"]).spawn().unwrap();
+        let pid = running.id().into();
+        kill("OTHER", pid);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(running.try_wait().unwrap().is_none());
+        kill("PHONE", pid);
+        assert!(!running.wait().unwrap().success());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[tokio::test]
     async fn names_the_command_that_hangs() {

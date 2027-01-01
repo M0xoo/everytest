@@ -3,7 +3,7 @@ title: Write a connection
 description: Teach EveryTest another way to reach a machine. A connection starts a program there and passes bytes both ways.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A connection does one thing: it starts a program on another machine and passes bytes in both directions. Files, results and everything else travel through that, and EveryTest takes care of them.
 
@@ -122,7 +122,7 @@ Events have no `id`. They say which session they are about. Pieces can have any 
 | Event | `data` | When |
 |---|---|---|
 | `data` | `{ "data": "aGVsbG8K" }` | The program wrote this to its stdout, in base64. Send it at once and in order |
-| `said` | `{ "text": "…" }` | The program wrote this to its stderr, or your tunnel has something to say. Shown when connecting fails |
+| `said` | `{ "text": "…" }` | The program wrote this to its stderr, or your tunnel has something to say. Shown when connecting fails or takes long |
 | `ended` | `{ "code": 0 }` | The program ended. Comes after its last `data` |
 | `ended` | `{ "lost": "build-box is gone" }` | The connection could not be made, or broke. The text says why |
 
@@ -133,6 +133,8 @@ Events have no `id`. They say which session they are about. Pieces can have any 
 
 A program that was ended by a signal has the code 128 + the number of the signal, as in a shell. If something that it started still holds its stdout open, do not wait for that: send `ended` a second after the program ended.
 
+If it takes long until the program runs, say what you are doing: after 30 seconds without a word, EveryTest gives up.
+
 If the program is not there, the machine's shell says so on its stderr. Pass that on as `said`, and then `ended`: EveryTest uses it to find out what the machine runs.
 
 ## When the connection breaks
@@ -141,13 +143,42 @@ You need not connect again. Send `ended` with `lost`, and EveryTest opens a new 
 
 A cable that was pulled out says nothing. You need not notice that: the program over there sends a sign of life every 2 seconds, and EveryTest closes a session in which no `data` came for 15 seconds. If your tunnel can check its own connection, let it, as it can say better what is wrong.
 
+## A machine for each run
+
+A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/):
+
+```yaml everytest.yml
+sandbox:
+  machine: { plugin: ./tools/our-machines.mjs, memory: 4096 }
+```
+
+- Every session is a new machine, of which nothing is left once `close` is answered.
+- Refuse an option that you do not know, and a limit that you cannot hold, with the code `invalid`. EveryTest shows your message and runs nothing.
+- Two more actions, both optional. Answer `unsupported` to those you do not have:
+
+| | |
+|---|---|
+| `check` | Whether this computer can start your machines. If not, fail with the reason. `everytest sandbox` asks this |
+| `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
+
+- When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
+- If you list your options, list `from` as well, or EveryTest neither keeps nor asks for a machine.
+- `hello` can also have `about`: one line about your sandbox that people read before each run.
+
+It need not be a machine. A plugin whose `kinds` have `connection`, `sandbox` and `stays` gives each run a place in which files are still there the next time. The sandbox of a run without `machine` is such a plugin, called `folder`. For one of these:
+
+- EveryTest does not call `keep`. Each step of `setup` runs again only when it has to.
+- Set the variable `EVERYTEST_PLACE` for the program that you start, to a name with no `/` in it that no other run has at the time. EveryTest keeps the project's files apart by it. Give a run the same name as the last one if you can, as its setup is there.
+- After `close`, a failed test may go on waiting in it, for `everytest check` to carry on. Do not end what the program left running.
+- `start` also has `here`: the same program and its arguments, for those that start it on this computer without a shell.
+
 ## Check it
 
 ```sh
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after ten minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after 15 minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
 - says which options it has
 - refuses an action it does not know
@@ -160,6 +191,14 @@ What comes after the plugin are its options, as in `machines.yml`. Numbers, `tru
 - tells the end of a program, after its last byte
 - ends the program when its session is closed
 - carries on a run after your plugin was killed three times
+
+Instead of the last two, for a sandbox it sees whether your plugin:
+
+- can start one on this computer
+- keeps two at once apart
+- begins as new each time, or, with `stays`, has the same files the next time
+- goes on from what it kept, without what was changed after that
+- leaves nothing running after `close`, and when it is killed
 
 ## Use it
 
@@ -177,3 +216,43 @@ EveryTest asks once in a terminal whether it may run your plugin, also if it is 
 All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 
 The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.
+
+## The machine of a server
+
+With [`--on everytest`](/docs/server/) a server gives each run a machine. Our plugin `cloud` reaches it, and yours can take its place:
+
+```yaml machines.yml
+everytest:
+  machines: server
+  connection: { plugin: ./tools/our-way.mjs }
+```
+
+It is a connection like any other. Besides what you write there, its `options` have:
+
+| | |
+|---|---|
+| `server` | The address of the server, such as `https://tests.acme.com` |
+| `run` | The id of the run |
+| `key` | What lets this run in. Keep it out of files, errors and what you print |
+
+List them in `hello` as well. The least work is to start `everytest-cloud`, which is next to `everytest`, and to pass on each line. To do it all yourself, ask the server where the machine is, for each program that is to run there:
+
+```http
+POST /v1/runs/<run>/reach
+Authorization: Bearer <key>
+```
+
+The answer is `{ "is_on": false }` until the machine is on, so ask again half a second later. Then it has `reach`:
+
+```json
+{ "is_on": true, "reach": { "url": "https://…", "headers": { "…": "…" } } }
+```
+
+Open a WebSocket to `url` with those `headers`. First send a text, `{ "command": "…" }`. From then on, messages in bytes are the stdin of the program, and its stdout on the way back. The machine also sends texts:
+
+- `{ "said": "…" }` is what the program wrote to its stderr.
+- `{ "ended": { "code": 0 } }` is the last one.
+
+A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`.
+
+If there is no `reach` although the machine is on, only the server can reach it. Leave those machines to `everytest-cloud`.

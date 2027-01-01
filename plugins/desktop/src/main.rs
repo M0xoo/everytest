@@ -7,10 +7,14 @@ mod app;
 mod ax;
 #[cfg(target_os = "macos")]
 mod crash;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod film;
 #[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod picture;
 #[cfg(target_os = "macos")]
 mod process;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -37,8 +41,16 @@ fn main() -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     keys::learn();
     #[cfg(windows)]
-    windows::get_ready()?;
+    let has_an_app = windows::hidden::is_there()?;
+    #[cfg(windows)]
+    if has_an_app {
+        windows::get_ready()?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    #[cfg(windows)]
+    if !has_an_app {
+        return runtime.block_on(everytest_plugin_sdk::serve(windows::copies::Copies::default()));
+    }
     let served = runtime.block_on(everytest_plugin_sdk::serve(session::Desktop));
     #[cfg(windows)]
     windows::leave(served);

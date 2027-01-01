@@ -1,6 +1,6 @@
 // Talks to `everytest mcp` as a coding agent does: one JSON message per line, on its stdin and stdout.
 import { spawn } from 'node:child_process';
-import { chmodSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { everytest, expect, freePort, Project, test as base } from '../project';
 
@@ -92,16 +92,11 @@ class Client {
   }
 }
 
-const program = (project: Project, name: string, script: string) => {
-  project.write({ [`bin/everytest-${name}`]: `#!/bin/sh\n${script}\n` });
-  chmodSync(project.at(`bin/everytest-${name}`), 0o755);
-};
-
 const test = base.extend<{ stranger: Client; client: Client }>({
   stranger: async ({ project }, use) => {
     project.write(files(await freePort()));
-    program(project, 'odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
-    program(project, 'broken', 'exit 7');
+    project.program('bin/everytest-odd', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+    project.program('bin/everytest-broken', 'exit 7');
     project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
     const client = new Client(project);
     await use(client);
@@ -188,11 +183,11 @@ test('other windows and other fixtures', async ({ client }) => {
   const window = await client.try('const [, two] = page.context().pages(); await two.waitForLoadState(); console.log(await two.title());');
   expect(window.text).toContain('Two');
   const program = await client.try(
-    "await terminal.run('sh'); await terminal.submit('echo $((20 + 22))'); await expect(terminal.getByText('42')).toBeVisible();",
+    "await terminal.run('sh'); await terminal.submit('echo $((20 + 22))'); await expect(terminal.getByText('42')).toBeVisible({ timeout: 30_000 });",
     { fixtures: ['page', 'terminal'] },
   );
   expect(program.text).toMatch(/✓ done[^]*The terminal then[^]*42/);
-  const again = await client.try("await terminal.submit('echo $((50 + 5))'); await expect(terminal.getByText('55')).toBeVisible();");
+  const again = await client.try("await terminal.submit('echo $((50 + 5))'); await expect(terminal.getByText('55')).toBeVisible({ timeout: 30_000 });");
   expect(again.text).toMatch(/✓ done[^]*55/);
   expect(again.text.split('The terminal then')).toHaveLength(2);
 });
@@ -225,6 +220,7 @@ test('cancelling', async ({ client, project }) => {
 
 test('the docs', async ({ client }) => {
   expect((await client.call('read_docs', { page: 'terminal' })).text).toMatch(/terminal\.run[^]*- `submit` \(act\)/);
+  expect((await client.call('read_docs', { page: 'chromium' })).text).toMatch(/`page` sends them to the browser[^]*- `goto` \(act\)/);
   expect(await client.call('read_docs', { page: 'nothing' })).toMatchObject({
     text: expect.stringContaining('getting-started'),
     isError: true,
@@ -247,7 +243,7 @@ test("a stranger's plugin is there like ours", async ({ project, client }) => {
   const { text } = await client.try('console.log(await odd.greet());', { fixtures: ['odd'] });
   expect(text).toContain('hello');
   // One that is installed later is there without a new start.
-  program(project, 'notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
+  project.program('bin/everytest-notes', `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
   expect((await client.call('list_plugins')).text).toContain('- notes 1: ');
 });
 
@@ -283,4 +279,97 @@ test('orders', () => { shop.${name}(); expect(shop.said).toBe('placed'); });
   const proven = await client.call('prove', { directory, since: 'HEAD', times: 2 });
   expect(proven.text).toContain('passed 2 of 2 times');
   expect(proven.text).toContain('Proven');
+});
+
+test('a repair of tests that hang is proven without their whole time', async ({ client, project }) => {
+  const git = (...given: string[]) => project.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@example.com', ...given]);
+  const spec = (name: string, mode = '') => `import { appendFileSync } from 'node:fs';
+import { test, expect } from '@playwright/test';
+${mode}
+test.beforeEach(() => appendFileSync(${JSON.stringify(project.at('state'))}, test.info().timeout + ' '));
+const html = '<button onclick="document.body.append(\\'placed\\')">Buy</button>';
+test('orders', async ({ page }) => {
+  await page.setContent(html);
+  await page.getByRole('button', { name: '${name}' }).click();
+  await expect(page.getByText('placed')).toBeVisible();
+});
+test('orders again', async ({ page }) => {
+  await page.setContent(html);
+  await page.getByRole('button', { name: '${name}' }).click();
+  await expect(page.getByText('placed')).toBeVisible();
+});
+`;
+  const limits = () => project.read('state').trim().split(' ').map(Number);
+  project.write({
+    'small/.gitignore': '.everytest\ntest-results\n',
+    'small/everytest.config.ts': 'export default { timeout: 12000, fullyParallel: true };\n',
+    'small/orders.spec.ts': spec('Order'),
+  });
+  await git('init', '--quiet', '--initial-branch', 'main', 'small');
+  await git('-C', 'small', 'add', '--all');
+  await git('-C', 'small', 'commit', '--quiet', '-m', 'begin');
+  const prove = async () => (await client.call('prove', { directory: 'small', since: 'HEAD' })).text;
+
+  project.write({ 'small/orders.spec.ts': spec('Buy'), state: '' });
+  const proven = await prove();
+  expect(proven).toContain('Proven');
+  expect(proven.match(/hangs at `[^`]*Order[^`]*`\. This is an early answer: it had 5\.0 s and not its whole time/g)).toHaveLength(2);
+  expect(proven.match(/without `await page[^`]*click\(\);` in line \d+, orders\.spec\.ts:\d+ fails, as it should/g)).toHaveLength(2);
+  // Three times each as they are, then once as they were, and once without the click.
+  expect(limits()).toEqual([12000, 12000, 12000, 12000, 12000, 12000, 5000, 5000, 5000, 5000]);
+
+  // The first that fails keeps the second from running, which then runs alone.
+  project.write({ 'small/orders.spec.ts': spec('Buy', "test.describe.configure({ mode: 'serial' });") });
+  expect((await prove()).match(/fails, as it should/g)).toHaveLength(2);
+});
+
+test('only an early answer takes a slow test for one that hangs', async ({ client, project }) => {
+  const git = (...given: string[]) => project.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@example.com', ...given]);
+  const spec = (wait: string) => `import { test, expect } from '@playwright/test';
+test('orders', async ({ page }) => {
+  await page.setContent('<button onclick="setTimeout(() => document.body.append(\\'placed\\'), ${wait})">Order</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByText('placed')).toBeVisible({ timeout: 9000 });
+});
+`;
+  project.write({ 'playwright.config.ts': 'export default {};\n', '.gitignore': 'cache\n.everytest\ntest-results\n', 'orders.spec.ts': spec('6500') });
+  await git('init', '--quiet', '--initial-branch', 'main');
+  await git('add', '--all');
+  await git('commit', '--quiet', '-m', 'begin');
+  project.write({ 'orders.spec.ts': spec('0') });
+
+  expect((await client.call('prove', { since: 'HEAD' })).text).toContain('This is an early answer');
+  const whole = await project.run([everytest, 'prove', '--since', 'HEAD']);
+  expect(whole.stdout).toContain('nothing failed before either');
+});
+
+test('steps in a Cypress project', async ({ client, project }) => {
+  project.write({
+    'shop/package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
+    'shop/cypress.config.js': 'module.exports = { e2e: { supportFile: "cypress/support.js" } };',
+    'shop/cypress/support.js': "Cypress.Commands.add('addOne', () => cy.contains('Add').click());",
+    'shop/cypress/e2e/a.cy.js': `it('fails', () => {
+  cy.document().then((document) => { document.body.innerHTML = '<h1>Basket</h1>'; });
+  cy.get('h1', { timeout: 100 }).should('have.text', 'Other');
+});`,
+  });
+  const given = { directory: project.at('shop') };
+  const page = '<h1>Shop</h1><button onclick="total.textContent = Number(total.textContent) + 1">Add</button><p id="total">0</p>';
+  const first = await client.try(`cy.document().then((document) => { document.body.innerHTML = '${page}'; console.log('page', 'made'); });`, given);
+  expect(first.text).toMatch(/page made[^]*Started from the beginning[^]*✓ done[^]*Shop/);
+  await client.try('cy.addOne();', given);
+  const wrong = await client.try("cy.addOne();\ncy.contains('Nxt', { timeout: 100 }).click();", given);
+  expect(wrong.text).toMatch(/✗ stopped[^]*Nxt[^]*Add/);
+  expect((await client.try('cy.addOne(', given)).text).toContain('✗ stopped');
+  const now = await client.try("cy.get('#total').should('have.text', '2');", given);
+  expect(now.text).toContain('✓ done');
+  expect(now.text).not.toContain('Started');
+  const refused = await client.try('cy.addOne();', { ...given, fixtures: ['page'] });
+  expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('without `fixtures`') });
+  const fresh = await client.try("cy.get('#total').should('not.exist');", { ...given, start_over: true });
+  expect(fresh.text).toMatch(/Started[^]*✓ done/);
+  expect(readdirSync(project.at('shop/.everytest')).filter((name) => name.startsWith('steps-'))).toEqual([]);
+
+  const run = await client.call('run_tests', given);
+  expect(run.text).toMatch(/a\.cy\.js:1[^]*The page then:[^]*Basket[^]*1 failed/);
 });

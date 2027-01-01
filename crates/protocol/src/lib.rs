@@ -4,6 +4,7 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod agent;
 pub mod ci;
 pub mod connection;
 pub mod event;
@@ -15,6 +16,7 @@ pub mod report;
 pub mod secrets;
 pub mod sign_in;
 pub mod storage;
+pub mod studio;
 
 use std::io::ErrorKind;
 
@@ -144,6 +146,8 @@ pub mod phase {
     pub const REQUEST: &str = "request";
     /// It reacts to input, or runs a script or a command for the test.
     pub const HANDLE: &str = "handle";
+    /// The detail when the app did not answer an action, which may have had no effect then. The step says so.
+    pub const UNANSWERED: &str = "the app did not answer in time";
 
     // The test's.
     /// A pause of a fixed length.
@@ -181,6 +185,9 @@ pub struct Manifest {
     /// What it is besides something to test, such as [`connection::KIND`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// For a sandbox: what people read about it before a run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
     /// What can be set where it is named. EveryTest then refuses everything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<Setting>>,
@@ -304,6 +311,18 @@ pub struct Typed {
     pub is_secret: bool,
 }
 
+/// The event that says where a text is about to go, as soon as that is known. It has a [`Destination`].
+pub const TYPING_INTO: &str = "typing_into";
+
+/// A step that fails or hangs has no [`Typed`]. With this its report can still show what is no secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Destination {
+    /// All of what the action types.
+    pub text: String,
+    /// Whether that is where a password goes.
+    pub is_secret: bool,
+}
+
 /// What a session begins with when a test asked for the fixture.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -346,6 +365,12 @@ pub const FILM: &str = "film";
 
 /// Ends that. With a path that lacks an extension it writes the video there, and answers the path with one.
 pub const END_FILM: &str = "endFilm";
+
+/// Whether a host, as addresses have it, is this computer. No proxy can lead there.
+pub fn is_here(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+    bare.eq_ignore_ascii_case("localhost") || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
 
 /// Only EveryTest calls these, and not a test.
 pub fn is_internal(action: &str) -> bool {
@@ -446,6 +471,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_this_computer() {
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "127.8.0.1", "[::1]", "::1"] {
+            assert!(is_here(host), "{host}");
+        }
+        for host in ["localhost.acme.com", "192.168.0.1", "0.0.0.0", "[::2]", ""] {
+            assert!(!is_here(host), "{host}");
+        }
+    }
 
     #[tokio::test]
     async fn frames_round_trip_without_touching_payloads() {

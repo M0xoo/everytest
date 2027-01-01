@@ -27,3 +27,8 @@ test('goes through history as far as it is told to', async ({ page }) => {
   await expect(page.getByLabel('Name')).toBeVisible();
   await expect(page.goBack({ timeout: 500 })).rejects.toThrow();
 });
+
+test('goes to an address of this computer without a protocol', async ({ page }) => {
+  await page.goto('localhost:4197/form');
+  await expect(page).toHaveURL('http://localhost:4197/form');
+});

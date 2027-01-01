@@ -14,6 +14,7 @@ everytest-maestro.workspace = true
 everytest-playwright.workspace = true
 everytest-protocol.workspace = true
 flate2.workspace = true
+foldhash.workspace = true
 httpdate.workspace = true
 hyper.workspace = true
 indexmap.workspace = true
@@ -33,8 +34,14 @@ url.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webpki-root-certs.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -1,14 +1,10 @@
 // A plugin is a program of somebody else. Whatever it does, a test fails with the reason, and the other tests run.
-import { chmodSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect, Project, test } from '../project';
 
 const greets = (title: string) => `test('${title}', async ({ odd }) => { expect(await odd.greet()).toBe('hello'); });\n`;
 
-const install = (project: Project, script: string) => {
-  project.write({ 'bin/everytest-odd': `#!/bin/sh\n${script}\n` });
-  chmodSync(project.at('bin/everytest-odd'), 0o755);
-};
+const install = (project: Project, script: string) => project.program('bin/everytest-odd', script);
 
 test.beforeEach(({ project }) => {
   install(project, `exec node '${join(__dirname, 'suites/plugin.mjs')}'`);
@@ -51,6 +47,7 @@ test.describe('a plugin that does not start', () => {
   });
 
   test('as it is killed', async ({ project }) => {
+    test.skip(process.platform === 'win32', 'Windows has no signals');
     install(project, 'kill -9 $$');
     expect((await project.check()).stdout).toContain('the odd plugin failed: it was stopped by signal 9');
   });

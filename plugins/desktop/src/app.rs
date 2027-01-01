@@ -5,6 +5,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::PathBuf,
     sync::{Arc, Mutex},
+    thread,
     time::Duration,
 };
 
@@ -19,7 +20,9 @@ use tokio::{
 use crate::{
     ax::{self, Known, Mouse, Node},
     crash,
+    film::Camera,
     keys::Key,
+    picture,
     process::Process,
     seen::{Seen, meet},
     start::Start,
@@ -32,6 +35,9 @@ const ENDS_WITHIN: Duration = Duration::from_secs(2);
 const ACTS_WITHIN: Duration = Duration::from_millis(200);
 /// How long to wait before looking again.
 const PAUSE: Duration = Duration::from_millis(15);
+/// How long an app may take to say which window is in front, for a picture and for one of many.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
+const GLANCES_WITHIN: Duration = Duration::from_millis(100);
 /// Deeper than any app goes that has no mistake in what it tells.
 const DEEPEST: usize = 100;
 
@@ -118,6 +124,16 @@ impl App {
         crash::told_of(self.pid).await
     }
 
+    pub fn camera(&self) -> Camera {
+        let pid = self.pid;
+        let mut last = None;
+        Box::new(move || {
+            // While the app is busy, it is still the same window.
+            last = ax::front(pid, GLANCES_WITHIN).or(last.take());
+            picture::take(last.clone().or_else(|| ax::some_front(pid)))
+        })
+    }
+
     pub fn logs(&self) -> String {
         std::fs::read(&self.log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
     }
@@ -183,13 +199,40 @@ impl App {
     pub async fn open_menu(&self, element: usize) -> Result<()> {
         let seen = self.last_seen();
         let area = seen.screen.elements.get(element).map(|element| element.area).unwrap_or_default();
-        self.use_first(seen.at(area.middle(), Some(element)), "AXShowMenu").await
+        let nodes = seen.at(area.middle(), Some(element));
+        let mouse = self.mouse(&nodes)?;
+        // With AXShowMenu the app would not hear what the menu is for.
+        let open = move || {
+            let has_menu = nodes.iter().any(|node| node.can("AXShowMenu"));
+            if has_menu {
+                mouse.right_click(area.middle());
+            }
+            has_menu
+        };
+        act(open).await?.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
     }
 
-    /// The first of the nodes that can do it does it.
-    async fn use_first(&self, nodes: Vec<Node>, action: &'static str) -> Result<()> {
-        let used = act(move || nodes.iter().any(|node| node.can(action) && node.perform(action))).await?;
-        used.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
+    /// Waits until a menu is closed, as an app only does then what was chosen in it.
+    async fn closes(&self, menu: Node, owner: Node) -> Result<()> {
+        let root = self.root.clone();
+        let end = Instant::now() + ANSWERS_WITHIN;
+        let closes = move || {
+            while owner.know().is_some_and(|known| known.children.contains(&menu)) {
+                if Instant::now() > end {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            // It has done that before the first answer by the time of the second.
+            let _ = root.windows().is_some() && root.windows().is_some();
+            true
+        };
+        // An app that answers nothing is at it.
+        let is_closed = timeout(ANSWERS_WITHIN * 2, spawn_blocking(closes)).await.unwrap_or(Ok(true));
+        is_closed
+            .map_err(PluginError::internal)?
+            .then_some(())
+            .ok_or_else(|| PluginError::invalid("the menu stays open, so it is not known whether the app does what was chosen"))
     }
 
     async fn focused(&self) -> Result<Option<Node>> {
@@ -393,6 +436,7 @@ impl Look {
             is_editable,
             is_secret: known.subrole == "AXSecureTextField",
             is_scrollable: known.role == "AXScrollArea",
+            ..Element::default()
         });
         // Web pages say so as well as the field in them, once the app is in front.
         let mut around = parent.filter(|_| is_focused);
@@ -500,6 +544,15 @@ impl Driver for App {
         if is_slider.is_some() {
             return Ok(true);
         }
+        let knows = |node: &Node, role| node.know().filter(|known| known.role == role);
+        let menu = match &*nodes {
+            [item, menu, owner, ..]
+                if knows(item, "AXMenuItem").is_some_and(|item| item.children.is_empty()) && knows(menu, "AXMenu").is_some() =>
+            {
+                Some((menu.clone(), owner.clone()))
+            }
+            _ => None,
+        };
         let mouse = self.mouse(&nodes);
         let point = *from;
         let touch = move || {
@@ -518,6 +571,12 @@ impl Driver for App {
                 if takes_text {
                     // Some can be written to without ever having the focus.
                     let has_focus = node.turn_on("AXFocused") && node.know().is_some_and(|known| known.is_focused);
+                    // That of a page may do something when it is clicked, such as open a calendar. Without the focus, it would
+                    // also choose all its text.
+                    let is_of_page = nodes.iter().any(|node| is(node, "AXWebArea"));
+                    if is_of_page && node.can("AXPress") && !node.perform("AXPress") {
+                        mouse?.click(point, 1);
+                    }
                     return Ok((!has_focus).then(|| node.clone()));
                 }
                 if (node.can("AXPress") && node.perform("AXPress")) || (is_row && node.turn_on("AXSelected")) {
@@ -529,6 +588,9 @@ impl Driver for App {
         };
         if let Some(used) = act(touch).await? {
             *self.used.lock().unwrap() = used?;
+        }
+        if let Some((menu, owner)) = menu {
+            self.closes(menu, owner).await?;
         }
         Ok(true)
     }
@@ -547,13 +609,16 @@ impl Driver for App {
         let mouse = self.mouse(&self.last_seen().at(*from, finger.on))?;
         let path = finger.path.clone();
         let root = self.root.clone();
-        let drag = move || {
-            mouse.drag(&path);
-            root.windows().is_some()
-        };
+        let drag = move || (mouse.drag(&path), root.windows().is_some());
+        let (is_sure, answers) = spawn_blocking(drag).await.map_err(PluginError::internal)?;
         // An app that hands something to other apps waits for the pointer, which is not ours to move.
-        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(true).ok_or_else(|| {
-            PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
+        if !answers {
+            return Err(PluginError::invalid(
+                "the app began to drag something that other apps can take, which only the real pointer can drop",
+            ));
+        }
+        is_sure.then_some(true).ok_or_else(|| {
+            PluginError::invalid("the app let go of what was dragged on the way, so it is not known where it was dropped")
         })
     }
 
@@ -610,11 +675,14 @@ impl Driver for App {
     }
 
     async fn picture(&self) -> Result<Vec<u8>> {
-        let window = ax::window_numbers(self.pid).into_iter().next();
-        let window = window.ok_or_else(|| PluginError::invalid("the app has no window"))?;
+        let pid = self.pid;
+        let front = spawn_blocking(move || ax::front(pid, ANSWERS_WITHIN).or_else(|| ax::some_front(pid)))
+            .await
+            .map_err(PluginError::internal)?;
+        let front = front.ok_or_else(|| PluginError::invalid("the app has no window"))?;
         let file = self.log.with_extension("png");
         let taken = Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-o", "-t", "png", "-l", &window.to_string()])
+            .args(["-x", "-o", "-t", "png", "-l", &front.window.to_string()])
             .arg(&file)
             .output();
         let said = taken.await.map_err(PluginError::internal)?;

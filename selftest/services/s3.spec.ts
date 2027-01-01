@@ -1,7 +1,7 @@
 // Object storage: a server that runs, and one in a container.
 import { expect, test } from '../project';
 import { checkWithout } from './outside';
-import { containers, has, killed, leaks } from './shared';
+import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_S3;
 const image = process.env.SELFTEST_S3_IMAGE ?? 'versity/versitygw:v1.12.0';
@@ -82,12 +82,12 @@ for (const [name, server] of [['a container', image], ['a server that runs', add
 test('a container goes away with a plugin that is killed', async ({ project }) => {
   test.skip(!(await has(project, 'docker')), 'docker is not installed');
   // That of the test before may still be going away.
-  await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
+  await gone(project, () => containers(project), 30_000);
   project.write({ 'everytest.config.ts': config(`server: '${image}'`), 'a.spec.ts': HOLDS });
   const run = killed(project, 'everytest-s3');
   await expect.poll(() => containers(project), { timeout: 60_000 }).not.toBe('');
   expect((await run).said).toContain('the s3 plugin failed');
-  await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
+  await gone(project, () => containers(project), 30_000);
 });
 
 test.describe('on a server that runs', () => {

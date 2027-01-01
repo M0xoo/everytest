@@ -9,8 +9,9 @@ const FILE = join(import.meta.dirname, 'board.json');
 const PLATFORMS = ['web', 'android', 'iphone', 'mac', 'windows', 'linux', 'electron', 'terminal', 'api', 'database'];
 const MODES = { first: 'first run', next: 'later runs', failure: 'after a repair' };
 
-export const rowId = ({ platform, suite, tool, mode, atOnce }) =>
-  [platform, suite, tool, mode, atOnce].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
+/** The web suites run on Linux, and some on Windows too. */
+export const rowId = ({ platform, suite, tool, mode, atOnce, machine }) =>
+  [platform, suite, tool, mode, atOnce, ...(platform === 'web' && machine === 'windows' ? [machine] : [])].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
 
 export function median(values) {
   const sorted = values.toSorted((a, b) => a - b);
@@ -56,10 +57,10 @@ const isLong = ({ isProject, suite }) => Boolean(isProject || suite.endsWith(', 
 function sharedIn(row) {
   if (row.platform !== 'web') return '–';
   if (!row.shared) return 'not measured';
-  const { everytest, differ, ...shared } = row.shared;
+  const { everytest, differ, orders, ...shared } = row.shared;
   if (differ.length && row.same[0] === row.same[1]) return `does not count, need a clean browser: ${differ.join(', ')}`;
   const { word, isSpeed } = judge({ ...row, ...shared, total: { ...row.total, everytest } });
-  return isSpeed ? `${total(everytest)}, ${word}, not tried in another order` : word;
+  return isSpeed ? `${total(everytest)}, ${word}${orders === undefined ? ', not tried in another order' : ''}` : word;
 }
 
 function browserIn({ platform, browser }) {

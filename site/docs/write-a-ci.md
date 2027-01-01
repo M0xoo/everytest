@@ -3,7 +3,7 @@ title: Write a way in for CI
 description: Let the jobs of any CI service send their runs to a server of EveryTest, without a key that somebody has to keep.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A CI service can give each job a token that says which repository it belongs to. An [`everytest server`](/docs/server/) asks a plugin whether such a token is a true one. The plugin `oidc` does that for GitHub Actions, GitLab and every other service that speaks OpenID Connect. For anything else, write a plugin.
 
@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-ci.mjs key=anything
 
 The first command writes a plugin in JavaScript for a CI service that signs its tokens with a key. The second one checks it as far as that goes without a job: above all that it refuses a token that nobody signed. Then try it with a server and a real job.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

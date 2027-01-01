@@ -7,6 +7,7 @@ use std::{
     env, fmt, fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
+    slice,
 };
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,7 @@ struct Agreed {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Question {
     name: String,
-    checksum: String,
+    checksums: Vec<String>,
     what: String,
 }
 
@@ -62,10 +63,28 @@ impl Question {
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
             return Err(Error::Setup(format!("{} was not run", self.name)));
         }
+        self.agree()
+    }
+
+    /// What somebody has to agree to, where no terminal asks them.
+    pub fn what(&self) -> &str {
+        &self.what
+    }
+
+    /// Remembers a yes.
+    pub fn agree(self) -> Result<()> {
         let (store, mut agreed) = agreed()?;
-        agreed.checksums.push(self.checksum);
+        agreed.checksums.extend(self.checksums);
         write(&store, &agreed)
     }
+}
+
+/// Forgets that somebody agreed to run it.
+pub fn take_back(named: &Named<'_>) -> Result<()> {
+    let (store, mut agreed) = agreed()?;
+    let checksum = hash(named.content);
+    agreed.checksums.retain(|known| *known != checksum);
+    write(&store, &agreed)
 }
 
 /// What was agreed to on this computer, and where that is written.
@@ -77,10 +96,24 @@ fn agreed() -> Result<(PathBuf, Agreed)> {
 
 /// Makes sure that the user agreed to run it, asking if there is someone to ask.
 pub fn agree(named: &Named<'_>) -> Result<()> {
-    match check(named, env::var_os("CI").is_some()) {
-        Err(Error::Asks(question)) => question.ask(),
-        checked => checked,
+    agree_to_all(slice::from_ref(named))
+}
+
+/// The same for several at once, with one question.
+pub fn agree_to_all(all: &[Named<'_>]) -> Result<()> {
+    let mut asked: Option<Question> = None;
+    for named in all {
+        match (check(named, env::var_os("CI").is_some()), &mut asked) {
+            (Err(Error::Asks(question)), Some(asked)) => {
+                asked.name += &format!(", {}", question.name);
+                asked.checksums.extend(question.checksums);
+                asked.what += &format!("\n  {}", question.what);
+            }
+            (Err(Error::Asks(question)), None) => asked = Some(question),
+            (checked, _) => checked?,
+        }
     }
+    asked.map_or(Ok(()), Question::ask)
 }
 
 /// Whether it may run: it was agreed to on this computer, or is in the lock file where nobody can be asked.
@@ -106,7 +139,7 @@ pub fn check(named: &Named<'_>, goes_by_lock: bool) -> Result<()> {
     let has_changed =
         if known.is_some_and(|known| known != checksum) { ", which is not the version in the lock file" } else { "" };
     let what = format!("{} names a program of its own{has_changed}:\n\n    {}\n", named.by.display(), named.name);
-    Err(Error::Asks(Question { name: named.name.to_owned(), checksum, what }))
+    Err(Error::Asks(Question { name: named.name.to_owned(), checksums: vec![checksum], what }))
 }
 
 /// Writes what runs to the lock file.

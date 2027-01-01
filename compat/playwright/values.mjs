@@ -59,9 +59,16 @@ function unpack(packed, handles = []) {
   return visit(packed);
 }
 
-/** The source of an expression that calls what the test passed: a function, a method, or an expression. */
+/** The source of an expression that calls what the test passed: a function, a method, an expression, or statements. */
 function callable(code) {
-  if (typeof code !== 'function') return `(() => (${code}\n))`;
+  if (typeof code !== 'function') {
+    try {
+      new Function(`(${code}\n)`);
+      return `(() => (${code}\n))`;
+    } catch {
+      return `(() => (0, eval)(${JSON.stringify(String(code))}))`;
+    }
+  }
   const source = String(code);
   for (const candidate of [source, `function ${source}`, source.replace(/^async\s+/, 'async function ')]) {
     try {

@@ -92,7 +92,15 @@ async function make() {
   });
 
   // Plugins
-  const card = p => `<a class="card" href="{{root}}plugins/${p.id}/" data-find="${escape([p.name, p.summary, p.fixture, ...p.tags].join(' ').toLowerCase())}"><span class="pic"><img src="{{root}}plugins/${p.picture}.webp" alt="" width="640" height="440"></span><h2>${p.name}</h2><p>${p.summary}</p><code>${p.program}</code></a>`;
+  // A service has no screen, so it shows what EveryTest has printed about it. `site/shots/services.sh` keeps that.
+  const said = p => {
+    const [check, ...lines] = read(`plugins/${p.id}.txt`).trimEnd().split('\n'), at = lines.findIndex(line => line.startsWith('Received:'));
+    const soft = text => escape(text).replace(/,(?=\S)/g, ',<wbr>').replace(/\)\./g, ')<wbr>.'), row = (line, name) => `<span>${name ? `<i>${name}</i> ` : ''}${soft(line.trim())}</span>`;
+    const received = [lines[at].slice(9), ...lines.slice(at + 1)].filter(line => line.trim());
+    return { check: `<span><b>✗</b> ${soft(check.replace(/ failed$/, ''))}</span>`, rest: `${row(lines[0].slice(9), 'Expected')}<span><i>Received</i></span><em>${received.map(line => row(line)).join('')}</em>` };
+  };
+  const shown = p => p.picture ? `<img src="{{root}}plugins/${p.picture}.webp" alt="" width="640" height="440">` : '';
+  const card = p => `<a class="card" href="{{root}}plugins/${p.id}/" data-find="${escape([p.name, p.summary, p.fixture, ...p.tags].join(' ').toLowerCase())}">${p.picture ? `<span class="pic">${shown(p)}</span>` : `<pre class="printed" aria-hidden="true">${said(p).rest}</pre>`}<h2>${p.name}</h2><p>${p.summary}</p></a>`;
   page('plugins/index.html', { title: 'Plugins · EveryTest', description: 'What EveryTest can test today, and how to add your own.', here: 'plugins', kind: 'catalog', script: '<script type="module" src="{{root}}catalog.js"></script>', body: read('src/plugins.html').replace('{{cards}}', () => catalog.plugins.map(card).join('')) });
   const KINDS = [['select', 'Find'], ['act', 'Do'], ['expect', 'Check'], ['read', 'Read']];
   for (const p of catalog.plugins) {
@@ -103,7 +111,7 @@ async function make() {
       reference = `<section class="ref"><h2>Everything it can do</h2>${KINDS.map(([kind, word]) => { const some = actions.filter(a => a.kind === kind); return `<div class="kind"><h3>${word}</h3><dl class="facts">${some.map(a => `<div><dt><code>${kind === 'expect' ? '' : '.'}${a.name}</code></dt><dd>${rich(a.description)}</dd></div>`).join('')}</dl></div>`; }).join('')}</section>`;
     } else reference = `<section class="ref"><h2>Everything it can do</h2>${p.areas.map(([word, items]) => `<div class="kind"><h3>${word}</h3><dl class="facts">${items.map(([a, b]) => `<div><dt><code>${a}</code></dt><dd>${b}</dd></div>`).join('')}</dl></div>`).join('')}</section>`;
     page(`plugins/${p.id}/index.html`, { title: `${p.name} plugin · EveryTest`, description: p.summary, here: 'plugins', kind: 'plugin', body: `<main class="wrap"><a class="back" href="{{root}}plugins/">All plugins</a>
-<div class="intro"><div><h1>${p.name}</h1><p class="lede">${p.about}</p><dl class="meta"><div><dt>Fixture</dt><dd><code>${p.fixture}</code></dd></div><div><dt>Program</dt><dd><code>${p.program}</code></dd></div><div><dt>Runs on</dt><dd>${p.needs}</dd></div></dl><a class="btn" href="{{root}}docs/${p.guide}/">Read the guide</a></div><div class="pic"><img src="{{root}}plugins/${p.picture}.webp" alt="" width="640" height="440"></div></div>
+<div class="intro"><div><h1>${p.name}</h1><p class="lede">${p.about}</p><dl class="meta"><div><dt>Fixture</dt><dd><code>${p.fixture}</code></dd></div><div><dt>Program</dt><dd><code>${p.program}</code></dd></div><div><dt>Runs on</dt><dd>${p.needs}</dd></div></dl><a class="btn" href="{{root}}docs/${p.guide}/">Read the guide</a></div>${p.picture ? `<div class="pic">${shown(p)}</div>` : `<pre class="printed">${said(p).check}${said(p).rest}</pre>`}</div>
 <section class="use"><h2>A test</h2><figure class="code"><pre class="ts">${lines(p.example.join('\n'), 'ts')}</pre></figure></section>
 <section class="use"><h2>Options</h2><div><p>Set them in <code>use</code>, in your config or with <code>test.use()</code>${p.options.under ? `, as <code>${p.options.under}</code>` : ''}.</p><dl class="facts">${p.options.list.map(([a, b]) => `<div><dt><code>${a}</code></dt><dd>${b}</dd></div>`).join('')}</dl></div></section>
 ${reference}</main><div class="wrap">{{footer}}</div>` });
@@ -112,17 +120,18 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
 
   if (shows('compare')) {
     const comparison = 'EveryTest against other test tools, on the same tests and the same machine: the times, and where we lose.';
-    page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), read('src/compare.html'), GITHUB)) });
+    page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), JSON.parse(readFileSync(join(here, '../bench/board.json'), 'utf8')), read('src/compare.html'), GITHUB)) });
     index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
   }
 
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, phone and desktop apps, with the databases, queues and mails behind them, tested the same way.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look).replace('{{order}}', () => order(lines, GITHUB)))) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name) && (name !== 'compare.css' || shows('compare')))) cpSync(join(here, 'src', file), join(out, file));
+  cpSync(join(here, 'src/fonts'), join(out, 'fonts'), { recursive: true });
   for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));
   cpSync(join(here, '../container/compose.yml'), join(out, 'compose.yml'));
   for (const file of readdirSync(join(here, 'shots')).filter(name => name.endsWith('.webp'))) cpSync(join(here, 'shots', file), join(out, 'shots', file));
-  cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
+  cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !/\.(json|txt)$/.test(file) });
   await build({ entryPoints: ['home', 'site', 'catalog', 'picture', ...(shows('compare') ? ['compare'] : [])].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
   console.log(`${pages.length} docs pages, ${catalog.plugins.length} plugins`);
 }
@@ -130,7 +139,7 @@ rmSync(out, { recursive: true, force: true });
 await make();
 
 if (process.argv.includes('--serve')) {
-  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
+  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' };
   let soon;
   for (const folder of ['src', 'docs', 'plugins']) watch(join(here, folder), () => { clearTimeout(soon); soon = setTimeout(() => make().catch(console.error), 80); });
   const port = Number(process.env.PORT ?? 4180);

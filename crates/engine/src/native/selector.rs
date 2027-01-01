@@ -320,7 +320,7 @@ pub fn find(world: &World, method: &str, arguments: &[Value]) -> Flow<Option<(Ve
     let first = arguments.first().cloned().unwrap_or_default();
     let options = match arguments.get(1) {
         Some(Value::Object(object)) => object.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     };
     let value = first.to_json().unwrap_or_default();
     let exact = options.get("exact").is_some_and(Value::is_true);

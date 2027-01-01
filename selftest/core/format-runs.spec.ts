@@ -1,5 +1,6 @@
 // Test files whose plugin runs the tests itself, as the program of another test tool does.
 import { createHash } from 'node:crypto';
+import { normalize } from 'node:path';
 import { everytest, expect, freePort, Project, test } from '../project';
 
 const TOOL = './tools/sums.mjs';
@@ -65,8 +66,8 @@ function set(project: Project, sums: string, ...edits: [string, string][]) {
 test('its tests run beside the usual ones, and the plugin passes its checks', async ({ project }) => {
   set(project, '1 + 1 = 2\n2 + 2 = 5\nskip 1 + 1 = 3\n3 + 3 = 6\n');
   const { said, exitCode } = await project.check();
-  expect(said).toContain('✓ tests/all.sums:1 › sums › 1 + 1 = 2');
-  expect(said).toContain('✗ tests/all.sums:2 › sums › 2 + 2 = 5');
+  expect(said).toContain(normalize('✓ tests/all.sums:1 › sums › 1 + 1 = 2'));
+  expect(said).toContain(normalize('✗ tests/all.sums:2 › sums › 2 + 2 = 5'));
   expect(said).toContain('that is 4');
   expect(said).toMatch(/>\s+2 \| 2 \+ 2 = 5/);
   expect(said).toContain('counting 3 + 3 = 6');
@@ -99,7 +100,7 @@ for (const [what, edit, reason] of [
   test(`a plugin that ${what} fails the test`, async ({ project }) => {
     set(project, '1 + 1 = 2\n', edit);
     const { said, exitCode } = await project.check();
-    expect(said).toContain('✗ tests/all.sums:1 › sums › 1 + 1 = 2');
+    expect(said).toContain(normalize('✗ tests/all.sums:1 › sums › 1 + 1 = 2'));
     expect(said).toContain(reason);
     expect(said).toContain('1 failed, 1 passed');
     expect(exitCode).toBe(1);

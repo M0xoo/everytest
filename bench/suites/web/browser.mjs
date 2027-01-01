@@ -1,4 +1,4 @@
-// Which browser opened a page, as the system tells it and not the tool that started it. Linux only.
+// Which browser opened a page, as the system tells it and not the tool that started it. Linux and Windows only.
 import { spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
 
@@ -6,8 +6,23 @@ const say = (command, ...args) => spawnSync(command, args, { encoding: 'utf8' })
 const programOf = (pid) => say('sudo', '-n', 'readlink', `/proc/${pid}/exe`);
 const versions = new Map();
 
+/** Starting PowerShell takes a second, so each process is asked about once. */
+function onWindows(from, port) {
+  const connection = new RegExp(`:${from}\\s+\\S+:${port}\\s+\\S+\\s+(\\d+)`);
+  const pid = connection.exec(say('netstat', '-ano', '-p', 'TCP'))?.[1];
+  if (!pid) return null;
+  if (!versions.has(pid)) {
+    const [program, version] = say('powershell', '-NoProfile', '-Command', `$p = (Get-Process -Id ${pid}).Path; $p; (Get-Item $p).VersionInfo.ProductVersion`).split(/\r?\n/);
+    // The headless shell has no version in its file, but says it.
+    const said = version || /\d+(\.\d+){3}/.exec(program ? say(program, '--version') : '')?.[0];
+    versions.set(pid, program ? `${basename(program, '.exe')} ${said ?? 'of unknown version'}` : null);
+  }
+  return versions.get(pid);
+}
+
 /** Program and version of the browser at the other end of a connection to `port`, or null. */
 export function browserAt(from, port, agent = '') {
+  if (process.platform === 'win32') return onWindows(from, port);
   if (process.platform !== 'linux') return null;
   const peer = /pid=(\d+)/.exec(say('sudo', '-n', 'ss', '-Htnp', `sport = :${from} and dport = :${port}`))?.[1];
   if (!peer) return null;

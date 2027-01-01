@@ -162,8 +162,8 @@ struct Routes {
     closed: bool,
     replies: HashMap<u64, Waiting>,
     sessions: HashMap<String, mpsc::UnboundedSender<Heard>>,
-    /// The connections to tabs that nobody has asked for yet, by target.
-    tabs: HashMap<String, Newcomer>,
+    /// The connections to tabs that nobody has asked for yet and their contexts, by target.
+    tabs: HashMap<String, (Option<String>, Newcomer)>,
     /// How many tabs are being opened right now, any of which may be one of the above.
     opening: usize,
     /// Who wants to know what happens in a browser context.
@@ -204,8 +204,7 @@ impl Routes {
             "Target.attachedToTarget" => {
                 let Attached { session_id: session, target_info, waiting_for_debugger } = event.parse().ok()?;
                 let Target { target_id: target, r#type: kind, url, browser_context_id, opener_id } = target_info;
-                let known = browser_context_id.and_then(|context| self.contexts.get(&context));
-                let is_of_rest = known.is_none();
+                let known = browser_context_id.as_ref().and_then(|context| self.contexts.get(context));
                 let news = known.or(self.rest.as_ref());
                 let window =
                     |opener| Newcomer { target: target.clone(), session: session.clone(), opener, is_old: !waiting_for_debugger };
@@ -213,13 +212,13 @@ impl Routes {
                     let _ = news?.send(News::Service(Service { target, session, url }));
                 } else if !waiting_for_debugger && !self.is_meeting {
                     // Somebody here asked for another connection to what is known already.
-                } else if opener_id.is_some() || (is_of_rest && self.opening == 0) {
+                } else if opener_id.is_some() || self.opening == 0 {
                     match news {
                         Some(news) => drop(news.send(News::Window(window(opener_id)))),
                         None => self.strays.push(session),
                     }
                 } else {
-                    self.tabs.insert(target.clone(), window(None));
+                    self.tabs.insert(target.clone(), (browser_context_id.clone(), window(None)));
                 }
             }
             "Target.detachedFromTarget" => self.leave(&event.parse::<Detached>().ok()?.session_id),
@@ -273,6 +272,8 @@ pub struct Cdp {
     next_id: AtomicU64,
     /// It once did not empty its cache in time. A busy Edge can take half a minute.
     pub keeps_cache: AtomicBool,
+    /// It has a window, and so the fonts of its user.
+    pub has_fonts: AtomicBool,
 }
 
 impl Cdp {
@@ -281,7 +282,13 @@ impl Cdp {
     pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (writer, outgoing) = mpsc::unbounded_channel();
         (
-            Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1), keeps_cache: AtomicBool::default() }),
+            Arc::new(Self {
+                writer,
+                routes: Mutex::default(),
+                next_id: AtomicU64::new(1),
+                keeps_cache: AtomicBool::default(),
+                has_fonts: AtomicBool::default(),
+            }),
             outgoing,
         )
     }
@@ -401,13 +408,13 @@ impl Cdp {
     /// The connection to a tab that was just created. Without a `target`, creating it failed.
     pub fn take_tab(&self, target: Option<&str>) -> Option<String> {
         let mut routes = self.routes.lock().unwrap();
-        let ours = target.and_then(|target| routes.tabs.remove(target));
+        let ours = target.and_then(|target| routes.tabs.remove(target)).map(|(_, tab)| tab);
         routes.opening -= 1;
         if routes.opening == 0 {
-            let others: Vec<_> = routes.tabs.drain().map(|(_, newcomer)| newcomer).collect();
-            for newcomer in others {
-                match &routes.rest {
-                    Some(rest) => drop(rest.send(News::Window(newcomer))),
+            let others: Vec<_> = routes.tabs.drain().map(|(_, other)| other).collect();
+            for (context, newcomer) in others {
+                match context.and_then(|context| routes.contexts.get(&context)).or(routes.rest.as_ref()) {
+                    Some(news) => drop(news.send(News::Window(newcomer))),
                     None => routes.strays.push(newcomer.session),
                 }
             }

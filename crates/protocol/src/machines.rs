@@ -3,10 +3,15 @@
 //! A session is one place that has machines, and `open` gets [`Target`](crate::connection::Target) with what `server.yml` has for
 //! it. The server chooses the name of a machine. So it can end one of which it never heard that it started.
 //!
-//! For runs to get onto the machines, the plugin also is a [`connection`](crate::connection): it has that among its `kinds` too,
-//! and `open` with the options of [`Machine`] is a way to one machine.
+//! For runs to get onto the machines, the plugin either says with [`REACH`] how whoever began the run gets to one alone, or it
+//! also is a [`connection`](crate::connection), and all bytes go through the server: it has that among its `kinds` too, and `open`
+//! with the options of [`Machine`] is a way to one machine. That needs one server that is always there.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+use crate::connection::Ended;
 
 /// What such a plugin has among the `kinds` of its manifest.
 pub const KIND: &str = "machines";
@@ -19,6 +24,9 @@ pub const OFFER: &str = "offer";
 pub const START: &str = "start";
 /// Gets [`Stop`], answers [`Stopped`]. A machine that is not there has stopped already.
 pub const STOP: &str = "stop";
+/// Gets [`Find`], answers [`Reach`]. It comes for each connection to a machine that is on. The code `unsupported` means that
+/// nobody can get to a machine alone.
+pub const REACH: &str = "reach";
 /// Gets [`List`], answers the names of all machines that are on or start.
 pub const LIST: &str = "list";
 
@@ -71,10 +79,13 @@ pub struct Wants {
     pub labels: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Started {
     /// Whether it can be used. If not, the server asks again a moment later.
     pub is_on: bool,
+    /// What it is waited for, for whoever began the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// What a [`Target`](crate::connection::Target) has as its options if it is one of these machines.
@@ -88,6 +99,36 @@ pub struct Machine {
 pub struct Stop {
     pub owner: String,
     pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Find {
+    pub owner: String,
+    pub name: String,
+}
+
+/// Where a machine takes a WebSocket for each program that is to run on it.
+///
+/// First it gets a text, a [`Start`](crate::connection::Start). From then on messages in bytes are the program's stdin, and its
+/// stdout on the way back. The machine also sends texts, each a [`Heard`]; at least one every 5 seconds, or it counts as gone.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Reach {
+    /// Begins with `https://`, or `http://` on this computer.
+    pub url: String,
+    /// What the request has to have besides, such as what lets it in. That should not last longer than some minutes.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Heard {
+    /// What the program wrote to its stderr.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// The last one, after all of stdout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

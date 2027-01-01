@@ -9,11 +9,13 @@ on:
       - container/**
       - crates/cli/**
       - crates/server/**
+      - plugins/containers/**
       - plugins/oauth/**
       - plugins/oidc/**
       - plugins/storage/**
       - scripts/release/**
       - selftest/container/**
+      - selftest/own-server.ts
   workflow_dispatch:
     inputs:
       push:
@@ -28,11 +30,13 @@ on:
       - container/**
       - crates/cli/**
       - crates/server/**
+      - plugins/containers/**
       - plugins/oauth/**
       - plugins/oidc/**
       - plugins/storage/**
       - scripts/release/**
       - selftest/container/**
+      - selftest/own-server.ts
 permissions:
   contents: read
 concurrency:
@@ -61,17 +65,22 @@ jobs:
         with:
           version: 0.17.1
           use-cache: false
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-zigbuild@0.24.1
       - run: rustup target add "$(node scripts/release/workspace.mjs triple ${{ matrix.system }})"
       - run: scripts/release/build.sh ${{ matrix.system }}
       - run: scripts/release/checksums.sh && container/pack.sh
-      - run: docker build --tag everytest-tried container
+      - run: |
+          version=$(target/dist/everytest-${{ matrix.system }}/everytest --version | cut -d' ' -f2)
+          docker build --build-arg "VERSION=$version" --build-arg "REVISION=$GITHUB_SHA" --tag everytest-tried container
       - name: It runs as a user without rights, and says where it comes from
         run: |
           [ "$(docker run --rm everytest-tried id -un)" = everytest ]
-          docker image inspect everytest-tried --format '{{json .Config.Labels}}' | grep -q '"org.opencontainers.image.licenses":"Apache-2.0"'
+          label() { docker image inspect everytest-tried --format "{{index .Config.Labels \"org.opencontainers.image.$1\"}}"; }
+          [ "$(label licenses)" = Apache-2.0 ]
+          [ "$(label revision)" = "$GITHUB_SHA" ]
+          [ "everytest $(label version)" = "$(docker run --rm everytest-tried everytest --version)" ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.push
         with:
@@ -124,7 +133,10 @@ jobs:
           pattern: tried-*
           merge-multiple: true
           path: target/dist
-      - run: scripts/release/checksums.sh && container/pack.sh
+      - id: programs
+        run: |
+          scripts/release/checksums.sh && container/pack.sh
+          echo "version=$(container/programs/amd64/bin/everytest --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -137,4 +149,7 @@ jobs:
           context: container
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            VERSION=${{ steps.programs.outputs.version }}
+            REVISION=${{ github.sha }}
           tags: ghcr.io/m0xoo/everytest:preview

@@ -1,0 +1,17 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- assertVisible: "Accessibility"
+- takeScreenshot:
+    path: row
+    cropOn: "Accessibility"
+- assertScreenshot:
+    path: row
+    thresholdPercentage: 99
+    cropOn: "Accessibility"
+- takeScreenshot: before
+- tapOn: "Accessibility"
+- assertVisible: "Display & Text Size"
+- assertScreenshot:
+    path: before.png
+    thresholdPercentage: 5

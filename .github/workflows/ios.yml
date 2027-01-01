@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/ios/**, crates/app-sdk/**, examples/ios/**, .github/workflows/ios.yml]
+  schedule:
+    # main itself, every night: it is tested, and it saves the caches that pull requests read
+    - cron: '7 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,16 +21,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p everytest-ios
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked -p everytest -p everytest-ios
       - run: app/build.sh
         working-directory: examples/ios
       # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
       - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios
       - if: ${{ !cancelled() }}
+        run: ../../target/release/everytest plugin check ios app=app/build/Shopping.app
+        working-directory: examples/ios
+      - if: ${{ !cancelled() }}
         run: ../../../../target/release/everytest check busy.spec.ts
         working-directory: plugins/ios/tests/busy
       # each run boots the simulator again, and only the first start after that can be starved
-      - run: for _ in 1 2; do ../../../../target/release/everytest check --no-session start.spec.ts || exit 1; done
+      - if: ${{ !cancelled() }}
+        run: for _ in 1 2; do ../../../../target/release/everytest check --no-session start.spec.ts || exit 1; done
         working-directory: plugins/ios/tests/busy
+      - if: ${{ !cancelled() }}
+        run: ../../../../target/release/everytest check
+        working-directory: plugins/ios/tests/home

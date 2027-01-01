@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     copy::{Copy, git_text},
-    prove::{Place, Runner, TIMES, left_main, place_in},
+    prove::{Hang, Place, Runner, TIMES, Wait, left_main, place_in},
 };
 
 /// Where the last case is, from the project.
@@ -33,6 +33,9 @@ pub struct Case {
     pub line: u32,
     /// The command that runs it again.
     pub again: String,
+    /// The config of that run, if one was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<PathBuf>,
     /// The steps up to the one that failed.
     pub steps: Vec<Step>,
     pub history: History,
@@ -76,6 +79,8 @@ pub enum Cause {
     /// It failed where this branch left the main one, too.
     Before {
         commit: String,
+        /// It hung there in the same step, and did not have its whole time.
+        early: bool,
     },
     /// The same code passes and fails.
     Random {
@@ -100,7 +105,10 @@ impl fmt::Display for Cause {
             Self::Uncommitted => {
                 write!(f, "It fails every time because of files that are not committed: it passes on the last commit.")
             }
-            Self::Before { commit } => write!(f, "It fails every time, and did so on {} of the main branch.", brief(commit)),
+            Self::Before { commit, early } => {
+                let early = if *early { EARLY } else { "" };
+                write!(f, "It fails every time, and did so on {} of the main branch{early}.", brief(commit))
+            }
             Self::Random { failed: 0, of } => {
                 write!(f, "The same code passed {of} of {of} times now, so it fails at random or because of something outside.")
             }
@@ -136,7 +144,7 @@ pub struct Said {
 }
 
 /// The case of the test that `wanted` names by its place or a part of its title, or of the first that failed.
-pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
+pub fn case(directory: &Path, wanted: Option<&str>, why: Option<Wait>) -> Result<Case> {
     let text =
         fs::read(directory.join(LAST_RUN)).map_err(|source| Error::Io { context: "there is no last run here".into(), source })?;
     let run: Value = serde_json::from_slice(&text).map_err(|error| Error::Setup(format!("cannot read {LAST_RUN}: {error}")))?;
@@ -163,6 +171,7 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
     let (file, line) = place_in(&whole).unwrap_or_default();
     let mut case = Case {
         again: test["again"].as_str().map_or_else(|| format!("everytest check {file}:{line}"), clean),
+        config: run["config"].as_str().map(PathBuf::from),
         others: failed.iter().map(|test| title(test)).filter(|other| *other != whole).collect(),
         id,
         title: clean(&whole),
@@ -196,66 +205,123 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: bool) -> Result<Case> {
     let changed = git_text(directory, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default();
     case.uncommitted =
         changed.lines().filter_map(|line| line.get(3..).map(clean)).filter(|file| !file.contains(".everytest/")).collect();
-    if why {
-        case.cause = Some(cause(directory, &case)?);
+    if let Some(wait) = why {
+        case.cause = Some(cause(directory, &case, Hang::of(test), wait)?);
     }
     keep(directory, &mut case, picture)?;
     Ok(case)
 }
 
+/// How the test ends on another commit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum There {
+    Passes,
+    Fails,
+    /// In the same step, within a time that is much less than its own.
+    Hangs,
+}
+
+const EARLY: &str = ". This is an early answer: it hung in the same step, and did not have its whole time";
+
 /// Runs the test again, in copies of the project: as it is now, as it was when it passed, and in between.
-fn cause(directory: &Path, case: &Case) -> Result<Cause> {
+fn cause(directory: &Path, case: &Case, hang: Option<Hang>, wait: Wait) -> Result<Cause> {
     let directory = directory.canonicalize().map_err(|source| Error::Io { context: "cannot find the project".into(), source })?;
     let top = PathBuf::from(git_text(&directory, &["rev-parse", "--show-toplevel"])?);
     let top = top.canonicalize().unwrap_or(top);
     let inside = directory.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     let place = Place { directory: inside.clone(), root: inside, top, tests: Vec::new() };
-    let runner = Runner::new(None)?;
+    let runner = Runner::new(case.config.clone())?;
     runner.make_way(&directory)?;
     // Its line may have been another one before.
-    let run = |copy: &Copy, times| runner.run(copy, &place, std::slice::from_ref(&case.file), times);
-    let now = match run(&Copy::of(&place.top)?, TIMES) {
-        Ok(mut outcomes) => outcomes.remove(&case.id),
-        Err(error) => return Ok(Cause::Environment { why: clean(error.to_string()) }),
-    };
-    let Some(now) = now else { return Ok(Cause::Unknown { why: "it is not among the tests that run now".to_owned() }) };
-    if now.failed < TIMES {
-        return Ok(Cause::Random { failed: now.failed, of: TIMES });
+    let run = |limit, copy: &Copy, times| runner.run_within(limit, copy, &place, std::slice::from_ref(&case.file), times);
+    let as_it_is = Copy::of(&place.top)?;
+    // It had its whole time once, and hung. When it hangs in the same step again, it need not have it a second time.
+    let mut hang = hang.and_then(|hang| Some((soon(&hang)?, hang.step)));
+    if let Some((limit, step)) = &hang {
+        let outcomes = run(Some(*limit), &as_it_is, TIMES).unwrap_or_default();
+        if !outcomes.get(&case.id).is_some_and(|outcome| outcome.hangs_at(step)) {
+            hang = None;
+        }
     }
-    let fails_at = |commit: &str| -> Option<bool> {
-        let outcomes = run(&Copy::at(&place.top, commit).ok()?, 1).ok()?;
-        outcomes.get(&case.id).filter(|outcome| outcome.failed + outcome.passed > 0).map(|outcome| outcome.failed > 0)
+    if hang.is_none() {
+        let now = match run(None, &as_it_is, TIMES) {
+            Ok(mut outcomes) => outcomes.remove(&case.id),
+            Err(error) => return Ok(Cause::Environment { why: clean(error.to_string()) }),
+        };
+        let Some(now) = now else { return Ok(Cause::Unknown { why: "it is not among the tests that run now".to_owned() }) };
+        if now.failed < TIMES {
+            return Ok(Cause::Random { failed: now.failed, of: TIMES });
+        }
+    }
+    drop(as_it_is);
+    // One that is `sure` had its whole time to pass.
+    let fails_at = |commit: &str, sure: bool| -> Option<There> {
+        let copy = Copy::at(&place.top, commit).ok()?;
+        if let Some((limit, step)) = &hang {
+            let outcomes = run(Some(*limit), &copy, 1).ok()?;
+            let outcome = outcomes.get(&case.id)?;
+            if outcome.passed > 0 {
+                return Some(There::Passes);
+            }
+            if !sure && outcome.hangs_at(step) {
+                return Some(There::Hangs);
+            }
+        }
+        let outcomes = run(None, &copy, 1).ok()?;
+        let outcome = outcomes.get(&case.id).filter(|outcome| outcome.failed + outcome.passed > 0)?;
+        Some(if outcome.failed > 0 { There::Fails } else { There::Passes })
     };
     let green = case.history.green.clone();
     let was_green = green.is_some();
     let Some(good) = green.or_else(|| left_main(&place.top).ok()) else {
         return Ok(Cause::Unknown { why: "it fails every time, and there is no commit to compare with".to_owned() });
     };
-    match fails_at(&good) {
+    let id = |commit: &str| git_text(&place.top, &["rev-parse", &format!("{commit}^{{commit}}")]).ok();
+    // That is what just failed.
+    let is_here = case.uncommitted.is_empty() && id(&good).is_some_and(|good| Some(good) == id("HEAD"));
+    let there = if is_here { Some(There::Fails) } else { fails_at(&good, wait == Wait::Whole) };
+    let early = there == Some(There::Hangs);
+    match there {
         None => return Ok(Cause::Unknown { why: format!("it fails every time, and it cannot run on {}", brief(&good)) }),
-        Some(true) if was_green => {
+        Some(There::Fails | There::Hangs) if was_green => {
             let why = format!(
-                "it now fails on {} too, where it passed once: what changed is outside the repository, or was never committed",
-                brief(&good)
+                "it now fails on {} too, where it passed once: what changed is outside the repository, or was never committed{}",
+                brief(&good),
+                if early { EARLY } else { "" }
             );
             return Ok(Cause::Environment { why });
         }
-        Some(true) => return Ok(Cause::Before { commit: good }),
-        Some(false) => {}
+        Some(There::Fails | There::Hangs) => return Ok(Cause::Before { commit: good, early }),
+        Some(There::Passes) => {}
     }
     // The first that fails is between the last one that passes and the files as they are.
     let commits = git_text(&place.top, &["rev-list", "--reverse", "--first-parent", &format!("{good}..HEAD")])?;
     let commits: Vec<_> = commits.lines().map(ToOwned::to_owned).collect();
     let (mut passes, mut fails) = (0, commits.len() + 1);
-    while fails - passes > 1 {
-        let middle = usize::midpoint(passes, fails);
-        // One that cannot run says nothing, so what is after it stays suspected.
-        if fails_at(&commits[middle - 1]) == Some(false) { passes = middle } else { fails = middle }
-    }
-    let Some(commit) = commits.get(fails - 1) else { return Ok(Cause::Uncommitted) };
+    let mut sure = hang.is_none();
+    let commit = loop {
+        while fails - passes > 1 {
+            let middle = usize::midpoint(passes, fails);
+            // One that cannot run says nothing, so what is after it stays suspected.
+            if fails_at(&commits[middle - 1], sure) == Some(There::Passes) { passes = middle } else { fails = middle }
+        }
+        let Some(commit) = commits.get(fails - 1) else { return Ok(Cause::Uncommitted) };
+        let is_now = fails == commits.len() && case.uncommitted.is_empty();
+        if sure || is_now || fails_at(commit, true) != Some(There::Passes) {
+            break commit;
+        }
+        // It is only slow there, and hangs since a later one.
+        (passes, fails, sure) = (fails, commits.len() + 1, true);
+    };
     let files = git_text(&place.top, &["show", "--format=", "--name-only", "--first-parent", commit])?;
     let subject = clean(git_text(&place.top, &["log", "-1", "--format=%s", commit])?);
     Ok(Cause::Commit { commit: commit.clone(), subject, files: files.lines().map(clean).collect() })
+}
+
+/// A limit in milliseconds that a test passes easily which got to the step it hangs in, if that is much less than its own.
+fn soon(hang: &Hang) -> Option<u32> {
+    let limit = hang.before.mul_add(3.0, 2000.0).max(5000.0);
+    (limit * 2.0 <= hang.limit).then_some(limit as u32)
 }
 
 fn brief(commit: &str) -> &str {

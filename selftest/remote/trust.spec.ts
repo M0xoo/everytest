@@ -67,7 +67,10 @@ test('waits', async () => {
   });
   await office.here('git add -f test-results/kept.txt');
   const run = office.run(AFAR, { CI: '1' });
-  await expect.poll(() => office.there('cat new.txt').catch(() => ''), { timeout: 60_000 }).toBe('new');
+  await Promise.race([
+    expect.poll(() => office.there('cat new.txt').catch(() => ''), { timeout: 60_000 }).toBe('new'),
+    run.then(({ stderr }) => Promise.reject(new Error(`the run ended before its test began:\n${stderr}`))),
+  ]);
   office.write({ 'mine.txt': '3', 'other.txt': '3', 'upper.txt': '3', 'test-results/kept.txt': '3' });
   const { exitCode, stderr } = await run;
   expect(exitCode, stderr).toBe(0);

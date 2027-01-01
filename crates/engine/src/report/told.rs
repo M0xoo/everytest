@@ -118,7 +118,8 @@ impl Told {
                 plugin.manifest.accepts(options.keys()).map_err(|error| error.message)?;
                 let mut options = options;
                 keeper::fill(&mut options, &env, |value| console.mask().add(value)).await?;
-                tell(&plugin, Target { directory: root.clone(), options }, inbox, (root, env), &known).await
+                let plugin = Ended(plugin);
+                tell(&plugin.0, Target { directory: root.clone(), options }, inbox, (root, env), &known).await
             }
         });
         Ok(Self { name, events, has_missed: AtomicBool::new(false), writing })
@@ -146,6 +147,15 @@ impl Told {
             }
         };
         written.map_err(|problem| format!("{name}: {problem}"))
+    }
+}
+
+/// A report that is over, or given up, has nothing to clean up that is worth a wait.
+struct Ended(Plugin);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.kill();
     }
 }
 

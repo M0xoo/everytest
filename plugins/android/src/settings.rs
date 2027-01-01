@@ -73,6 +73,18 @@ for i in $(seq 20); do is_ready && exit; sleep 0.1; done
 exit 1
 "#;
 
+/// Sets where the device is, until the last session puts back what is written to `before`.
+/// An app may listen to either of the two.
+pub fn place(latitude: f64, longitude: f64) -> String {
+    let both = |command: &str| ["gps", "network"].map(|name| format!("cmd location providers {}", command.replace('$', name)));
+    let at = format!("set-test-provider-location $ --location {latitude},{longitude} --accuracy 1");
+    let set = both(&at).join(" && ");
+    let allow = "appops set com.android.shell android:mock_location";
+    let undo = format!("{}; {allow} default", both("remove-test-provider $").join("; "));
+    let add = [both("add-test-provider $"), both("set-test-provider-enabled $ true")].concat().join(" && ");
+    format!("{allow} allow; {{ {set}; }} || {{ echo '{undo}' >> /data/local/tmp/everytest-settings/before; {add} && {set}; }}")
+}
+
 /// The shell protocol's way to say that there is no more input.
 const NO_MORE: [u8; 5] = [4, 0, 0, 0, 0];
 const RESTORES_WITHIN: Duration = Duration::from_secs(20);

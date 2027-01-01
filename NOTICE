@@ -11,7 +11,8 @@ Playwright (https://github.com/microsoft/playwright)
 
 Libraries that Cypress tests expect, in compat/cypress/vendor; their licences are in its file LICENSES
   - jQuery 3.7.1, Lodash 4.17.21, Chai 4.5.0, Sinon.JS 18.0.1, Bluebird 3.7.2, buffer 6.0.3, base64-js 1.5.1,
-    ieee754 1.2.1, minimatch 3.1.2, brace-expansion 1.1.11, balanced-match 1.0.2, concat-map 0.0.1
+    ieee754 1.2.1, minimatch 3.1.2, brace-expansion 1.1.11, balanced-match 1.0.2, concat-map 0.0.1,
+    Vue Test Utils 2.4.6, js-beautify 1.15.4
 
 pixelmatch (https://github.com/mapbox/pixelmatch)
   - crates/engine/src/native/images.rs compares pictures in the same way

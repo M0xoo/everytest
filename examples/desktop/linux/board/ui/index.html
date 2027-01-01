@@ -50,6 +50,7 @@
         const news = at('news').checked ? 'with' : 'without';
         at('status').textContent = `${text}: ${at('team').value}, ${at('size').value}, ${news} news`;
       };
+      at('name').onclick = () => (at('status').textContent = 'Your first name will do');
       at('leave').onclick = () => at('sure').showModal();
       at('no').onclick = () => at('sure').close();
       at('yes').onclick = () => {

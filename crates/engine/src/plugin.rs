@@ -2,33 +2,36 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fs, io, iter,
+    env, fs, io, iter, mem,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use everytest_protocol::{
-    ErrorCode, Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame,
-    to_json, write_frame,
+    ErrorCode, Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, connection::STAYS,
+    from_json, read_frame, to_json, write_frame,
 };
 use serde::Serialize;
 use serde_json::json;
 use tokio::{
-    io::BufReader,
-    process::{Child, ChildStdout, Command},
-    sync::{mpsc, oneshot},
-    time::timeout,
+    io::{AsyncRead, AsyncWrite, BufReader},
+    process::{Child, Command},
+    sync::{Notify, mpsc, oneshot},
+    task::JoinHandle,
+    time::{sleep, timeout},
 };
 
-use crate::{Error, Result, hash};
+use crate::{Error, Result, Tied, hash, runtime, starting};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
+/// How long it may take to end what it started, once nobody needs it any more.
+const FAREWELL: Duration = Duration::from_secs(10);
 
 pub type Answer = std::result::Result<Option<Json>, PluginError>;
 pub type Event = (String, Option<Json>);
@@ -45,8 +48,40 @@ pub struct Plugin {
     requests: mpsc::UnboundedSender<Request>,
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
-    /// Ends with this.
-    process: Mutex<Child>,
+    crash: Arc<Notify>,
+    /// Dropped with it, which says that nobody needs it any more.
+    _needed: oneshot::Sender<()>,
+    ending: Leaving,
+}
+
+/// Those that nobody needs any more and that may still have to end what they started.
+static LEAVING: Mutex<Vec<JoinHandle<bool>>> = Mutex::new(Vec::new());
+
+/// Whether a plugin ended by itself, once nobody needs it any more.
+struct Leaving(Option<JoinHandle<bool>>);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        let mut leaving = LEAVING.lock().unwrap();
+        leaving.retain(|plugin| !plugin.is_finished());
+        leaving.extend(self.0.take());
+    }
+}
+
+/// Waits for the plugins that nobody needs any more. They end with this process, whether they cleaned up or not.
+pub async fn farewell() {
+    let leaving = mem::take(&mut *LEAVING.lock().unwrap());
+    for plugin in leaving {
+        let _ = plugin.await;
+    }
+}
+
+/// What keeps a plugin going.
+pub enum Held {
+    /// What it started ends with it, such as the `ssh` to a jump host.
+    Process(Child, Tied),
+    /// Whoever is at its other end sees to the plugin there.
+    Connection(Box<dyn Send>),
 }
 
 fn gone() -> PluginError {
@@ -72,6 +107,7 @@ pub fn command(program: &Path) -> Command {
     let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
     let mut command = if is_script { Command::new("node") } else { Command::new(program) };
     command.args(is_script.then_some(program));
+    command.env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default());
     command
 }
 
@@ -113,6 +149,9 @@ pub fn content(name: &str, directory: &Path, program: &Path) -> io::Result<Vec<u
     Ok(files.join("\n").into_bytes())
 }
 
+/// The app, whose program has a name like those of the plugins.
+pub const STUDIO: &str = "studio";
+
 /// The plugins that are there by name: next to us, and on the path. Of two with the same name, the one that is used.
 pub fn installed() -> BTreeMap<String, PathBuf> {
     let on_path = env::var_os("PATH").unwrap_or_default();
@@ -121,7 +160,7 @@ pub fn installed() -> BTreeMap<String, PathBuf> {
         for program in fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
             let name = program.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("everytest-"));
             let Some(name) = name.and_then(|name| name.strip_suffix(env::consts::EXE_SUFFIX)) else { continue };
-            if !name.is_empty() && is_program(&program) {
+            if !name.is_empty() && name != STUDIO && is_program(&program) {
                 found.entry(name.to_owned()).or_insert(program);
             }
         }
@@ -159,19 +198,61 @@ impl Plugin {
     pub async fn start(program: &Path, name: &str) -> Result<Self> {
         let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
         let mut command = command(program);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
         apart(&mut command);
-        let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
-        let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
+        let mut process = starting::start(&mut command).map_err(|error| failed(format!("does not start: {error}")))?;
+        let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
+        let tied = Tied::to(&process).map_err(|error| failed(format!("does not start: {error}")))?;
+        Self::over(output, input, Held::Process(process, tied), name).await
+    }
+
+    /// The plugin at the other end of `output` and `input`, which last as long as `held`.
+    pub async fn over(
+        output: impl AsyncRead + Send + Unpin + 'static,
+        mut input: impl AsyncWrite + Send + Unpin + 'static,
+        mut held: Held,
+        name: &str,
+    ) -> Result<Self> {
+        let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
-        tokio::spawn(async move {
-            while let Some(request) = outgoing.recv().await {
-                if write_frame(&mut input, &request).await.is_err() {
-                    break;
+        let crash = Arc::new(Notify::new());
+        let crashes = Arc::clone(&crash);
+        let (needed, unneeded) = oneshot::channel::<()>();
+        // What waits in a place that stays goes on without its plugin.
+        let stays = Arc::new(AtomicBool::new(false));
+        let lets_go = Arc::clone(&stays);
+        let ending = tokio::spawn(async move {
+            let serves = async move {
+                while let Some(request) = outgoing.recv().await {
+                    if write_frame(&mut input, &request).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            // The end of its input tells it to clean up and end. Killed, it would leave what it started, such as a sandbox.
+            let ends = async {
+                serves.await;
+                match &mut held {
+                    Held::Process(process, _) => process.wait().await.is_ok(),
+                    Held::Connection(_) => true,
+                }
+            };
+            let has_ended = tokio::select! {
+                has_ended = ends => has_ended,
+                () = crashes.notified() => false,
+                // One that reads nothing never sees the end of its input.
+                () = async { _ = unneeded.await; sleep(FAREWELL).await } => false,
+            };
+            if let Held::Process(mut process, tied) = held {
+                if !has_ended {
+                    let _ = process.start_kill();
+                } else if lets_go.load(Ordering::Relaxed) {
+                    tied.leave();
                 }
             }
+            has_ended
         });
         let waiting = Arc::new(Mutex::new(Waiting::default()));
         tokio::spawn(read(output, Arc::clone(&waiting), name.to_owned()));
@@ -181,13 +262,16 @@ impl Plugin {
                 version: String::new(),
                 protocol: PROTOCOL_VERSION,
                 kinds: Vec::new(),
+                about: String::new(),
                 options: None,
                 actions: Vec::new(),
             },
             requests,
             waiting,
             next: AtomicU64::new(1),
-            process: Mutex::new(process),
+            crash,
+            _needed: needed,
+            ending: Leaving(Some(ending)),
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
@@ -198,6 +282,7 @@ impl Plugin {
         let manifest: Manifest =
             from_json(answer.as_deref()).map_err(|error| failed(format!("answers `hello` wrongly: {error}")))?;
         plugin.manifest = manifest.understood().map_err(|problem| failed(format!("cannot be used: {problem}")))?;
+        stays.store(plugin.manifest.kinds.iter().any(|kind| kind == STAYS), Ordering::Relaxed);
         Ok(plugin)
     }
 
@@ -241,10 +326,15 @@ impl Plugin {
 
     /// Closes its stdin, and answers whether it ends by itself.
     pub async fn hang_up(self, patience: Duration) -> bool {
-        let Self { requests, process, .. } = self;
+        let Self { requests, crash, mut ending, .. } = self;
         drop(requests);
-        let mut process = process.into_inner().unwrap();
-        timeout(patience, process.wait()).await.is_ok()
+        let Some(plugin) = &mut ending.0 else { return false };
+        let Ok(ended) = timeout(patience, plugin).await else {
+            crash.notify_one();
+            return false;
+        };
+        ending.0 = None;
+        ended.unwrap_or_default()
     }
 
     /// Asks for something nobody waits for.
@@ -259,11 +349,11 @@ impl Plugin {
 
     /// Kills it, as a crash would.
     pub fn kill(&self) {
-        let _ = self.process.lock().unwrap().start_kill();
+        self.crash.notify_one();
     }
 }
 
-async fn read(output: ChildStdout, waiting: Arc<Mutex<Waiting>>, name: String) {
+async fn read(output: impl AsyncRead + Unpin, waiting: Arc<Mutex<Waiting>>, name: String) {
     let mut reader = BufReader::with_capacity(64 * 1024, output);
     let mut buffer = String::new();
     loop {
@@ -290,4 +380,39 @@ async fn read(output: ChildStdout, waiting: Arc<Mutex<Waiting>>, name: String) {
     waiting.has_ended = true;
     waiting.calls.clear();
     waiting.sessions.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{io::duplex, time::Instant};
+
+    use super::*;
+
+    /// A plugin that answers `hello` and then reads nothing more.
+    async fn deaf() -> Plugin {
+        let (ours, theirs) = duplex(256);
+        let (output, input) = tokio::io::split(ours);
+        let held = tokio::spawn(async move {
+            let (heard, mut said) = tokio::io::split(theirs);
+            let mut heard = BufReader::new(heard);
+            let hello = read_frame::<Request, _>(&mut heard, &mut String::new()).await.unwrap().unwrap();
+            let manifest =
+                json!({ "name": "deaf", "version": "1.0.0", "protocol": PROTOCOL_VERSION, "kinds": ["report"], "actions": [] });
+            write_frame(&mut said, &json!({ "id": hello.id, "result": manifest })).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        Plugin::over(output, input, Held::Connection(Box::new(held)), "deaf").await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plugin_that_reads_nothing_more_is_not_waited_for_without_end() {
+        let plugin = deaf().await;
+        for _ in 0..100 {
+            plugin.tell(Method::Close, 1);
+        }
+        let began = Instant::now();
+        drop(plugin);
+        timeout(FAREWELL * 2, farewell()).await.expect("it is still waited for");
+        assert!(began.elapsed() >= FAREWELL);
+    }
 }

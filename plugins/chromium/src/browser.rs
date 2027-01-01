@@ -25,6 +25,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(target_os = "linux")]
+use crate::addresses;
 use crate::{
     cdp::Cdp,
     electron::{Electron, Main},
@@ -56,7 +58,8 @@ const FLAGS: &[&str] = &[
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--disable-sync",
-    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding",
+    // On Windows a random port may be one that a closed connection still holds, and then the page does not load.
+    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding,TcpPortRandomizationWin",
 ];
 
 const HEADLESS_FLAGS: &[&str] = &[
@@ -255,7 +258,8 @@ const FAREWELL: Duration = Duration::from_secs(10);
 /// How long a browser may take to start.
 const START: Duration = Duration::from_secs(30);
 
-/// How long an app made with Electron may take to end when its own code is over. macOS may hold it for 15 seconds.
+/// How long a browser may take to end when it has unlocked its profile, and an app made with Electron when its own code is over.
+/// macOS may hold them for 15 seconds.
 const LAST_BREATH: Duration = Duration::from_secs(2);
 
 /// How long a browser may take to open the port it was given.
@@ -268,6 +272,7 @@ impl Browser {
         }
         if let Some(electron) = &launch.electron {
             let (cdp, main, process) = electron.start(launch).await?;
+            hide_network_changes(&cdp, &process);
             let started = Started { process: Mutex::new(process), profile: PathBuf::new(), is_kept: true };
             return Ok(Self { cdp, started: Some(started), main: Some(main), shared_memory: None, fills: None });
         }
@@ -290,6 +295,7 @@ impl Browser {
         });
         let (cdp, mut process) = spawn(&executable, launch, flags, &profile)
             .map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        hide_network_changes(&cdp, &process);
         if let Some(port) = launch.port() {
             // It answers us before others can join it, who may try to at once.
             let opened = async {
@@ -348,7 +354,10 @@ impl Browser {
                 }
                 None => {
                     drop(self.cdp.send(None, "Browser.close", json!({})));
-                    FAREWELL
+                    tokio::select! {
+                        () = process.ended() => LAST_BREATH,
+                        patience = unlocks(profile) => patience,
+                    }
                 }
             };
             let _ = timeout(patience, process.ended()).await;
@@ -358,6 +367,32 @@ impl Browser {
             remove(profile).await;
         }
     }
+}
+
+/// Waits until a browser that ends unlocks its profile. It writes down the last a moment later. Answers how long it may take for
+/// that and to end.
+async fn unlocks(profile: &Path) -> Duration {
+    let lock = profile.join("SingletonLock");
+    if !lock.is_symlink() {
+        return FAREWELL;
+    }
+    let unlocked = async {
+        while lock.is_symlink() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let _ = timeout(FAREWELL, unlocked).await;
+    LAST_BREATH
+}
+
+fn hide_network_changes(cdp: &Arc<Cdp>, process: &Process) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = process.id() {
+        let cdp = Arc::clone(cdp);
+        tokio::spawn(async move { addresses::hide_changes(&cdp, id).await });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (cdp, process);
 }
 
 /// Windows holds on to files for a moment after those who had them open are gone.
@@ -509,5 +544,42 @@ mod tests {
     #[test]
     fn a_browser_with_little_room_for_its_files_uses_dev_shm() {
         assert!(Launch::default().flags(Some(ENOUGH_ROOM - 1)).iter().all(|flag| flag != NO_DEV_SHM));
+    }
+
+    /// How long the farewell takes of a browser that never ends, and unlocks its profile after `unlocks` if it does.
+    #[cfg(unix)]
+    async fn farewell(name: &str, unlocks: Option<Duration>) -> Duration {
+        let profile = env::temp_dir().join(format!("everytest-farewell-{name}-{}", std::process::id()));
+        let lock = profile.join("SingletonLock");
+        fs::create_dir_all(&profile).unwrap();
+        std::os::unix::fs::symlink("nobody-1", &lock).unwrap();
+        let (process, _) = process::spawn(Command::new("sleep").arg("60").kill_on_drop(true)).unwrap();
+        let started = Started { process: Mutex::new(process), profile: profile.clone(), is_kept: true };
+        let (cdp, _outgoing) = Cdp::new();
+        let browser = Browser { cdp, started: Some(started), main: None, shared_memory: None, fills: None };
+        if let Some(unlocks) = unlocks {
+            tokio::spawn(async move {
+                sleep(unlocks).await;
+                fs::remove_file(lock)
+            });
+        }
+        let start = tokio::time::Instant::now();
+        browser.stop().await;
+        fs::remove_dir_all(profile).unwrap();
+        start.elapsed()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_that_unlocked_its_profile_is_not_waited_for_much_longer() {
+        let took = farewell("unlocks", Some(Duration::from_millis(300))).await;
+        assert!(took >= LAST_BREATH && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_that_keeps_its_profile_locked_has_all_the_time() {
+        let took = farewell("locked", None).await;
+        assert!(took >= FAREWELL, "{took:?}");
     }
 }

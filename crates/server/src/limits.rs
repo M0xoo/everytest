@@ -33,6 +33,8 @@ pub struct Limits {
     pub machines: Option<usize>,
     /// How many minutes one run may take.
     pub longest: u32,
+    /// How often a key may read in a minute.
+    pub requests: u32,
     /// For all accounts in a month, in dollars.
     pub budget: Option<f64>,
     /// Gets a message when most of the budget is used, and when all is.
@@ -41,7 +43,16 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { minutes: None, start_minutes: None, runs: None, machines: None, longest: 60, budget: None, tell: None }
+        Self {
+            minutes: None,
+            start_minutes: None,
+            runs: None,
+            machines: None,
+            longest: 60,
+            requests: 600,
+            budget: None,
+            tell: None,
+        }
     }
 }
 
@@ -116,9 +127,34 @@ impl Month {
     }
 }
 
+/// How `seconds` is written down. Servers of December 2026 wrote `minutes` instead, which are read as well.
+mod length_of {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Length {
+        Seconds(u32),
+        Minutes(u32),
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn serialize<S: Serializer>(seconds: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        Length::Seconds(*seconds).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        Ok(match Length::deserialize(deserializer)? {
+            Length::Seconds(seconds) => seconds,
+            Length::Minutes(minutes) => minutes.saturating_mul(60),
+        })
+    }
+}
+
 /// What an account used in a month.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Used {
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
     pub parts: Vec<Part>,
     /// What is set aside for the machines that are on, by their names.
@@ -132,15 +168,16 @@ pub struct Part {
     pub key: Option<String>,
     pub by: By,
     pub project: String,
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
 }
 
 impl Used {
-    /// Gives back what was set aside for a machine, and counts what it used.
-    pub fn end(&mut self, name: &str, seconds: u32, is_known: bool) {
+    /// Gives back what was set aside for a machine, and counts what it used: with who it was and for what, if it still `has_names`.
+    pub fn end(&mut self, name: &str, seconds: u32, has_names: bool) {
         let Some(held) = self.held.remove(name) else { return };
         self.seconds += seconds;
-        if !is_known || seconds == 0 {
+        if !has_names || seconds == 0 {
             return;
         }
         let is_same = |part: &&mut Part| {
@@ -173,15 +210,22 @@ pub struct Spent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Going {
     pub run: String,
+    /// A server before this one did not write it down.
+    #[serde(default)]
+    pub account: String,
     /// Where its account keeps what it used.
     pub used: String,
     /// In milliseconds since 1970.
     pub since: u64,
     /// How many seconds it may take.
+    #[serde(flatten, with = "length_of")]
     pub seconds: u32,
     /// The most that it can cost.
     pub most: u64,
     pub is_on: bool,
+    /// What it is waited for, if its plugin says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// How often it did not start.
     pub failed: u32,
     /// Until when somebody else looks after it, in milliseconds since 1970. Whoever does may stop at any moment.
@@ -271,6 +315,8 @@ pub fn left(limit: Option<u32>, (used, held): (u32, u32), wanted: u32, least: u3
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::api::Kind;
 
@@ -330,6 +376,17 @@ mod tests {
         used.end("a", 3, true);
         used.end("b", 2, false);
         assert_eq!((used.seconds, used.parts.len(), used.sum(|part| part.project == "shop")), (5, 1, (3, 10)));
+    }
+
+    #[test]
+    fn reads_minutes_as_seconds() {
+        let by = json!({ "name": "Rosa", "kind": "person" });
+        let part = |length: &str, count: u32| json!({ "key": null, "by": by, "project": "shop", length: count });
+        let whole = |length: &str, count: u32| json!({ length: count, "parts": [part(length, count)], "held": { "a": part(length, count) } });
+        let used: Used = serde_json::from_value(whole("minutes", 2)).unwrap();
+        assert_eq!(serde_json::to_value(used).unwrap(), whole("seconds", 120));
+        let used: Used = serde_json::from_value(whole("seconds", 7)).unwrap();
+        assert_eq!(serde_json::to_value(used).unwrap(), whole("seconds", 7));
     }
 
     #[test]

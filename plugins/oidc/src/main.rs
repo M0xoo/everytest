@@ -51,6 +51,8 @@ struct Service {
 struct Tokens {
     service: Service,
     keys: Mutex<Option<(Instant, Vec<Key>)>>,
+    /// Held while the service is asked for them, which is nothing that a job with a known key waits for.
+    asking: Mutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -68,8 +70,19 @@ struct Keys {
 struct Key {
     kid: String,
     kty: String,
+    #[serde(rename = "use")]
+    purpose: Option<String>,
+    alg: Option<String>,
     n: String,
     e: String,
+}
+
+impl Key {
+    /// Whether it is there for signatures of the one kind that is known here.
+    fn is_for_tokens(&self) -> bool {
+        let is = |said: &Option<String>, meant: &str| said.as_ref().is_none_or(|said| said == meant);
+        self.kty == "RSA" && is(&self.purpose, "sig") && is(&self.alg, "RS256")
+    }
 }
 
 #[derive(Deserialize)]
@@ -145,11 +158,13 @@ fn job(service: &Service, claims: &Map<String, Value>, audience: &str, now: u64)
     if !is_for {
         return Err(wrong(&format!("is not for {audience}")));
     }
-    let time = |name: &str| claims.get(name).and_then(Value::as_u64);
-    if time("exp").is_none_or(|end| end + APART <= now) {
+    let (now, apart) = (now as f64, APART as f64);
+    let time =
+        |name: &str| claims.get(name).map(|time| time.as_f64().ok_or_else(|| wrong(&format!("has an odd `{name}`")))).transpose();
+    if time("exp")?.is_none_or(|end| end + apart <= now) {
         return Err(wrong("has ended"));
     }
-    if time("nbf").is_some_and(|begin| begin > now + APART) {
+    if time("nbf")?.is_some_and(|begin| begin > now + apart) {
         return Err(wrong("is not good yet"));
     }
     let field = |name: &str| match claims.get(name) {
@@ -186,13 +201,13 @@ impl Tokens {
     }
 
     async fn key(&self, http: &reqwest::Client, kid: &str) -> Result<Option<Key>> {
-        let mut kept = self.keys.lock().await;
-        let find = |keys: &[Key]| keys.iter().find(|key| key.kid == kid && key.kty == "RSA").cloned();
-        if let Some((asked, keys)) = &*kept {
-            let found = find(keys);
-            if asked.elapsed() < if found.is_some() { FRESH } else { AGAIN } {
-                return Ok(found);
-            }
+        if let Some(known) = self.known(kid).await.filter(Option::is_some) {
+            return Ok(known);
+        }
+        let _asking = self.asking.lock().await;
+        // Another job may have asked in the meantime.
+        if let Some(known) = self.known(kid).await {
+            return Ok(known);
         }
         let published: Published = answer(http, &format!("{}/.well-known/openid-configuration", self.issuer())).await?;
         if published.issuer.trim_end_matches('/') != self.issuer() {
@@ -202,9 +217,16 @@ impl Tokens {
         let keys: Keys = answer(http, published.jwks_uri.as_str()).await?;
         // There may be keys of other kinds among them.
         let keys: Vec<_> = keys.keys.into_iter().filter_map(|key| serde_json::from_value(key).ok()).collect();
-        let found = find(&keys);
-        *kept = Some((Instant::now(), keys));
-        Ok(found)
+        *self.keys.lock().await = Some((Instant::now(), keys));
+        Ok(self.known(kid).await.flatten())
+    }
+
+    /// The key, or that there is none, if the service does not have to be asked for that.
+    async fn known(&self, kid: &str) -> Option<Option<Key>> {
+        let kept = self.keys.lock().await;
+        let (asked, keys) = kept.as_ref()?;
+        let found = keys.iter().find(|key| key.kid == kid && key.is_for_tokens()).cloned();
+        (asked.elapsed() < if found.is_some() { FRESH } else { AGAIN }).then_some(found)
     }
 }
 
@@ -241,7 +263,7 @@ impl Plugin for Oidc {
     }
 
     async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Tokens> {
-        Ok(Tokens { service: read(from_json::<Target>(config)?.options)?, keys: Mutex::default() })
+        Ok(Tokens { service: read(from_json::<Target>(config)?.options)?, keys: Mutex::default(), asking: Mutex::default() })
     }
 
     async fn call(&self, tokens: &Tokens, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -296,11 +318,25 @@ mod tests {
             ("aud", json!("https://a.evil"), 900, "is not for"),
             ("aud", json!(null), 900, "is not for"),
             ("exp", json!(1000), 1060, "has ended"),
-            ("exp", json!(null), 900, "has ended"),
+            ("exp", json!(null), 900, "has an odd `exp`"),
+            ("exp", json!(-1), 900, "has ended"),
             ("nbf", json!(961), 900, "is not good yet"),
+            ("nbf", json!(961.5), 900, "is not good yet"),
+            ("nbf", json!("later"), 900, "has an odd `nbf`"),
             ("repository", json!(""), 900, "has no `repository`"),
         ] {
             assert!(said(name, value, now).unwrap_err().contains(problem), "{name}");
         }
+    }
+
+    #[test]
+    fn a_key_is_only_for_what_it_says() {
+        let key = |more: Value| {
+            let mut all = options(json!({ "kid": "a", "kty": "RSA", "n": "", "e": "" }));
+            all.extend(options(more));
+            serde_json::from_value::<Key>(all.into()).unwrap().is_for_tokens()
+        };
+        assert!(key(json!({})) && key(json!({ "use": "sig", "alg": "RS256" })));
+        assert!(!key(json!({ "use": "enc" })) && !key(json!({ "alg": "RS512" })) && !key(json!({ "kty": "EC" })));
     }
 }

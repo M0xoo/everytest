@@ -12,6 +12,7 @@ oxc_allocator = "0.164"
 oxc_ast = "0.164"
 oxc_ast_visit = "0.164"
 oxc_parser = "0.164"
+oxc_semantic = "0.164"
 oxc_span = "0.164"
 oxc_syntax = "0.164"
 

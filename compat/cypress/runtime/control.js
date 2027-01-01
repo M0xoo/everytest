@@ -23,7 +23,8 @@ action('spread', function (subject, ...given) {
 /** Runs the commands that a callback has added before anything after it. */
 const runNested = async (command, body, isLast = false) => {
   const from = command.nested.length;
-  let result = body();
+  let result = ['each', 'within'].includes(command.name) ? journal.runAgain(body) : body();
+  if (isPromise(result) && command.name !== 'session') journal.cannotRepeat = true;
   if (isPromise(result)) result = await result;
   const added = command.nested.slice(from);
   if (isLast) added.behind = command.nested.behind;
@@ -108,8 +109,9 @@ const aliased = (command, wanted) => {
   if (alias.route) {
     command.set('ensureExistenceFor', false);
     const seen = () => requests.named(state.aliases.has(wanted) ? wanted : name);
-    if (index === 'all') return seen;
-    return () => (index ? seen()[index - 1] : seen().at(-1)) ?? null;
+    const named = (one) => (one ? requests.call(one, name) : null);
+    if (index === 'all') return () => seen().map(named);
+    return () => named(index ? seen()[index - 1] : seen().at(-1));
   }
   return () => {
     const subject = subjectOf(alias.chain);
@@ -135,6 +137,7 @@ action('wait', async function (subject, what, options = {}) {
     stop(`\`cy.wait()\` only accepts a number, an alias of a route, or an array of aliases of routes. You passed: \`${typeof what === 'number' ? what : describeSubject(what)}\``);
   }
   const waited = await Promise.all(names.map((name) => requests.next(name, options, this)));
+  tellLater(this, { waited: names.map((name) => name.slice(1)).join(', ') });
   this.keeps = Array.isArray(what) ? waited : waited[0];
 }, { subject: 'optional' });
 

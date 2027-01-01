@@ -7,6 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
 
@@ -39,6 +40,8 @@ function keep(thing) {
 const isThenable = (value) => !(types.isProxy(value) && !('then' in value)) && typeof value?.then === 'function';
 
 function describe(thing) {
+  // All numbers of a picture are a text of a hundred megabytes, which a test hardly ever looks at.
+  if (ArrayBuffer.isView(thing) && thing.length > 10_000) return `[${thing.constructor.name} of ${thing.length}]`;
   try {
     return String(thing);
   } catch {
@@ -55,18 +58,32 @@ function tell(thing) {
   return id;
 }
 
+/** A `Buffer` of more bytes is only sent when someone looks into it. */
+const LARGE = 65_536;
+
+/** The functions of tests that ran here, by their code. */
+const counting = new Map();
+
+/** What the other side knows of each `Buffer` that both have. */
+const buffers = new Map();
+
 function letGo([id, times]) {
   const left = told.get(id) - times;
   told.set(id, left);
   if (left > 0 || shared.has(id)) return;
   things.delete(id);
   told.delete(id);
+  buffers.delete(id);
 }
 
 const reference = (thing) => ({
-  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
+  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
+  ...(isDecimal(thing) && Number.isFinite(Number(thing)) && { number: Number(thing) }),
 });
+
+/** Of decimal.js, as database clients give them out. They never change, so their number is told once. */
+const isDecimal = (thing) => typeof thing === 'object' && !types.isProxy(thing) && thing.toStringTag === '[object Decimal]';
 
 const isPlain = (value) => [Object.prototype, null].includes(Object.getPrototypeOf(value)) || Object.prototype.toString.call(value) === '[object Module]';
 
@@ -117,7 +134,12 @@ function pack(value, isExported = false) {
     if (seen.has(item)) return { $: 'seen', id: seen.get(item) };
     if (item instanceof Date) return { $: 'date', value: item.getTime() };
     if (item instanceof RegExp) return { $: 'regexp', source: item.source, flags: item.flags };
-    if (Buffer.isBuffer(item)) return { $: 'bytes', value: item.toString('base64') };
+    if (Buffer.isBuffer(item)) {
+      const id = tell(item);
+      if (item.length > LARGE) return { $: 'bytes', id, length: item.length };
+      buffers.set(id, Buffer.from(item));
+      return { $: 'bytes', id, value: item.toString('base64') };
+    }
     if (item instanceof URL) return { $: 'url', value: item.href };
     const isList = Array.isArray(item);
     if (!isList && isElement(item)) return visit(withoutMaker(item));
@@ -143,8 +165,14 @@ function unpack(packed) {
       case 'error': return Object.assign(new Error(item.message), { name: item.name });
       case 'ref': return things.get(item.id);
       case 'shared': return shared.get(item.id).value;
-      case 'callback': return (...given) => callBack(item, given);
-      case 'bytes': return Buffer.from(item.value, 'base64');
+      case 'callback': return { call(...given) { return callBack(item, this, given); } }.call;
+      case 'bytes': {
+        const buffer = Buffer.from(item.value, 'base64');
+        names.set(buffer, item.id);
+        buffers.set(tell(buffer), Buffer.from(buffer));
+        return buffer;
+      }
+      case 'memory': return Uint8Array.from(Buffer.from(item.value, 'base64')).buffer;
       case 'url': return new URL(item.value);
       case 'set': return new Set(item.items.map(visit));
       case 'map': return new Map(item.items.map(visit));
@@ -177,18 +205,59 @@ function share(value) {
   // What holds itself is a library rather than data, such as `posix` of node:path.
   if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
   const id = keep(value);
-  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed) });
+  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed), parts: partsOf(value) });
   return { $: 'shared', id, value: packed };
+}
+
+/** Goes through a list or an object and all in it while `isFine`. Whether it came to the end, and nothing was there that can change by itself. */
+function everyPart(value, isFine, depth = 0) {
+  if (typeof value !== 'object' || value === null) return isFine(value);
+  if (depth > 100 || types.isProxy(value)) return false;
+  if (Array.isArray(value)) {
+    if (!isFine(value) || !isFine(value.length)) return false;
+    for (let at = 0; at < value.length; at++) if (!everyPart(value[at], isFine, depth + 1)) return false;
+    return true;
+  }
+  if (value instanceof Date || value instanceof RegExp || value instanceof URL || ArrayBuffer.isView(value)) return false;
+  if (!isPlain(value)) return isFine(value) && isFine(isThenable(value)) && isFine(describe(value));
+  if (isElement(value) || isThenable(value)) return false;
+  const names = Object.keys(value);
+  return isFine(value) && isFine(names.length) && names.every((name) => isFine(name) && everyPart(value[name], isFine, depth + 1));
+}
+
+/** All that a list or an object consists of, if that says everything about it. */
+function partsOf(value) {
+  const parts = [];
+  return everyPart(value, (part) => parts.push(part) < 100_000) ? parts : null;
+}
+
+/** Whether it still consists of the same. To pack it takes many times as long. */
+function isAsKnown({ value, parts }) {
+  let at = 0;
+  return parts !== null && everyPart(value, (part) => at < parts.length && Object.is(parts[at++], part)) && at === parts.length;
 }
 
 function changes() {
   const changed = [];
   for (const [id, entry] of shared) {
+    if (isAsKnown(entry)) continue;
+    entry.parts = partsOf(entry.value);
     const packed = pack(entry.value, true);
     const now = JSON.stringify(packed);
     if (now === entry.last) continue;
     entry.last = now;
     changed.push([id, packed]);
+  }
+  for (const [id, last] of buffers) {
+    const buffer = things.get(id);
+    if (buffer.equals(last)) continue;
+    if (buffer.length > LARGE) {
+      buffers.delete(id);
+      changed.push([id, null]);
+      continue;
+    }
+    buffer.copy(last);
+    changed.push([id, buffer.toString('base64')]);
   }
   return changed;
 }
@@ -203,6 +272,7 @@ function applyChanges(changed) {
       Object.assign(entry.value, fresh);
     }
     entry.last = JSON.stringify(pack(entry.value, true));
+    entry.parts = partsOf(entry.value);
   }
 }
 
@@ -236,6 +306,9 @@ async function load({ from, specifier, names: wanted }) {
   const entries = names.map((name) => [name, share(module[name])]);
   // and `require` answers just that
   const isCommon = 'module.exports' in module || isBuiltin(specifier);
+  const whole = Object(module['module.exports'] ?? module.default);
+  // Node cannot see every name before the module runs.
+  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, share(whole[name])]);
   if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
   return { ok: { $: 'object', id: 0, entries } };
 }
@@ -244,6 +317,27 @@ const operations = {
   load,
   global: ({ name }) => ({ ok: reference(globalThis[name]) }),
   get: ({ id, name }) => ({ ok: pack(things.get(id)[name]) }),
+  content({ id }) {
+    buffers.set(id, Buffer.from(things.get(id)));
+    return { ok: things.get(id).toString('base64') };
+  },
+  // Some numbers of an array at once, after how many it has.
+  part({ id, from, count }) {
+    const thing = things.get(id);
+    const items = thing.subarray(from, from + count);
+    const isOfBytes = items instanceof Uint8Array || items instanceof Uint8ClampedArray;
+    return { ok: pack([thing.length, ...(isOfBytes ? [Buffer.from(items.buffer, items.byteOffset, items.length).toString('base64')] : items)]) };
+  },
+  // A function that only looks at what it is given. Where it fails, the other side finds out by itself.
+  count({ code, args }) {
+    try {
+      if (!counting.has(code)) counting.set(code, runInThisContext(`'use strict'; (${code}\n)`));
+      const result = counting.get(code)(...args.map(unpack));
+      return { ok: Object(result) === result ? null : pack([result]) };
+    } catch {
+      return { ok: null };
+    }
+  },
   set({ id, name, value }) {
     things.get(id)[name] = unpack(value);
     return { ok: null };
@@ -256,6 +350,18 @@ const operations = {
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
+  number: ({ id }) => ({ ok: pack(Number(things.get(id))) }),
+  made: ({ id, by }) => ({ ok: pack(things.get(id) instanceof (by.name ? globalThis[by.name] : things.get(by.id))) }),
+  async form({ id, name }) {
+    const form = things.get(id);
+    if (!(form instanceof FormData)) return { refused: 'sending of something that lives in Node' };
+    if (name === 'form') {
+      const fields = new URLSearchParams([...form].map(([key, value]) => [key, String(value)]));
+      return { ok: pack({ type: 'application/x-www-form-urlencoded', body: Buffer.from(String(fields)) }) };
+    }
+    const encoded = new Response(form);
+    return { ok: pack({ type: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()) }) };
+  },
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   call({ id, name, args, is_new, awaited }) {
     const thing = things.get(id);
@@ -267,21 +373,31 @@ const operations = {
   },
 };
 
+/** What a function of the test is called on, unless the other side would get a copy, where changes are lost. */
+function packThis(self) {
+  const packed = pack(self);
+  return packed.$ === 'array' || packed.$ === 'object' ? undefined : packed;
+}
+
 const pendingCallbacks = new Map();
 let nextCallback = 1;
+/** How many functions of the test are being waited for right here. */
+let awaited = 0;
 
 /**
  * Calls a function of the test. A library that expects its answer right away gets it right away, unless the function
  * does something that takes time: then there is a promise, as there is for an async function.
  */
-function callBack({ id, is_async }, given) {
+function callBack({ id, is_async, has_this }, self, given) {
   const call = nextCallback++;
   const pending = {};
   const answer = new Promise((resolve, reject) => Object.assign(pending, { resolve, reject }));
   pendingCallbacks.set(call, pending);
-  send({ callback: { call, id, args: given.map((item) => pack(item)) }, shared: changes(), env: environmentChanges() });
+  send({ callback: { call, id, this: has_this ? packThis(self) : undefined, args: given.map((item) => pack(item)) }, shared: changes(), env: environmentChanges() });
   if (is_async) return answer;
+  awaited += 1;
   waitHereFor(pending);
+  awaited -= 1;
   if (!pending.outcome) return answer;
   answer.catch(() => {}); // it is thrown instead
   if (pending.outcome.error) throw pending.outcome.error;
@@ -377,7 +493,7 @@ function receive(message) {
     return;
   }
   const reply = (outcome) => {
-    send({ reply: message.call, ...outcome, shared: changes(), env: environmentChanges() });
+    send({ reply: message.call, stands_still: awaited === 0, ...outcome, shared: changes(), env: environmentChanges() });
     standStill();
   };
   const fail = (error) => reply({ error: failure(error) });
@@ -398,7 +514,9 @@ const decoder = new StringDecoder('utf8');
 let rest = '';
 
 function take(bytes) {
-  const lines = (rest + decoder.write(bytes)).split('\n');
+  // Only what is new is searched: a picture comes in thousands of parts.
+  const lines = decoder.write(bytes).split('\n');
+  lines[0] = rest + lines[0];
   rest = lines.pop();
   inbox.push(...lines.map((line) => JSON.parse(line)));
 }

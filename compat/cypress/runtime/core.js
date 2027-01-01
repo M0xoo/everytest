@@ -31,6 +31,8 @@ const state = {
 const commands = new Map();
 const cy = {};
 let chains = 0;
+/** Whether somebody watches the test while it runs. */
+let follows = Boolean(window === window.top && window.__everytest_given.follows);
 
 class Command {
   constructor(name, args, chain, isFirst) {
@@ -141,7 +143,7 @@ const checkSubject = (command, subject) => {
   if (wanted.some((kind) => KINDS[kind]?.(subject))) return;
   const last = previousName(command);
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
+    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(', ').replace(/, (?=[^,]*$)/, ' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 
@@ -160,6 +162,9 @@ const checkAttached = (command, subject) => {
 // --- asking again ---
 
 const wait = (ms) => new Promise((resolve) => pristine.setTimeout(resolve, ms));
+
+/** Cypress looks only now and then whether something holds, so a page has had this long to go on before the next command, in milliseconds. */
+const pace = () => (isVersion(16) ? 25 : 40);
 
 /** Lets the page do what it has to before anything else happens. */
 const breathe = () =>
@@ -212,11 +217,17 @@ const assertionsBehind = (list, at) => {
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
 const hold = (assertions, subject, command) => {
-  for (const assertion of assertions) {
-    assertion.before = command;
-    subject = assertion.definition.check(assertion, subject);
+  command.said = state.said = [];
+  try {
+    for (const assertion of assertions) {
+      assertion.before = command;
+      command.holds = { assertion, subject };
+      subject = assertion.definition.check(assertion, subject);
+    }
+    return subject;
+  } finally {
+    state.said = null;
   }
-  return subject;
 };
 
 /** Whether the test itself says something about how many there are, or whether there is one. */
@@ -248,13 +259,15 @@ const runQuery = async (command, list, at) => {
   const result = await retry(
     () => {
       base = subjectOf(chain);
+      command.found = base;
       // What is said right behind it is asked first, as some of it holds for nothing too.
       if (!mayBeNothing && !assertions.length) checkExistence(command, base, chain);
       if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
       try {
         return [hold(assertions, base, command)];
       } catch (error) {
-        if (!mayBeNothing) checkExistence(command, base, chain);
+        const { assertion, subject } = command.holds;
+        if (!mayBeNothing || subject === null || !asksForExistence([assertion])) checkExistence(command, base, chain);
         throw error;
       }
     },
@@ -310,7 +323,8 @@ const runAction = async (command, list, at) => {
       return $(given);
     };
     subject = definition.retries ? undefined : now();
-    if (!definition.retries) {
+    // One that is only remembered had it then, and the page has moved on.
+    if (!definition.retries && !command.isRemembered) {
       checkSubject(command, subject);
       if (![definition.subject].flat().includes('optional') || isElements(subject)) if (definition.subject !== true || !definition.isOwn) checkAttached(command, subject);
     }
@@ -329,8 +343,12 @@ const runAction = async (command, list, at) => {
   let inner = [];
   try {
     const given = [definition.subject !== false && !definition.retries ? [subject] : [], args].flat(1);
-    let result = definition.run.apply(definition.isOwn ? command : state.context, given);
+    const start = () => definition.run.apply(definition.isOwn ? command : state.context, given);
+    const runsAgain = (name === 'then' || name === 'spread') && !mountOf(command);
+    let result = runsAgain ? journal.runAgain(start, true) : start();
     const isAsync = isPromise(result);
+    if (isAsync && runsAgain) journal.cannotRepeat = true;
+    if (journal.settled) await journal.settled.finally(() => (journal.settled = null));
     if (isAsync) result = await limited(result, command);
     const hasCommands = command.nested.length > 0;
     if (!definition.isOwn && isAsync && hasCommands) {
@@ -356,12 +374,14 @@ const runAction = async (command, list, at) => {
       state.subjects.set(command.chain, [definition.isBareToAssertions && assertionsBehind(list, at).length ? given : handedOn(given)]);
     }
   }
+  journal.acted(command);
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);
 };
 
 /** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a callback or a command of the project. */
 const runAssertions = async (command, assertions) => {
+  await journal.goLive();
   const chain = chainOf(command.chain);
   const { looksOnce } = command.definition;
   let base;
@@ -411,11 +431,20 @@ const titleOf = ({ name, args, isFirst, definition }) => {
   return `${isFirst ? 'cy' : ''}.${name}(${text.length > 100 ? `${text.slice(0, 100)}…` : text})`;
 };
 
+let stepsTold = 0;
+/** By the list of what a step holds: the number of the step, for those who follow the test. */
+const numbers = new WeakMap();
+
 /** Notes what `work` does and how long it takes, below what `into` holds. */
 const noted = async (into, title, kind, work) => {
   const began = pristine.now();
   const step = { title, kind, start: performance.timeOrigin + began, duration: 0, error: null, unfinished: true, steps: [] };
   into.push(step);
+  const number = follows ? ++stepsTold : 0;
+  if (follows) {
+    numbers.set(step.steps, number);
+    say('stepBegan', { step: number, parent: numbers.get(into) ?? 0, title, kind, start: step.start });
+  }
   try {
     return await work(step);
   } catch (error) {
@@ -424,6 +453,7 @@ const noted = async (into, title, kind, work) => {
   } finally {
     step.duration = Math.round((pristine.now() - began) * 10) / 10;
     step.unfinished = false;
+    if (follows) say('stepEnded', { step: number, duration: step.duration, error: step.error, kept: Boolean(step.kept) });
   }
 };
 
@@ -431,6 +461,7 @@ const noted = async (into, title, kind, work) => {
 const runList = async (list, outer) => {
   const run = state.run;
   let last = outer?.chain;
+  if (outer) endInLog(outer);
   for (let at = 0; at < list.length; at++) {
     const command = list[at];
     if (state.run !== run) return new Promise(() => {});
@@ -447,14 +478,28 @@ const runList = async (list, outer) => {
       command.step = step;
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
+      if (!isAssertion(command)) await asksInLog.catchUp();
       tell('command:start', command);
-      if (isAssertion(command)) {
-        if (command.isFirst) childAlone(command);
-        await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
-      } else if (command.definition.isQuery) await runQuery(command, list, at);
-      else await runAction(command, list, at);
+      const log = logCommand(command, list[at + 1]);
+      try {
+        await journal.step(command, list, at, async () => {
+          if (isAssertion(command)) {
+            if (command.isFirst) childAlone(command);
+            await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
+          } else if (command.definition.isQuery) await runQuery(command, list, at);
+          else await runAction(command, list, at);
+        });
+      } catch (error) {
+        endInLog(command, error);
+        log?.failed(error);
+        throw error;
+      }
+      log?.passed();
+      endInLog(command);
       command.isDone = true;
       tell('command:end', command);
+      // Cypress takes its time after these, so that the page has asked by then.
+      if (command.left?.point || command.left?.isThere || command.left?.event) asksInLog.mayAsk = true;
       const late = command.nested;
       if (command.definition.isQuery && late.length) await runList(late, command);
     });

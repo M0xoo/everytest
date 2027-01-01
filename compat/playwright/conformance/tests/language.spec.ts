@@ -67,6 +67,50 @@ test('goes through things one by one', () => {
   expect(map.size).toBe(1);
 });
 
+test('where a list has something last', () => {
+  expect([[1, 2, 1].findLastIndex(one => one === 1), [1].findLastIndex(one => one > 1), [, 1].findLastIndex(one => one === undefined)]).toEqual([2, -1, 0]);
+});
+
+test('the order of Buffers', () => {
+  const sorted = ['b', 'ä', 'a', 'a%'].map(one => Buffer.from(one)).sort(Buffer.compare);
+  expect(sorted.map(String)).toEqual(['a', 'a%', 'b', 'ä']);
+  expect(Buffer.compare(Buffer.from('a'), Buffer.from('a'))).toBe(0);
+});
+
+test('loops that count', () => {
+  const later: (() => number)[] = [];
+  for (let i = 0; i < 3; i++) later.push(() => i);
+  expect(later.map(one => one())).toEqual([0, 1, 2]);
+  const bytes = new Uint8Array([7, 300, 9]);
+  let sum = 0;
+  for (let i = 0; i < bytes.length + 1; i += 1) sum += bytes[i] ?? 0.5;
+  expect(sum).toBe(60.5);
+  let text = 'a';
+  for (let i = 2; i > 0; i--) text += i;
+  expect(text).toBe('a21');
+  let changes = 0;
+  const next = () => ++changes;
+  for (let i = 0; i < 2; i++) if (changes < next() && !(bytes[i] === 7 && changes > 5)) changes += 1;
+  expect(changes).toBe(4);
+  for (let i = 0; i < 4; i++) { i += 1; changes = i; }
+  expect(changes).toBe(3);
+});
+
+test('waits in a loop keep the variables of their turn', async () => {
+  const seen: number[] = [];
+  const all: Promise<void>[] = [];
+  for (let i = 0; i < 3; i++) all.push((async () => { await null; seen.push(i); })());
+  await Promise.all(all);
+  expect(seen).toEqual([0, 1, 2]);
+});
+
+test('where a text has a pattern', () => {
+  const second = /b/g;
+  second.lastIndex = 3;
+  expect(['a b'.search(/b/), '🛒 b'.search(second), 'a'.search(/b/), ''.search(/$/)]).toEqual([2, 3, -1, 0]);
+  expect(second.lastIndex).toBe(3);
+});
+
 test('JSON with changes on the way', () => {
   const value = { a: 1, b: [1, { a: 'x', c: null }], d: undefined };
   expect(JSON.stringify(value, null, '\t')).toBe('{\n\t"a": 1,\n\t"b": [\n\t\t1,\n\t\t{\n\t\t\t"a": "x",\n\t\t\t"c": null\n\t\t}\n\t]\n}');

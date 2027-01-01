@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use everytest_protocol::event::Seen;
+use jiff::{ZonedDateTime, civil::Date};
 
 /// One call of a chain such as `page.getByRole('link').click()`.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,7 +243,19 @@ pub fn element(line: &str) -> (&str, Option<String>) {
     (role, said.next().and_then(Result::ok))
 }
 
-fn written(text: &str) -> String {
+/// What a field has in it, by its line of an outline.
+pub fn value(line: &str) -> Option<String> {
+    let (_, value) = line.split_once("[value ")?;
+    serde_json::Deserializer::from_str(value).into_iter().next()?.ok()
+}
+
+/// The step for a list to choose from, in place of one that types into a field.
+pub fn choice(code: &str) -> Option<String> {
+    (code.contains("getByRole('combobox'") && code.contains(".fill(")).then(|| code.replace(".fill(", ".selectOption("))
+}
+
+/// As code.
+pub fn written(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n"))
 }
 
@@ -396,6 +409,17 @@ pub fn uncoloured(text: &str) -> String {
     let mut parts = text.split("\u{1b}[");
     let first = parts.next().unwrap_or_default().to_owned();
     parts.fold(first, |said, part| said + part.trim_start_matches(|sign| matches!(sign, '0'..='?')).get(1..).unwrap_or_default())
+}
+
+/// The day of `at`, seen from `today`.
+pub fn day(at: &ZonedDateTime, today: Date) -> String {
+    let day = at.date();
+    match () {
+        () if day == today => "Today".into(),
+        () if today.yesterday().is_ok_and(|yesterday| day == yesterday) => "Yesterday".into(),
+        () if day.year() == today.year() => at.strftime("%A, %-d %B").to_string(),
+        () => at.strftime("%-d %B %Y").to_string(),
+    }
 }
 
 /// A length of time the way people say it, in milliseconds.

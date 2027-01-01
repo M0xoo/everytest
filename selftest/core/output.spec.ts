@@ -108,3 +108,32 @@ test('writes', async ({ page }, info) => {
   expect((await project.checkAgain('--continue=always')).stdout).toMatch(/Carried on[^]*1 failed/);
   expect(project.has('test-results/mark')).toBe(true);
 });
+
+for (const runtime of ['native', 'node']) {
+  test(`the folders of the tests have the names that Playwright gives them: ${runtime}`, async ({ project }) => {
+    const tests = `import { test, expect } from '@playwright/test';
+      import { basename } from 'node:path';
+      const says = (info: any) => console.log('> ' + basename(info.outputDir));
+      test('buys', ({}, info) => { says(info); expect(info.retry).toBe(1); });
+      test.describe('a cart_with -- "things"', () => {
+        test('pays 5 € in the café, and gets the receipt by mail a moment later', ({}, info) => says(info));
+        test('ends here.', ({}, info) => says(info));
+      });`;
+    project.write({
+      'tests/shop_a/buy.now.spec.ts': tests,
+      'tests/plain.ts': tests,
+      'playwright.config.ts': `export default { testDir: 'tests', testMatch: ['**/*.ts'], retries: 1, projects: [{ name: '' }, { name: 'phone (old)' }] };`,
+    });
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { stdout } = await project.check();
+    const names = [...new Set([...stdout.matchAll(/> (\S+)/g)].map(([, name]) => name))];
+    // Playwright 1.66.1 says these.
+    const each = [
+      'plain.ts-a-cart-with----th-9838b-eipt-by-mail-a-moment-later', 'plain.ts-a-cart-with----things-ends-here-', 'plain.ts-buys',
+      'shop_a-buy.now-a-cart-with----things-ends-here-', 'shop_a-buy.now-a-cart-with-bfed1-eipt-by-mail-a-moment-later', 'shop_a-buy.now-buys',
+    ];
+    const ofProjects = each.flatMap((name) => [name, `${name}-phone-old-`]);
+    const again = ofProjects.filter((name) => name.includes('-buys')).map((name) => `${name}-retry1`);
+    expect(names.sort()).toEqual([...ofProjects, ...again].sort());
+  });
+}

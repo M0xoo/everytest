@@ -1,14 +1,32 @@
 {
   "private": true,
   "dependencies": {
+    "@babel/core": "8.1.9",
+    "@babel/preset-react": "8.1.5",
     "@testing-library/cypress": "10.1.3",
+    "@vitejs/plugin-react": "6.4.0",
+    "@vitejs/plugin-vue": "6.1.2",
     "axe-core": "4.14.1",
+    "babel-loader": "10.1.1",
+    "css-loader": "7.1.5",
     "cypress": "16.7.0",
     "cypress-axe": "1.7.0",
     "cypress-file-upload": "5.0.8",
+    "cypress-multi-reporters": "2.1.0",
     "cypress-plugin-tab": "2.0.0",
     "cypress-real-events": "1.15.1",
     "cypress-wait-until": "3.0.2",
-    "typescript": "5.9.3"
+    "mocha": "12.0.3",
+    "mocha-junit-reporter": "2.2.1",
+    "mochawesome": "8.1.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "style-loader": "4.0.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.6",
+    "vue": "3.5.49",
+    "vue-loader": "17.4.2",
+    "webpack": "5.114.5",
+    "webpack-dev-server": "5.2.7"
   }
 }

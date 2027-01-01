@@ -5,6 +5,7 @@ cargo build --release
 node selftest/run.mjs              # all parts but studio, which needs a Mac and its app, and services, which need servers and clients
 node selftest/run.mjs core         # one of them
 node selftest/run.mjs core -- -g mcp   # with options of `everytest check`
+node selftest/run.mjs --but core   # all but this one
 ```
 
 Two builds take part. They are never the same file, as a broken build must not judge itself.
@@ -42,6 +43,14 @@ test('says which test failed', async ({ project }) => {
   expect(exitCode).toBe(1);
 });
 ```
+
+## How a page looks
+
+`audit(page)` in [`audit.ts`](audit.ts) says what is broken on the page that is open: text that sticks out of its card or is cut
+off, things on top of each other, controls that cannot be reached, focus that is not seen, too little contrast. The part `looks`
+asks it about the HTML report, the pages of the server, the site and the guide in four widths, light and dark, and with text at
+200 %. A new page goes there with the hardest things it can be given, those in `looks/words.ts`; a new rule gets two pages in
+`looks/rules.spec.ts`, one with the fault and one that is fine.
 
 ## A new spec
 

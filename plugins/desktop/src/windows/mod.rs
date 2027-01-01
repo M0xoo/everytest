@@ -1,7 +1,8 @@
 //! Apps on Windows, used through UI Automation and messages to their own windows.
 
 pub mod app;
-mod hidden;
+pub mod copies;
+pub mod hidden;
 mod keys;
 mod picture;
 mod process;
@@ -20,9 +21,8 @@ use windows::Win32::{
     UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
 };
 
-/// Has to run before anything else does.
+/// Has to run before any app starts.
 pub fn get_ready() -> io::Result<()> {
-    hidden::move_there()?;
     // SAFETY: only settings of this process. The first keeps the apartment that all threads share until the end.
     unsafe {
         CoIncrementMTAUsage()?;

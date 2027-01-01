@@ -1,12 +1,13 @@
 // What tests do on somebody's phone, and what they leave behind there. An emulator that adb reaches over the network is a real
 // device for EveryTest: it is only used when it is named, and it is left as it was.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Project, everytest, expect, test as base } from '../project';
 
 const address = process.env.EVERYTEST_ANDROID_DEVICE;
 const adb = join(process.env.ANDROID_HOME ?? '', 'platform-tools/adb');
 const APP = 'org.example.address';
+const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 const test = base.extend<{ phone: Phone }>({
   phone: async ({ project }, use) => {
@@ -38,7 +39,7 @@ class Phone {
   /** All that a test could have changed. */
   async state() {
     const settings = 'for name in global system secure; do settings list $name; done | grep -v -E "^(boot_count|.*time|.*_ms|.*token.*)="';
-    return (await this.shell(`${settings}; cmd uimode night; pm list packages | sort; ls -A /data/local/tmp`)) + (await this.ports());
+    return (await this.shell(`${settings}; cmd uimode night; pm list packages | sort; ls -A /data/local/tmp; ls /sdcard/Pictures`)) + (await this.ports());
   }
 
   async ports() {
@@ -57,6 +58,7 @@ class Phone {
 
   write(options: object, body: string, use: object = {}) {
     const all = JSON.stringify({ serial: address, ...options });
+    writeFileSync(this.project.at("it's mine.png"), Buffer.from(PICTURE, 'base64'));
     this.project.write({
       'everytest.config.ts': `export default { timeout: 90_000, expect: { timeout: 20_000 }, use: { ...${JSON.stringify(use)}, androidOptions: ${all} } };\n`,
       'a.spec.ts': `import { test, expect } from 'everytest';\ntest('one', async ({ android }) => {\n${body}\n});\n`,
@@ -72,6 +74,8 @@ const CHANGES = `
   await android.getByRole('button', { name: 'Save' }).tap();
   await android.launch();
   await expect(android.getByText('Kept: me@studio')).toBeVisible();
+  await android.addMedia(["it's mine.png"]);
+  expect((await android.shell('ls /sdcard/Pictures')).stdout).toContain("it's mine.png");
   await android.setColorScheme('dark');
   await android.setOrientation('landscape');
   expect(await android.colorScheme()).toBe('dark');`;

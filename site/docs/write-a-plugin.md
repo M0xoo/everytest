@@ -519,7 +519,7 @@ A check gets `timeout`, the milliseconds it may take. Try until it is met, as `t
   no row matches select 1 from orders where id = 9
 ```
 
-EveryTest waits for your answer however long it takes, so keep to `timeout` yourself.
+EveryTest waits for your answer until the time of the whole test is up, so keep to `timeout` yourself.
 
 `not` is true when the test says `expect(sqlite).not`.
 

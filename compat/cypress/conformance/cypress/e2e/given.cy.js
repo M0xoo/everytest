@@ -698,3 +698,70 @@ describe('cy.focus on what is disabled', () => {
     });
   }
 });
+
+describe('typing where the focus is inside or around', () => {
+  const pages = {
+    'a box around the field': ['#x', '#f', '<div id="x"><input id="f"></div>'],
+    'a box whose middle is not the field': ['#x', '#f', '<div id="x" style="height: 200px"><input id="f"></div>'],
+    'a box whose middle is another field': ['#x', '#f', '<div id="x" style="width: 300px"><input id="f" style="width: 50px"><input id="g" style="width: 200px"></div>'],
+    'a label around the field': ['#x', '#f', '<label id="x">l<input id="f"></label>'],
+    'a label beside the field': ['#x', '#f', '<label id="x" for="f">label</label><input id="f">'],
+    'a box around an editor': ['#x', '#f', '<div id="x"><div id="f" contenteditable>e</div></div>'],
+    'a box around an editor with an element': ['#x', '#f', '<div id="x"><div id="f" contenteditable><p id="g">e</p></div></div>'],
+    'an element of an editor': ['#x', '#f', '<div id="f" contenteditable><p id="x">e</p></div>'],
+    'a box with a box in it that has the focus': ['#x', '#f', '<div id="x"><div id="f" tabindex="0">f</div></div>'],
+    'a box that has the focus and an element in it': ['#x', '#x', '<div id="x" tabindex="0"><p id="g">g</p></div>'],
+    'a button that has the focus and an element in it': ['#x', '#x', '<button id="x"><b id="g">g</b></button>'],
+    'a box that has the focus and a field in it': ['#x', '#x', '<div id="x" tabindex="0"><input id="f"></div>'],
+    'an element of a button that has the focus': ['#x', '#f', '<button id="f"><b id="x">x</b></button>'],
+  };
+  for (const [name, [subject, focused, body]] of Object.entries(pages)) for (const force of [false, true]) {
+    it(`${name}${force ? ', by force' : ''}`, () => {
+      show(`${body}<script>
+        log = [];
+        for (const type of ['pointerdown', 'mousedown', 'click', 'focusin', 'focusout', 'keydown', 'input']) {
+          document.addEventListener(type, (event) => { log.push(type + ' ' + event.target.id); }, true);
+        }
+      </script>`);
+      cy.on('fail', (error) => {
+        note('fails', error.message.split('\n')[0]);
+        note('says', cy.state('window').log);
+        return false;
+      });
+      cy.window().then((win) => { win.document.querySelector(focused).focus(); win.log.length = 0; });
+      cy.get(subject).type('a', { force });
+      cy.window().then((win) => { note('says', win.log); note('has it', win.document.activeElement.id); });
+    });
+  }
+});
+
+describe('how soon the next command comes', () => {
+  // The page needs 18 ms for what it does with an answer. Not every time counts: Cypress 16 is now and then quicker than that.
+  const rounds = (go) => {
+    let inTime = 0;
+    cy.intercept('/api/users').as('users');
+    show(`<button id="x">x</button><button id="y">y</button><script>
+      x.onclick = () => {
+        y.disabled = true;
+        had = false;
+        fetch('/api/users').then((one) => one.text()).then(() => { had = true; setTimeout(() => { y.disabled = false; }, 18); });
+      };
+    </script>`);
+    for (let at = 0; at < 9; at++) {
+      cy.get('#x').click();
+      go(() => { inTime += 1; });
+      cy.get('#y').should('be.enabled');
+    }
+    cy.then(() => { note('mostly in time', inTime > 4); });
+  };
+
+  it('after an answer', () => {
+    rounds((good) => cy.wait('@users').then(() => { if (!cy.$$('#y')[0].disabled) good(); }));
+  });
+  it('cy.focus after an assertion', () => {
+    rounds((good) => {
+      cy.window().should((win) => expect(win.had).to.equal(true));
+      cy.then(() => new Cypress.Promise((done) => done(cy.now('focus', cy.$$('#y')))).then(good, () => {}));
+    });
+  });
+});

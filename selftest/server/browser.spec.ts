@@ -1,5 +1,5 @@
 // A browser that signs in to the pages of the server, and what others can make it do.
-import { expect, next, test } from './team';
+import { expect, next, serve, test } from './team';
 
 /** Signs in to a page, and answers where the browser goes at the end. Each `browser` keeps its cookies. */
 async function signIn(browser: any, address: string, page: string, person: string) {
@@ -59,4 +59,32 @@ test('a page of somebody else cannot act with the cookie', async ({ server, play
   // Not only the browser forgot it.
   const other = await playwright.request.newContext();
   expect((await other.get(`${server.address}/v1/me`, { headers: { authorization: `Bearer ${token}` } })).status()).toBe(401);
+});
+
+test('at a public address another server of the same domain cannot put its cookie in place of ours', async ({ playwright }) => {
+  // One that knows its public address, asked where it listens.
+  const server = await serve('server', 'address: https://tests.acme.com');
+  try {
+    const ask = async (url: string, headers: Record<string, string> = {}) => {
+      const browser = await playwright.request.newContext();
+      return browser.get(url.replace('https://tests.acme.com', server.address), { maxRedirects: 0, headers });
+    };
+    const signIn = async (named: string) => {
+      const left = await ask('https://tests.acme.com/v1/sign-in/stand-in?page=/');
+      const cookie = left.headers()['set-cookie'];
+      const back = await ask(left.headers().location, { 'x-person': 'ada' });
+      return { cookie, back: await ask(back.headers().location, { cookie: `${named}=${cookie.match(/=([^;]+)/)![1]}` }) };
+    };
+    const { cookie, back } = await signIn('__Host-signing-in');
+    // Browsers take a cookie of this name only like this, and from this very server.
+    expect(cookie).toMatch(/^__Host-signing-in=\S+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
+    const session = back.headers()['set-cookie'];
+    expect(session).toMatch(/^__Host-session=everytest_session_\S+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
+    expect((await signIn('signing-in')).back.status()).toBe(400);
+    const token = session.match(/=([^;]+)/)![1];
+    expect((await ask('https://tests.acme.com/v1/me', { cookie: `session=${token}` })).status()).toBe(401);
+    expect((await ask('https://tests.acme.com/v1/me', { cookie: `session=other; __Host-session=${token}` })).status()).toBe(200);
+  } finally {
+    await server.end();
+  }
 });

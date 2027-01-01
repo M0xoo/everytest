@@ -70,12 +70,12 @@ impl Tracers {
         self.each(|chunk| chunk.begin(step));
     }
 
-    pub async fn end(&self, world: &World, call: u64, error: Option<&Stop>) {
+    pub async fn end(&self, world: &World, call: u64, error: Option<&Stop>, note: Option<&str>) {
         let active = self.active.borrow().clone();
         for tracing in active {
             tracing.look_after(world, call).await;
         }
-        self.each(|chunk| chunk.end(call, error));
+        self.each(|chunk| chunk.end(call, error, note));
     }
 
     /// Tells the trace of the whole test what the test printed.
@@ -205,9 +205,12 @@ impl Chunk {
         self.say(Some(step.call), said);
     }
 
-    fn end(&mut self, call: u64, error: Option<&Stop>) {
+    fn end(&mut self, call: u64, error: Option<&Stop>, note: Option<&str>) {
         if !self.parents.contains_key(&call) {
             return;
+        }
+        if let Some(note) = note {
+            self.say(Some(call), json!({ "type": "log", "callId": call_name(call), "time": wall(), "message": note }));
         }
         let mut said = json!({ "type": "after", "callId": call_name(call), "endTime": wall() });
         if let Some(error) = error {
@@ -656,7 +659,7 @@ impl Host for Tracing {
                 }
                 "groupEnd" => self.with_chunk(|chunk| {
                     if let Some(group) = chunk.groups.pop() {
-                        chunk.end(group, None);
+                        chunk.end(group, None, None);
                     }
                 }),
                 _ => return Err(Stop::gap(format_args!("tracing.{method}()"))),

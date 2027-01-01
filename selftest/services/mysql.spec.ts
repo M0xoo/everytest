@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
 import { ONCE, STEPS, TWICE, checkWithout, provesSteps } from './outside';
-import { ALONE, HOLDS, config, containers, has, killed, leaks } from './shared';
+import { ALONE, HOLDS, config, containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MYSQL;
 const image = process.env.SELFTEST_MYSQL_IMAGE ?? 'mysql:9';
@@ -82,15 +82,33 @@ for (const [name, server] of [['an installed program', 'mysql'], ['a container',
       const data = () => readdirSync('/tmp').filter((file) => file.startsWith('everytest-mysql-')).join();
       const there = () => (server === image ? containers(project) : data());
       // That of the test before may still be going away.
-      await expect.poll(there, { timeout: 30_000 }).toBe('');
+      await gone(project, there, 30_000);
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project);
       await expect.poll(there, { timeout: 60_000 }).not.toBe('');
       expect((await run).said).toContain('the database plugin failed');
-      await expect.poll(there, { timeout: 30_000 }).toBe('');
+      await gone(project, there, 30_000);
     });
   });
 }
+
+test('an image keeps what it sets up itself', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({
+    Dockerfile: `FROM ${image}\nCOPY own.sql /docker-entrypoint-initdb.d/\n`,
+    'own.sql': 'CREATE DATABASE own; CREATE TABLE own.things (id int); INSERT INTO own.things VALUES (7);',
+    'schema.sql': SCHEMA,
+    'everytest.config.ts': config("server: 'everytest-selftest-mysql'"),
+    'a.spec.ts': `import { test, expect } from 'everytest';
+test('is there', async ({ database }) => {
+  await expect(database.query('SELECT id FROM own.things')).toHaveRows([{ id: 7 }]);
+});
+`,
+  });
+  const built = await project.run(['docker', 'build', '-q', '-t', 'everytest-selftest-mysql', '.']);
+  expect(built.exitCode).toBe(0);
+  expect((await project.check()).said).toContain('1 passed');
+});
 
 test.describe('on a server that runs', () => {
   test.describe.configure({ mode: 'serial' });

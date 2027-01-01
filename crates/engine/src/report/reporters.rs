@@ -5,12 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::told::Chosen;
-use crate::plugin;
-
-use crate::worker::Shard;
+use crate::{plugin, worker::Shard};
 
 /// How tests are shown as they finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +145,17 @@ impl Reporters {
     }
 }
 
+/// The `reporter` of a config with these after it.
+pub fn with_added(reporter: Value, added: &[String]) -> Value {
+    let mut all = match reporter {
+        Value::Array(all) => all,
+        one @ (Value::String(_) | Value::Object(_)) => vec![one],
+        _ => vec![json!(["list"])],
+    };
+    all.extend(added.iter().map(|name| json!([name])));
+    all.into()
+}
+
 /// A plugin as every file names it: `{ plugin: './tools/slack.mjs', channel: '#tests' }`.
 fn chosen(given: &Map<String, Value>) -> Option<Chosen> {
     let name = given.get("plugin")?.as_str()?.to_owned();
@@ -155,7 +164,7 @@ fn chosen(given: &Map<String, Value>) -> Option<Chosen> {
 }
 
 /// The options of `html`, and what Playwright's variables say instead.
-fn for_html(mut options: Map<String, Value>, env: &HashMap<String, String>, directory: &Path) -> Map<String, Value> {
+pub fn for_html(mut options: Map<String, Value>, env: &HashMap<String, String>, directory: &Path) -> Map<String, Value> {
     let given = |names: &[&str]| names.iter().filter_map(|name| env.get(*name)).find(|value| !value.is_empty());
     if let Some(folder) = given(&["PLAYWRIGHT_HTML_OUTPUT_DIR", "PLAYWRIGHT_HTML_REPORT"]) {
         options.insert("outputFolder".to_owned(), directory.join(folder).to_string_lossy().into());
@@ -218,8 +227,6 @@ fn output_file(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn read(option: &Value, env: &[(&str, &str)]) -> Reporters {
@@ -234,6 +241,18 @@ mod tests {
         assert_eq!(read(&json!("null"), &[]).screen, Screen::Nothing);
         assert_eq!(read(&json!([["junit", { "outputFile": "a.xml" }]]), &[]).screen, Screen::List);
         assert_eq!(read(&json!("json"), &[]).screen, Screen::Nothing);
+    }
+
+    #[test]
+    fn adds_to_what_the_config_says() {
+        let added = |reporter| with_added(reporter, &["github".into(), "html".into()]);
+        assert_eq!(added(Value::Null), json!([["list"], ["github"], ["html"]]));
+        assert_eq!(added(json!("dot")), json!(["dot", ["github"], ["html"]]));
+        assert_eq!(added(json!({ "plugin": "slack" })), json!([{ "plugin": "slack" }, ["github"], ["html"]]));
+        assert_eq!(
+            added(json!([["json", { "outputFile": "a" }]])),
+            json!([["json", { "outputFile": "a" }], ["github"], ["html"]])
+        );
     }
 
     #[test]

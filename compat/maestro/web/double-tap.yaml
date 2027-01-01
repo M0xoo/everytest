@@ -1,0 +1,7 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- doubleTapOn: "Clicked 0"
+- assertVisible: "Clicked 2"
+- doubleTapOn: "Double"
+- assertVisible: "Double"

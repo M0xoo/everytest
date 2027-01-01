@@ -1,4 +1,8 @@
 appId: com.android.settings
+onFlowComplete:
+  - setOrientation: portrait
+  - setDarkMode: disabled
+  - setAirplaneMode: disabled
 ---
 - launchApp
 - setOrientation: LANDSCAPE_LEFT

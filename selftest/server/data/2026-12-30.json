@@ -1,0 +1,323 @@
+{
+ "at": 1798688624963,
+ "tables": [
+  "CREATE TABLE entries (key TEXT PRIMARY KEY, value TEXT NOT NULL, version INTEGER NOT NULL, expires INTEGER) WITHOUT ROWID",
+  "CREATE TABLE files (name TEXT PRIMARY KEY, bytes BLOB NOT NULL, expires INTEGER)",
+  "CREATE TABLE versions (last INTEGER NOT NULL)",
+  "CREATE INDEX expiring ON entries (expires) WHERE expires IS NOT NULL",
+  "CREATE INDEX expiring_files ON files (expires) WHERE expires IS NOT NULL"
+ ],
+ "entries": [
+  {
+   "entry": "owner",
+   "value": "\"this-server\"",
+   "version": 1,
+   "expires": null
+  },
+  {
+   "entry": "login/stand-in/1784802163",
+   "value": "{\"person\":\"rosa-id\"}",
+   "version": 3,
+   "expires": null
+  },
+  {
+   "entry": "member/rosa/rosa-id",
+   "value": "{\"role\":\"owner\",\"since\":1798688624774}",
+   "version": 6,
+   "expires": null
+  },
+  {
+   "entry": "in/rosa-id/rosa",
+   "value": "{}",
+   "version": 7,
+   "expires": null
+  },
+  {
+   "entry": "token/gJfCNAPHDlNdCt1uc-Y7A6iI9UlCOy6cRzfvSb1jFA8",
+   "value": "{\"person\":\"rosa-id\"}",
+   "version": 9,
+   "expires": 1806464624
+  },
+  {
+   "entry": "login/stand-in/3677406311",
+   "value": "{\"person\":\"sven-id\"}",
+   "version": 11,
+   "expires": null
+  },
+  {
+   "entry": "person/sven-id",
+   "value": "{\"name\":\"sven\",\"since\":1798688624,\"made\":null,\"ways\":[{\"way\":\"stand-in\",\"name\":\"sven\",\"since\":1582934400}]}",
+   "version": 12,
+   "expires": null
+  },
+  {
+   "entry": "account/sven",
+   "value": "{\"name\":\"sven\",\"by\":\"sven-id\",\"is_team\":false,\"people\":1,\"owners\":1}",
+   "version": 13,
+   "expires": null
+  },
+  {
+   "entry": "member/sven/sven-id",
+   "value": "{\"role\":\"owner\",\"since\":1798688624833}",
+   "version": 14,
+   "expires": null
+  },
+  {
+   "entry": "in/sven-id/sven",
+   "value": "{}",
+   "version": 15,
+   "expires": null
+  },
+  {
+   "entry": "token/sWXNHYoUX5M9RFahkq3oiHb9CHaUeNrlR-XNB5-Suc0",
+   "value": "{\"person\":\"sven-id\"}",
+   "version": 17,
+   "expires": 1806464624
+  },
+  {
+   "entry": "member/tinmug/rosa-id",
+   "value": "{\"role\":\"owner\",\"since\":1798688624840}",
+   "version": 19,
+   "expires": null
+  },
+  {
+   "entry": "in/rosa-id/tinmug",
+   "value": "{}",
+   "version": 20,
+   "expires": null
+  },
+  {
+   "entry": "person/rosa-id",
+   "value": "{\"name\":\"rosa\",\"since\":1798688624,\"made\":\"tinmug\",\"ways\":[{\"way\":\"stand-in\",\"name\":\"rosa\",\"since\":1582934400}]}",
+   "version": 21,
+   "expires": null
+  },
+  {
+   "entry": "member/tinmug/sven-id",
+   "value": "{\"role\":\"member\",\"since\":1798688624841}",
+   "version": 24,
+   "expires": null
+  },
+  {
+   "entry": "in/sven-id/tinmug",
+   "value": "{}",
+   "version": 25,
+   "expires": null
+  },
+  {
+   "entry": "invitation/tinmug/F1n4PZuXCyiEcU1JE5xiyLBa1YPls6Bs_AC3_hoAPTc",
+   "value": "{\"who\":\"mia\",\"how\":\"stand-in\",\"role\":\"member\",\"by\":\"rosa-id\",\"made\":1798688624}",
+   "version": 27,
+   "expires": 1799293424
+  },
+  {
+   "entry": "account/tinmug",
+   "value": "{\"name\":\"Tinmug\",\"by\":\"rosa-id\",\"is_team\":true,\"people\":2,\"owners\":1}",
+   "version": 28,
+   "expires": null
+  },
+  {
+   "entry": "key/rosa/tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc",
+   "value": "{\"name\":\"CI\",\"project\":\"shop\",\"by\":\"rosa-id\",\"made\":1798688624,\"ends\":1806464624,\"minutes\":50}",
+   "version": 32,
+   "expires": 1806464624
+  },
+  {
+   "entry": "under/tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc",
+   "value": "{\"account\":\"rosa\"}",
+   "version": 33,
+   "expires": 1806464624
+  },
+  {
+   "entry": "account/rosa",
+   "value": "{\"name\":\"rosa\",\"by\":\"rosa-id\",\"is_team\":false,\"people\":1,\"owners\":1}",
+   "version": 37,
+   "expires": null
+  },
+  {
+   "entry": "job/GBbgUGS31Lw8bUj_3-0zeUZD-jdd4A0CL0dUAxsc554",
+   "value": "{\"account\":\"rosa\",\"project\":\"shop\",\"way\":\"stand-in\",\"repository\":\"tinmug/shop\",\"id\":\"7\",\"ends\":1798775024}",
+   "version": 38,
+   "expires": 1798775024
+  },
+  {
+   "entry": "repository/rosa/stand-in:tinmug:shop",
+   "value": "{\"name\":\"tinmug/shop\",\"by\":\"rosa-id\",\"since\":1798688624,\"id\":\"7\"}",
+   "version": 39,
+   "expires": null
+  },
+  {
+   "entry": "used/tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc",
+   "value": "{\"last\":1798688624}",
+   "version": 40,
+   "expires": 1806464624
+  },
+  {
+   "entry": "run-of/r_failed",
+   "value": "{\"account\":\"rosa\",\"started\":1798688624876}",
+   "version": 42,
+   "expires": 1801280624
+  },
+  {
+   "entry": "events/r_failed/0000000000",
+   "value": "{\"text\":{\"file\":\"run/r_failed/LzyoBDu41qi_YxzFAxpPNhEA88Wh28MWY8LgTrvXhkU\"}}",
+   "version": 45,
+   "expires": 1801280624
+  },
+  {
+   "entry": "newest/rosa/shop:DW5AeeNnA-vTfAByL1iR0osOKBHcEUsSkhUSOtzONgU",
+   "value": "{\"run\":\"r_failed\",\"branch\":\"main\",\"started\":1798688624876,\"tests\":11,\"failing\":10,\"reasons\":{\"file\":\"run/r_failed/JqWK8VQEIcdVS37D8rjisA37SLf0G9rBdytKs7jIgH0\"}}",
+   "version": 46,
+   "expires": 1801280624
+  },
+  {
+   "entry": "run/rosa/998201311375123",
+   "value": "{\"id\":\"r_failed\",\"number\":1,\"project\":\"shop\",\"branch\":\"main\",\"commit\":null,\"by\":{\"name\":\"Rosa\",\"kind\":\"person\"},\"key\":\"tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc\",\"started\":1798688624876,\"heard\":1798688624886,\"state\":\"failed\",\"why\":null,\"wanted\":0,\"wants\":{},\"machines\":[],\"is_let_go\":false,\"duration\":9.0,\"tests\":11,\"done\":11,\"failed\":10,\"lines\":24,\"bytes\":83390}",
+   "version": 48,
+   "expires": 1801280624
+  },
+  {
+   "entry": "run-of/r_passed",
+   "value": "{\"account\":\"rosa\",\"started\":1798688624889}",
+   "version": 50,
+   "expires": 1801280624
+  },
+  {
+   "entry": "events/r_passed/0000000000",
+   "value": "{\"text\":{\"here\":\"{\\\"event\\\":\\\"finished\\\",\\\"passed\\\":true,\\\"duration\\\":9}\\n\"}}",
+   "version": 58,
+   "expires": 1801280624
+  },
+  {
+   "entry": "newest/rosa/shop:2SmKENGwc1g33EvYXaxkGw887yekfl1TpU8vP1svz_o",
+   "value": "{\"run\":\"r_passed\",\"branch\":\"other\",\"started\":1798688624889,\"tests\":0,\"failing\":0,\"reasons\":{\"here\":[]}}",
+   "version": 59,
+   "expires": 1801280624
+  },
+  {
+   "entry": "run/rosa/998201311375110",
+   "value": "{\"id\":\"r_passed\",\"number\":2,\"project\":\"shop\",\"branch\":\"other\",\"commit\":null,\"by\":{\"name\":\"Rosa\",\"kind\":\"person\"},\"key\":\"tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc\",\"started\":1798688624889,\"heard\":1798688624894,\"state\":\"passed\",\"why\":null,\"wanted\":1,\"wants\":{},\"machines\":[],\"is_let_go\":true,\"duration\":9.0,\"tests\":0,\"done\":0,\"failed\":0,\"lines\":1,\"bytes\":48}",
+   "version": 65,
+   "expires": 1801280624
+  },
+  {
+   "entry": "run-of/r_going",
+   "value": "{\"account\":\"rosa\",\"started\":1798688624901}",
+   "version": 67,
+   "expires": 1801280624
+  },
+  {
+   "entry": "minutes/rosa-id/own/2026-12",
+   "value": "{\"minutes\":1,\"parts\":[{\"key\":\"tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc\",\"by\":{\"name\":\"Rosa\",\"kind\":\"person\"},\"project\":\"shop\",\"minutes\":1}],\"held\":{\"r_going-1\":{\"key\":\"tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc\",\"by\":{\"name\":\"Rosa\",\"kind\":\"person\"},\"project\":\"shop\",\"minutes\":10}}}",
+   "version": 71,
+   "expires": 1830643200
+  },
+  {
+   "entry": "run/rosa/998201311375098",
+   "value": "{\"id\":\"r_going\",\"number\":3,\"project\":\"shop\",\"branch\":\"main\",\"commit\":null,\"by\":{\"name\":\"Rosa\",\"kind\":\"person\"},\"key\":\"tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc\",\"started\":1798688624901,\"heard\":1798688624901,\"state\":\"running\",\"why\":null,\"wanted\":1,\"wants\":{},\"machines\":[\"r_going-1\"],\"is_let_go\":false,\"duration\":null,\"tests\":0,\"done\":0,\"failed\":0,\"lines\":0,\"bytes\":0}",
+   "version": 73,
+   "expires": 1801280624
+  },
+  {
+   "entry": "spent/2026-12",
+   "value": "{\"cost\":600000,\"told\":0,\"going\":{\"r_going-1\":{\"run\":\"r_going\",\"used\":\"minutes/rosa-id/own/2026-12\",\"since\":1798688624901,\"minutes\":10,\"most\":1500000,\"is_on\":true,\"failed\":0,\"busy\":0}}}",
+   "version": 74,
+   "expires": 1830643200
+  },
+  {
+   "entry": "teller/2l9H_2jM8TQOb3aqdaRpAy68BcSSiPFp2XDY8LbysWk",
+   "value": "{\"account\":\"rosa\",\"project\":\"shop\",\"run\":\"r_going\"}",
+   "version": 75,
+   "expires": 1798692824
+  },
+  {
+   "entry": "run-of/r_waiting",
+   "value": "{\"account\":\"rosa\",\"started\":1798688624910}",
+   "version": 77,
+   "expires": 1801280624
+  },
+  {
+   "entry": "count/rosa",
+   "value": "{\"runs\":4}",
+   "version": 78,
+   "expires": null
+  },
+  {
+   "entry": "project/rosa/shop",
+   "value": "{\"minutes\":100}",
+   "version": 79,
+   "expires": null
+  },
+  {
+   "entry": "waiting/001798688624910:r_waiting",
+   "value": "{}",
+   "version": 80,
+   "expires": 1798688684
+  },
+  {
+   "entry": "run/rosa/998201311375089",
+   "value": "{\"id\":\"r_waiting\",\"number\":4,\"project\":\"shop\",\"branch\":\"main\",\"commit\":null,\"by\":{\"name\":\"Rosa\",\"kind\":\"person\"},\"key\":\"tgL-KwFK-hIfoomAD1pl7_o7Y2tVOuZ1L14ks_q0PSc\",\"started\":1798688624910,\"heard\":1798688624910,\"state\":\"waiting\",\"why\":\"rosa has as many machines as it may have at once, which is 1\",\"wanted\":1,\"wants\":{},\"machines\":[],\"is_let_go\":false,\"duration\":null,\"tests\":0,\"done\":0,\"failed\":0,\"lines\":0,\"bytes\":0}",
+   "version": 81,
+   "expires": 1801280624
+  },
+  {
+   "entry": "login/stand-in/4122889058",
+   "value": "{\"person\":\"katherine-id\"}",
+   "version": 83,
+   "expires": null
+  },
+  {
+   "entry": "person/katherine-id",
+   "value": "{\"name\":\"katherine\",\"since\":1798688624,\"made\":null,\"ways\":[{\"way\":\"stand-in\",\"name\":\"katherine\",\"since\":1582934400}]}",
+   "version": 84,
+   "expires": null
+  },
+  {
+   "entry": "account/katherine",
+   "value": "{\"name\":\"katherine\",\"by\":\"katherine-id\",\"is_team\":false,\"people\":1,\"owners\":1}",
+   "version": 85,
+   "expires": null
+  },
+  {
+   "entry": "member/katherine/katherine-id",
+   "value": "{\"role\":\"owner\",\"since\":1798688624915}",
+   "version": 86,
+   "expires": null
+  },
+  {
+   "entry": "in/katherine-id/katherine",
+   "value": "{}",
+   "version": 87,
+   "expires": null
+  },
+  {
+   "entry": "grant/ERoLAzQn612Yy240qD1-GuzZBtdOnBHLt4j5OF_QDZU",
+   "value": "{\"person\":\"katherine-id\",\"challenge\":\"vXxRHDiMG99R-7ku9ITVisfGENQa9csTD7hHEqYgkbQ\"}",
+   "version": 88,
+   "expires": 1798688744
+  },
+  {
+   "entry": "owner/link",
+   "value": "{\"hash\":\"0iL_vPib7rP8kcJp2myVv8osO1fi7tPTCk6xREkC79k\",\"name\":\"grace\"}",
+   "version": 89,
+   "expires": 1798689524
+  }
+ ],
+ "files": [
+  {
+   "name": "run/r_failed/1.png",
+   "bytes": "H4sIAAAAAAAAE+sM8HPn5ZLiyk9TSEpNyy9KBQCU7gocEQAAAA==",
+   "expires": 1801280624
+  },
+  {
+   "name": "run/r_failed/JqWK8VQEIcdVS37D8rjisA37SLf0G9rBdytKs7jIgH0",
+   "bytes": "H4sIAAAAAAAAE+3ZS2rjQBiF0a2EfyxMyw9J1laMByYoIHDbQaVBNSF7b7ohmRQECjQ8Z3gHdwPf5SPS/HidYmz789ANQ7c/Dn3XxDLd0vMR40esU1pjjPfbn/TyK5pY5/U+pRgvX9O1ibf5PsUYt116n153a4om7vPj32sT07I8l++D8SUDAAAAAAAAADmaSPPv+X5bYrxcm/99PsXYfn42dTG/LWN+WxXzWzEfAAAAAAAAAPKWMX9fxvx9Vczfi/kAAAAAAAAAkLeM+Ycy5h+qYv5BzAcAAAAAAACAvGXMP5Yx/1gV849iPgAAAAAAAADkLWP+qYz5p6qYfxLzAQAAAAAAACBvGfO7MuZ3VTG/E/MBAAAAAAAAIG8Z8/sy5vdVMb8X8wEAAAAAAAAgbxnzhzLmD1UxfxDzAQAAAAAAACBvGfPPZcw/V8X8s5gPAAAAAAAAAPnHmH/9CyUm4+ADPgEA",
+   "expires": 1801367024
+  },
+  {
+   "name": "run/r_failed/LzyoBDu41qi_YxzFAxpPNhEA88Wh28MWY8LgTrvXhkU",
+   "bytes": "H4sIAAAAAAAAE+3ayU7bUACG0VdBXkeIzMOr1Ai55EJdghPZpnWFePcqJgylamXkYXXOLnZy/2TjTb7oMY7Cj5CVcbSJo5v9Q7aNo1EclaEoizjafHmMo3Rb3zwkv4qzi/ruId9/D9fPn6kv3KS7UL9KzotDuD4/fnYUR7s0O14eHw9My12oT3w76fJ41O7hNs3qG5dPow9r487Wxg3WJp2tTRqsTTtbmzZYm3W2NmuwNu9sbd5gbdHZ2qLB2rKztWWDtVVna6sGa+vO1tb/X9sfQlZ0MXY66K+ty6c4++PR9jXcJtnro+3jAy0py3B/OF6+GMXRdZLnaSiu9lkcbW6SXRHqt5zu/tzndyE/vvi4EbJt2P5zoyiT8qF4fs4m6e70zu1DnpRpvTQfxdFdqL/Fy2jI833+8hy+D0WR3IZ3527OKgAAAAAAAACgiqOnuh1IbsPV25/tjeuB8QD1wLinemCsHgAAAAAAAACAqn09MBmgHpj0VA9M1AMAAAAAAAAAULWvB6YD1APTnuqBqXoAAAAAAAAAAKr29cBsgHpg1lM9MFMPAAAAAAAAAEDVvh6YD1APzHuqB+bqAQAAAAAAAACo2tcDiwHqgUVP9cBCPQAAAAAAAAAAVft6YDlAPbDsqR5YqgcAAAAAAAAAoGpfD6wGqAdWPdUDK/UAAAAAAAAAAFTt64H1APXAuqd6YK0eAAAAAAAAAICqVT2wP4Ss+FQ8MP9sPPA28a4dOCRF8cl2oMkvvEmztPh2Ovhl4/Wsd0vrpziLfgOEKqVXZUgBAA==",
+   "expires": 1801367024
+  }
+ ]
+}

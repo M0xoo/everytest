@@ -1,5 +1,5 @@
 // What tests ask of Node: tasks, files, programs and requests.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent, request as httpRequest, STATUS_CODES } from 'node:http';
@@ -29,14 +29,17 @@ export const runTask = async ({ tasks, path }, { name, given, isGiven, timeout }
   return { value };
 };
 
+const IS_WINDOWS = process.platform === 'win32';
+
 export const runProgram = ({ root }, { program, env, timeout }) =>
   new Promise((done) => {
-    const child = spawn(program, { shell: process.env.SHELL || true, cwd: root, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(program, { shell: process.env.SHELL || true, cwd: root, env: { ...process.env, ...env }, detached: !IS_WINDOWS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const said = { stdout: '', stderr: '' };
     for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', (text) => (said[name] += text));
     const timer = setTimeout(() => {
       try {
-        process.kill(-child.pid);
+        if (IS_WINDOWS) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+        else process.kill(-child.pid);
       } catch {
         // It ended just now.
       }
@@ -61,7 +64,7 @@ export const readForTest = async ({ root }, { path, encoding, isGiven }) => {
     const buffer = await readFile(whole);
     if (isGiven && encoding === null) return inBytes(buffer);
     const text = buffer.toString(encoding ?? 'utf8');
-    return { value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
+    return { path: whole, value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
   } catch (error) {
     return error.code === 'ENOENT' ? { isMissing: true, path: whole } : { problem: error.message, path: whole };
   }
@@ -73,7 +76,7 @@ export const writeForTest = async ({ root }, { path, encoding, flag, text, bytes
     await mkdir(dirname(whole), { recursive: true });
     const what = bytes === undefined ? text : Buffer.from(bytes, 'base64');
     await (flag.startsWith('a') ? appendFile : writeFile)(whole, what, { encoding: encoding ?? undefined, flag });
-    return {};
+    return { path: whole };
   } catch (error) {
     return { problem: error.message, path: whole };
   }
@@ -150,6 +153,14 @@ export const whyNot = async (url, major) => {
   }
 };
 
+const readAsJson = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+};
+
 /** `jar` reads and keeps the cookies of the browser. */
 export const request = async (jar, userAgent, given) => {
   const started = Date.now();
@@ -176,7 +187,7 @@ export const request = async (jar, userAgent, given) => {
     for (const pause of given.retryOnNetworkFailure ? [0, 100, 200, 200] : [0]) {
       if (pause) await new Promise((next) => setTimeout(next, pause));
       try {
-        answer = await once(url, { method, headers, body, timeout: given.timeout });
+        answer = url.origin === given.files?.origin ? answerOf(given.files.folder, url) : await once(url, { method, headers, body, timeout: given.timeout });
         break;
       } catch (error) {
         answer = error;
@@ -190,6 +201,7 @@ export const request = async (jar, userAgent, given) => {
     const { location } = response.headers;
     const entry = { 'Request Headers': headers, 'Request URL': url.href, 'Request Body': typeof body === 'string' ? body : null, 'Response Headers': response.headers, 'Response Status': response.statusCode, 'Response Body': given.encoding === 'binary' ? null : text.toString() };
     all.push(entry);
+    if (/json/.test(given.body?.type)) entry['Response Body'] = readAsJson(entry['Response Body']);
     if (location && response.statusCode >= 300 && response.statusCode < 400 && given.followRedirect && turn < 20) {
       url = new URL(location, url);
       redirects.push(`${response.statusCode}: ${url.href}`);
@@ -198,7 +210,7 @@ export const request = async (jar, userAgent, given) => {
     }
     const status = response.statusCode;
     const result = {
-      allRequestResponses: all, headers: response.headers, status, statusText: STATUS_CODES[status] ?? response.statusMessage, isOkStatusCode: status >= 200 && status < 400, requestHeaders: headers, duration: Date.now() - started,
+      allRequestResponses: all, headers: response.headers, status, statusText: STATUS_CODES[status] ?? response.statusMessage, isOkStatusCode: status >= 200 && status < 400, requestHeaders: headers, ...(typeof body === 'string' && { requestBody: body }), duration: Date.now() - started,
       ...(redirects.length && { redirects }), ...(location && status >= 300 && status < 400 && { redirectedToUrl: new URL(location, url).href }),
     };
     if (given.encoding === null) return { ...result, bytes: text.toString('base64') };
@@ -216,10 +228,16 @@ export const request = async (jar, userAgent, given) => {
 };
 
 const TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon', '.txt': 'text/plain', '.woff2': 'font/woff2' };
+const answerOf = (folder, url) => {
+  const { status, body, type, location } = fileFor(folder, url);
+  return { response: { statusCode: status, headers: { 'content-type': type, ...(location && { location }) } }, body };
+};
 /** Answers with files, for projects that open pages without a server. */
 export const fileFor = (folder, url) => {
-  const { pathname } = new URL(url);
+  const { pathname, search } = new URL(url);
   const path = join(folder, decodeURIComponent(pathname));
+  // A page finds what is beside it only from its own folder.
+  if (!pathname.endsWith('/') && existsSync(join(path, 'index.html'))) return { status: 301, body: Buffer.from(''), type: 'text/html', location: `${pathname}/${search}` };
   for (const one of [path, join(path, 'index.html')]) {
     try {
       return { status: 200, body: readFileSync(one), type: TYPES[extname(one).toLowerCase()] ?? 'application/octet-stream' };

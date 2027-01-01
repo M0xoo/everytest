@@ -5,9 +5,12 @@ use std::{
     ffi::c_void,
     hash::{Hash, Hasher},
     ptr,
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use core_foundation::{
@@ -43,11 +46,21 @@ pub const COMMAND: u64 = 1 << 20;
 
 const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
+const RIGHT_DOWN: u32 = 3;
+const RIGHT_UP: u32 = 4;
 const LEFT_DRAGGED: u32 = 6;
 const CLICKS: u32 = 1;
 /// The window an event is for, the one below the pointer, and the one there that takes events.
 const WINDOWS: [u32; 3] = [51, 91, 92];
 const ALL_WINDOWS: u32 = 0;
+/// The layer of what is dragged from one place to another.
+const PICTURES_UNDER_POINTER: i64 = 500;
+/// How far the mouse has to move until all apps take it for a drag.
+const BEGINS_AFTER: f64 = 5.0;
+/// How long an app may take to hand something over. The slowest of 330 took 63 ms.
+const BEGINS_WITHIN: Duration = Duration::from_millis(250);
+/// How long an app may take until something is dropped, or has gone back to where it was.
+const DROPS_WITHIN: Duration = Duration::from_secs(3);
 
 /// The keys that write something.
 const WRITING_KEYS: u16 = 51;
@@ -495,7 +508,8 @@ impl Mouse {
     fn send(&self, kind: u32, point: Point, clicks: i64) {
         // SAFETY: the event is ours to release.
         unsafe {
-            let event = CGEventCreateMouseEvent(ptr::null(), kind, Pair(point.x, point.y), 0);
+            let button = matches!(kind, RIGHT_DOWN | RIGHT_UP).into();
+            let event = CGEventCreateMouseEvent(ptr::null(), kind, Pair(point.x, point.y), button);
             CGEventSetTimestamp(event, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
             CGEventSetWindowLocation(event, Pair(point.x - self.corner.x, point.y - self.corner.y));
             CGEventSetIntegerValueField(event, CLICKS, clicks);
@@ -547,21 +561,124 @@ impl Mouse {
         is_awake
     }
 
-    /// Along points, each a while after the first.
-    pub fn drag(&self, path: &[(Point, Duration)]) {
-        let ([(from, _), ..], [.., (to, _)]) = (path, path) else { return };
+    pub fn right_click(&self, point: Point) {
+        self.wake();
+        self.send(RIGHT_DOWN, point, 1);
+        self.send(RIGHT_UP, point, 1);
+    }
+
+    /// Along points, each a while after the first. Answers false when it is not known where it was let go.
+    ///
+    /// What an app hands over with a picture under the pointer ends with the next move of the mouse, as no button is really
+    /// held. So that move goes to the end of the way, and nothing on the way gets it.
+    pub fn drag(&self, path: &[(Point, Duration)]) -> bool {
+        let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return true };
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
-        for steps in path.windows(2) {
-            thread::sleep(steps[1].1.saturating_sub(steps[0].1));
-            self.send(LEFT_DRAGGED, steps[1].0, 1);
+        let began = Instant::now();
+        // All apps take the first move for a drag, as it is more than a shaky hand. A next one would end what an app is about
+        // to hand over.
+        let is_near = |(point, _): &&(Point, Duration)| (point.x - from.x).hypot(point.y - from.y) < BEGINS_AFTER;
+        let near = path[1..].iter().take_while(is_near).count().min(path.len().saturating_sub(2));
+        let mut at_least = BEGINS_WITHIN;
+        for (point, at) in &path[1 + near..] {
+            thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
+            self.send(LEFT_DRAGGED, *point, 1);
+            if let Some(picture) = self.begins_to_hand_over(at_least) {
+                return self.hand_over(picture, *to);
+            }
+            at_least = Duration::ZERO;
         }
         self.send(LEFT_UP, *to, 1);
+        true
+    }
+
+    fn hand_over(&self, picture: u32, to: Point) -> bool {
+        self.send(LEFT_DRAGGED, to, 1);
+        let end = Instant::now() + DROPS_WITHIN;
+        let mut shown = Some(picture);
+        while shown == Some(picture) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+            shown = self.picture();
+        }
+        // It had ended before, and that move began another one.
+        let begins_over = shown != Some(picture) && shown.or_else(|| self.begins_to_hand_over(Duration::ZERO)).is_some();
+        while begins_over && self.picture().is_some() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.send(LEFT_UP, to, 1);
+        !begins_over
+    }
+
+    /// Waits until the app has taken in what was sent, for `at_least` in any case, and answers the picture of what it hands
+    /// over. Meanwhile it answers nothing.
+    fn begins_to_hand_over(&self, at_least: Duration) -> Option<u32> {
+        let began = Instant::now();
+        let (answers, answered) = mpsc::channel();
+        let app = Node::app(self.pid);
+        // It has taken in what was sent before the first answer by the time of the second.
+        thread::spawn(move || answers.send(app.windows().and_then(|_| app.windows()).is_some()));
+        loop {
+            let picture = self.picture();
+            if picture.is_some() {
+                return picture;
+            }
+            if answered.recv_timeout(Duration::from_millis(5)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+        }
+        // Now and then its answer overtakes a move.
+        let mut picture = self.picture();
+        while picture.is_none() && began.elapsed() < at_least {
+            thread::sleep(Duration::from_millis(5));
+            picture = self.picture();
+        }
+        picture
+    }
+
+    fn picture(&self) -> Option<u32> {
+        windows_of(self.pid, PICTURES_UNDER_POINTER).into_iter().find_map(|(number, _, is_shown)| is_shown.then_some(number))
     }
 }
 
-/// The numbers that the system has for the windows of an app, the frontmost first.
-pub fn window_numbers(pid: i32) -> Vec<i64> {
+/// What is in front of an app, by the numbers that the system has for windows.
+#[derive(Clone)]
+pub struct Front {
+    pub window: u32,
+    /// What a sheet on it is drawn in, the lowest first, and how far from the top left of the window.
+    pub sheet: Vec<(u32, Point)>,
+}
+
+/// Nothing if the app does not answer.
+pub fn front(pid: i32, patience: Duration) -> Option<Front> {
+    let hurry = |node: Node| {
+        // SAFETY: changes only how long this object waits.
+        unsafe { AXUIElementSetMessagingTimeout(node.0.as_CFTypeRef(), patience.as_secs_f32()) };
+        node
+    };
+    let app = hurry(Node::app(pid));
+    let front = hurry(app.child("AXFocusedWindow").or_else(|| app.windows()?.into_iter().next())?);
+    let number = front.window_number()?;
+    if front.know()?.role != "AXSheet" {
+        return Some(Front { window: number, sheet: Vec::new() });
+    }
+    let window = hurry(front.child("AXParent")?).window_number()?;
+    let windows = windows_of(pid, 0);
+    let area = |number| windows.iter().find(|(other, ..)| *other == number).map(|(_, area, _)| *area);
+    let (below, sheet) = (area(window)?, area(number)?);
+    // The system draws a sheet in another window around that of the app.
+    let is_part = |(other, area, _): &&(u32, Area, bool)| *other != window && area.middle() == sheet.middle();
+    let from = |area: &Area| Point { x: area.left - below.left, y: area.top - below.top };
+    Some(Front { window, sheet: windows.iter().filter(is_part).map(|(number, area, _)| (*number, from(area))).rev().collect() })
+}
+
+/// The same if the app does not answer, as well as the system knows it.
+pub fn some_front(pid: i32) -> Option<Front> {
+    Some(Front { window: windows_of(pid, 0).first()?.0, sheet: Vec::new() })
+}
+
+/// All windows of an app in one layer, and whether they are on the screen, the frontmost of those first.
+fn windows_of(pid: i32, layer: i64) -> Vec<(u32, Area, bool)> {
     // SAFETY: answers a new list of dictionaries that is ours to release.
     let list = unsafe {
         let list = CGWindowListCopyWindowInfo(ALL_WINDOWS, 0);
@@ -574,10 +691,25 @@ pub fn window_numbers(pid: i32) -> Vec<i64> {
         window.find(CFString::from_static_string(name)).and_then(|value| value.downcast::<CFNumber>()?.to_i64())
     };
     let is_ours = |window: &CFDictionary<CFString, CFType>| {
-        number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(0)
+        number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(layer)
     };
-    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).collect();
+    let area = |window: &CFDictionary<CFString, CFType>| {
+        let bounds = window.find(CFString::from_static_string("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
+        let side = |name| {
+            let side = *bounds.find(CFString::from_static_string(name).as_CFTypeRef())?;
+            // SAFETY: the entry holds an object, which is retained here.
+            unsafe { CFType::wrap_under_get_rule(side) }.downcast::<CFNumber>()?.to_f64()
+        };
+        let (left, top) = (side("X")?, side("Y")?);
+        Some(Area { left, top, right: left + side("Width")?, bottom: top + side("Height")? })
+    };
+    let is_shown =
+        |window: &CFDictionary<CFString, CFType>| window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen"));
+    let known = |window: &CFDictionary<CFString, CFType>| {
+        Some((number(window, "kCGWindowNumber")?.try_into().ok()?, area(window)?, is_shown(window)))
+    };
+    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).filter_map(|window| known(&window)).collect();
     // An app also has windows that are never shown.
-    windows.sort_by_key(|window| !window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen")));
-    windows.iter().filter_map(|window| number(window, "kCGWindowNumber")).collect()
+    windows.sort_by_key(|(.., is_shown)| !is_shown);
+    windows
 }

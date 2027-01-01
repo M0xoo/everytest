@@ -249,6 +249,21 @@ impl Node {
         pattern.is_some_and(|this: IUIAutomationSelectionItemPattern| element!(this.Select()).is_ok())
     }
 
+    /// Chooses it alone, and keys then go on from it.
+    pub fn select_with_focus(&self) -> bool {
+        const TAKES_FOCUS_AND_SELECTION: i32 = 3;
+        let pattern = self.pattern(UIA_LegacyIAccessiblePatternId);
+        pattern
+            .is_some_and(|this: IUIAutomationLegacyIAccessiblePattern| element!(this.Select(TAKES_FOCUS_AND_SELECTION)).is_ok())
+    }
+
+    pub fn is_selected(&self) -> bool {
+        let pattern = self.pattern(UIA_SelectionItemPatternId);
+        pattern.is_some_and(|this: IUIAutomationSelectionItemPattern| {
+            element!(this.CurrentIsSelected()).is_ok_and(|is_selected| is_selected.as_bool())
+        })
+    }
+
     /// Opens or closes it. Answers false for what does not open, such as the last item of a menu.
     pub fn open(&self, is_open: bool) -> bool {
         let Some(this) = self.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) else { return false };
@@ -316,6 +331,10 @@ impl Node {
         let pattern = self.pattern(UIA_LegacyIAccessiblePatternId);
         let asked = pattern.is_some_and(|this: IUIAutomationLegacyIAccessiblePattern| element!(this.Select(TAKES_FOCUS)).is_ok());
         (asked && self.has_focus()) || (element!(self.0.SetFocus()).is_ok() && self.has_focus())
+    }
+
+    pub fn can_take_focus(&self) -> bool {
+        element!(self.0.CurrentIsKeyboardFocusable()).is_ok_and(|can| can.as_bool())
     }
 
     pub fn has_focus(&self) -> bool {

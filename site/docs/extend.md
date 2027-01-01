@@ -30,7 +30,7 @@ everytest plugin new fixture tools/notes.mjs
 everytest plugin check ./tools/notes.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio` or `machines` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio`, `agent` or `machines` for the others.
 
 ## What is the same for all of them
 

@@ -53,6 +53,12 @@ Most options of `playwright test` are there, with the same names; `everytest che
 - `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
 - A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
+Runs can be on a team's server too. They need `everytest login`, which the user does, or `EVERYTEST_SERVER` and `EVERYTEST_KEY`:
+
+- `everytest show <address>` prints what failed in a run, where and why. Start there when you get the address of a run.
+- `everytest cloud runs acme/shop --json` lists the last runs, and `everytest cloud wait <id>` waits for one. It ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell.
+- `everytest cloud stop <id>` stops a run for everybody. Ask the user first, unless you started it.
+
 ## Make tests faster
 
 `everytest profile --json` says what the time of the last run went on, without running anything: `slowest_actions` have the line and the reason, `again_and_again` what many tests set up anew, and `findings` what to change, with the evidence and an estimate of the time it saves. Keep a copy of `.everytest/last-run.json` before a change, and `everytest profile --compare <copy>` says what it did.

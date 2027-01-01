@@ -222,6 +222,8 @@ An owner allows the repository once, and says which account gets the runs:
 everytest cloud allow acme/shop-web --to acme
 ```
 
+If `ci` names several services, `--at github` says which one the repository is on.
+
 In GitHub Actions, the job asks for the right to prove itself, and says which project it is:
 
 ```yaml

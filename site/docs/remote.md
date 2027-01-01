@@ -101,7 +101,7 @@ It works in the folder, and on the computer, where you started the run.
 
 ## Fix and carry on
 
-A test that fails waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
+Run a single test, and if it fails it waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
 
 ## Several runs at once
 

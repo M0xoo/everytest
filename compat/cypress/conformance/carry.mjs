@@ -1,6 +1,6 @@
 // Fails a component test, changes it or its component, and checks what the next run does again and what it does not.
 // Then an agent tries steps of a component test, one call after the other.
-// usage: node carry.mjs <everytest> [webpack]   (with the packages of this folder installed)
+// usage: node carry.mjs <everytest> [webpack|next]   (with the packages of this folder installed)
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -137,9 +137,9 @@ const byAgent = async (folder, component, tried) => {
 };
 
 let failed = 0;
-const runs = Object.entries(KINDS).flatMap(([framework, one]) => ['vite', 'webpack'].map((bundler) => ({ ...one, framework, bundler, kind: `${framework} with ${bundler}` }))).filter(({ kind }) => kind.includes(process.argv[3] ?? ''));
+const runs = [...Object.entries(KINDS).flatMap(([framework, one]) => ['vite', 'webpack'].map((bundler) => ({ ...one, framework, bundler, kind: `${framework} with ${bundler}` }))), { ...KINDS.react, framework: 'next', bundler: 'webpack', kind: 'react with next' }].filter(({ kind }) => kind.includes(process.argv[3] ?? ''));
 for (const { framework, bundler, kind, mount, plugin, webpack, component, source, spec, test, handler, tried } of runs) {
-  const config = bundler === 'vite'
+  const config = framework === 'next' ? '' : bundler === 'vite'
     ? `viteConfig: async () => ({ configFile: false, plugins: [(await import('${plugin}')).default()] })`
     : `webpackConfig: () => ({ mode: 'development', resolve: { extensions: ['.js', '.jsx', '.vue'] }, ${webpack} })`;
   const folder = mkdtempSync(join(here, 'carried-'));
@@ -151,6 +151,7 @@ for (const { framework, bundler, kind, mount, plugin, webpack, component, source
     writeFileSync(files[file], text.replace(from, to));
   };
   mkdirSync(join(folder, 'support'));
+  if (framework === 'next') mkdirSync(join(folder, 'pages'));
   writeFileSync(join(folder, 'more.json'), '{ "word": "more" }');
   writeFileSync(join(folder, 'package.json'), `{ "devDependencies": { "cypress": "${versions.version}" } }`);
   writeFileSync(join(folder, 'cypress.config.js'), `module.exports = { defaultCommandTimeout: 700, component: {

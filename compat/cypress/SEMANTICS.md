@@ -120,7 +120,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 ## Errors and hooks (`errors.cy.js`)
 
 - An error of the page fails the running test, also from a timer or a rejected promise, unless a listener of `uncaught:exception`
-  returns `false`. `console.error` and missing files do not fail it.
+  returns `false`. `console.error` and missing files do not fail it. A listener of `fail` that lets the error pass hears the next one too.
 - If a `beforeEach` or `afterEach` fails, the rest of its block is left out. If an `after` fails, the last test of the block fails.
 - If a `before` fails, the first test of its block fails and the rest is left out.
 - Hooks of a test run again when the test does; `before` does not.

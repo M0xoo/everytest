@@ -77,7 +77,7 @@ Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in D
 
 ## What does not run yet
 
-- **Component tests:** `everytest check --component` runs those of React 18 and newer and of Vue 3 with the Vite or the webpack 5 that your project has installed, or with a `devServer` function of your own. With Cypress 13 they may also use React 17 or Create React App. Those with Next.js, with an older React or Vue, with Angular or with Svelte are an error. With Vite or webpack a test that failed is [carried on](/docs/carry-on/) next to the component that is there; when the component itself changed, or with a server of your own, it starts over.
+- **Component tests:** `everytest check --component` runs those of React 18 and newer and of Vue 3 with the Vite or the webpack 5 that your project has installed, or with a `devServer` function of your own, and those of Next.js 14 to 16. With Cypress 13 they may also use React 17 or Create React App. Those with an older React, Vue or Next.js, with Angular or with Svelte are an error. With Vite or webpack a test that failed is [carried on](/docs/carry-on/) next to the component that is there; when the component itself changed, or with a server of your own, it starts over.
 - **Browsers:** only Chrome and Chromium. Edge, Firefox and WebKit are an error.
 - **`cy.prompt`:** an error with its line. In Cypress it needs a [Cypress Cloud account](https://docs.cypress.io/cloud/features/cypress-ai-features).
 - **Reporters that come with Cypress:** of `dot`, `json`, `junit` and the like in the config nothing is used. EveryTest prints its own list, and `--reporter junit` writes its own file. See [what there is](/docs/reports/). A reporter of your project or from npm runs as it is.

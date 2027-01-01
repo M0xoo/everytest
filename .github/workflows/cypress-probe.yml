@@ -9,18 +9,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cypress:
-    name: cypress (${{ matrix.version }}, Next.js ${{ matrix.next }})
+    name: cypress (${{ matrix.version }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { version: 16.7.0, next: 16.5.3, browser: chrome }
-          - { version: 16.7.0, next: 15.5.31, browser: chrome }
-          - { version: 15.21.2, next: 16.5.3, browser: chrome }
-          - { version: 15.21.2, next: 15.5.31, browser: chrome }
-          - { version: 13.17.0, next: 14.2.35, browser: 131.0.6778.264 }
+          - { version: 16.7.0, browser: chrome }
+          - { version: 15.21.2, browser: chrome }
+          - { version: 13.17.0, browser: 131.0.6778.264 }
     defaults:
       run:
         working-directory: compat/cypress/conformance
@@ -30,41 +28,23 @@ jobs:
         with:
           node-version: 24
       - run: |
-          npm pkg set dependencies.cypress=${{ matrix.version }} dependencies.next=${{ matrix.next }}
+          npm pkg set dependencies.cypress=${{ matrix.version }}
           ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
+          ${{ !startsWith(matrix.version, '13') }} || node older.mjs
       - if: matrix.browser != 'chrome'
         run: |
           curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
           unzip -q chrome.zip
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         working-directory: ${{ runner.temp }}
-      - run: |
-          cat > probe-next.mjs <<'X'
-          import { createRequire } from 'node:module';
-          import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-          import { serve } from './server.mjs';
-          import { begin, seenIn } from './witness.mjs';
-          const out = process.argv[2];
-          process.env.FACTS = `${out}.facts`; process.env.EFFECTS = `${out}.effects`;
-          begin(process.env.EFFECTS);
-          const close = await serve([4600, 4601]);
-          const cypress = createRequire(import.meta.url)('cypress');
-          const results = [];
-          for (const configFile of ['cypress.config.ts', 'given.config.ts']) results.push(await cypress.run({ project: 'next', configFile, testingType: 'component', browser: process.env.BROWSER }));
-          close();
-          const tests = results.flatMap(({ runs }) => runs ?? []).flatMap(({ spec, error, tests }) => [...(error ? [[spec.name, 'broken', error]] : []), ...tests.map((one) => [`${spec.name} ${one.title.join(' ')}`, one.state, one.displayError, one.duration])]);
-          const seen = existsSync(process.env.FACTS) ? readFileSync(process.env.FACTS, 'utf8').trim().split('\n').map((one) => JSON.parse(one)) : [];
-          writeFileSync(out, JSON.stringify({ message: results.map(({ message }) => message), tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
-          X
-          for n in 1; do xvfb-run -a node probe-next.mjs "$RUNNER_TEMP/probe-$n.json" 2>&1 | tee "$RUNNER_TEMP/probe-$n.txt" | tail -60; done
-          git status --short next; ls -A next
+      - run: for n in 1 2; do PART=getby xvfb-run -a node run.mjs "$RUNNER_TEMP/probe-$n.json" cypress/e2e/upcoming.cy.js; done
         env:
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: cypress-${{ matrix.version }}-next-${{ matrix.next }}
-          path: ${{ runner.temp }}/probe-*
+          name: cypress-${{ matrix.version }}
+          path: ${{ runner.temp }}/probe-*.json
           retention-days: 5

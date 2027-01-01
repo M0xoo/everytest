@@ -345,7 +345,6 @@ pub fn options(wanted: &Map<String, Value>, devices: usize) -> Result<Value> {
         "devices": devices,
         "keepData": wanted.get("noReset") == Some(&Value::Bool(true)),
         "waits": wanted.get("autoLaunch") == Some(&Value::Bool(false)),
-        "stays": wanted.get("noReset") == Some(&Value::Bool(true)),
     });
     for (theirs, ours) in [("app", "app"), ("udid", "udid"), ("deviceName", "device")] {
         // A simulator that is named by its id needs no other name.
@@ -382,6 +381,9 @@ impl Session {
     }
 
     pub async fn begin_on_iphone(&mut self, wanted: &Map<String, Value>) -> Result<()> {
+        if wanted.get("noReset") == Some(&Value::Bool(true)) {
+            self.act("letStay", Value::Null).await?;
+        }
         self.start_what_is_there(wanted).await?;
         let about = self.act("about", Value::Null).await?;
         self.package = about["bundle"].as_str().map(ToOwned::to_owned);
@@ -622,9 +624,6 @@ mod tests {
         assert!(failure.message.ends_with(": autoAcceptAlerts, language"), "{}", failure.message);
         let wanted = json!({ "platformName": "iOS", "app": "Shop.app", "deviceName": "iPhone 16", "noReset": true });
         let options = options(wanted.as_object().unwrap(), 2).unwrap();
-        assert_eq!(
-            options,
-            json!({ "devices": 2, "keepData": true, "waits": false, "stays": true, "app": "Shop.app", "device": "iPhone 16" })
-        );
+        assert_eq!(options, json!({ "devices": 2, "keepData": true, "waits": false, "app": "Shop.app", "device": "iPhone 16" }));
     }
 }

@@ -11,7 +11,10 @@ mod simctl;
 use std::{
     env, fs,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -83,8 +86,6 @@ struct Options {
     ask_permissions: bool,
     /// Whether the test starts the app itself.
     waits: bool,
-    /// Whether the app goes on when the test has ended.
-    stays: bool,
 }
 
 #[derive(Default)]
@@ -99,7 +100,8 @@ struct Phone {
     bundle: Option<String>,
     directory: PathBuf,
     grants: bool,
-    stays: bool,
+    /// Whether the app goes on when the session has ended.
+    stays: AtomicBool,
     began: SystemTime,
     events: Events,
     /// The process of the app, unless it was stopped.
@@ -183,7 +185,7 @@ impl Plugin for Ios {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
             let _ = phone.device.end_film(None).await;
-            if !phone.stays {
+            if !phone.stays.load(Ordering::Relaxed) {
                 phone.stop().await;
             }
             phone.pool.give_back(&phone.device).await;
@@ -205,7 +207,7 @@ impl Phone {
             bundle: options.bundle_id,
             directory,
             grants: !options.ask_permissions,
-            stays: options.stays,
+            stays: AtomicBool::default(),
             began: SystemTime::now(),
             events,
             running: Mutex::default(),
@@ -320,6 +322,10 @@ impl Phone {
                     "version": String::from_utf8_lossy(&version).trim(),
                     "bundle": self.bundle,
                 })
+            }
+            "letStay" => {
+                self.stays.store(true, Ordering::Relaxed);
+                Value::Null
             }
             "isRunning" => {
                 let bundle = first.as_str().ok_or_else(|| PluginError::invalid("expected the identifier of an app"))?;

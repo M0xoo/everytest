@@ -148,6 +148,9 @@ pub fn content(name: &str, directory: &Path, program: &Path) -> io::Result<Vec<u
     Ok(files.join("\n").into_bytes())
 }
 
+/// The app, whose program has a name like those of the plugins.
+pub const STUDIO: &str = "studio";
+
 /// The plugins that are there by name: next to us, and on the path. Of two with the same name, the one that is used.
 pub fn installed() -> BTreeMap<String, PathBuf> {
     let on_path = env::var_os("PATH").unwrap_or_default();
@@ -156,7 +159,7 @@ pub fn installed() -> BTreeMap<String, PathBuf> {
         for program in fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
             let name = program.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("everytest-"));
             let Some(name) = name.and_then(|name| name.strip_suffix(env::consts::EXE_SUFFIX)) else { continue };
-            if !name.is_empty() && is_program(&program) {
+            if !name.is_empty() && name != STUDIO && is_program(&program) {
                 found.entry(name.to_owned()).or_insert(program);
             }
         }

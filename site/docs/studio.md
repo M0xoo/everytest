@@ -13,6 +13,12 @@ cargo run --release --manifest-path studio/Cargo.toml -- path/to/project
 
 On a Mac, `studio/bundle.sh` makes an app of it.
 
+With the app in `Applications`, or the program `everytest-studio` on your path, this opens the project you are in:
+
+```sh
+everytest check --ui
+```
+
 > Studio is tested on a Mac only, with web pages, terminals and the iPhone simulator. Android and desktop apps were not tried in it yet.
 
 ## Watch a test

@@ -45,6 +45,8 @@ pub struct Timeline {
     phases: RefCell<Vec<Phase>>,
     /// The number of the step they are parts of, or 0.
     call: u64,
+    /// Whether that is a call, or a part of one.
+    is_in_call: bool,
 }
 
 struct Entry {
@@ -60,8 +62,8 @@ struct Entry {
 }
 
 impl Timeline {
-    fn new(began: Instant, call: u64) -> Rc<Self> {
-        Rc::new(Self { began, entries: RefCell::default(), phases: RefCell::default(), call })
+    fn new(began: Instant, call: u64, is_in_call: bool) -> Rc<Self> {
+        Rc::new(Self { began, entries: RefCell::default(), phases: RefCell::default(), call, is_in_call })
     }
 
     pub fn phases(&self) -> Vec<Phase> {
@@ -160,7 +162,7 @@ impl Drop for Pauses {
 
 /// Does `work` at the same time as what a test does, whose time does not go on it.
 pub async fn aside<T>(work: impl Future<Output = T>) -> T {
-    STEPS.scope(Timeline::new(Instant::now(), 0), work).await
+    STEPS.scope(Timeline::new(Instant::now(), 0, false), work).await
 }
 
 /// Notes what a time that is over went on.
@@ -277,8 +279,13 @@ pub async fn record_typing<T>(
         typing.settle(&title, outcome.is_ok());
         return outcome;
     };
-    let call = world.tracers.next_call();
     let place = world.calling.borrow().clone();
+    let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
+    let is_call = kind == "call";
+    if is_call && !above.is_in_call && !test.goes_on.get() {
+        pause(world, &test, place.as_ref()).await;
+    }
+    let call = world.tracers.next_call();
     let entry = Rc::new(Entry {
         title: without_passwords(&title()).into_owned(),
         kind,
@@ -287,9 +294,8 @@ pub async fn record_typing<T>(
         duration: Cell::default(),
         error: RefCell::default(),
         is_kept: Cell::default(),
-        steps: Timeline::new(test.started, call),
+        steps: Timeline::new(test.started, call, above.is_in_call || is_call),
     });
-    let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
     if let Some(typing) = typing {
         typing.hide(&entry.title);
@@ -335,6 +341,21 @@ pub async fn record_typing<T>(
     let note = is_unanswered(&entry.steps.phases()).then_some(phase::UNANSWERED);
     spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err(), note)).await;
     outcome
+}
+
+/// Waits until somebody at the terminal says to go on, if they want to go step by step.
+async fn pause(world: &World, test: &RunningTest, place: Option<&Place>) {
+    if let Some(place) = place.filter(|_| world.console.is_debugged()) {
+        test.goes_on.set(world.console.pause(&place.file, place.position.line).await);
+    }
+}
+
+/// `page.pause()`, which stops a test that goes on by itself too.
+pub async fn stop_here(world: &World) {
+    let place = world.calling.borrow().clone();
+    if let Some(test) = world.test() {
+        pause(world, &test, place.as_ref()).await;
+    }
 }
 
 /// Milliseconds with one digit after the point.
@@ -433,6 +454,10 @@ pub struct RunningTest {
     /// When its clock began: with the test, and once more for what cleans up.
     began: Cell<Instant>,
     limit: Cell<Duration>,
+    /// Whether nothing has a limit, as somebody goes through it step by step.
+    is_debugged: bool,
+    /// Whether they let it go on by itself.
+    goes_on: Cell<bool>,
     is_cleaning_up: Cell<bool>,
     told: Told,
     slot: RefCell<Option<Slot>>,
@@ -460,15 +485,17 @@ pub struct RunningTest {
 }
 
 impl RunningTest {
-    pub fn new(info: Value, limit: Duration, told: impl Fn(String, Option<Duration>) + 'static) -> Rc<Self> {
+    pub fn new(info: Value, limit: Duration, is_debugged: bool, told: impl Fn(String, Option<Duration>) + 'static) -> Rc<Self> {
         let started = Instant::now();
         let running = Rc::new(Self {
             id: info.field("testId").to_text().to_string(),
             info,
-            timeline: Timeline::new(started, 0),
+            timeline: Timeline::new(started, 0, false),
             started,
             began: Cell::new(started),
             limit: Cell::new(limit),
+            is_debugged,
+            goes_on: Cell::default(),
             is_cleaning_up: Cell::default(),
             told: Box::new(told),
             slot: RefCell::default(),
@@ -547,7 +574,7 @@ impl RunningTest {
             Some(slot) => (slot.began, slot.limit),
             None => (self.began.get() + self.apart.get(), self.limit.get()),
         };
-        (!limit.is_zero()).then(|| began + limit)
+        (!limit.is_zero() && !self.is_debugged).then(|| began + limit)
     }
 
     /// Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit.
@@ -649,7 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn fixtures_with_time_of_their_own_take_none_of_the_test() {
-        let test = RunningTest::new(Value::default(), LIMIT, |_, _| {});
+        let test = RunningTest::new(Value::default(), LIMIT, false, |_, _| {});
         let inner = test.apart("inner".into(), Duration::ZERO, sleep(LIMIT * 3));
         let outer = async {
             inner.await;
@@ -663,7 +690,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fixture_ends_at_its_own_limit_and_the_test_at_the_rest_of_its() {
-        let test = RunningTest::new(Value::default(), LIMIT * 2, |_, _| {});
+        let test = RunningTest::new(Value::default(), LIMIT * 2, false, |_, _| {});
         let stop = tokio::select! {
             stop = test.over() => stop,
             () = test.apart("slow".into(), LIMIT, std::future::pending()) => unreachable!(),

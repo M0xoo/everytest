@@ -414,7 +414,9 @@ const decoder = new StringDecoder('utf8');
 let rest = '';
 
 function take(bytes) {
-  const lines = (rest + decoder.write(bytes)).split('\n');
+  // Only what is new is searched: a picture comes in thousands of parts.
+  const lines = decoder.write(bytes).split('\n');
+  lines[0] = rest + lines[0];
   rest = lines.pop();
   inbox.push(...lines.map((line) => JSON.parse(line)));
 }

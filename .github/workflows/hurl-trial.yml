@@ -1,0 +1,57 @@
+name: Forty rounds against Hurl
+# The rule was set before: won when the 99 % range of the rounds is under 1 on every machine. No round is left out.
+on:
+  push:
+    branches: [hurl-trial]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { name: december, ref: 540f1ad4 }
+          - { name: main, ref: f40ca622c598f31f455c532afb68d9859af9423d }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git checkout -q ${{ matrix.ref }}; git log -1 --format='%H %s'
+          cargo build --release --locked -p everytest
+          sha256sum target/release/everytest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: target/release/everytest
+          retention-days: 1
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: builds
+      - run: |
+          chmod +x builds/*/everytest
+          lscpu | grep 'Model name' | tee -a "$GITHUB_STEP_SUMMARY"
+          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
+          mkdir hurl-8 && tar -xzf hurl.tar.gz -C hurl-8 --strip-components=1
+          node bench/trial/hurl.mjs builds hurl-8/bin/hurl | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

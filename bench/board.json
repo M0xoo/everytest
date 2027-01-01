@@ -8479,6 +8479,132 @@
       },
       "run": 53135350772,
       "date": "2027-01-01"
+    },
+    {
+      "id": "iphone-iphone-shopping-list-appium-first-1",
+      "platform": "iphone",
+      "suite": "iPhone shopping list",
+      "tool": "Appium",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "XCUITest driver 13.16.1 with its ready-made agent, no waiting for idle, Mocha, one session for all tests; its server and agent kept running for later runs",
+      "count": 5,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "47cef05",
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "run": 53163980617,
+      "same": [
+        5,
+        5
+      ],
+      "effect": false,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 72.1542,
+          "low": 59.9886,
+          "high": 88.318
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 56.3253,
+          "low": 51.9025,
+          "high": 67.4092
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "iphone-iphone-shopping-list-appium-next-1",
+      "platform": "iphone",
+      "suite": "iPhone shopping list",
+      "tool": "Appium",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "XCUITest driver 13.16.1 with its ready-made agent, no waiting for idle, Mocha, one session for all tests; its server and agent kept running for later runs",
+      "count": 5,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "47cef05",
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "run": 53163980617,
+      "same": [
+        5,
+        5
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 60.4526,
+          "low": 48.6199,
+          "high": 70.8818
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 48.6164,
+          "low": 43.2341,
+          "high": 69.0056
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "iphone-iphone-shopping-list-appium-failure-1",
+      "platform": "iphone",
+      "suite": "iPhone shopping list",
+      "tool": "Appium",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "XCUITest driver 13.16.1 with its ready-made agent, no waiting for idle, Mocha, one session for all tests; its server and agent kept running for later runs",
+      "count": 1,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "47cef05",
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "run": 53163980617,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 13.5579,
+          "low": 9.9203,
+          "high": 19.3953
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 12.6109,
+          "low": 8.7202,
+          "high": 64.8284
+        }
+      },
+      "app": null
     }
   ],
   "noRival": [

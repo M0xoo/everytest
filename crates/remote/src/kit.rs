@@ -22,7 +22,7 @@ use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
     connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
     from_json,
-    machines::KIND as MACHINES,
+    machines::{KIND as MACHINES, OFFER},
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -292,7 +292,9 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return ci::examine(&program, name, &Target { directory, options }).await;
     } else if is(studio::KIND) {
         return studio::examine(&program, name, &Target { directory, options }, files).await;
-    } else if is(MACHINES) {
+    } else if is(MACHINES)
+        && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
+    {
         return machines::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
@@ -306,6 +308,14 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
     let mut checks = Checks { are_fine: true };
     checks.tell("says which options it has", options_of(manifest));
     Ok(ways(plugin, &program, name, Target { directory, options }).await? && checks.are_fine)
+}
+
+/// Whether these options are those of a connection to one machine, for a plugin that can also give machines to a server.
+async fn is_one_machine(plugin: &Plugin, target: &Target) -> bool {
+    let Ok((session, _events)) = plugin.open(target).await else { return false };
+    let offer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(OFFER), &json!({}))).await;
+    plugin.tell(Method::Close, session);
+    matches!(offer, Ok(Err(error)) if error.code == ErrorCode::Unsupported)
 }
 
 /// The checks of a plugin that is a way to a machine.

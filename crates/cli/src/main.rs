@@ -1,10 +1,13 @@
 mod appium;
+mod cypress;
 mod flows;
 mod mcp;
 
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     future::pending,
     hash::{BuildHasher, Hasher, RandomState},
     io::IsTerminal,
@@ -441,6 +444,9 @@ struct CheckArgs {
     /// neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is
     #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
     record: Option<String>,
+    /// What the options of `cypress run` said, as JSON
+    #[arg(long, hide = true)]
+    cypress: Option<String>,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -481,10 +487,32 @@ fn main() -> ExitCode {
     code
 }
 
+/// The command line, with what it says in the words of Cypress in ours. Goes to the project that it names.
+fn words(given: Vec<OsString>) -> Result<Vec<OsString>> {
+    if given.get(1).is_none_or(|command| command != "check") {
+        return Ok(given);
+    }
+    let directory = env::current_dir().unwrap_or_default();
+    let has_key = env::var_os("CYPRESS_RECORD_KEY").is_some();
+    let Some(meant) = cypress::meant(&given[2..], &directory, has_key, everytest_engine::is_cypress)? else { return Ok(given) };
+    if let Some(project) = &meant.directory {
+        let failed = |source| Error::Io { context: format!("cannot go to {}", project.display()), source };
+        env::set_current_dir(project).map_err(failed)?;
+    }
+    for note in &meant.notes {
+        eprintln!("{note}");
+    }
+    Ok(given[..2].iter().cloned().chain(meant.args).collect())
+}
+
 /// Reads the command line. That takes more than half of the 1 MB of stack that Windows gives the first thread, as long as nothing is
 /// optimized, so it is over before anything else begins.
 fn asked() -> (Command, Again) {
-    let given = Cli::command().get_matches();
+    let words = words(env::args_os().collect()).unwrap_or_else(|error| {
+        eprintln!("  Error: {error}");
+        std::process::exit(1)
+    });
+    let given = Cli::command().get_matches_from(words);
     let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
     (command, again(&given))
 }
@@ -899,6 +927,7 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
         let projects = names.iter().map(|name| json!({ "name": name, "use": { "browserName": name } }));
         all.insert("projects".to_owned(), projects.collect());
     }
+    all.extend(cypress::settings(args.cypress.as_deref()));
     all.extend(args.tsconfig.as_deref().map(|file| ("tsconfig".to_owned(), file.to_string_lossy().into())));
     all.into()
 }
@@ -961,7 +990,7 @@ fn again(given: &ArgMatches) -> Again {
             | "shuffle" => {}
             "config" | "tsconfig" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
             // One test is in another part than it was among all, and a variable may be a secret.
-            "shard" | "env" => again.others = None,
+            "shard" | "env" | "cypress" => again.others = None,
             _ => {
                 again.others = again.others.zip(typed(option, given)).map(|(mut others, words)| {
                     others.extend(words);

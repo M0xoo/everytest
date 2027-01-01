@@ -18,10 +18,15 @@ use everytest_plugin_sdk::{
 };
 use everytest_protocol::{Message, Method, Request};
 use serde_json::value::RawValue;
-use tokio::{sync::oneshot, time::Instant};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, sleep},
+};
 
 use super::hidden;
 use crate::session::Desktop;
+
+const ENDS_WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Copies {
@@ -76,6 +81,15 @@ impl Plugin for Copies {
             session.copy.ask(Method::Close, Some(session.id), None, None).await?;
         }
         Ok(())
+    }
+
+    /// Waits until all copies have ended and nothing of them is left.
+    async fn shutdown(&self) {
+        let all: Vec<_> = self.all.lock().unwrap().drain(..).map(|copy| Arc::clone(&copy.waiting)).collect();
+        let end = Instant::now() + ENDS_WITHIN;
+        while all.iter().any(|waiting| waiting.lock().unwrap().is_some()) && Instant::now() < end {
+            sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 

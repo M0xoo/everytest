@@ -39,6 +39,8 @@ function keep(thing) {
 const isThenable = (value) => !(types.isProxy(value) && !('then' in value)) && typeof value?.then === 'function';
 
 function describe(thing) {
+  // All numbers of a picture are a text of a hundred megabytes, which a test hardly ever looks at.
+  if (ArrayBuffer.isView(thing) && thing.length > 10_000) return `[${thing.constructor.name} of ${thing.length}]`;
   try {
     return String(thing);
   } catch {

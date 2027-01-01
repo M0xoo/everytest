@@ -58,6 +58,7 @@ Everything in the guide for [databases](/docs/database/) works here too. What di
 - `table('audit.events')` is a table in another database.
 - Rows of a table come in the order of its primary key.
 - Dates are written as MySQL writes them: `'2030-01-02 03:04:05'`.
+- Images of Percona do not start yet.
 - A file of `setup` cannot have `DELIMITER` lines. That is a command of the `mysql` program, and triggers work without it.
 
 ## How a check waits

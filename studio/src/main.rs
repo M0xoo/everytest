@@ -3,6 +3,7 @@
 
 mod board;
 mod code;
+mod history;
 mod model;
 mod panel;
 mod past;
@@ -144,6 +145,7 @@ fn main() {
             ("earlier", opened),
             ("team", |state| team(state, Page::Runs)),
             ("fixes", |state| team(state, Page::Fixes)),
+            ("tests", |state| team(state, Page::Tests)),
             ("code", |state| {
                 ran(state);
                 state.panel = Panel::Code;

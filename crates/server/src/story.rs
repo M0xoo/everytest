@@ -6,13 +6,18 @@ use everytest_protocol::event::{Event, Listed, Problem, Seen, Shown};
 use regress::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::runs::is_picture;
+use crate::{
+    api::{Name, Outcome, Verdict, Went},
+    runs::is_picture,
+};
 
 /// How much of a message or a screen is told where many of them are.
 const LONGEST: usize = 8 * 1024;
 /// How long a name is told, and how many of them.
 const NAME: usize = 1024;
 const NAMES: usize = 20;
+/// How long an error is told where each test has one line.
+const LINE: usize = 200;
 
 /// Tests that failed for the same reason, told by the first of them.
 #[derive(Clone, Serialize, Deserialize)]
@@ -70,6 +75,12 @@ struct Try {
     has_ended: bool,
     is_failure: bool,
     is_skipped: bool,
+    is_aside: bool,
+    /// It was stopped, as the run was.
+    is_cut_off: bool,
+    duration: f64,
+    /// Why the try before this one failed, in one line.
+    failed_before: Option<String>,
 }
 
 impl Try {
@@ -85,6 +96,28 @@ impl Try {
             }
         }
         blamed
+    }
+
+    /// Why it failed, in one line.
+    fn line(&self, test: &Listed) -> String {
+        cut(self.reason(test).error.lines().next().unwrap_or_default(), LINE)
+    }
+
+    fn outcome(&self, test: &Listed) -> Outcome {
+        let verdict = match () {
+            () if !self.has_ended || self.is_cut_off => Verdict::NotRun,
+            () if self.is_failure => Verdict::Failed,
+            () if self.is_aside => Verdict::Aside,
+            () if self.is_skipped => Verdict::Skipped,
+            () if self.failed_before.is_some() => Verdict::Flaky,
+            () => Verdict::Passed,
+        };
+        let error = match verdict {
+            Verdict::Failed | Verdict::Aside => Some(self.line(test)),
+            Verdict::Flaky => self.failed_before.clone(),
+            _ => None,
+        };
+        Outcome { verdict, duration: self.has_ended.then_some(self.duration), error }
     }
 
     fn reason(&self, test: &Listed) -> Reason {
@@ -164,8 +197,11 @@ impl Story {
                     }
                 }
             }
-            Event::Began { test, .. } => {
-                self.tries.insert(test, Try::default());
+            Event::Began { test, attempt, .. } => {
+                let before = self.tries.remove(&test).filter(|before| attempt > 0 && before.is_failure);
+                let listed = self.places.get(&test).map(|at| &self.listed[*at]);
+                let failed_before = before.zip(listed).map(|(before, listed)| before.line(listed));
+                self.tries.insert(test, Try { failed_before, ..Try::default() });
             }
             Event::StepBegan { test, step, parent, title, .. } => {
                 if let Some(now) = self.tries.get_mut(&test) {
@@ -192,10 +228,11 @@ impl Story {
                     now.seen = Some(view);
                 }
             }
-            Event::Ended { test, status, is_failure, errors, .. } => {
+            Event::Ended { test, status, is_failure, is_aside, duration, errors, .. } => {
                 let now = self.tries.entry(test).or_default();
                 (now.has_ended, now.is_failure) = (true, has_failed(&status, is_failure));
                 now.is_skipped = status == "skipped";
+                (now.is_aside, now.is_cut_off, now.duration) = (is_aside, status == "interrupted", duration);
                 now.errors = errors;
             }
             _ => {}
@@ -216,6 +253,22 @@ impl Story {
 
     pub fn skipped(&self) -> usize {
         self.tries.values().filter(|now| now.is_skipped).count()
+    }
+
+    /// How each test went, in their order.
+    pub fn outcomes(&self) -> Vec<Went> {
+        let went = |test: &Listed| {
+            let name = Name {
+                test: cut(&test.id, NAME),
+                project: cut(&test.project, NAME),
+                file: cut(&test.file.to_string_lossy(), NAME),
+                line: test.line,
+                titles: names(&test.titles),
+            };
+            let outcome = self.tries.get(&test.id).map(|now| now.outcome(test));
+            Went { name, outcome: outcome.unwrap_or(Outcome { verdict: Verdict::NotRun, duration: None, error: None }) }
+        };
+        self.listed.iter().map(went).collect()
     }
 
     /// Why tests failed, in the order of the tests.
@@ -284,6 +337,45 @@ mod tests {
         let said: Vec<_> = reasons.iter().map(|reason| (reason.test.as_str(), reason.tests, reason.step)).collect();
         assert_eq!(said, [("a", 2, Some(2)), ("c", 1, None)]);
         assert_eq!(reasons[1].error, "too slow");
+    }
+
+    #[test]
+    fn each_test_went_one_way() {
+        let aside = json!({ "event": "ended", "test": "aside", "status": "failed", "is_failure": false, "is_aside": true, "duration": 1,
+            "kept": false, "errors": [{ "message": "known" }], "page_errors": [] });
+        let story = story([
+            found(&["passes", "flaky", "fails", "aside", "skipped", "stopped", "never"]),
+            began("passes", 0),
+            ended("passes", "passed", None),
+            began("flaky", 0),
+            ended("flaky", "failed", Some("late\nand more")),
+            began("flaky", 1),
+            ended("flaky", "passed", None),
+            began("fails", 0),
+            ended("fails", "failed", Some("once")),
+            began("fails", 1),
+            ended("fails", "failed", Some("twice")),
+            began("aside", 0),
+            aside,
+            began("skipped", 0),
+            json!({ "event": "ended", "test": "skipped", "status": "skipped", "duration": 0, "kept": false, "errors": [], "page_errors": [] }),
+            began("stopped", 0),
+            json!({ "event": "ended", "test": "stopped", "status": "interrupted", "duration": 2, "kept": false, "errors": [], "page_errors": [] }),
+        ]);
+        let went: Vec<_> = story.outcomes().into_iter().map(|went| (went.outcome.verdict, went.outcome.error)).collect();
+        let said = |error: &str| Some(error.to_owned());
+        assert_eq!(
+            went,
+            [
+                (Verdict::Passed, None),
+                (Verdict::Flaky, said("late")),
+                (Verdict::Failed, said("twice")),
+                (Verdict::Aside, said("known")),
+                (Verdict::Skipped, None),
+                (Verdict::NotRun, None),
+                (Verdict::NotRun, None),
+            ]
+        );
     }
 
     #[test]

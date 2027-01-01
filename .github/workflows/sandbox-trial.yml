@@ -22,6 +22,12 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: cargo build --release --locked
         id: built
+      - run: node selftest/run.mjs sandbox
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: node selftest/run.mjs machine
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: cargo clippy --all-targets --locked -p everytest-engine -p everytest-protocol -p everytest-remote -p everytest-folder -p everytest-container -p everytest-vm -p everytest -- -D warnings
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       # Podman under the name of Docker, for EveryTest, its plugins and the self-tests. It has no way from one container to the other.
       - run: sudo mv "$(which docker)" /usr/local/docker.real && sudo ln -s "$(which podman)" /usr/bin/docker && docker --version && docker network ls
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

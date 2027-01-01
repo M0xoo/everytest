@@ -860,21 +860,19 @@ async fn run_until(
 ) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
-    let printer = tokio::spawn(async move {
+    let print = async {
         while let Some(output) = output.recv().await {
             show(output);
         }
-    });
+    };
+    let run = async { tokio::join!(engine.run(options, sender), print).0 };
     let outcome = tokio::select! {
-        outcome = Box::pin(engine.run(options, sender)) => outcome,
+        outcome = Box::pin(run) => outcome,
         () = stopped => {
             engine.abandon().await;
-            // What is left of the run may still hold the other end.
-            printer.abort();
             Err(Error::Setup(STOPPED.into()))
         }
     };
-    let _ = printer.await;
     // Windows cannot stop reading what they print, so the end of this process waits for them.
     if cfg!(windows) {
         for plugin in engine.end().await {

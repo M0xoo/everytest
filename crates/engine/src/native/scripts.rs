@@ -185,7 +185,7 @@ pub async fn screenshot(
 ) -> Flow<Value> {
     let options = match given {
         Value::Object(given) => given.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     };
     let path = options.get("path").and_then(Value::as_text).map(|path| world.directory.join(&**path));
     let mut asked = snapshots::picture(world, &options, &[])?;

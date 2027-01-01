@@ -965,7 +965,7 @@ pub fn evaluate<'a>(world: &'a Rc<World>, expr: &'a Expr, scope: &'a Rc<Scope>) 
 
 /// The members of an object that is written out.
 async fn object(world: &Rc<World>, entries: &[Entry], scope: &Rc<Scope>) -> Flow<Fields> {
-    let mut fields = Fields::new();
+    let mut fields = Fields::default();
     for entry in entries {
         match entry {
             Entry::Field { key, value } => {

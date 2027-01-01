@@ -1126,6 +1126,7 @@ dependencies = [
  "everytest-playwright",
  "everytest-protocol",
  "flate2",
+ "foldhash",
  "httpdate",
  "hyper",
  "indexmap",

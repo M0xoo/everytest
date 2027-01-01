@@ -20,7 +20,6 @@ use super::{
     events::Blame,
     frames::Frame,
     interpret::call_and_wait,
-    request::parse_body,
     steps,
     value::{Fields, Flow, Host, Local, Promise, Stop, Value},
     web::{self, Address, Bytes, Query},
@@ -305,7 +304,7 @@ impl Request {
             let text = String::from_utf8_lossy(&body).into_owned();
             return Ok(web::fields(Query::read(&text.into())?));
         }
-        parse_body(&body)
+        Value::parse(&body)
             .map_err(|_| Stop::error(format!("POST data is not a valid JSON object: {}", String::from_utf8_lossy(&body))))
     }
 }
@@ -492,7 +491,7 @@ impl Host for Response {
                 }
                 "body" => Bytes::value(self.body(&world).await?),
                 "text" => String::from_utf8_lossy(&self.body(&world).await?).into_owned().into(),
-                "json" => parse_body(&self.body(&world).await?)?,
+                "json" => Value::parse(&self.body(&world).await?)?,
                 "headers" => read_headers(&method, headers_of(&self.received.headers), None, &arguments),
                 "allHeaders" | "headersArray" | "headerValue" | "headerValues" => {
                     self.request.ended.wait().await?;
@@ -713,7 +712,7 @@ impl Route {
         let page = self.request.page.upgrade().ok_or_else(|| Stop::error("route.fetch(): the page is closed"))?;
         let mut options = match given {
             Value::Object(given) => given.fields.borrow().clone(),
-            _ => Fields::new(),
+            _ => Fields::default(),
         };
         let or = |given: Option<Value>, own: Value| given.filter(|given| !given.is_nothing()).unwrap_or(own);
         let url = or(options.shift_remove("url"), self.request.url().into());

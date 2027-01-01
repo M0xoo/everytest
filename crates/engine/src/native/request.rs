@@ -733,11 +733,6 @@ pub fn cookie_pairs(header: &str) -> impl Iterator<Item = (&str, &str)> {
     header.split(';').filter_map(|pair| pair.trim().split_once('='))
 }
 
-pub fn parse_body(body: &[u8]) -> Flow<Value> {
-    let parsed = serde_json::from_slice(body).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-    Ok(Value::from_json(&parsed))
-}
-
 impl Host for ApiResponse {
     fn kind(&self) -> &'static str {
         "response"
@@ -749,7 +744,7 @@ impl Host for ApiResponse {
             "body" | "text" | "json" if self.is_disposed.get() => Err(Stop::error("the response has been disposed")),
             "body" => Ok(Bytes::value(answer.body.clone())),
             "text" => Ok(String::from_utf8_lossy(&answer.body).into_owned().into()),
-            "json" => parse_body(&answer.body),
+            "json" => Value::parse(&answer.body),
             "ok" => Ok(answer.is_ok().into()),
             "status" => Ok(f64::from(answer.status).into()),
             "statusText" => Ok(answer.reason.as_str().into()),

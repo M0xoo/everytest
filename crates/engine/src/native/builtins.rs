@@ -1890,7 +1890,7 @@ fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_firs
                 if object.has_accessors() || object.has("toJSON") {
                     return Err(Stop::gap("the JSON of an object with accessors or toJSON()"));
                 }
-                let mut made = Fields::new();
+                let mut made = Fields::default();
                 for (name, _) in object.shown() {
                     let kept = part(&value, Arc::clone(&name)).await?;
                     if !matches!(kept, Value::Undefined) {
@@ -2131,7 +2131,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         (
             "fromEntries",
             Value::pure("fromEntries", |arguments| {
-                let mut fields = Fields::new();
+                let mut fields = Fields::default();
                 for pair in iterate(&argument(arguments, 0))? {
                     if let Value::Text(_) = pair {
                         return Err(Stop::type_error(format!("Iterator value {} is not an entry object", pair.show())));
@@ -2243,14 +2243,13 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             "parse",
             Value::native("parse", |world, arguments| async move {
                 let text = to_text(&argument(&arguments, 0));
-                let parsed = serde_json::from_str(&text).map_err(|error| {
+                let value = Value::read(text.as_bytes()).map_err(|error| {
                     let message = error.to_string();
                     if ["recursion", "surrogate", "escape", "out of range"].iter().any(|why| message.contains(why)) {
                         return Stop::gap(format_args!("this JSON ({message})"));
                     }
                     Stop::named("SyntaxError", format!("invalid JSON: {message}"))
                 })?;
-                let value = Value::from_json(&parsed);
                 let change = argument(&arguments, 1);
                 if !change.is_function() {
                     return Ok(value);

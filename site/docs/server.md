@@ -184,17 +184,52 @@ docker compose up --detach
 
 If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before. Each preview is a version of its own, which `everytest --version` shows.
 
-An older version does not open what a newer one wrote if that looks different, and says so. To go back, install the older version again, stop the server and run `everytest server restore --from before-update --replace`. Runs that came after the update are gone then.
+An older version does not open what a newer one wrote if that looks different, and says so. To go back, first bring the copy back with the version that you have, and then install the older one. Runs that came after the update are gone then.
 
-With Docker, going back needs the name of the image that you have now, so note it before you update. Later, put it into `.env` as `EVERYTEST_IMAGE=…`:
+```sh
+sudo systemctl stop everytest
+sudo everytest server restore --from before-update --replace
+# install the older version here
+sudo systemctl start everytest
+```
+
+With Docker, going back needs the name of the image that you have now, so note it before you update:
 
 ```sh
 docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/m0xoo/everytest:preview
 ```
 
+To go back, stop the server and bring the copy back:
+
+```sh
+docker compose stop server
+docker compose run --rm server everytest server restore --from before-update --replace
+```
+
+Then put the name into `.env` as `EVERYTEST_IMAGE=…`, and run `docker compose up --detach`.
+
 ## Moving to another computer
 
-Make a [backup](#backups), stop the old server, set a new one up on the other computer, and restore the backup there with `--replace`. Runs that are sent meanwhile are cut off. Keys, projects, teams and runs are as before. If the address stays the same and its name leads to the new computer, nobody else has to do anything, except that you carry the secrets over: `.env` or `/etc/everytest.env`.
+Make a [backup](#backups), stop the old server and take the folder to the other computer. Runs that are sent meanwhile are cut off.
+
+With Docker, put `compose.yml` and `.env` there too, and bring the backup back before the first start. It has `server.yml` in it:
+
+```sh
+sudo chown -R 1000:1000 monday
+docker compose run --rm -v ./monday:/monday:ro server everytest server restore --from /monday
+docker compose up --detach
+```
+
+Without Docker, [set the service up](#without-docker) there, and take `server.yml` and `/etc/everytest.env` over from the old one:
+
+```sh
+sudo systemctl stop everytest
+sudo everytest server restore --from monday --replace
+sudo cp monday/server.yml /var/lib/everytest/server.yml
+sudo systemctl start everytest
+```
+
+Keys, projects, teams and runs are as before. If the address stays the same and its name leads to the new computer, nobody else has to do anything.
 
 With another address, also change:
 
@@ -203,11 +238,11 @@ With another address, also change:
 - `EVERYTEST_SERVER`, wherever runs are sent from
 - everybody signs in again, in the browser and with `everytest login --server`
 
-Links to runs have the old address in them. Let the old name lead to the new server, or they end.
+Links to runs have the old address in them. To keep them, let the old name lead to the new server too, and give the proxy both, in a [`Caddyfile`](#with-your-own-certificate-or-without-the-internet) that begins with `tests.acme.com, old.acme.com {`. Without the line `tls`, it gets the certificates by itself.
 
 ## Leaving
 
-Everything that the server has is in a backup, and you can read it without EveryTest: with the plugin `storage`, `entries` in that folder is a SQLite file. Its table `entries` has the runs and what happened in them, as JSON. Its table `files` has the pictures, and JSON that is too long for the other one. This takes the pictures out:
+Everything that the server has is in a backup, and you can read it without EveryTest: with the plugin `storage`, `entries` in that folder is a SQLite file. Its table `entries` has the runs and what happened in them, as JSON. Its table `files` has the pictures, and JSON that is too long for the other one. Traces are not there, as the server never gets them. This takes the pictures out:
 
 ```sh
 mkdir pictures
@@ -277,7 +312,7 @@ Everybody who signs in gets an account of their own. One person can make one tea
 |---|---|---|---|
 | See the team, its projects and their runs | yes | yes | yes |
 | Make projects, and keys for them | yes | yes | |
-| Limit or delete a project, delete a run, end the keys of others | yes | | |
+| Limit or delete a project, end the keys of others | yes | | |
 | Invite, change roles, take people out, delete the team | yes | | |
 
 A team always has an owner. Who is taken out is out at once, and the keys they made for the team stop. Do that when somebody leaves the company: the service they sign in with no longer lets them in, but a sign-in from before lasts up to 90 days, for their own account.
@@ -294,7 +329,7 @@ With a [key](#projects-and-keys), `everytest check` runs your tests where it is,
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code, the files that `--trace` makes, pictures over 4 MB, which the command names, or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets your user name on the computer, or at GitHub in its jobs, the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code, the files that `--trace` makes, pictures over 4 MB, which the command names, or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. It tries for up to a minute after the last test. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
@@ -347,7 +382,7 @@ test:
     EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
 ```
 
-To see what is allowed, and to take it back:
+To see what is allowed, and to take it back, at each service that has a repository of this name:
 
 ```sh
 everytest cloud allowed --to acme
@@ -360,7 +395,7 @@ For a GitLab of your own, add its address as `issuer` to `service: gitlab`. For 
 
 ### Limits
 
-A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good. [Backups](#backups) still have them.
+A run can take up to 256 MB. Deleting a project or a team removes its runs, with their events and pictures, from the server for good. [Backups](#backups) still have them.
 
 With less than 320 MB free on its disk, the server takes no new runs and says why. Those that go on do so until 64 MB are left. Signing in still works then, and so does deleting a project, which makes room again.
 

@@ -79,6 +79,14 @@ impl Question {
     }
 }
 
+/// Forgets that somebody agreed to run it.
+pub fn take_back(named: &Named<'_>) -> Result<()> {
+    let (store, mut agreed) = agreed()?;
+    let checksum = hash(named.content);
+    agreed.checksums.retain(|known| *known != checksum);
+    write(&store, &agreed)
+}
+
 /// What was agreed to on this computer, and where that is written.
 fn agreed() -> Result<(PathBuf, Agreed)> {
     let store = store().ok_or_else(|| Error::Setup("there is no home directory to remember what you agreed to".into()))?;

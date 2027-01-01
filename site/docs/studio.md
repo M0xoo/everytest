@@ -43,7 +43,7 @@ After `everytest login`, `Team` shows the runs on your [server](/docs/server/): 
 
 ## Pages of plugins
 
-A project can add pages, such as the tickets of your team: they are below `Tests`, and what they say about a failure is below it, with the name of the plugin. Before a plugin runs for the first time, and after it changed, Studio asks you. [Write your own](/docs/write-a-studio-page/) in a few lines.
+A project can add pages, such as the tickets of your team: they are below `Tests`, and what they say about a failure is below it, with the name of the plugin. Before a plugin runs for the first time, and after it changed, Studio asks you. `Do not run it any more` on its page takes your yes back, and it ends. [Write your own](/docs/write-a-studio-page/) in a few lines.
 
 A page may offer to take the place of `To fix` or `Tests`. It does so when you press `Use it for “To fix”`. Studio's own count stays above it, and `Show them` opens Studio's own page.
 

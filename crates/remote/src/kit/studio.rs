@@ -89,7 +89,10 @@ fn subjects() -> [Subject; 2] {
         status: "failed".into(),
         error: Some("no element matches".into()),
     };
-    [Subject { run: None, project: None, commit: None, test: None }, Subject { run: None, project: None, commit: None, test: Some(test) }]
+    [
+        Subject { run: None, project: None, commit: None, test: None },
+        Subject { run: None, project: None, commit: None, test: Some(test) },
+    ]
 }
 
 async fn pages(plugin: &Plugin, target: &Target) -> Checked {

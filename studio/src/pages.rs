@@ -14,8 +14,8 @@ use base64::{Engine as _, prelude::BASE64_STANDARD};
 use everytest_protocol::{
     ErrorCode,
     studio::{
-        self, ABOUT, ACT, AGREE, About, Act, Action, Ask, Begun, Block, Done, Entry, LARGEST_PICTURE, Own, PAGE, Reply, START,
-        Subject, Target, There, Wish,
+        self, ABOUT, ACT, AGREE, About, Act, Action, Ask, Begun, Block, Done, Entry, LARGEST_PICTURE, Own, PAGE, REFUSE, Reply,
+        START, Subject, Target, There, Wish,
     },
 };
 use serde::Serialize;
@@ -263,6 +263,13 @@ impl State {
 
     pub fn agree_to(&mut self, plugin: usize) {
         self.begin(plugin, AGREE);
+    }
+
+    /// Ends one, which is asked about again before it runs.
+    pub fn refuse(&mut self, plugin: usize) {
+        self.pages.said.retain(|said| said.plugin != plugin);
+        self.show_plugin(Open { plugin, ask: None, blocks: None, problem: None, before: Vec::new() });
+        self.begin(plugin, REFUSE);
     }
 
     /// Starts one again that did not start, or that ended.

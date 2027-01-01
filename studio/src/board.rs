@@ -190,7 +190,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .child(foot)
 }
 
-/// The pages of plugins, and the plugins that do not run.
+/// The pages of plugins, and the plugins that have none or do not run.
 fn pages(state: &State, paint: Paint, mut parts: El) -> El {
     let open = state.pages.open.as_ref().filter(|_| state.team.page == Page::Plugin);
     for (at, plugin) in state.pages.plugins.iter().enumerate() {
@@ -203,7 +203,7 @@ fn pages(state: &State, paint: Paint, mut parts: El) -> El {
             let choose = move |state: &mut State| state.open_page(at, ask.clone());
             parts = parts.child(part(paint, &entry.name, Icon::Plain, (0, paint.faint), is_on, choose));
         }
-        if matches!(plugin.stand, Stand::Asks(_) | Stand::Failed(_)) {
+        if plugin.entries().is_empty() && !matches!(plugin.stand, Stand::Starts) {
             let is_on = open.is_some_and(|open| open.plugin == at);
             let choose = move |state: &mut State| state.open_plugin(at);
             parts = parts.child(part(paint, plugin.short(), Icon::Mark, (0, paint.faint), is_on, choose));
@@ -305,7 +305,11 @@ fn page_bar(state: &State, paint: Paint, mut bar: El) -> El {
     bar = bar.child(label(title, STRONG, paint.ink).shrink().max_w(260.0));
     let from = if entry.is_some() { format!("from {}", plugin.short()) } else { "a plugin of this project".into() };
     bar = bar.child(label(from, BODY, paint.soft).pl(8.0).grow(1.0).min_w(0.0));
-    let (Some(entry), at) = (entry, open.plugin) else { return bar };
+    let at = open.plugin;
+    if matches!(plugin.stand, Stand::There(_)) {
+        bar = bar.child(button(paint, "refuse", "Do not run it any more", None, "", false, move |state, _| state.refuse(at)));
+    }
+    let Some(entry) = entry else { return bar };
     let ours = entry.replaces.and_then(|own| match own {
         Own::Fixes => Some((own, "To fix")),
         Own::Tests => Some((own, "Tests")),

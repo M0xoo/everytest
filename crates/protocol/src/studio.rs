@@ -281,7 +281,7 @@ pub struct Done {
     pub open: Option<Target>,
 }
 
-/// What Studio writes to `everytest pages`, which holds the plugins: a call for one of them, or [`START`] or [`AGREE`].
+/// What Studio writes to `everytest pages`, which holds the plugins: a call for one of them, or [`START`], [`AGREE`] or [`REFUSE`].
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Wish {
     pub id: u64,
@@ -296,6 +296,8 @@ pub struct Wish {
 pub const START: &str = "start";
 /// The person agreed to what [`Begun::Asks`] said, and it is started.
 pub const AGREE: &str = "agree";
+/// The person does not agree any more: it ends, and [`Begun::Asks`] comes again.
+pub const REFUSE: &str = "refuse";
 
 /// The first line that Studio gets.
 #[derive(Debug, Default, Serialize, Deserialize)]

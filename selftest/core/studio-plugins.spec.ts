@@ -90,6 +90,13 @@ test('Studio gets the pages of a plugin once somebody agreed to it, with its sec
   await pages.end();
   pages = await studio(project);
   expect(await pages.ask('start')).toEqual(all);
+  // A yes can be taken back, and given again.
+  expect(await pages.ask('refuse')).toEqual({ asks: expect.stringContaining(TICKETS) });
+  expect(await pages.ask('page', { page: 'tickets' })).toMatchObject({ code: 'closed' });
+  await pages.end();
+  pages = await studio(project);
+  expect(await pages.ask('start')).toEqual({ asks: expect.stringContaining(TICKETS) });
+  expect(await pages.ask('agree')).toEqual(all);
   await pages.end();
   // Another version of it is another program.
   project.edit('tools/tickets.mjs', "name: 'Tickets'", "name: 'Cards'");

@@ -898,6 +898,7 @@ fn a_page_of_a_plugin_comes_after_a_yes() {
         &[
             ("0-start", json!({ "result": { "asks": "./tools/tickets.mjs is new" } })),
             ("0-agree", pages(&json!([{ "id": "all", "name": "Tickets" }]))),
+            ("0-refuse", json!({ "result": { "asks": "./tools/tickets.mjs is new" } })),
             ("0-about", drawn(&json!([]))),
             (
                 "0-page",
@@ -950,6 +951,11 @@ fn a_page_of_a_plugin_comes_after_a_yes() {
     let acts = asked(&root, "act");
     assert_eq!((acts.len(), &acts[0]["action"], &acts[0]["page"]), (1, &json!("close"), &json!({ "page": "all" })));
     assert!(acts[0]["press"].as_str().is_some_and(|press| !press.is_empty()));
+
+    press(&mut window, "Do not run it any more");
+    assert!(reads(&window, "Run tickets?") && !shows(&window, "button", "Do not run it any more"));
+    press(&mut window, "Run it");
+    assert!(reads(&window, "pays"));
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -11,7 +11,7 @@ use std::{
 
 use everytest_protocol::{
     ErrorCode, Json, Method, PluginError, SessionId, from_json,
-    studio::{AGREE, Begun, KIND, PAGES, Pages, Place, Reply, START, There, Wish},
+    studio::{AGREE, Begun, KIND, PAGES, Pages, Place, REFUSE, Reply, START, There, Wish},
 };
 use serde::Serialize;
 use tokio::{
@@ -141,8 +141,16 @@ impl Host {
         let missing = || wrong(format!("the config has no plugin {} for Studio", wish.plugin));
         let (state, chosen) = self.plugins.get(wish.plugin).zip(self.config.plugins.get(wish.plugin)).ok_or_else(missing)?;
         match &*wish.action {
-            START | AGREE => {
+            START | AGREE | REFUSE => {
                 let mut state = state.lock().await;
+                if wish.action == REFUSE {
+                    self.refuse(chosen).map_err(wrong)?;
+                    if let State::Open(plugin, _) = std::mem::take(&mut *state)
+                        && let Some(plugin) = Arc::into_inner(plugin)
+                    {
+                        plugin.hang_up(SOON).await;
+                    }
+                }
                 if wish.action == AGREE
                     && let State::Asks(question) = std::mem::take(&mut *state)
                 {
@@ -195,6 +203,16 @@ impl Host {
         let (session, _) = opened.map_err(|error| failed(error.message))?;
         let pages = call(&plugin, session, PAGES, &None).await.and_then(|pages| from_json(pages.as_deref()));
         Ok((Arc::new(plugin), session, pages.map_err(|error| failed(error.message))?))
+    }
+
+    fn refuse(&self, Chosen { name, .. }: &Chosen) -> Result<()> {
+        let Config { by, root, .. } = &self.config;
+        let Some(program) = locate(name, root) else { return Ok(()) };
+        if is_ours(&program) {
+            return Err(Error::Setup(format!("{name} is a part of EveryTest. Take it out of the config")));
+        }
+        let content = content(name, root, &program).map_err(Error::io(format!("cannot read {}", program.display())))?;
+        trust::take_back(&Named { name, content: &content, by })
     }
 
     fn trusts(&self, name: &str, by: &Path, root: &Path, program: &Path) -> Result<()> {

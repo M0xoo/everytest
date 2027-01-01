@@ -150,18 +150,18 @@ export const serveComponents = async (project, files, specs) => {
     async again(file) {
       const other = [...(server.config.configFileDependencies ?? []), ...partsOf(file)].find(hasChanged);
       if (other) return { problem: `${relative(root, other)} changed` };
-      const old = moduleOf(file);
-      const { code } = old.transformResult;
+      const old = moduleOf(file) ?? [...(graph.getModulesByFile(inSlashes(file)) ?? [])][0];
+      if (!old) return { problem: 'the test file was not read before' };
+      const code = old.transformResult?.code ?? '';
       graph.invalidateModule(old);
       let made;
       try {
         made = await server.transformRequest(old.url);
       } catch (error) {
-        return { problem: `the test file no longer loads: ${stripVTControlCharacters(error.message)}` };
+        return { error: new Error(stripVTControlCharacters(error.message)) };
       }
-      if (withoutPlaces(made.code) === withoutPlaces(code)) return { problem: 'nothing in the test changed' };
       const without = (text, test) => withoutPlaces(text).replace(withoutPlaces(test), '');
-      return { address: `${BASE}@fs${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
+      return { isSame: withoutPlaces(made.code) === withoutPlaces(code), address: `${BASE}@fs${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
     },
     /** Where in the project something in a stack was written. */
     placeOf(stack) {

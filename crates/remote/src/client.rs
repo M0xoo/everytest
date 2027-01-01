@@ -1355,7 +1355,7 @@ impl<'s> Run<'s> {
     }
 
     /// Makes room for what was kept of the run, and says what is known of it here.
-    async fn expect_record(&self) -> Option<(Arrival, event::Run)> {
+    async fn expect_record(&mut self) -> Option<(Arrival, event::Run)> {
         let env = self.options.as_ref().map(|options| options.env.clone()).unwrap_or_default();
         let mut run = describe(self.directory.clone(), env).await;
         run.on = (!self.is_apart || self.is_afar).then(|| self.on.clone());

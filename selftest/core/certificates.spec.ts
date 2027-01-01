@@ -27,6 +27,19 @@ async function prepare(project: Project, body: string, use = '{}') {
   expect(made.exitCode, made.said).toBe(0);
 }
 
+test('a computer without certificates takes those that Mozilla trusts, and no others', async ({ project }) => {
+  test.skip(process.platform !== 'linux', 'elsewhere the system always has certificates');
+  await prepare(project, WAYS['a first request']);
+  // Found by its open port, as this is about the request alone.
+  const config = project.read('everytest.config.ts');
+  project.write({ 'everytest.config.ts': config.replace(/url: 'http:\/\/127\.0\.0\.1:(\d+)\/'/, 'port: $1') });
+  project.write({ 'none.pem': '' });
+  const { exitCode, said } = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { SSL_CERT_FILE: project.at('none.pem') });
+  expect(said).toMatch(/certificate/i);
+  expect(said).not.toContain('builder error');
+  expect(exitCode).toBe(1);
+});
+
 const WAYS = {
   'a first request': "expect(await (await request.get(safe)).text()).toBe('safe');",
   'a request after a plain one': "expect(await (await request.get(url)).text()).toBe('plain');\n  expect(await (await request.get(safe)).text()).toBe('safe');",

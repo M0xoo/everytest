@@ -73,6 +73,8 @@ const PLACES = {
 };
 
 const docker = (...given: string[]) => execFileSync('docker', given, { encoding: 'utf8' }).split('\n').filter(Boolean);
+/** Podman gives the containers of a user no network that they share. */
+const isShared = () => !docker('--version').join().includes('podman');
 const left = () => docker('ps', '-a', '--filter', 'name=everytest-', '--format', '{{.Names}}');
 const answers = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {
@@ -117,7 +119,7 @@ for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
       expect(said).not.toContain(PASSWORD);
       // Said after all questions, so only the decoy can fail the test.
       expect(said).toContain('a question to redis:');
-      if (!isOpen) expect(said).toContain(`straight: ${name === 'container with a network'}`);
+      if (!isOpen) expect(said).toContain(`straight: ${name === 'container with a network' && isShared()}`);
       expect(said).toContain(isOpen ? '1 failed' : '1 passed');
       expect(exitCode).toBe(isOpen ? 1 : 0);
       expect(project.read('seen')).toBe('open\nclosed\n'.repeat(run));
@@ -154,8 +156,10 @@ test('waits', async () => { writeFileSync('/tmp/port', process.env.PORT); await 
     const inside = docker('exec', name, 'node', '-e', `fetch('http://127.0.0.1:${port}').then((answer) => console.log(answer.status))`);
     expect(inside).toEqual(['401']);
     const [address] = docker('inspect', name, '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}');
-    expect(address).toMatch(/^\d+\./);
-    expect(await answers(address, port)).toBe(false);
+    if (isShared()) {
+      expect(address).toMatch(/^\d+\./);
+      expect(await answers(address, port)).toBe(false);
+    }
     expect(await answers('127.0.0.1', port)).toBe(true);
     running.kill(signal);
     await ended;

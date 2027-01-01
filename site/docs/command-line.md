@@ -61,7 +61,7 @@ everytest check tests/shop.spec.ts --debug
 
 Press Enter to do that step, or enter `c` to go on to the end of the test. The browser is open meanwhile, so you can look around in it. Tests run one after the other, without a time limit, and the run ends at the first failure. Steps that wait, such as `toBeVisible()`, give up as they always do.
 
-`PWDEBUG=1` does the same. `await page.pause()` in a test stops there, also after `c`.
+`PWDEBUG=1` does the same. `await page.pause()` in a test stops there, also after `c`. None of this goes with `--on`, as it needs a terminal on the computer that runs the tests.
 
 ## Run tests side by side
 

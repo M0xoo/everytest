@@ -98,6 +98,11 @@ export function trimStack(error) {
   return error;
 }
 
+/** What a call throws that waited in vain. */
+export class TimeoutError extends Error {
+  name = 'TimeoutError';
+}
+
 /** Runs an API call: recorded, and failing with a stack that starts at the caller. */
 export async function apiCall(title, run) {
   const caller = new Error();
@@ -105,8 +110,9 @@ export async function apiCall(title, run) {
     return await record(title, 'call', run);
   } catch (error) {
     if (error?.name !== 'EngineError' && error?.name !== 'ExpectError') throw error;
-    const failure = new Error(error.name === 'EngineError' ? `${title}: ${error.message}` : error.message);
-    failure.name = error.code === 'timeout' ? 'TimeoutError' : 'Error';
+    const Failure = error.code === 'timeout' ? TimeoutError : Error;
+    const failure = new Failure(error.name === 'EngineError' ? `${title}: ${error.message}` : error.message);
+    failure.name = Failure.name;
     failure.matcherResult = error.matcherResult;
     failure.stack = caller.stack;
     throw trimStack(failure);

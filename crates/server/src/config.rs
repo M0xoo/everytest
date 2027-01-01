@@ -9,9 +9,10 @@ use std::{
 
 use everytest_engine::{Error, Result};
 use everytest_remote::read_yaml;
+use reqwest::{Client, ClientBuilder, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use url::{Host, Url};
+use url::Url;
 
 use crate::limits::Limits;
 
@@ -129,6 +130,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     }
     let none = [
         ("longest", limits.longest == 0),
+        ("requests", limits.requests == 0),
         ("keep-runs", keep_runs == 0),
         ("runs", limits.runs == Some(0)),
         ("machines", limits.machines == Some(0)),
@@ -163,14 +165,15 @@ pub fn is_safe(address: &Url) -> bool {
     address.scheme() == "https" || (address.scheme() == "http" && is_here(address))
 }
 
+/// What asks `address`. On this computer it does not go through a proxy.
+pub fn client(address: &Url) -> ClientBuilder {
+    let client = Client::builder().redirect(Policy::none());
+    if is_here(address) { client.no_proxy() } else { client }
+}
+
 /// Whether it leads to this computer.
 fn is_here(address: &Url) -> bool {
-    match address.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+    address.host_str().is_some_and(everytest_protocol::is_here)
 }
 
 #[cfg(test)]
@@ -199,7 +202,7 @@ sign-in:
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
         assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
-        for name in ["longest", "runs", "machines"] {
+        for name in ["longest", "requests", "runs", "machines"] {
             assert!(problem(format!("{TEXT}limits: {{ {name}: 0 }}")).contains(name));
         }
         assert!(problem(format!("{TEXT}keep-runs: 0")).contains("keep-runs"));

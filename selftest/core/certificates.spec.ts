@@ -54,3 +54,18 @@ for (const [way, body] of Object.entries(WAYS)) {
     expect(exitCode, said).toBe(0);
   });
 }
+
+test('a computer without certificates waits for a plain server, and says why it cannot for a safe one', async ({ project }) => {
+  test.skip(process.platform !== 'linux', 'elsewhere the system always has certificates');
+  await prepare(project, "expect(await (await request.get(url)).text()).toBe('plain');");
+  project.write({ 'none.pem': '' });
+  const check = () => project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { SSL_CERT_FILE: project.at('none.pem') });
+  const plain = await check();
+  expect(plain.exitCode, plain.said).toBe(0);
+  const config = project.read('everytest.config.ts');
+  const [, safe] = config.match(/server\.mjs \d+ (\d+)/)!;
+  project.write({ 'everytest.config.ts': config.replace(/url: '[^']*'/, `url: 'https://127.0.0.1:${safe}/'`) });
+  const { exitCode, said } = await check();
+  expect(said).toContain('No CA certificates were loaded from the system');
+  expect(exitCode).toBe(1);
+});

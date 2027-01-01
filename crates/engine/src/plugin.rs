@@ -26,7 +26,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{Error, Result, Tied, hash, starting};
+use crate::{Error, Result, Tied, hash, runtime, starting};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -107,6 +107,7 @@ pub fn command(program: &Path) -> Command {
     let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
     let mut command = if is_script { Command::new("node") } else { Command::new(program) };
     command.args(is_script.then_some(program));
+    command.env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default());
     command
 }
 

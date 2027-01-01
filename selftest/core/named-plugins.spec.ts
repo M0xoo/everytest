@@ -151,6 +151,33 @@ for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0'
   });
 }
 
+test('a new browser passes its checks, and answers what ours would', async ({ project }) => {
+  const BROWSER = './tools/notes.mjs';
+  await project.run([everytest, 'plugin', 'new', 'browser', BROWSER]);
+  const checked = await project.run([everytest, 'plugin', 'check', BROWSER]);
+  expect(checked.said).not.toContain('✗');
+  expect(checked.exitCode).toBe(0);
+
+  project.write({
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('works', async ({ page }) => {
+  await page.goto('data:text/html,<button onclick="this.textContent = 1">0</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByRole('button')).toHaveText('1');
+});
+test('stays away', async ({ page }) => {
+  await page.goto('https://production.example.com/');
+});
+`,
+    'everytest.config.ts': config('chromium'),
+  });
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('1 failed, 1 passed');
+  expect(said).toContain('tests stay away from production');
+  expect(exitCode).toBe(1);
+});
+
 /** A browser that leaves the work to ours, and changes what goes past. */
 const browser = (change: string) => `import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';

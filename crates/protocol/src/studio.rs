@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::{Json, PluginError};
+
 /// What such a plugin has among the `kinds` of its manifest.
 pub const KIND: &str = "studio";
 
@@ -274,6 +276,51 @@ pub struct Done {
     pub said: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<Target>,
+}
+
+/// What Studio writes to `everytest pages`, which holds the plugins: a call for one of them, or [`START`] or [`AGREE`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Wish {
+    pub id: u64,
+    /// Its place among those that the config names.
+    pub plugin: usize,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Json>,
+}
+
+/// Starts a plugin, also one that ended. Answers [`Begun`].
+pub const START: &str = "start";
+/// The person agreed to what [`Begun::Asks`] said, and it is started.
+pub const AGREE: &str = "agree";
+
+/// The first line that Studio gets.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct There {
+    /// As the config calls them.
+    #[serde(default)]
+    pub plugins: Vec<String>,
+    /// Why the config cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Begun {
+    Pages(Pages),
+    /// It would run with the rights of this person, who has not agreed to it yet.
+    Asks(String),
+}
+
+/// Each line after the first.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Reply {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<PluginError>,
 }
 
 #[cfg(test)]

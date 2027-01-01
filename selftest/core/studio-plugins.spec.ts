@@ -1,5 +1,8 @@
 // A plugin with pages for Studio: the example passes its checks, and the checks find what Studio could not show.
-import { everytest, expect, test } from '../project';
+import { everytest, expect, Project, test } from '../project';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 
 const TICKETS = './tools/tickets.mjs';
 const create = [everytest, 'plugin', 'new', 'studio', 'tools/tickets.mjs'];
@@ -36,3 +39,69 @@ for (const [what, from, to, says] of [
     expect(exitCode).toBe(1);
   });
 }
+
+/** `everytest pages` as Studio talks to it. */
+async function studio(project: Project) {
+  const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
+  const pages = spawn(everytest, ['pages'], { cwd: project.directory, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: pages.stdout })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await lines.next()).value);
+  let id = 0;
+  return {
+    first: await next(),
+    async ask(action: string, params?: object) {
+      pages.stdin.write(JSON.stringify({ id: ++id, plugin: 0, action, params }) + '\n');
+      const { id: of, result, error } = await next();
+      expect(of).toBe(id);
+      return error ?? result;
+    },
+    async end() {
+      const ended = once(pages, 'exit');
+      pages.stdin.end();
+      expect((await ended)[0]).toBe(0);
+    },
+  };
+}
+
+test('Studio gets the pages of a plugin once somebody agreed to it, with its secrets and the project', async ({ project }) => {
+  await project.run(create);
+  project.edit('tools/tickets.mjs', "return { blocks: [{ block: 'sentence', text: 'No failure has a ticket.', tone: 'quiet' }] };", "return { blocks: [{ block: 'sentence', text: [key, branch].join() }] };");
+  project.edit('tools/tickets.mjs', 'show({ file })', 'show({ file, key, branch })');
+  project.edit('tools/tickets.mjs', 'done: new Map() }', 'done: new Map(), key: options.key, branch }');
+  project.edit('tools/tickets.mjs', 'params: { options, directory } }', 'params: { options, directory, branch } }');
+  project.edit('tools/tickets.mjs', 'options: [', "options: [{ name: 'key', description: 'A key' },");
+  project.write({ 'everytest.config.ts': `export default { studio: [{ plugin: '${TICKETS}', file: 'tickets.json', key: { secret: 'TICKETS_KEY' } }] };\n` });
+  await project.run(['git', 'init', '-q', '-b', 'gifts']);
+  project.env.TICKETS_KEY = 'of-the-team';
+  project.env.XDG_CONFIG_HOME = project.at('settings');
+  let pages = await studio(project);
+  expect(pages.first).toEqual({ plugins: [TICKETS] });
+  expect(await pages.ask('page', { page: 'tickets' })).toMatchObject({ code: 'closed' });
+  expect(await pages.ask('start')).toEqual({ asks: expect.stringContaining(`names a program of its own:\n\n    ${TICKETS}`) });
+  const all = { pages: { pages: [{ id: 'tickets', name: 'Tickets' }] } };
+  expect(await pages.ask('agree')).toEqual(all);
+  expect(await pages.ask('page', { page: 'tickets' })).toEqual({ blocks: [{ block: 'sentence', text: 'of-the-team,gifts' }] });
+  expect(await pages.ask('page', { page: 'fly' })).toEqual({ code: 'invalid', message: 'there is no page fly' });
+  await pages.end();
+  pages = await studio(project);
+  expect(await pages.ask('start')).toEqual(all);
+  await pages.end();
+  // Another version of it is another program.
+  project.edit('tools/tickets.mjs', "name: 'Tickets'", "name: 'Cards'");
+  pages = await studio(project);
+  expect(await pages.ask('start')).toEqual({ asks: expect.stringContaining('which is not the version in the lock file') });
+  await pages.end();
+});
+
+test('Studio hears why a plugin has no pages', async ({ project }) => {
+  await project.run(create);
+  project.trust(TICKETS);
+  project.write({ 'everytest.config.ts': `export default { studio: '${TICKETS}' };\n` });
+  let pages = await studio(project);
+  expect(await pages.ask('start')).toMatchObject({ code: 'invalid', message: expect.stringContaining('the option `file` is missing') });
+  await pages.end();
+  project.write({ 'everytest.config.ts': 'export default { studio: 7 };\n' });
+  pages = await studio(project);
+  expect(pages.first).toEqual({ plugins: [], problem: expect.stringContaining('`studio` in the config is a plugin') });
+  await pages.end();
+});

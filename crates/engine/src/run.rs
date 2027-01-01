@@ -17,7 +17,7 @@ use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 use crate::{
     Error, Event, Result, aside, event, formats,
     ground::Ground,
-    keeper, native, node,
+    keeper, native, node, pages,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
@@ -438,6 +438,27 @@ impl Engine {
         let mut leaves = leaves(&config, &reporters, options.tells_where.then_some(directory));
         leaves.extend(report::places(&reporters.plugins, &config.root));
         Ok(leaves)
+    }
+
+    /// What the config has for Studio.
+    pub(crate) async fn for_studio(&mut self, mut options: Options) -> Result<pages::Config> {
+        options.ground.settle(Vec::new(), &mut options.env)?;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(&options));
+        let read = read_config(&mut self.crew, &options).await;
+        self.abandon().await;
+        let config = read?.config;
+        let by = native::config_file(options.config.as_deref(), &self.crew.launcher.directory);
+        let all = match &config.studio {
+            serde_json::Value::Array(all) => all.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        Ok(pages::Config {
+            plugins: all.iter().filter_map(|one| Chosen::read(one, "studio").transpose()).collect::<Result<_>>()?,
+            secrets: Chosen::read(&config.secrets, "secrets")?,
+            by: by.unwrap_or_else(|| config.root.join("everytest.config.ts")),
+            root: config.root,
+        })
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.

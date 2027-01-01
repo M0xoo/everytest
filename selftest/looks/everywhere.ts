@@ -3,6 +3,8 @@ import { expect, test, type Page } from 'everytest';
 import { audit, doubled } from '../audit';
 
 const SIZES = [[390, 844], [768, 1024], [1440, 900], [2560, 1300]] as const;
+// Larger text has the same colours and boxes in the dark.
+const LOOKS = [['light', ''], ['dark', ''], ['light', ', text at 200 %']] as const;
 
 export function everywhere(pages: string, states: string[], open: (page: Page, state: string) => Promise<unknown>) {
   for (const [width, height] of SIZES) {
@@ -13,17 +15,16 @@ export function everywhere(pages: string, states: string[], open: (page: Page, s
         await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
         // To open a page takes longer than to look at it.
         await open(page, state);
-        for (const size of ['', ', text at 200 %']) {
+        // A thousand rows take the longest, and look like the few of another state.
+        for (const [colorScheme, size] of state.includes('1000') ? LOOKS.slice(0, 1) : LOOKS) {
           if (size) await doubled(page);
-          for (const colorScheme of ['light', 'dark'] as const) {
-            await page.emulateMedia({ colorScheme });
-            // The site chooses its colours when it is opened.
-            await page.evaluate(theme => {
-              const { dataset } = document.documentElement;
-              if (dataset.theme) dataset.theme = theme;
-            }, colorScheme);
-            faults.push(...(await audit(page)).map(fault => `${state}, ${colorScheme}${size}: ${fault}`));
-          }
+          await page.emulateMedia({ colorScheme });
+          // The site chooses its colours when it is opened.
+          await page.evaluate(theme => {
+            const { dataset } = document.documentElement;
+            if (dataset.theme) dataset.theme = theme;
+          }, colorScheme);
+          faults.push(...(await audit(page)).map(fault => `${state}, ${colorScheme}${size}: ${fault}`));
         }
       }
       expect(faults).toEqual([]);

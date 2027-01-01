@@ -208,6 +208,7 @@ impl Worker {
             fields.extend(start.env.iter().map(|(name, value)| (Name::from(name.as_str()), value.as_str().into())));
             fields.extend(own.map(|(name, value)| (Name::from(name), value.to_string().into())));
         }
+        process::name_node(&self.world);
         self.place = (start.worker_index, start.parallel_index);
         self.keep_after = start.keep_after.map(f64::from);
         self.live = start.live;

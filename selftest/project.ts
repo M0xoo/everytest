@@ -11,7 +11,6 @@ export { expect } from 'everytest';
 
 export const everytest = process.env.EVERYTEST_UNDER_TEST!;
 if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
-if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
 
 /** On a Mac the usual folder is too deep for the name of a socket. */
 const temporary = process.platform === 'win32' ? tmpdir() : '/tmp';

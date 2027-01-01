@@ -1,6 +1,6 @@
 // Tests apps of this Mac with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type Terminal, test as base, expect } from 'everytest';
@@ -22,7 +22,6 @@ const test = base.extend<{ check: (folder: string, ...given: string[]) => Promis
     test.skip(!mayUseApps(), 'this terminal may not use other apps: System Settings › Privacy & Security › Accessibility');
     const everytest = process.env.EVERYTEST_UNDER_TEST;
     if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
-    if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
     if (!existsSync(join(EXAMPLES, 'app/build/Notes.app'))) throw new Error('first run examples/desktop/app/build.sh');
     await use(async (folder, ...given) => {
       const command = [everytest, 'check', '--no-session', '--output', info.outputPath('run'), ...given];

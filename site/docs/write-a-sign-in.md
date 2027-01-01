@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-sign-in.mjs page=https://acme.com/sign-in key
 
 The first command writes a plugin in JavaScript for a page of your own that knows people already and signs what it says with a key. The second one checks it as far as that goes without a person: above all that nobody is signed in who brings no proof. Then try it with a server: opening `/v1/sign-in/acme` there begins a sign-in with `acme`, and `/v1/me` says who is signed in. With curl, keep the cookies.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

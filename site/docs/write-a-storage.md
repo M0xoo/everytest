@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-storage.mjs file=check.json
 
 The first command writes one in JavaScript that uses a JSON file. The second one checks that it does all that a server needs, and names what is wrong. It writes only keys and files whose names begin with `everytest-plugin-check/`, and removes them at the end. Options come after the plugin, as `name=value`.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

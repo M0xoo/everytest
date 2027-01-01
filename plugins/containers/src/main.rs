@@ -4,9 +4,7 @@
 
 mod way;
 
-use std::{
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,

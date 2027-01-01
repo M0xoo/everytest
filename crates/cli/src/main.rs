@@ -2,6 +2,7 @@ mod appium;
 mod cypress;
 mod flows;
 mod mcp;
+mod progress;
 
 use std::{
     collections::HashMap,

@@ -358,6 +358,7 @@ impl Desk {
                 title: String::new(),
                 unloaded: None,
                 missing: false,
+                covered: None,
                 similar: Vec::new(),
                 outline: page.lines().map(ToOwned::to_owned).collect(),
                 focus: None,

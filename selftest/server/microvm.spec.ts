@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { place } from './aws';
 import { Plugin } from './plugin';
-import { ended, expect, lambda, started, test as base } from './team';
+import { ended, expect, lambda, removeMachines, started, test as base } from './team';
 
 const test = base.extend<{ at: { folder: string; open: (more?: object) => Promise<Plugin>; log: () => string[] } }>({
   at: async ({ shape }, use) => {
@@ -28,6 +28,7 @@ const test = base.extend<{ at: { folder: string; open: (more?: object) => Promis
     for (const plugin of plugins) plugin.child.kill();
     await ended(service.process);
     await ended(door.process);
+    removeMachines(folder);
     rmSync(folder, { recursive: true, force: true });
   },
 });

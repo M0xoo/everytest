@@ -146,7 +146,7 @@ impl Opened {
         let running = self.running().await?;
         let (session, events) = running.answer(running.plugin.open(&target)).await?;
         let joined = Joined { running, session };
-        let start = Start { command };
+        let start = Start { command, here: Vec::new() };
         let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &start);
         if let Err(error) = joined.running.answer(started).await {
             joined.end();

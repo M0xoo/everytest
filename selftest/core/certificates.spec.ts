@@ -27,6 +27,19 @@ async function prepare(project: Project, body: string, use = '{}') {
   expect(made.exitCode, made.said).toBe(0);
 }
 
+test('a computer without certificates takes those that Mozilla trusts, and no others', async ({ project }) => {
+  test.skip(process.platform !== 'linux', 'elsewhere the system always has certificates');
+  await prepare(project, WAYS['a first request']);
+  // Found by its open port, as this is about the request alone.
+  const config = project.read('everytest.config.ts');
+  project.write({ 'everytest.config.ts': config.replace(/url: 'http:\/\/127\.0\.0\.1:(\d+)\/'/, 'port: $1') });
+  project.write({ 'none.pem': '' });
+  const { exitCode, said } = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { SSL_CERT_FILE: project.at('none.pem') });
+  expect(said).toMatch(/certificate/i);
+  expect(said).not.toContain('builder error');
+  expect(exitCode).toBe(1);
+});
+
 const WAYS = {
   'a first request': "expect(await (await request.get(safe)).text()).toBe('safe');",
   'a request after a plain one': "expect(await (await request.get(url)).text()).toBe('plain');\n  expect(await (await request.get(safe)).text()).toBe('safe');",
@@ -54,3 +67,18 @@ for (const [way, body] of Object.entries(WAYS)) {
     expect(exitCode, said).toBe(0);
   });
 }
+
+test('a computer without certificates waits for a plain server, and says why it cannot for a safe one', async ({ project }) => {
+  test.skip(process.platform !== 'linux', 'elsewhere the system always has certificates');
+  await prepare(project, "expect(await (await request.get(url)).text()).toBe('plain');");
+  project.write({ 'none.pem': '' });
+  const check = () => project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { SSL_CERT_FILE: project.at('none.pem') });
+  const plain = await check();
+  expect(plain.exitCode, plain.said).toBe(0);
+  const config = project.read('everytest.config.ts');
+  const [, safe] = config.match(/server\.mjs \d+ (\d+)/)!;
+  project.write({ 'everytest.config.ts': config.replace(/url: '[^']*'/, `url: 'https://127.0.0.1:${safe}/'`) });
+  const { exitCode, said } = await check();
+  expect(said).toContain('No CA certificates were loaded from the system');
+  expect(exitCode).toBe(1);
+});

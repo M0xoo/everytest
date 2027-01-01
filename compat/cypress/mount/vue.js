@@ -11,7 +11,7 @@ const clear = () => {
   document.querySelector(ROOT)?.replaceChildren();
 };
 // A test that a hook ended tells nothing behind it.
-Cypress.on('test:before:run', clear);
+Cypress.on('test:before:run', () => Cypress.everytest.isCarrying || clear());
 Cypress.on('test:after:run', clear);
 
 const nameOf = ({ name, __name, __file } = {}) => name || __name || __file?.split('/').at(-1).replace(/\.\w+$/, '') || 'unknown';
@@ -24,7 +24,7 @@ const oldMounted = (parts) =>
 
 export const mount = (shown, options = {}) => {
   refuseStyles(options);
-  return cy.then({ log: false }, () => {
+  return cy.then({ log: false }, Cypress.everytest.mounts(() => {
     clear();
     const root = document.querySelector(ROOT);
     if (!root) throw new Error(`No element found that matches selector ${ROOT}. Please add a root element with data-cy-root attribute to your "component-index.html" file so that Cypress can attach your component to the DOM.`);
@@ -38,7 +38,7 @@ export const mount = (shown, options = {}) => {
     const component = wrapper.vm;
     const mounted = isOld ? oldMounted({ wrapper, component }) : { wrapper, component };
     return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => mounted);
-  });
+  }, shown, options));
 };
 
 export const mountCallback = gone('mount_callback');

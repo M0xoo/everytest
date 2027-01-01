@@ -464,10 +464,22 @@ const notRead = (error) => ({ result: { index: stopped.index, status: 'failed', 
 
 const carryOn = async (follow) => {
   const { file, index } = stopped;
-  if (components) return { problem: 'component tests cannot be carried on yet' };
   const { support } = project;
   const other = [...settings].find(([path, text]) => contentOf(path) !== text);
   if (other) return { problem: `${relative(project.root, other[0])} changed` };
+  if (components) {
+    if (!components.again) return { problem: 'component tests are carried on with Vite alone so far' };
+    const isLive = file === project.live;
+    const made = await components.again(file);
+    if (made.error) return isLive ? notRead(made.error) : { problem: `the test file no longer loads: ${made.error.message}` };
+    if (made.problem) return made;
+    if (made.isSame && !isLive) return { problem: 'nothing in the test changed' };
+    const read = JSON.parse(await tab.evaluate(`__everytest_read_again(${index}, ${JSON.stringify([made.address])})`));
+    if (isLive) return read.error ? notRead(new Error(read.error)) : stopped.goOn(true, follow);
+    if (read.error) return { problem: `the test file no longer loads: ${read.error}` };
+    if (read.now === null || !made.isElsewhereSame(read)) return { problem: `${relative(project.root, file)} changed outside of this test` };
+    return stopped.goOn(true, follow);
+  }
   const files = [...(support ? [support] : []), file];
   const before = files.map((path) => bundled.get(path));
   files.forEach((path) => bundled.delete(path));

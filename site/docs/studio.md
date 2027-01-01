@@ -49,7 +49,7 @@ The line at the bottom left, such as `11 passed, 1 failed`, opens the list of ea
 
 {{shot studio-runs "The list of earlier runs in Studio: one that failed just now, and two that passed"}}
 
-Runs are kept in `.everytest/runs` of the project, which git ignores. All together they take up to 256 MB, then the oldest go. `everytest check --record false` keeps nothing, which is the default when `CI` is set and neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is. If EveryTest itself is killed, all tests that ended are there; of the one that was running, the last 20 milliseconds can be missing.
+Runs are kept in `.everytest/runs` of the project, which git ignores. All together they take up to 256 MB, then the oldest go. `everytest check --record false` keeps nothing, which is the default when `CI` is set and neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is. If EveryTest itself is killed, the last few milliseconds can be missing.
 
 > What a test types into password fields or expects there, and what an address says after names such as `?token=`, is left out of the steps, messages and addresses. The code is kept as it is, so read secrets from the environment instead of writing them into a test.
 

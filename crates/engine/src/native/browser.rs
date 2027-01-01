@@ -40,7 +40,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, Typing, record, record_typing, spend},
+    steps::{LastCall, Typing, record, record_typing, spend, stop_here},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -1675,8 +1675,10 @@ impl Host for Page {
                     plain(self.step(&world, || "page.requestGC()".into(), "collect_garbage", Params::new(), None).await?)
                 }
                 "workers" => Value::list(self.workers.borrow().iter().map(|worker| Value::Host(Rc::clone(worker) as _))),
-                // Only a person watching could go on.
-                "pause" => Value::Undefined,
+                "pause" => {
+                    stop_here(&world).await;
+                    Value::Undefined
+                }
                 "viewportSize" => self.viewport.borrow().clone(),
                 "setViewportSize" => {
                     *self.viewport.borrow_mut() = Value::object(options(Some(&first)));

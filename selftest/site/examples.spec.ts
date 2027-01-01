@@ -148,6 +148,8 @@ for (const file of FILES) {
           await shop.run(['cp', '.everytest/last-run.json', 'before.json']);
           expect((await shop.run(['everytest', ...given])).exitCode, command).toBe(0);
         }
+        // `--ui` opens a window: selftest/core has a stand-in for it.
+        if (given.includes('--ui')) continue;
         // `--on` needs a machine: selftest/remote has one.
         if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed') || given.includes('--on')) continue;
         const { exitCode, said } = await shop.run(['everytest', ...given, '--list', '--pass-with-no-tests'].filter((word, i, all) => all.indexOf(word) === i));

@@ -17,12 +17,15 @@ use std::{
 };
 
 use everytest_engine::{
-    Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since,
+    Arrival, Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, describe,
     services::{self, Served},
     session::Reply,
     share::News,
 };
-use everytest_protocol::connection::{KIND, SANDBOX, STAYS, Target};
+use everytest_protocol::{
+    connection::{KIND, SANDBOX, STAYS, Target},
+    event::{self, EVENTS, Event, RUNS},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -38,7 +41,8 @@ use crate::{
     about::too_little,
     agent::Act,
     files::{
-        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
+        self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, record, scripts_that_stay,
+        stays,
     },
     hash, keeper,
     launch::{self, Agent},
@@ -343,6 +347,7 @@ pub async fn check_in(
     };
     let machine = Machine { name: NAME.to_owned(), connection, is_windows: false };
     run.is_apart = true;
+    run.place = Some(plugin.clone());
     run.file = Some(file.to_owned());
     run.options = Some(options);
     run.given = given;
@@ -497,6 +502,16 @@ pub async fn check_breaking(
     run.finish().await
 }
 
+/// The events of a run from elsewhere, with what this computer knows better: whose run it is, and of what.
+fn as_run_here(events: String, here: &event::Run) -> String {
+    let Some((first, rest)) = events.split_once('\n') else { return events };
+    let Ok(Event::Run(there)) = serde_json::from_str(first) else { return events };
+    let machine = here.machine.clone().or(there.machine);
+    let run =
+        event::Run { version: there.version, id: there.id, started: there.started, root: there.root, machine, ..here.clone() };
+    serde_json::to_string(&Event::Run(run)).map(|first| format!("{first}\n{rest}")).unwrap_or(events)
+}
+
 fn new_name() -> String {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     hash(format!("{} {now:?}", process::id()).as_bytes())[..16].to_owned()
@@ -544,6 +559,8 @@ struct Run<'s> {
     is_apart: bool,
     /// Whether that is on the machine that `--on` names.
     is_afar: bool,
+    /// The plugin of its sandbox.
+    place: Option<String>,
     /// The file that names the machine.
     file: Option<PathBuf>,
     machine: Option<Machine>,
@@ -602,6 +619,7 @@ impl<'s> Run<'s> {
             project,
             is_apart: false,
             is_afar: false,
+            place: None,
             file: None,
             machine: None,
             link: None,
@@ -1169,9 +1187,17 @@ impl<'s> Run<'s> {
         let leaves = if results.is_empty() { Vec::new() } else { self.leaves().await };
         let root = unprefixed(&self.root);
         let (mut changed, mut others) = (Vec::new(), Vec::new());
+        let runs = format!("{}/", self.project.directory).trim_start_matches('/').to_owned() + RUNS + "/";
         for result in &results {
             if let Err(error) = place(&self.root, &result.path) {
                 tell(show, format!("  ! Not brought back from {}: {error}", self.machine_name()));
+                continue;
+            }
+            if let Some((folder, _)) = record(&result.path) {
+                // Several machines have one record, which is made here.
+                if self.part.is_none() && folder.rsplit_once('/').is_some_and(|(all, _)| runs.strip_suffix('/') == Some(all)) {
+                    others.push((result, Left::Record));
+                }
                 continue;
             }
             match kind_of(&root.join(&result.path), &leaves) {
@@ -1220,6 +1246,7 @@ impl<'s> Run<'s> {
             );
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
+        let mut kept = if wanted.values().any(|left| *left == Left::Record) { self.expect_record().await } else { None };
         self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
         let mut arriving: Option<(String, Draft)> = None;
         let (mut came, mut size) = (Instant::now(), 0);
@@ -1244,13 +1271,24 @@ impl<'s> Run<'s> {
                 continue;
             }
             let before = begun.as_ref().map_or(0, Draft::size);
+            let to = match (&kept, left) {
+                (Some((arrival, _)), Left::Record) => path.replacen(&runs, &format!("{runs}{}/", arrival.name()), 1),
+                (None, Left::Record) => {
+                    wanted.remove(&path);
+                    continue;
+                }
+                _ => path.clone(),
+            };
             let draft =
-                begun.map_or_else(|| Draft::new(&self.root, &path), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
+                begun.map_or_else(|| Draft::new(&self.root, &to), Ok).and_then(|mut draft| draft.add(&bytes).map(|()| draft));
             let mut draft = match draft {
                 Ok(draft) => draft,
                 Err(error) => {
                     tell(show, format!("  ! cannot write {path}: {error}"));
                     wanted.remove(&path);
+                    if left == Left::Record {
+                        kept = None;
+                    }
                     continue;
                 }
             };
@@ -1266,7 +1304,13 @@ impl<'s> Run<'s> {
                 continue;
             }
             let folders = &self.link()?.folders;
-            let ready = if left == Left::Report { draft.rewrite(|text| folders.file_home(text)) } else { Ok(()) };
+            let ready = match (left, &kept) {
+                (Left::Report, _) => draft.rewrite(|text| folders.file_home(text)),
+                (Left::Record, Some((_, run))) if record(&path).is_some_and(|(_, file)| file == EVENTS) => {
+                    draft.rewrite(|text| as_run_here(folders.file_home(text), run))
+                }
+                _ => Ok(()),
+            };
             let hash = ready.and_then(|()| draft.hash());
             // It may have taken a while, so this is the last thing before.
             if !self.is_free(&path, left) {
@@ -1277,6 +1321,9 @@ impl<'s> Run<'s> {
                 Ok(hash) => hash,
                 Err(error) => {
                     tell(show, format!("  ! cannot write {path}: {error}"));
+                    if left == Left::Record {
+                        kept = None;
+                    }
                     continue;
                 }
             };
@@ -1287,6 +1334,9 @@ impl<'s> Run<'s> {
             if left == Left::Changed {
                 brought.push(path);
             }
+        }
+        if let Some(Err(error)) = kept.map(|(arrival, _)| arrival.finish()) {
+            tell(show, format!("  ! cannot keep the run in {RUNS}: {error}"));
         }
         if !brought.is_empty() {
             brought.sort();
@@ -1302,6 +1352,19 @@ impl<'s> Run<'s> {
             }
         }
         Ok(())
+    }
+
+    /// Makes room for what was kept of the run, and says what is known of it here.
+    async fn expect_record(&self) -> Option<(Arrival, event::Run)> {
+        let env = self.options.as_ref().map(|options| options.env.clone()).unwrap_or_default();
+        let mut run = describe(self.directory.clone(), env).await;
+        run.on = (!self.is_apart || self.is_afar).then(|| self.on.clone());
+        run.place.clone_from(&self.place);
+        if run.on.is_some() {
+            run.machine = None;
+        }
+        let arrival = Arrival::begin(&self.directory, &new_name());
+        arrival.map_err(|error| tell(self.show, format!("  ! cannot keep the run in {RUNS}: {error}"))).ok().map(|it| (it, run))
     }
 
     /// Says what tests may have missed there, if it looks as if they did.

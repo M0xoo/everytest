@@ -571,46 +571,52 @@ impl Mouse {
         let way = std::fs::read_to_string("/tmp/dragway").unwrap_or_default();
         for turn in 1..=3 {
             note(&format!("  turn {turn}"));
-            let is_lost = self.drag_once(path, way.trim());
-            note(&format!("  lost {is_lost}"));
-            if !is_lost || way.trim() != "again" {
+            if self.drag_once(path, way.trim()) {
                 break;
             }
         }
     }
 
+    /// Answers false when what was dragged went back before it was brought anywhere.
     fn drag_once(&self, path: &[(Point, Duration)], way: &str) -> bool {
-        let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return false };
-        note(&format!("  from {} {} to {} {}", from.x, from.y, to.x, to.y));
+        let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return true };
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
         let began = Instant::now();
-        let mut is_lost = false;
-        for (point, at) in &path[1..] {
+        let mut sent = Instant::now();
+        for (number, (point, at)) in path.iter().enumerate().skip(1) {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
-            self.send(LEFT_DRAGGED, *point, 1);
-            if self.begins_to_hand_over() {
-                note("  picture");
-                if way == "old" {
-                    self.wait_for_drop();
-                    note("  waited");
+            let was_late = number > 1 && way == "settled" && self.begins_to_hand_over();
+            if !was_late {
+                sent = Instant::now();
+                self.send(LEFT_DRAGGED, *point, 1);
+            }
+            if was_late || self.begins_to_hand_over() {
+                note(&format!("  picture, {number} sent, {} ms after the last, late {was_late}", sent.elapsed().as_millis()));
+                if way == "watch" {
+                    let end = Instant::now() + Duration::from_secs(1);
+                    while self.hands_over() && Instant::now() < end {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if !self.hands_over() {
+                        note("  went back");
+                        self.send(LEFT_UP, *from, 1);
+                        return false;
+                    }
                 }
-                let sent = Instant::now();
+                sent = Instant::now();
                 self.send(LEFT_DRAGGED, *to, 1);
                 self.wait_for_drop();
-                note("  first picture gone");
-                let again = self.begins_to_hand_over();
-                note(&format!("  begins again {again}"));
-                if again {
+                note(&format!("  first picture gone after {} ms", sent.elapsed().as_millis()));
+                if self.begins_to_hand_over() {
                     self.wait_for_drop();
-                    note("  second picture gone");
+                    note(&format!("  second picture gone after {} ms", sent.elapsed().as_millis()));
                 }
-                is_lost = again || sent.elapsed() > Duration::from_secs(1);
                 break;
             }
         }
         self.send(LEFT_UP, *to, 1);
-        is_lost
+        true
     }
 
     /// Waits until the app has taken in what was sent. While it hands something over it answers nothing.
@@ -633,37 +639,10 @@ impl Mouse {
 
     fn wait_for_drop(&self) {
         let end = Instant::now() + DROPS_WITHIN;
-        let mut seen = String::new();
         while self.hands_over() && Instant::now() < end {
-            let now = pictures(self.pid);
-            if now != seen {
-                note(&format!("    {now}"));
-                seen = now;
-            }
             thread::sleep(Duration::from_millis(5));
         }
     }
-}
-
-fn pictures(pid: i32) -> String {
-    // SAFETY: answers a new list of dictionaries that is ours to release.
-    let list = unsafe {
-        let list = CGWindowListCopyWindowInfo(ALL_WINDOWS, 0);
-        if list.is_null() {
-            return String::new();
-        }
-        CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(list)
-    };
-    let mut all = String::new();
-    for window in list.iter() {
-        let number =
-            |name| window.find(CFString::from_static_string(name)).and_then(|value| value.downcast::<CFNumber>()?.to_i64());
-        if number("kCGWindowOwnerPID") == Some(pid.into()) && number("kCGWindowLayer") == Some(PICTURES_UNDER_POINTER) {
-            let place = window.find(CFString::from_static_string("kCGWindowBounds")).map(|value| format!("{:?}", *value));
-            all += &format!("#{:?} {} ", number("kCGWindowNumber"), place.unwrap_or_default());
-        }
-    }
-    all.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn note(line: &str) {

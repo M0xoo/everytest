@@ -16,7 +16,7 @@ jobs:
   mac:
     needs: compiles
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,4 +36,4 @@ jobs:
             grep -qE '[0-9]+ (passed|failed)' said || exit 1
             cat /tmp/draglog.txt
           }
-          try at-once 30; try again 30; try old 20; try again 30
+          try at-once 30; try settled 40; try watch 40

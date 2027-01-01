@@ -24,8 +24,8 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
-        SIGNED_IN, TOKENS, Way,
+        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, Refusal, SIGN_IN, SIGNED_IN, TOKENS,
+        Way,
     },
     backup,
     config::{self, Clock},
@@ -413,8 +413,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("GET", ["accounts", account, "projects"]) => Ok(ok(&accounts.projects(&me, account).await?)),
         ("POST", ["accounts", account, "projects"]) => Ok(ok(&accounts.make_project(&me, account, body(request).await?).await?)),
         ("PATCH", ["accounts", account, "projects", project]) => {
-            let ProjectLimit { minutes } = body(request).await?;
-            Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
+            Ok(ok(&accounts.change_project(&me, account, project, body(request).await?).await?))
         }
         ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
         ("GET", ["accounts", account, "projects", project, "webhooks"]) => {

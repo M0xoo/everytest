@@ -3,7 +3,7 @@
 use std::{io::Read, path::Path};
 
 use everytest_protocol::{PluginError, storage::Change};
-use everytest_remote::{PIECES, Packing, pieces};
+use everytest_remote::{NOT_KEPT, OLD, PIECES, Packing, pieces};
 use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::{fs, task::JoinSet};
@@ -18,14 +18,31 @@ use crate::{
     store::{changed, new},
 };
 
-/// How long they are kept, in seconds. After that they come from the command once.
-const KEPT: u64 = 30 * 24 * 60 * 60;
+/// How long they are kept after they were used last, in seconds.
+const KEPT: u64 = 7 * DAY;
+const DAY: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Pack {
     /// Another one each time, so that nobody reads half of two.
     name: String,
     pieces: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    pack: Pack,
+    made: u64,
+}
+
+/// What a machine hears when it asks for the files.
+#[derive(Serialize, Deserialize)]
+pub struct Offer {
+    /// Whether the project lets them be kept.
+    keeps: bool,
+    pack: Option<Pack>,
+    /// It is sent again, as that is how the days begin anew. Nothing is then kept longer than it says.
+    is_old: bool,
 }
 
 fn entry_key(account: &str, project: &str) -> String {
@@ -46,13 +63,22 @@ fn piece_name(pack: &str, number: &str) -> Result<String, Refused> {
     if is_piece && is_name(pack) { Ok(format!("{pack}/{number}")) } else { Err(no_piece()) }
 }
 
+fn keeps_none() -> Refused {
+    Refused::conflict("no files of this project are kept")
+}
+
 fn no_piece() -> Refused {
     Refused::not_found("there is no such piece")
 }
 
 impl Accounts {
-    pub async fn pack(&self, key: &KeyFor) -> Result<Option<Pack>, Refused> {
-        Ok(self.store.read(entry_key(&key.account, &key.project)).await?.map(|found| found.value))
+    pub async fn pack(&self, key: &KeyFor) -> Result<Offer, Refused> {
+        if !self.keeps_files(&key.account, &key.project).await? {
+            return Ok(Offer { keeps: false, pack: None, is_old: false });
+        }
+        let kept = self.store.read::<Kept>(entry_key(&key.account, &key.project)).await?.map(|found| found.value);
+        let is_old = kept.as_ref().is_some_and(|kept| kept.made + DAY < now());
+        Ok(Offer { keeps: true, pack: kept.map(|kept| kept.pack), is_old })
     }
 
     pub async fn piece(&self, key: &KeyFor, pack: &str, number: &str) -> Result<Vec<u8>, Refused> {
@@ -62,9 +88,10 @@ impl Accounts {
 
     pub async fn take_piece(&self, key: &KeyFor, run: &str, pack: &str, number: &str, bytes: &[u8]) -> Result<(), Refused> {
         let name = files(&key.account, Some(&key.project), &piece_name(pack, number)?);
-        self.goes_on(key, run).await?;
+        self.may_keep(key, run).await?;
         self.has_room(SPARE).await?;
-        Ok(self.store.keep(name, bytes, now() + KEPT).await?)
+        self.store.keep(name, bytes, now() + KEPT).await?;
+        self.still_keeps(key).await
     }
 
     /// Takes the pieces that were sent for the files of the project. If two runs do at once, one of them wins.
@@ -72,33 +99,46 @@ impl Accounts {
         if !is_name(&pack.name) || !(1..=PIECES).contains(&pack.pieces) {
             return Err(Refused::invalid(format!("a pack has a name and 1 to {PIECES} pieces")));
         }
-        self.goes_on(key, run).await?;
+        self.may_keep(key, run).await?;
         let entry = entry_key(&key.account, &key.project);
-        let before = self.store.read::<Pack>(entry.clone()).await?;
+        let before = self.store.read::<Kept>(entry.clone()).await?;
         let expires = Some(now() + KEPT);
+        let kept = Kept { pack, made: now() };
         let change = match &before {
-            Some(before) => Change { expires, ..changed(entry, before.version, &pack) },
-            None => new(entry, &pack, expires),
+            Some(before) => Change { expires, ..changed(entry, before.version, &kept) },
+            None => new(entry, &kept, expires),
         };
-        let old = if self.store.write(vec![change]).await? { before.map(|before| before.value.name) } else { Some(pack.name) };
+        let old = if self.store.write(vec![change]).await? {
+            before.map(|before| before.value.pack.name)
+        } else {
+            Some(kept.pack.name)
+        };
         if let Some(old) = old {
             self.store.drop(files(&key.account, Some(&key.project), &format!("{old}/"))).await?;
         }
-        // The project may have been removed in the meantime.
-        if !self.has_project(&key.account, &key.project).await? {
-            self.forget_packs(&key.account, Some(&key.project)).await?;
-        }
-        Ok(())
+        self.still_keeps(key).await
     }
 
-    async fn goes_on(&self, key: &KeyFor, run: &str) -> Result<(), Refused> {
+    async fn may_keep(&self, key: &KeyFor, run: &str) -> Result<(), Refused> {
         let known = self.own(key, run).await?;
-        if known.run.value.takes_more() { Ok(()) } else { Err(known.run.value.takes_nothing()) }
+        if !known.run.value.takes_more() {
+            return Err(known.run.value.takes_nothing());
+        }
+        if self.keeps_files(&key.account, &key.project).await? { Ok(()) } else { Err(keeps_none()) }
+    }
+
+    /// Somebody may have switched it off in the meantime, or removed the project, and what came after that is too much.
+    async fn still_keeps(&self, key: &KeyFor) -> Result<(), Refused> {
+        if self.keeps_files(&key.account, &key.project).await? {
+            return Ok(());
+        }
+        self.forget_packs(&key.account, Some(&key.project)).await?;
+        Err(keeps_none())
     }
 
     /// Removes the files of an account, or only those of one of its projects.
     pub async fn forget_packs(&self, account: &str, project: Option<&str>) -> Result<(), PluginError> {
-        let packs = self.store.list::<Pack>(&format!("pack/{account}/")).await?;
+        let packs = self.store.list::<Kept>(&format!("pack/{account}/")).await?;
         for (name, pack) in packs.into_iter().filter(|(name, _)| project.is_none_or(|project| project == name)) {
             self.store.write(vec![crate::store::removed(entry_key(account, &name), pack.version)]).await?;
         }
@@ -125,7 +165,14 @@ type Carried = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 async fn bring(ask: &impl Fn(Method, &str) -> RequestBuilder, folder: &Path) -> Carried {
     let found = ask(Method::GET, "").send().await?.error_for_status()?.bytes().await?;
-    let Some(Pack { name, pieces }) = serde_json::from_slice(&found)? else { return Ok(()) };
+    let Offer { keeps, pack, is_old } = serde_json::from_slice(&found)?;
+    if !keeps {
+        return Ok(fs::write(folder.join(NOT_KEPT), "").await?);
+    }
+    if is_old {
+        fs::write(folder.join(OLD), "").await?;
+    }
+    let Some(Pack { name, pieces }) = pack else { return Ok(()) };
     let mut all = JoinSet::new();
     for number in 0..pieces.min(PIECES) {
         let request = ask(Method::GET, &format!("/{name}/{number}"));

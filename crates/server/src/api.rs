@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use everytest_protocol::machines::{Reach, Wants};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use url::Url;
 
@@ -161,6 +161,8 @@ pub struct Project {
     /// How many minutes a month it may use, if that is less than the account has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// Whether the files of a run on a machine wait here for the next one.
+    pub keeps_files: bool,
 }
 
 #[derive(Deserialize)]
@@ -168,10 +170,17 @@ pub struct NewProject {
     pub id: String,
 }
 
-/// `PATCH /v1/accounts/{account}/projects/{id}`
+/// `PATCH /v1/accounts/{account}/projects/{id}`. What is left out stays as it is.
 #[derive(Deserialize)]
-pub struct ProjectLimit {
-    pub minutes: Option<u32>,
+pub struct ProjectChange {
+    /// `null` takes the limit away.
+    #[serde(default, deserialize_with = "told")]
+    pub minutes: Option<Option<u32>>,
+    pub keeps_files: Option<bool>,
+}
+
+fn told<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 /// `GET` and `POST /v1/accounts/{account}/keys`

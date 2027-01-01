@@ -411,18 +411,22 @@ impl Agent {
                     let _ = fetched.await;
                 }
                 let wants = spawn_blocking(move || {
+                    let has = |mark| has_pack && home.pack.join(mark).exists();
+                    let (keeps, is_old) = (has_pack && !has(pack::NOT_KEPT), has(pack::OLD));
                     if has_pack {
                         pack::unpack(&home.pack, &home.root, &entries);
+                        let _ = fs::remove_dir_all(&home.pack);
                     }
                     let wants = compare(&home.root, &home.shared(), &entries)?;
                     fs::write(&home.sent, serde_json::to_vec(&entries)?)?;
                     let _ = fs::remove_file(&home.fetched);
                     fs::create_dir_all(&home.directory)?;
-                    Ok::<_, std::io::Error>((wants, home))
+                    Ok::<_, std::io::Error>((wants, home, keeps, is_old))
                 });
                 let failed = |source| Error::Io { context: "cannot compare the files of the project".to_owned(), source };
-                let (wants, home) = wants.await.map_err(|error| Error::Setup(error.to_string()))?.map_err(failed)?;
-                self.is_new = has_pack && wants.len() * RENEWS > self.wanted.len();
+                let (wants, home, keeps, is_old) =
+                    wants.await.map_err(|error| Error::Setup(error.to_string()))?.map_err(failed)?;
+                self.is_new = keeps && (is_old || wants.len() * RENEWS > self.wanted.len());
                 self.answer(Answer::Wants(wants)).await;
                 // It gets ready while the files arrive.
                 tokio::spawn(async move { session::ensure(&home.directory, true).await });

@@ -190,7 +190,7 @@ for (const name of readdirSync(DATA)) {
       const get = (path: string) => use(server, SECRETS.token, 'GET', path);
       expect(await get('/me')).toMatchObject({ id: 'rosa-id', accounts: [{ id: 'rosa', used: 1, of: 200 }, { id: 'tinmug', used: 0 }] });
       expect(await get('/accounts/rosa/usage')).toMatchObject({ used: 1, by: [{ name: 'Rosa', projects: { shop: 1 } }] });
-      expect(await get('/accounts/rosa/projects')).toEqual([{ id: 'shop', minutes: 100 }]);
+      expect(await get('/accounts/rosa/projects')).toEqual([{ id: 'shop', minutes: 100, keeps_files: true }]);
       expect(await get('/accounts/rosa/keys')).toMatchObject([{ name: 'CI', project: 'shop', minutes: 50, used: 1 }]);
       expect(await get('/accounts/rosa/repositories')).toMatchObject([{ name: 'tinmug/shop', way: 'stand-in' }]);
       expect(await get('/accounts/tinmug/members')).toMatchObject({ members: [{ id: 'rosa-id' }, { id: 'sven-id' }], invitations: [{ who: 'mia' }] });

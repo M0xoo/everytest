@@ -26,6 +26,10 @@ const PIECE: usize = 3 << 20;
 const LARGEST: u64 = 1 << 20;
 /// How many pieces a pack has at most.
 pub const PIECES: usize = 32;
+/// Is beside the pieces if the project lets nobody keep its files.
+pub const NOT_KEPT: &str = "not-kept";
+/// Is beside them if they were sent a while ago.
+pub const OLD: &str = "old";
 /// How long a machine waits for it. After that the command sends everything.
 const PATIENCE: Duration = Duration::from_secs(5);
 

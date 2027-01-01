@@ -173,6 +173,47 @@ enum CloudCommand {
         #[command(flatten)]
         server: ServerArgs,
     },
+    /// List the last runs, newest first
+    Runs {
+        /// An account or one of its projects, such as `acme/shop`; can be left out with a key, or with one account
+        of: Option<String>,
+        /// How many
+        #[arg(long, value_name = "NUMBER", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+    /// Show what became of a run, and why its tests failed
+    Run {
+        /// Its id or the address of its page
+        run: String,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+    /// Wait until a run is over. Ends with 0 if it passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if
+    /// nobody can tell
+    Wait {
+        /// Its id or the address of its page
+        run: String,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+    /// Stop a run
+    Stop {
+        /// Its id or the address of its page
+        run: String,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+}
+
+#[derive(Args)]
+struct LookArgs {
+    /// Print JSON, as the server has it
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    server: ServerArgs,
 }
 
 #[derive(Subcommand)]
@@ -585,13 +626,33 @@ async fn act(command: Command, again: Again) -> ExitCode {
         },
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
         Command::Machine { on } => until_agreed(|| remote::look(&on, &directory)).await,
-        Command::Show { address } => server::show(&address).await.map(|()| true),
+        Command::Show { address } => server::show(None, &address, false).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory).await,
         Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),
         Command::Login { server, with, .. } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Runs { of, limit, look: LookArgs { json, server } }) => {
+            server::runs(server.server.as_deref(), of.as_deref(), limit, json).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Run { run, look: LookArgs { json, server } }) => {
+            server::show(server.server.as_deref(), &run, json).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Wait { run, look: LookArgs { json, server } }) => {
+            match server::wait(server.server.as_deref(), &run, json).await {
+                Ok(server::State::Passed) => Ok(true),
+                Ok(server::State::Failed) => Ok(false),
+                Ok(_) => return ExitCode::from(3),
+                Err(error) => {
+                    eprintln!("  Error: {error}");
+                    return ExitCode::from(4);
+                }
+            }
+        }
+        Command::Cloud(CloudCommand::Stop { run, look: LookArgs { json, server } }) => {
+            server::stop(server.server.as_deref(), &run, json).await.map(|()| true)
         }
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
         Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
@@ -822,7 +883,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
-        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        let is_cloud = remote::is_from_server(&on, server::CLOUD, &directory)?;
         if machines.is_some() && (is_cloud || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
             let with = if is_cloud { format!("--on {on}") } else { format!("`machine` in {}", sandbox::FILE) };
             return Err(Error::Setup(format!("--machines does not go with {with} yet")));
@@ -861,7 +922,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
             let show = |output: Output| output.print();
-            return shown_afar(Box::pin(server::check(proof, &directory, options, given, &show)).await).await;
+            return shown_afar(Box::pin(server::check(&on, proof, &directory, options, given, &show)).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
@@ -872,7 +933,10 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
                 _ if app_here && !options.list => {
                     remote::check_app_here(&on, &directory, options.clone(), given.clone(), &show).await
                 }
-                _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
+                _ => {
+                    remote::check(&on, remote::find(&on, &directory)?, &directory, options.clone(), given.clone(), None, &show)
+                        .await
+                }
             })
             .await
         };

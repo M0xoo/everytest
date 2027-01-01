@@ -5,14 +5,14 @@
 
 mod socket;
 
-use std::{env, fs, io::ErrorKind, path::PathBuf, sync::Mutex as Held, time::Duration};
+use std::{sync::Mutex as Held, time::Duration};
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
     from_json,
     machines::Reach,
-    serve, to_json,
+    serve, settings, to_json,
 };
 use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
@@ -34,21 +34,21 @@ const SILENCE: Duration = Duration::from_secs(15);
 const MOST: usize = 4 << 20;
 const PARTS: usize = 64;
 /// Between two questions whether a machine is on.
-const PAUSE: Duration = Duration::from_millis(500);
+const PAUSE: Duration = Duration::from_millis(100);
 
 struct Cloud;
 
-/// What the command wrote down for its run.
+/// Where the machine of a run is: at a server, which gives it to whoever has the key.
 #[derive(Deserialize)]
 struct Pass {
     server: String,
+    run: String,
     key: String,
 }
 
 struct Machine {
     http: Client,
     pass: Pass,
-    run: String,
     events: Events,
     input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     running: Held<Vec<JoinHandle<()>>>,
@@ -95,6 +95,14 @@ impl Plugin for Cloud {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("server", "The address of the server"),
+            ("run", "The run whose machine it is"),
+            ("key", "A key of the run's project, or what proves the job of a CI service"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         Vec::new()
     }
@@ -105,14 +113,18 @@ impl Plugin for Cloud {
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
         let Target { options, .. } = from_json(config)?;
-        let run = options.get("host").and_then(|host| host.as_str()).unwrap_or_default().to_owned();
+        let pass: Pass = serde_json::from_value(options.into())
+            .map_err(|error| PluginError::invalid(format!("the machine of a run needs `server`, `run` and `key`: {error}")))?;
+        if pass.run.is_empty() || !pass.run.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')) {
+            return Err(PluginError::invalid("`run` has to be the id of a run, such as r_…"));
+        }
         let http = Client::builder()
             .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(PATIENCE)
             .redirect(Policy::none())
             .build()
             .map_err(PluginError::internal)?;
-        let machine = Machine { http, pass: pass(&run)?, run, events, input: Mutex::default(), running: Held::default() };
+        let machine = Machine { http, pass, events, input: Mutex::default(), running: Held::default() };
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;
         let Heard { state, why } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
@@ -145,21 +157,6 @@ impl Plugin for Cloud {
     }
 }
 
-/// How to get to the machine of `run`.
-fn pass(run: &str) -> Result<Pass> {
-    if run.is_empty() || !run.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')) {
-        return Err(PluginError::invalid("cloud needs a run, such as cloud://r_…; `everytest check --on everytest` begins one"));
-    }
-    let settings = env::var_os("XDG_CONFIG_HOME").filter(|path| !path.is_empty()).map(PathBuf::from);
-    let settings = settings.or_else(|| Some(env::home_dir()?.join(".config")));
-    let settings = settings.ok_or_else(|| PluginError::invalid("there is no home directory"))?;
-    let text = fs::read(settings.join("everytest/cloud").join(format!("{run}.json"))).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => PluginError::invalid("this run is over, or another computer began it"),
-        _ => PluginError::internal(error),
-    })?;
-    serde_json::from_slice(&text).map_err(PluginError::internal)
-}
-
 fn lost(error: reqwest::Error) -> PluginError {
     PluginError::closed(format!("the connection to the server is gone: {}", error.without_url()))
 }
@@ -182,7 +179,7 @@ async fn accepted(answer: Response) -> Result<Response> {
 
 impl Machine {
     fn post(&self, path: &str) -> RequestBuilder {
-        self.http.post(format!("{}/v1/runs/{}/{path}", self.pass.server, self.run)).bearer_auth(&self.pass.key)
+        self.http.post(format!("{}/v1/runs/{}/{path}", self.pass.server, self.pass.run)).bearer_auth(&self.pass.key)
     }
 
     /// How to get to the machine without the server, once it is on. Until then it says what it waits for.

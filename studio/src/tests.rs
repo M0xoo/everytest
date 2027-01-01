@@ -92,7 +92,7 @@ fn folder() -> PathBuf {
     fs::write(root.join("fails"), lines(&fails)).unwrap();
     fs::write(root.join("passes"), lines(&passes)).unwrap();
     let engine = "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in *--list*) cat list; exit;; esac\n\
-        if [ \"$1\" = recorder ]; then while read -r wish; do echo \"$wish\" >> wishes; case \"$wish\" in *nowhere*) cat refused;; *) cat answered;; esac; done; exit; fi\n\
+        if [ \"$1\" = recorder ]; then while read -r wish; do printf '%s\\n' \"$wish\" >> wishes; case \"$wish\" in *nowhere*) cat refused;; *) cat answered;; esac; done; exit; fi\n\
         if grep -q \"'Save'\" a.spec.ts; then cat passes; else cat fails; exit 1; fi\n";
     let command = root.join("node_modules/.bin/everytest");
     fs::write(&command, engine).unwrap();
@@ -1234,7 +1234,8 @@ fn what_is_typed_into_a_terminal_becomes_the_test() {
     window.update(|_, tx| tx.blur());
     window.frame(2.0);
     let mut press = |key: Key, mods: Mods| {
-        window.key(KeyEvent { key, mods });
+        // The window of the tests has no keys of its own.
+        window.update(|state, tx| assert!(crate::keys(state, &KeyEvent { key, mods }, tx)));
         answer(&mut window);
     };
     press(Key::Text("A".into()), Mods::default());

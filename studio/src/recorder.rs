@@ -712,23 +712,16 @@ fn terminal(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
         stage = stage.child(panel(paint, recording, over, [INSET, top, w, ROW], [w, h]));
     }
     let hint = if recording.is_checking { "Click the line to check" } else { "What you type goes to the program" };
-    col()
-        .key("stage")
-        .size(wide, high)
-        .shrink()
-        .center()
-        .gap(12.0)
-        .fill(paint.stage)
-        .child(stage)
-        .child(label(hint, SMALL, paint.faint))
+    col().key("stage").size(wide, high).shrink().center().gap(12.0).fill(paint.stage).child(stage).child(label(
+        hint,
+        SMALL,
+        paint.faint,
+    ))
 }
 
 fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
-    let (name, example) = if recording.in_terminal {
-        ("The command to run", "npm start")
-    } else {
-        ("The address of the page", "localhost:3000")
-    };
+    let (name, example) =
+        if recording.in_terminal { ("The command to run", "npm start") } else { ("The address of the page", "localhost:3000") };
     let mut kinds = row().gap(2.0).ml(8.0).shrink();
     if recording.lines.is_empty() && !recording.is_busy() {
         for (key, name, shows, in_terminal) in

@@ -901,7 +901,7 @@ impl<'s> Run<'s> {
             let mut pieces = Pieces::of(&root, &entry.path).map_err(failed)?;
             loop {
                 let (packed, is_more) = pieces.next().map_err(failed)?;
-                link.send(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
+                link.add(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
                 if !is_more {
                     break;
                 }
@@ -1492,6 +1492,8 @@ async fn start_afar(way: &Way, on: &Machine, name: &str) -> Attempt<Plugin> {
 /// A connection to an agent.
 struct Link {
     writer: Box<dyn AsyncWrite + Send + Unpin>,
+    /// What waits for more, to go with it.
+    unsent: Vec<u8>,
     arrives: mpsc::Receiver<(Answer, Vec<u8>)>,
     /// When anything came last.
     heard: Arc<Mutex<Instant>>,
@@ -1539,6 +1541,7 @@ impl Link {
         });
         let mut link = Self {
             writer: stream.writer,
+            unsent: Vec::new(),
             arrives,
             heard,
             reading,
@@ -1555,17 +1558,34 @@ impl Link {
     }
 
     async fn send(&mut self, order: &Order, bytes: &[u8]) -> Attempt<()> {
+        self.add(order, bytes).await?;
+        self.write(1).await?;
+        self.writer.flush().await.map_err(|error| self.lost(&error.to_string()))
+    }
+
+    /// Like [`Self::send`], but it may stay here until more comes: on some ways each write is a message of its own, and many
+    /// small ones take long.
+    async fn add(&mut self, order: &Order, bytes: &[u8]) -> Attempt<()> {
         debug_assert_eq!(order.bytes(), bytes.len());
-        let mut line = serde_json::to_vec(order).map_err(|error| Error::Setup(error.to_string()))?;
-        line.push(b'\n');
-        for piece in line.chunks(PIECE).chain(bytes.chunks(PIECE)) {
+        serde_json::to_writer(&mut self.unsent, order).map_err(|error| Error::Setup(error.to_string()))?;
+        self.unsent.push(b'\n');
+        self.unsent.extend(bytes);
+        self.write(PIECE).await
+    }
+
+    /// Writes what waits here, except for a rest of less than `least`.
+    async fn write(&mut self, least: usize) -> Attempt<()> {
+        let unsent = std::mem::take(&mut self.unsent);
+        let mut pieces = unsent.chunks(PIECE).peekable();
+        while let Some(piece) = pieces.next_if(|piece| piece.len() >= least) {
             match timeout(PATIENCE, self.writer.write_all(piece)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return Err(self.lost(&error.to_string())),
                 Err(_) => return Err(self.lost("nothing gets through")),
             }
         }
-        self.writer.flush().await.map_err(|error| self.lost(&error.to_string()))
+        self.unsent = pieces.flatten().copied().collect();
+        Ok(())
     }
 
     async fn next(&mut self) -> Attempt<(Answer, Vec<u8>)> {

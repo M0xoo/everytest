@@ -223,6 +223,7 @@ test('a run that is stopped loses its machine at once, and the command says why 
   expect((await rosa.ask('POST', `/runs/${id}/stop`)).status).toBe(200);
   const { exitCode, stderr } = await checking;
   expect(exitCode).toBe(1);
+  expect(stderr).toContain(`It can be followed at ${cloud.address}/runs/${id}`);
   expect(stderr).toContain('somebody stopped it');
   expect(await theRun(rosa)).toMatchObject({ state: 'stopped', why: 'somebody stopped it' });
   expect(log(cloud)).toEqual([`start ${id}-1 5`, `stop ${id}-1`]);

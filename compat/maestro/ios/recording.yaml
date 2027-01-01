@@ -1,0 +1,7 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- startRecording: settings
+- tapOn: "General"
+- assertVisible: "About"
+- stopRecording

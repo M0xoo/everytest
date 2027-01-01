@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+':' //; at=${0%/*}; [ ! "$0" -ef "$at/../everytest/bin/everytest" ] || at=$at/../everytest/bin
+':' //; if [ -e /System/Library ]; then os=darwin; else os=linux; fi; found=
+':' //; for of in "$at/../node_modules" "$at/../.."; do for cpu in arm64 x64; do [ ! -x "$of/everytest-$os-$cpu/bin/everytest" ] || { found=$found$cpu; program=$of/everytest-$os-$cpu/bin/everytest; }; done; [ -z "$found" ] || break; done
+':' //; case $found in arm64 | x64) exec "$program" "$@" ;; *) exec node "$0" "$@" ;; esac
+// The lines above are a shell script, and text without a meaning to JavaScript. They find the program without starting Node,
+// or anything else, which would take longer than many a test. The rest is for when it is not in the usual place, or not alone.
+//
+// It is installed as a program for Node, because npm on Windows can start no other. Elsewhere its first start makes it one for
+// sh, by its first line.
+const { spawnSync } = require('node:child_process');
+const { chmodSync, chownSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { constants } = require('node:os');
+
+const { platform, arch } = process;
+// ARM processors run programs for Intel's too, on a Mac and on Windows.
+const names = [`${platform}-${arch}`, ...(platform === 'linux' ? [] : [`${platform}-arm64`, `${platform}-x64`])];
+const file = platform === 'win32' ? 'everytest.exe' : 'everytest';
+
+function find() {
+  for (const name of names) {
+    try {
+      return require.resolve(`everytest-${name}/bin/${file}`);
+    } catch {}
+  }
+}
+
+function leaveNodeOut() {
+  const draft = `${__filename}.${process.pid}`;
+  try {
+    const text = readFileSync(__filename, 'utf8');
+    const { gid, mode, nlink, uid } = statSync(__filename);
+    // With more than one link it may belong to a store that projects share.
+    if (nlink > 1 || text.startsWith('#!/bin/sh')) return;
+    writeFileSync(draft, text.replace(/^#!.*/, '#!/bin/sh'));
+    chownSync(draft, uid, gid);
+    chmodSync(draft, mode);
+    // In one step, for others may start at the same time.
+    renameSync(draft, __filename);
+  } catch {
+    // Who may not write here goes on with Node.
+    rmSync(draft, { force: true });
+  }
+}
+
+const program = find();
+if (!program) {
+  const known = Object.keys(require('../package.json').optionalDependencies).map((name) => name.replace('everytest-', ''));
+  console.error(
+    known.includes(names[0])
+      ? `everytest: its program for ${names[0]} is not installed. Install again without leaving out optional dependencies.`
+      : `everytest: there is no program for ${names[0]} yet, only for ${known.join(', ')}.`,
+  );
+  process.exit(1);
+}
+if (platform !== 'win32') leaveNodeOut();
+// Control+C reaches both; the program decides what to do.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => {});
+const { status, signal, error } = spawnSync(program, process.argv.slice(2), { stdio: 'inherit' });
+if (error) throw error;
+process.exit(status ?? 128 + constants.signals[signal]);

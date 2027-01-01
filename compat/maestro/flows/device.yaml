@@ -1,0 +1,21 @@
+appId: com.android.settings
+onFlowComplete:
+  - setOrientation: portrait
+  - setDarkMode: disabled
+  - setAirplaneMode: disabled
+---
+- launchApp
+- setOrientation: LANDSCAPE_LEFT
+- assertVisible: "Network & internet"
+- setOrientation: portrait
+- setDarkMode: enabled
+- assertDarkMode
+- toggleDarkMode
+- assertLightMode
+- setAirplaneMode: enabled
+- toggleAirplaneMode
+- setLocation:
+    latitude: 52.3676
+    longitude: 4.9041
+- takeScreenshot: settings
+- assertVisible: "Network & internet"

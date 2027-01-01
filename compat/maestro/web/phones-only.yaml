@@ -1,0 +1,21 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp:
+    clearKeychain: true
+    permissions: { all: deny }
+    stopApp: false
+- addMedia: [parts/teal.png]
+- clearKeychain
+- hideKeyboard
+- setAirplaneMode: enabled
+- toggleAirplaneMode
+- setOrientation: LANDSCAPE_LEFT
+- setPermissions:
+    permissions: { all: allow }
+- openLink:
+    link: http://127.0.0.1:8791/main.html
+    browser: true
+    autoVerify: true
+- stopApp
+- killApp
+- assertVisible: "It is light"

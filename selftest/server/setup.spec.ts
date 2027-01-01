@@ -1,0 +1,183 @@
+// From an empty folder to a server that its owner is signed in to, with nothing but the command.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { createServer as createSafeServer } from 'node:tls';
+import { freePort } from '../project';
+import { ended, everytest, expect, started, test as base } from './team';
+
+interface Own {
+  folder: string;
+  address: string;
+  run(...given: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  /** Sets the server up and starts it, and answers the link of its owner. */
+  begin(): Promise<string>;
+}
+
+const linkIn = (text: string) => text.match(/http\S+\/v1\/owner\/\S+/)![0];
+
+const test = base.extend<{ own: Own }>({
+  own: async ({ terminal }, use, info) => {
+    const folder = info.outputPath('own');
+    mkdirSync(folder, { recursive: true });
+    const address = `http://localhost:${await freePort()}`;
+    const env = { HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), USER: 'grace', EVERYTEST_SERVER: address };
+    const run = (...given: string[]) => terminal.exec([everytest, ...given], { cwd: folder, env });
+    const servers: Awaited<ReturnType<typeof started>>[] = [];
+    await use({
+      folder,
+      address,
+      run,
+      async begin() {
+        const { stdout, stderr, exitCode } = await run('server', 'setup', '--address', address);
+        expect(exitCode, stderr).toBe(0);
+        servers.push(await started([everytest, 'server'], folder, {}));
+        return linkIn(stdout);
+      },
+    });
+    for (const server of servers) await ended(server.process);
+  },
+});
+
+// It has a server of its own, so the other shape has nothing to add.
+test.skip(({ shape }) => shape === 'calls', 'has a server of its own');
+
+test('two commands make a server, and the command signs its owner in', async ({ own, request }) => {
+  const link = await own.begin();
+  const { stdout, stderr, exitCode } = await own.run('login', '--link', link);
+  expect(exitCode, stderr).toBe(0);
+  expect(stdout).toContain(`signed in to ${own.address} as grace`);
+  const { token } = JSON.parse(readFileSync(join(own.folder, '.config/everytest/servers.json'), 'utf8'))[own.address];
+  const headers = { authorization: `Bearer ${token}` };
+  const me = await (await request.get(`${own.address}/v1/me`, { headers })).json();
+  expect(me.accounts).toMatchObject([{ id: 'grace', own: true, role: 'owner' }]);
+  expect((await request.post(`${own.address}/v1/accounts`, { headers, data: { id: 'acme' } })).status()).toBe(200);
+});
+
+test('opening the link uses nothing up, its button does', async ({ own, page }) => {
+  const link = await own.begin();
+  await page.goto(link);
+  await page.goto(link);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.waitForURL(`${own.address}/`);
+  expect((await page.request.get(`${own.address}/v1/me`)).status()).toBe(200);
+  const again = await page.goto(link);
+  expect(again!.status()).toBe(404);
+  await expect(page.getByText('everytest server link')).toBeVisible();
+});
+
+test('ten that use a link at the same moment get one sign-in', async ({ own, request }) => {
+  const secret = (await own.begin()).split('/').pop();
+  const tries = Array.from({ length: 10 }, () => request.post(`${own.address}/v1/owner`, { data: { secret } }));
+  const statuses = (await Promise.all(tries)).map(answer => answer.status());
+  expect(statuses.filter(status => status === 200)).toHaveLength(1);
+  expect(statuses.filter(status => status === 404)).toHaveLength(9);
+});
+
+test('a new link ends the one before, and signs in the same owner', async ({ own, request }) => {
+  const id = async (link: string) => {
+    const answer = await request.post(`${own.address}/v1/owner`, { data: { secret: link.split('/').pop() } });
+    if (answer.status() !== 200) return answer.status();
+    const { token } = await answer.json();
+    return (await (await request.get(`${own.address}/v1/me`, { headers: { authorization: `Bearer ${token}` } })).json()).id;
+  };
+  const first = await own.begin();
+  const second = linkIn((await own.run('server', 'link')).stdout);
+  expect(await id(first)).toBe(404);
+  const owner = await id(second);
+  expect(owner).toEqual(expect.any(String));
+  expect(await id(linkIn((await own.run('server', 'link', '--name', 'Joan')).stdout))).toBe(owner);
+});
+
+test('a link is over after 15 minutes', async ({ own, request, terminal }) => {
+  const secret = (await own.begin()).split('/').pop();
+  const later = `const { DatabaseSync } = require('node:sqlite');
+    const store = new DatabaseSync(process.argv[1], { timeout: 5000 });
+    const { expires } = store.prepare("SELECT expires FROM entries WHERE key = 'owner/link'").get();
+    console.log(expires - Math.floor(Date.now() / 1000));
+    store.prepare("UPDATE entries SET expires = expires - 900 WHERE key = 'owner/link'").run();`;
+  const { stdout, stderr } = await terminal.exec(['node', '-e', later, join(own.folder, 'everytest.db')]);
+  expect(Number(stdout), stderr).toBeGreaterThan(14 * 60);
+  expect(Number(stdout)).toBeLessThanOrEqual(15 * 60);
+  expect((await request.post(`${own.address}/v1/owner`, { data: { secret } })).status()).toBe(404);
+});
+
+test('keeps no link, only what proves it', async ({ own }) => {
+  const secret = (await own.begin()).split('/').pop()!;
+  const kept = ['everytest.db', 'everytest.db-wal', 'server.yml'].map(name => join(own.folder, name)).filter(existsSync);
+  expect(kept.length).toBeGreaterThan(1);
+  const all = kept.map(file => readFileSync(file, 'latin1')).join('\n');
+  expect(all).toContain('owner/link');
+  expect(all).not.toContain(secret);
+});
+
+test('asks in a terminal, and again after an answer that cannot be', async ({ own, terminal }) => {
+  await terminal.run(`'${everytest}' server setup`, { cwd: own.folder, env: { USER: 'grace' } });
+  await expect(terminal.getByText('Address [http://localhost:4300]:')).toBeVisible();
+  await terminal.submit('http://tests.acme.com');
+  await expect(terminal.getByText('has to begin with https://')).toBeVisible();
+  await terminal.submit(own.address);
+  await expect(terminal.getByText('Your name [grace]:')).toBeVisible();
+  await terminal.submit('');
+  await expect(terminal).toHaveExitCode(0);
+  expect(readFileSync(join(own.folder, 'server.yml'), 'utf8')).toContain(own.address);
+});
+
+test('says what is wrong, what to do about it, and writes nothing', async ({ own }) => {
+  const port = Number(new URL(own.address).port);
+  const other = createServer().listen(port, '127.0.0.1');
+  await new Promise(resolve => other.once('listening', resolve));
+  const taken = await own.run('server', 'setup', '--address', own.address);
+  await new Promise(resolve => other.close(resolve));
+  expect(taken.stderr).toMatch(new RegExp(`another program uses port ${port} already.*--address http://localhost:\\d+`));
+
+  const nothing = await own.run('server', 'setup');
+  expect(nothing.stderr).toContain('--address https://tests.acme.com');
+  const open = await own.run('server', 'setup', '--address', 'http://tests.acme.com');
+  expect(open.stderr).toContain('has to begin with https://');
+  for (const { exitCode } of [taken, nothing, open]) expect(exitCode).toBe(1);
+  expect(existsSync(join(own.folder, 'server.yml'))).toBe(false);
+});
+
+test('names an address that nobody knows yet, and still goes on', async ({ own }) => {
+  const listen = `127.0.0.1:${new URL(own.address).port}`;
+  const { stdout, exitCode } = await own.run('server', 'setup', '--address', 'https://tests.invalid', '--listen', listen);
+  expect(exitCode).toBe(0);
+  expect(stdout).toContain('tests.invalid is not known on this computer');
+  expect(linkIn(stdout)).toContain('https://tests.invalid/v1/owner/');
+});
+
+test('leaves a server.yml that is there as it is', async ({ own }) => {
+  const file = join(own.folder, 'server.yml');
+  writeFileSync(file, 'mine');
+  const { stderr, exitCode } = await own.run('server', 'setup', '--address', own.address);
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain('is there already');
+  expect(readFileSync(file, 'utf8')).toBe('mine');
+});
+
+test('says how to sign in while only the owner can', async ({ own }) => {
+  await own.begin();
+  const { stderr, exitCode } = await own.run('login');
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain('everytest server link');
+});
+
+test('a run says that the certificate of its server is what is wrong', async ({ terminal }, info) => {
+  const folder = info.outputPath('run');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'a.spec.ts'), "import { test } from 'everytest';\ntest('a', () => {});\n");
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=nobody', '-keyout', join(folder, 'key.pem'), '-out', join(folder, 'cert.pem')], { stdio: 'pipe' });
+  const server = createSafeServer({ key: readFileSync(join(folder, 'key.pem')), cert: readFileSync(join(folder, 'cert.pem')) }, way => way.destroy());
+  const port = await freePort();
+  await new Promise<void>(ready => server.listen(port, '127.0.0.1', ready));
+  try {
+    const env = { HOME: folder, EVERYTEST_SERVER: `https://127.0.0.1:${port}`, EVERYTEST_KEY: 'anything' };
+    const { stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: folder, env });
+    expect(stderr).toMatch(/cannot reach https:\/\/127\.0\.0\.1:\d+: .*certificate/i);
+    expect(exitCode).toBe(1);
+  } finally {
+    server.close();
+  }
+});

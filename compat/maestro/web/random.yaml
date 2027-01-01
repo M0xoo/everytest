@@ -1,0 +1,22 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- tapOn: "Name here"
+- inputRandomText:
+    length: 12
+- copyTextFrom:
+    id: "said"
+- assertTrue: ${maestro.copiedText.length == 'Hello '.length + 12}
+- eraseText
+- assertVisible: "Name here"
+- inputRandomPersonName
+- assertVisible: "Hello .+ .+"
+- eraseText
+- inputRandomCityName
+- assertVisible: "Hello .{3,}"
+- eraseText
+- inputRandomCountryName
+- assertVisible: "Hello .{3,}"
+- eraseText
+- inputRandomColorName
+- assertVisible: "Hello .{3,}"

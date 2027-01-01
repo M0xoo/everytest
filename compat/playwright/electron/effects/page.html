@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Effects</title>
+<style>
+  #list { height: 100px; width: 200px; overflow: auto }
+  #list div { height: 2000px }
+  #card, #tray { width: 100px; height: 40px; background: gold }
+  #tray { background: silver; margin-top: 20px }
+</style>
+<button id="button">Press</button>
+<input id="field" placeholder="Field" />
+<input id="box" type="checkbox" aria-label="Box" />
+<div id="list"><div>Long</div></div>
+<div id="card" draggable="true">Card</div>
+<div id="tray">Tray</div>
+<script>
+  document.querySelector('#card').ondragstart = ({ dataTransfer }) => dataTransfer.setData('text', 'the card');
+  document.querySelector('#tray').ondragover = (event) => event.preventDefault();
+  document.querySelector('#tray').ondrop = (event) => event.preventDefault();
+</script>

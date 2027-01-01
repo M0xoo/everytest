@@ -1,0 +1,307 @@
+[
+  {
+    "name": "tap",
+    "description": "Tap what was selected, once it can be; { position: { x, y } }",
+    "kind": "act"
+  },
+  {
+    "name": "click",
+    "description": "The same as tap",
+    "kind": "act"
+  },
+  {
+    "name": "doubleTap",
+    "description": "Tap it twice",
+    "kind": "act"
+  },
+  {
+    "name": "longPress",
+    "description": "Hold a finger on it; { duration } in milliseconds",
+    "kind": "act"
+  },
+  {
+    "name": "swipe",
+    "description": "Move a finger `up`, `down`, `left` or `right` over it, or over the screen; { distance } from 0 to 1",
+    "kind": "act"
+  },
+  {
+    "name": "drag",
+    "description": "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
+    "kind": "act"
+  },
+  {
+    "name": "tapAt",
+    "description": "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
+    "kind": "act"
+  },
+  {
+    "name": "eraseText",
+    "description": "Remove so many characters from the end of the field that has the focus",
+    "kind": "act"
+  },
+  {
+    "name": "hideKeyboard",
+    "description": "Put the keyboard away",
+    "kind": "act"
+  },
+  {
+    "name": "waitUntilStill",
+    "description": "Wait until nothing has moved for { still } milliseconds, for { limit } at most",
+    "kind": "act"
+  },
+  {
+    "name": "scrollIntoView",
+    "description": "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }",
+    "kind": "act"
+  },
+  {
+    "name": "fill",
+    "description": "Replace the text of a field",
+    "kind": "act"
+  },
+  {
+    "name": "clear",
+    "description": "Empty a field",
+    "kind": "act"
+  },
+  {
+    "name": "type",
+    "description": "Type a text into what has the focus, or into what was selected",
+    "kind": "act"
+  },
+  {
+    "name": "press",
+    "description": "Press a key such as `Enter` or `Back`",
+    "kind": "act"
+  },
+  {
+    "name": "screenshot",
+    "description": "A PNG of the screen, or of what was selected, in base64; { path } to write it there",
+    "kind": "act"
+  },
+  {
+    "name": "textContent",
+    "description": "The text of what was selected, or of the whole screen",
+    "kind": "read"
+  },
+  {
+    "name": "area",
+    "description": "Where it is: { left, top, right, bottom } as parts of the screen",
+    "kind": "read"
+  },
+  {
+    "name": "likeness",
+    "description": "How many percent of the screen, or of what was selected, look like the PNG at { path }",
+    "kind": "read"
+  },
+  {
+    "name": "count",
+    "description": "How many elements match",
+    "kind": "read"
+  },
+  {
+    "name": "isVisible",
+    "description": "Whether it can be seen right now",
+    "kind": "read"
+  },
+  {
+    "name": "view",
+    "description": "What there is to see",
+    "kind": "read"
+  },
+  {
+    "name": "outline",
+    "description": "What is on the screen, one element per line",
+    "kind": "read"
+  },
+  {
+    "name": "getByText",
+    "description": "By the words on it: a part of them in any case, a regular expression, or { exact: true }",
+    "kind": "select"
+  },
+  {
+    "name": "getByRole",
+    "description": "By its role; { name, exact, checked, selected, disabled }",
+    "kind": "select"
+  },
+  {
+    "name": "getByLabel",
+    "description": "By its label for accessibility",
+    "kind": "select"
+  },
+  {
+    "name": "getByPlaceholder",
+    "description": "By the hint of an empty field",
+    "kind": "select"
+  },
+  {
+    "name": "getByTestId",
+    "description": "By its identifier",
+    "kind": "select"
+  },
+  {
+    "name": "matching",
+    "description": "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
+    "kind": "select"
+  },
+  {
+    "name": "filter",
+    "description": "Of the matches, those with { hasText, hasNotText }",
+    "kind": "select"
+  },
+  {
+    "name": "first",
+    "description": "The first match",
+    "kind": "select"
+  },
+  {
+    "name": "last",
+    "description": "The last match",
+    "kind": "select"
+  },
+  {
+    "name": "nth",
+    "description": "The match at a position; negative ones count from the end",
+    "kind": "select"
+  },
+  {
+    "name": "toBeVisible",
+    "description": "It can be seen",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeHidden",
+    "description": "It is not there or cannot be seen",
+    "kind": "expect"
+  },
+  {
+    "name": "toHaveCount",
+    "description": "So many elements match",
+    "kind": "expect"
+  },
+  {
+    "name": "toHaveText",
+    "description": "Its text is this, or fits a regular expression",
+    "kind": "expect"
+  },
+  {
+    "name": "toContainText",
+    "description": "This is a part of its text",
+    "kind": "expect"
+  },
+  {
+    "name": "toHaveValue",
+    "description": "The field holds this",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeEnabled",
+    "description": "It can be used",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeDisabled",
+    "description": "It cannot be used",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeChecked",
+    "description": "It is checked or switched on",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeSelected",
+    "description": "It is selected",
+    "kind": "expect"
+  },
+  {
+    "name": "toBeFocused",
+    "description": "It has the focus",
+    "kind": "expect"
+  },
+  {
+    "name": "film",
+    "description": "Film the screen",
+    "kind": "act"
+  },
+  {
+    "name": "endFilm",
+    "description": "Stop filming, and write the video if there is a path for it",
+    "kind": "act"
+  },
+  {
+    "name": "startRecording",
+    "description": "Film the screen until `stopRecording`; the option `video` films whole tests",
+    "kind": "act"
+  },
+  {
+    "name": "stopRecording",
+    "description": "Write the video to { path }, with an extension, and answer the whole path",
+    "kind": "act"
+  },
+  {
+    "name": "launch",
+    "description": "Start the app again; { clear } also deletes what it stored, { url } opens it with a link. { package, permissions, arguments, stop } starts any app there is",
+    "kind": "act"
+  },
+  {
+    "name": "stop",
+    "description": "End the app, or the one with this identifier",
+    "kind": "act"
+  },
+  {
+    "name": "clearData",
+    "description": "Delete what the app with this identifier stored",
+    "kind": "act"
+  },
+  {
+    "name": "clearKeychain",
+    "description": "Empty the keychain",
+    "kind": "act"
+  },
+  {
+    "name": "allow",
+    "description": "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
+    "kind": "act"
+  },
+  {
+    "name": "openUrl",
+    "description": "Open a link as another app would",
+    "kind": "act"
+  },
+  {
+    "name": "setOrientation",
+    "description": "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`",
+    "kind": "act"
+  },
+  {
+    "name": "setColorScheme",
+    "description": "`light` or `dark`",
+    "kind": "act"
+  },
+  {
+    "name": "setLocation",
+    "description": "Where the device is: { latitude, longitude }",
+    "kind": "act"
+  },
+  {
+    "name": "addMedia",
+    "description": "Put pictures and videos into the photo library; takes the paths of the files",
+    "kind": "act"
+  },
+  {
+    "name": "notify",
+    "description": "Deliver a push notification to the app; takes its payload",
+    "kind": "act"
+  },
+  {
+    "name": "colorScheme",
+    "description": "Which of them it is",
+    "kind": "read"
+  },
+  {
+    "name": "logs",
+    "description": "What the app logged since the test began",
+    "kind": "read"
+  }
+]

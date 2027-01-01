@@ -1,0 +1,63 @@
+[
+  { "title": "Start", "pages": [
+    "getting-started",
+    "decide"
+  ] },
+  { "title": "What to test", "pages": [
+    "web",
+    "api",
+    "database",
+    "postgres",
+    "mysql",
+    "redis",
+    "mongodb",
+    "rabbitmq",
+    "kafka",
+    "mail",
+    "s3",
+    "terminal",
+    "android",
+    "ios",
+    "desktop"
+  ] },
+  { "title": "Coming from", "pages": [
+    "playwright",
+    "cypress",
+    "maestro",
+    "appium"
+  ] },
+  { "title": "Run and fix", "pages": [
+    "command-line",
+    "failures",
+    "prove",
+    "fix",
+    "carry-on",
+    "everytest-yml",
+    "studio",
+    "reports",
+    "speed",
+    "profile",
+    "remote",
+    "server",
+    "teams"
+  ] },
+  { "title": "For agents", "pages": [
+    "skill",
+    "mcp"
+  ] },
+  { "title": "Extend", "pages": [
+    "extend",
+    "write-a-plugin",
+    "write-a-connection",
+    "write-a-storage",
+    "write-a-sign-in",
+    "write-a-ci",
+    "write-an-agent",
+    "write-a-machines-plugin",
+    "write-a-report",
+    "write-a-studio-page",
+    "secrets",
+    "write-a-format",
+    "protocol"
+  ] }
+]

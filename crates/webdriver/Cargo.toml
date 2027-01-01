@@ -1,0 +1,21 @@
+[package]
+name = "everytest-webdriver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A WebDriver server for tests that were written for Appium, on top of EveryTest's plugins"
+
+[dependencies]
+base64.workspace = true
+everytest-protocol.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util.workspace = true
+regress.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true

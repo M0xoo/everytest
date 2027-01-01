@@ -1,0 +1,8 @@
+/target
+/container/programs
+/studio/target
+node_modules
+.everytest
+*-snapshots
+test-results/
+/results

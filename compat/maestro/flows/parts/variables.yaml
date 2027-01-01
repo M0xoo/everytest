@@ -1,0 +1,6 @@
+appId: com.android.settings
+env:
+  PART: from the part
+---
+- evalScript: ${output.seen = PASSED + ' ' + PART}
+- assertTrue: ${OWN == 'inner'}

@@ -1,0 +1,8 @@
+error file=tests/ends.spec.ts,title=[one] › tests/ends.spec.ts%3A13%3A1 › throws,line=14,col=9
+error file=tests/ends.spec.ts,title=[one] › tests/ends.spec.ts%3A16%3A1 › takes too long
+error file=tests/ends.spec.ts,title=[one] › tests/ends.spec.ts%3A30%3A3 › one after the other › stops,line=30,col=35
+error file=tests/ends.spec.ts,title=[one] › tests/ends.spec.ts%3A33%3A1 › fails%2C then skips itself,line=35,col=13
+error file=tests/ends.spec.ts,title=[one] › tests/ends.spec.ts%3A7%3A6 › should fail
+error file=tests/ends.spec.ts,title=[one] › tests/ends.spec.ts%3A8%3A1 › is flaky,line=11,col=22
+error file=tests/shared.spec.ts,title=[one] › tests/shared.spec.ts%3A8%3A3 › a group › fails <in> "a" group & more @slow,line=8,col=55
+error file=tests/shared.spec.ts,title=[two] › tests/shared.spec.ts%3A8%3A3 › a group › fails <in> "a" group & more @slow,line=8,col=55

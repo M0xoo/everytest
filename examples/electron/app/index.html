@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Tasks</title>
+<form>
+  <input placeholder="New task" />
+  <button>Add</button>
+</form>
+<ul></ul>
+<button id="export">Export</button>
+<button id="about">About</button>
+<p role="status"></p>
+<script>
+  const [field, list, status] = ['input', 'ul', '[role=status]'].map((name) => document.querySelector(name));
+  const names = () => [...list.querySelectorAll('label')].map((label) => label.textContent.trim());
+  document.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    const [item, label, box] = ['li', 'label', 'input'].map((name) => document.createElement(name));
+    box.type = 'checkbox';
+    label.append(box, ' ', field.value);
+    item.append(label);
+    list.append(item);
+    field.value = '';
+  };
+  document.querySelector('#export').onclick = async () => (status.textContent = await tasks.export(names()));
+  document.querySelector('#about').onclick = () => tasks.about();
+  tasks.onClear(() => (list.textContent = ''));
+</script>

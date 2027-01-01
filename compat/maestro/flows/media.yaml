@@ -1,0 +1,9 @@
+appId: com.android.settings
+---
+- addMedia:
+    - parts/media/teal.png
+- addMedia:
+    files:
+      - parts/media/teal.png
+      - parts/media/gold.png
+    label: "Two pictures"

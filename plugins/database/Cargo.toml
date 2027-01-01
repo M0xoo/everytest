@@ -1,0 +1,27 @@
+[package]
+name = "everytest-database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SQLite, Postgres, MySQL and MariaDB databases, for EveryTest"
+
+[dependencies]
+bytes.workspace = true
+everytest-plugin-sdk.workspace = true
+everytest-service-sdk.workspace = true
+mysql_async.workspace = true
+percent-encoding.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+tokio-stream.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

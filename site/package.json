@@ -1,0 +1,14 @@
+{
+  "name": "everytest-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --serve"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "marked": "^18.0.0",
+    "three": "^0.188.0"
+  }
+}

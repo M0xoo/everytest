@@ -1,0 +1,3 @@
+expect(redis.key('cart:ada')).toHaveValue() failed
+Expected: {"mug":2}
+Received: {"mug":"2","tray":"1"}

@@ -1,0 +1,56 @@
+import { spawn } from 'node:child_process';
+import { remote } from 'webdriverio';
+
+const isWarm = Boolean(process.env.WARM);
+const port = isWarm ? 4723 : 4725;
+let server;
+export let driver;
+
+async function answers() {
+  return fetch(`http://127.0.0.1:${port}/status`).then(({ ok }) => ok, () => false);
+}
+
+// Outside of any describe(): once for all files.
+before(async () => {
+  if (!isWarm) server = spawn(process.env.APPIUM, ['--port', String(port), '--log-level', 'error'], { stdio: 'inherit' });
+  while (!(await answers())) await new Promise((done) => setTimeout(done, 50));
+  driver = await remote({
+    hostname: '127.0.0.1',
+    port,
+    logLevel: 'error',
+    waitforTimeout: 20_000,
+    waitforInterval: 50,
+    capabilities: {
+      platformName: 'Android',
+      'appium:automationName': 'UiAutomator2',
+      'appium:appPackage': 'com.android.settings',
+      'appium:appActivity': '.Settings',
+      'appium:noReset': true,
+      // The tests wait for what they need themselves.
+      'appium:settings[waitForIdleTimeout]': 0,
+      // Both are what its docs name to start faster on a device that was used before.
+      'appium:skipDeviceInitialization': isWarm,
+      'appium:skipServerInstallation': isWarm,
+    },
+  });
+});
+beforeEach(() => driver.execute('mobile: startActivity', { intent: 'com.android.settings/.Settings', stop: true }));
+after(async () => {
+  await driver?.deleteSession();
+  server?.kill();
+});
+
+const ui = (selector) => driver.$(`android=${selector}`);
+export const text = (shown) => ui(`new UiSelector().text("${shown}")`);
+export const textStarting = (shown) => ui(`new UiSelector().textStartsWith("${shown}")`);
+export const searchField = () => ui('new UiSelector().classNameMatches("android.widget.(EditText|AutoCompleteTextView)")');
+/** What its docs name instead of UiScrollable, which pulls the notifications over the app when it first goes back to the top. */
+export async function scrolledTo(shown) {
+  // The app may replace its list while it starts: a scroll of the old one fails, or the new one is at its top again.
+  return driver.waitUntil(async () => {
+    await driver.execute('mobile: scroll', { strategy: '-android predicate string', selector: `text == "${shown}"` });
+    const found = await text(shown);
+    return !found.error && found;
+  });
+}
+export const aSwitch = () => ui('new UiSelector().checkable(true)');

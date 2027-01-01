@@ -1,0 +1,52 @@
+<main>
+<div class="wrap open"><h1 id="headline" data-open="{{open}}">{{headline}}</h1><p>The tools run the same tests on the same machine. The race takes 5 seconds and shows them on one scale. The numbers beside the bars are the seconds we measured.</p></div>
+<section class="race" aria-label="The race"><div class="wrap">
+<div class="tools"><p id="with">Compare EveryTest with</p><div role="group" aria-labelledby="with">{{choose}}</div></div>
+<p id="hidden" role="status">{{hidden}}</p>
+<div class="ways" role="group" aria-label="Choose a race">{{races}}</div>
+{{panels}}
+<p id="nobody" hidden>No result to race yet for this choice. Switch on another tool above.</p>
+<button type="button" class="btn" id="play">Play again</button>
+</div></section>
+
+<section id="kinds" data-holds><div class="wrap"><div class="head"><h2>The times, for each kind of test</h2><p>A first run starts everything, on a machine that is ready. After that, EveryTest keeps a session ready, so the next run skips the start.</p></div>
+<table class="kinds"><caption class="sr">Seconds for each kind of test</caption><thead><tr><th scope="col">Same tests, same machine</th><th scope="col">First run</th><th scope="col">Next runs</th><th scope="col">After a failure</th></tr></thead><tbody>
+{{kinds}}
+</tbody></table></div></section>
+
+{{split}}
+
+<section id="projects" data-holds><div class="wrap"><div class="head"><h2>Real projects, also where we lose</h2><p>The own tests of open source projects, not changed. A result counts only when every test ended the same way in both tools, in every round. We name EveryTest the winner only after five rounds, and after a check from outside that both tools did the same to the app. Without one, we show a result only when we lost.</p></div>
+<ul class="results">
+{{projects}}
+</ul></div></section>
+
+<section><div class="wrap split"><div class="txt"><h2>After a failure, it doesn’t start again</h2><p>The test waits at the step that failed, with its page open. Fix it, run the same command, and only the rest runs. Then the whole test runs once from the start, to be sure.</p><p>The column “After a failure” above has the time for one repaired test that runs again. We have not measured yet how much going on from the step saves in a long test. <a href="{{root}}docs/carry-on/">Fix and carry on</a></p></div>
+<div class="legs" role="img" aria-label="Step 6 of 8 fails. After your fix, only steps 6, 7 and 8 run."><div><p>Step 6 fails</p><div><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span class="stop">6</span><span class="rest">7</span><span class="rest">8</span></div></div><div><p>After your fix, only the rest runs</p><div><span class="kept">1</span><span class="kept">2</span><span class="kept">3</span><span class="kept">4</span><span class="kept">5</span><span class="go">6</span><span class="go">7</span><span class="go">8</span></div></div></div></div></section>
+
+<section id="close" data-holds><div class="wrap"><div class="head"><h2>Where the gap gets small</h2><p>Know these before you decide. A tool can only save the time that is its own.</p></div>
+<ul class="results">
+{{close}}
+</ul></div></section>
+
+<section id="missing"><div class="wrap"><div class="head"><h2>Not in the race yet</h2><p>A lane gets its time when the same tests have run on the same machine, and not before.</p></div>
+<ul class="empty">{{missing}}</ul></div></section>
+
+<section id="runs"><div class="wrap"><div class="head"><h2>What runs where</h2><p>Speed is no use if the tool can’t reach your app. These are our gaps too.</p></div>
+<table class="able"><caption>From the documentation of each tool, read on {{read}}. “Trial” is what the tool itself calls experimental or beta.</caption><thead><tr><th scope="col">What it runs</th>{{tools}}</tr></thead><tbody>
+{{runs}}
+</tbody></table></div></section>
+
+<section id="how"><div class="wrap"><div class="head"><h2>How we measured</h2><p>One tool after the other on the same machine, timed from outside, from the start of the command to its end, unless the table says otherwise. The tool we compare with runs in the fastest way its users would use, and the table says which.</p></div>
+<p class="note">EveryTest gives every test a clean browser. “Shared browser” is the same run with <code>--isolate false</code>: the tests of a worker share one, as in tools that don’t separate them. It has a time only if every test still ended as in the other tool, also in a random order.</p>
+<p class="note">Here is every result on this page. Lower is better. It is the median of all rounds, with the lowest and the highest under it, and the command that measured it below.</p>
+<div data-holds>
+{{results}}
+</div>
+<div class="again"><div><h3>Measure it yourself</h3><p>In the EveryTest repository. It needs Rust and Node with npm, and installs the other tool itself.</p>
+<figure class="code"><pre class="sh">cargo build --release
+node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright</pre></figure></div></div></div></section>
+</main>
+<section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Time it on your own tests</h2><p>Your Playwright tests run as they are, so you can compare on your own project.</p></div><div><a class="btn" href="{{root}}docs/">Get started</a></div></div>
+<p class="names">Playwright, Maestro, Cypress, Selenium, WebdriverIO, Puppeteer, Appium, WinAppDriver, tui-test, Bats, Vitest, Newman, Hurl and the projects on this page are names of their owners. They are here only to say what we compared, and none of them has checked or approved it. If a number looks unfair to a tool, <a href="{{github}}/issues">tell us</a> and we measure again.</p>
+{{footer}}</div></section>

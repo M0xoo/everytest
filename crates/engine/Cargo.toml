@@ -1,0 +1,44 @@
+[package]
+name = "everytest-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Runs EveryTest's tests: workers, plugins, reports and the background session"
+
+[dependencies]
+base64.workspace = true
+brotli.workspace = true
+everytest-language.workspace = true
+everytest-maestro.workspace = true
+everytest-playwright.workspace = true
+everytest-protocol.workspace = true
+flate2.workspace = true
+foldhash.workspace = true
+httpdate.workspace = true
+hyper.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+num-bigint.workspace = true
+png.workspace = true
+regress.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

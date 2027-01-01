@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-root="{{root}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{address}}{{path}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="EveryTest">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{address}}{{path}}">
+<meta property="og:image" content="{{address}}share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{root}}favicon.ico" sizes="32x32">
+<link rel="icon" href="{{root}}icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{root}}apple-touch-icon.png">
+<link rel="stylesheet" href="{{root}}style.css">
+<link rel="stylesheet" href="{{root}}pages.css">
+<script>{const q=new URLSearchParams(location.search).get('theme');let s;try{s=localStorage.theme}catch{}document.documentElement.dataset.theme=q||s||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light')}</script>
+<script type="module" src="{{root}}site.js"></script>
+{{script}}
+</head>
+<body class="{{kind}}">
+<header><nav class="wrap top" aria-label="Main"><a class="brand" href="{{root}}"><svg viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="17" width="24" height="8" rx="2.5" fill="currentColor"/><rect x="3" y="4" width="8" height="11" rx="2" fill="currentColor"/><rect x="14.5" y="1" width="8" height="11" rx="2" class="tip"/></svg><span>EveryTest</span></a><a href="{{root}}docs/" {{docs}}>Docs</a><a href="{{root}}plugins/" {{plugins}}>Plugins</a><a href="{{root}}compare/" {{compare}}>Compare</a><a class="x" href="{{github}}">GitHub</a><button class="find" aria-label="Search"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.6" cy="7.6" r="5.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m11.7 11.7 4.2 4.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Search</span></button><button class="theme" aria-label="Switch between light and dark"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"/></svg></button></nav></header>
+{{body}}
+<dialog class="search" aria-label="Search"><form method="dialog"><input type="search" placeholder="Search docs and plugins" aria-label="Search docs and plugins" autocomplete="off"><button>Close</button></form><ul></ul></dialog>
+</body>
+</html>

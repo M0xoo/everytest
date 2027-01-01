@@ -1,0 +1,2 @@
+exit code 0
+other › other.spec.ts › is on its own: passed, 1 tries

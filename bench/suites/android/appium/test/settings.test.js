@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { aSwitch, driver, scrolledTo, searchField, text, textStarting } from './phone.js';
+
+describe('settings', () => {
+  it('shows the settings', async () => {
+    await text('Network & internet').waitForDisplayed();
+    assert.equal(await driver.getCurrentActivity(), '.Settings');
+  });
+
+  it('scrolls to what is further down', async () => {
+    await (await scrolledTo('System')).click();
+    await text('Date & time').waitForDisplayed();
+  });
+
+  it('searches', async () => {
+    await textStarting('Search settings').click();
+    const field = searchField();
+    await field.setValue('dark theme');
+    assert.equal(await field.getText(), 'dark theme');
+  });
+
+  it('comes back from a screen', async () => {
+    await text('Network & internet').click();
+    await text('Airplane mode').waitForDisplayed();
+    await driver.back();
+    await text('Airplane mode').waitForDisplayed({ reverse: true });
+  });
+
+  it('finds a switch', async () => {
+    await text('Network & internet').click();
+    await aSwitch().waitForDisplayed();
+  });
+});

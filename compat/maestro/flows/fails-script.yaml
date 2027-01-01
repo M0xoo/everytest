@@ -1,0 +1,3 @@
+appId: com.android.settings
+---
+- runScript: scripts/fails.js

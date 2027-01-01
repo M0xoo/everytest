@@ -5,17 +5,21 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-pages-trial
+  group: windows-pages-trial-quiet
   cancel-in-progress: true
 jobs:
-  powershell:
+  quiet:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
-    name: the start of PowerShell, ${{ matrix.machine }}
+        include:
+          - name: Edge
+            browser: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+          - name: Chrome
+            browser: C:\Program Files\Google\Chrome\Application\chrome.exe
+    name: a quiet network, ${{ matrix.name }}
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -26,9 +30,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: npm install --no-save --no-audit --no-fund node-pty@1.1.0
-      - timeout-minutes: 5
-        run: node probe.mjs console
-      - if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: node probe.mjs pipes
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo test --locked -p everytest-chromium --test drives_a_page --no-run
+      - timeout-minutes: 10
+        run: node times.mjs "$(find target/debug -name 'drives_a_page-*.exe' | head -1)"
+        env:
+          EVERYTEST_CHROMIUM: ${{ matrix.browser }}

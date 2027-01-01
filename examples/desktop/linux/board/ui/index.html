@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Board</title>
+    <style>
+      body { font: 15px sans-serif; margin: 24px; }
+      form { display: grid; grid-template-columns: 90px 1fr; gap: 10px; max-width: 420px; }
+      ul { height: 120px; overflow: auto; border: 1px solid #999; }
+      li { padding: 6px; }
+    </style>
+  </head>
+  <body>
+    <h1>Board</h1>
+    <form>
+      <label for="name">Name</label>
+      <input id="name" placeholder="Who are you?" />
+      <label for="team">Team</label>
+      <select id="team">
+        <option>Design</option>
+        <option>Research</option>
+        <option>Support</option>
+      </select>
+      <label for="size">Size</label>
+      <input id="size" type="range" min="0" max="10" value="2" />
+      <label for="news">News</label>
+      <input id="news" type="checkbox" />
+      <span></span>
+      <button>Join</button>
+    </form>
+    <p role="status" id="status">Nobody yet</p>
+    <ul aria-label="Topics" id="topics"></ul>
+    <button id="leave" data-testid="leave">Leave</button>
+    <dialog id="sure" aria-label="Are you sure?">
+      <p>You lose your seat.</p>
+      <button id="yes">Leave now</button>
+      <button id="no">Stay</button>
+    </dialog>
+    <script>
+      const at = (id) => document.getElementById(id);
+      for (let i = 1; i <= 40; i++) {
+        const topic = document.createElement('li');
+        topic.textContent = `Topic ${i}`;
+        topic.onclick = () => (at('status').textContent = `Reading topic ${i}`);
+        at('topics').append(topic);
+      }
+      document.querySelector('form').onsubmit = async (event) => {
+        event.preventDefault();
+        const text = await window.__TAURI__.core.invoke('greeting', { name: at('name').value });
+        const news = at('news').checked ? 'with' : 'without';
+        at('status').textContent = `${text}: ${at('team').value}, ${at('size').value}, ${news} news`;
+      };
+      at('name').onclick = () => (at('status').textContent = 'Your first name will do');
+      at('leave').onclick = () => at('sure').showModal();
+      at('no').onclick = () => at('sure').close();
+      at('yes').onclick = () => {
+        at('sure').close();
+        at('status').textContent = 'You left';
+      };
+    </script>
+  </body>
+</html>

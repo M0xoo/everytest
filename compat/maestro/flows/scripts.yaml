@@ -1,0 +1,18 @@
+appId: com.android.settings
+---
+- runScript:
+    file: scripts/ask.js
+    env:
+      ADDRESS: http://127.0.0.1:${PORT}
+      NAME: Ada
+- assertTrue: ${output.answer.method == 'POST'}
+- assertTrue: ${output.answer.body == '{"name":"Ada"}'}
+- assertTrue: ${output.answer.header == 'yes'}
+- assertTrue: ${output.status == 200 && output.ok}
+- assertTrue: ${output.missing == 404}
+- runScript: scripts/again.js
+- assertTrue: ${output.again == 'POST again'}
+- runScript:
+    file: scripts/fails.js
+    when:
+      platform: iOS

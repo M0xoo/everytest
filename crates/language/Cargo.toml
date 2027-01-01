@@ -1,0 +1,10 @@
+[package]
+name = "everytest-language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What EveryTest translates tests into"
+
+[lints]
+workspace = true

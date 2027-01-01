@@ -1,0 +1,168 @@
+//! Runs tests on a machine that the server gives for them: `everytest check --on everytest`.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use everytest_engine::{Error, Options, Output, Result, describe, trust::settings};
+use everytest_remote::{Ending, Tells, Variables};
+use reqwest::Method;
+use tokio::{signal, sync::watch, time::sleep};
+
+use crate::{
+    api::{Heard, JobKey, State},
+    client::write,
+    send::{Beat, Failed, Proof, Sending, say, send, server},
+};
+
+/// What `--on` calls the machines of the server.
+pub const NAME: &str = "everytest";
+/// How often it looks whether there is a machine.
+const PAUSE: Duration = Duration::from_secs(1);
+/// How long the machine may take to tell the last of a run before the command does it.
+const LAST: Duration = Duration::from_secs(5);
+/// How often it is tried in a row, if the server cannot be reached.
+const TRIES: u32 = 10;
+
+/// What `everytest-cloud` needs to reach the machine of a run. Only this user can read it, for as long as the run goes on.
+struct Pass(PathBuf);
+
+impl Pass {
+    fn new(id: &str, sending: &Sending) -> Result<Self> {
+        let settings = settings().ok_or_else(|| Error::Setup("there is no home directory to keep the way to it in".into()))?;
+        let pass = Self(settings.join("cloud").join(format!("{id}.json")));
+        write(&pass.0, &serde_json::json!({ "server": sending.server.address, "key": sending.key }))?;
+        Ok(pass)
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn setup(failed: Failed) -> Error {
+    let (Failed::Refused(reason) | Failed::Unreachable(reason)) = failed;
+    Error::Setup(reason)
+}
+
+pub async fn check(
+    proof: Option<Proof>,
+    directory: &Path,
+    mut options: Options,
+    given: Variables,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
+    let proof = proof.ok_or_else(|| {
+        Error::Setup(
+            "--on everytest needs a key of a project in EVERYTEST_KEY. A page of the server makes one, under its keys".into(),
+        )
+    })?;
+    // The machine ends with the run, so nothing can wait there.
+    options.keep_after = None;
+    options.tells_where = options.record && !options.list;
+    let mut sending = Sending::new(server()?, proof, PathBuf::new());
+    let run = describe(directory.to_owned(), options.env.clone()).await;
+    let id = sending.enlist(run, 1).await.map_err(setup)?;
+    let waited = tokio::select! {
+        waited = wait(&sending, &id) => waited,
+        _ = signal::ctrl_c() => Ok(false),
+    };
+    let ended = match waited {
+        Ok(true) => match on_machine(&mut sending, &id, directory, options, given, show).await {
+            Ok(Ending::Stopped) => Ok(Ending::Stopped),
+            // The machine itself told the server how it went.
+            ended => match (state(&sending, &id).await, ended) {
+                (Some(State::Running), Ok(Ending::Lost)) => {
+                    eprintln!("  It goes on without this computer: {}", sending.page.unwrap_or_default());
+                    return Ok(Ending::Lost);
+                }
+                (Some(state @ (State::Passed | State::Failed)), ended @ (Ok(Ending::Lost) | Err(_))) => {
+                    if let Err(error) = ended {
+                        eprintln!("  ! {error}");
+                    }
+                    eprintln!("  The tests ended without this computer: {}", sending.page.as_deref().unwrap_or_default());
+                    Ok(if state == State::Passed { Ending::Passed } else { Ending::Failed })
+                }
+                (_, ended) => ended,
+            },
+        },
+        Ok(false) => Ok(Ending::Stopped),
+        Err(error) => Err(error),
+    };
+    // Nothing changes if it is over.
+    let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/stop"));
+    let _ = sending.ask::<()>(request).await;
+    ended
+}
+
+async fn state(sending: &Sending, id: &str) -> Option<State> {
+    let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/events?from=0"));
+    sending.ask::<Heard>(request).await.ok().map(|heard| heard.state)
+}
+
+/// Waits until the run has a machine. An error says why it gets none.
+async fn wait(sending: &Sending, id: &str) -> Result<bool> {
+    let mut told = None;
+    let mut tries = 0;
+    loop {
+        let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/events?from=0"));
+        match sending.ask::<Heard>(request).await {
+            Ok(Heard { state: State::Running, .. }) => return Ok(true),
+            Ok(Heard { state: State::Waiting, why, .. }) => {
+                if let Some(why) = why.filter(|why| told.as_ref() != Some(why)) {
+                    eprintln!("  Waiting for a machine: {why}");
+                    told = Some(why);
+                }
+                tries = 0;
+            }
+            Ok(Heard { why, .. }) => {
+                let why = why.unwrap_or_else(|| "the server ended this run".into());
+                return Err(Error::Setup(format!("there is no machine for this run: {why}")));
+            }
+            Err(Failed::Unreachable(_)) if tries < TRIES => tries += 1,
+            Err(failed) => return Err(setup(failed)),
+        }
+        sleep(PAUSE).await;
+    }
+}
+
+async fn on_machine(
+    sending: &mut Sending,
+    id: &str,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
+    let pass = Pass::new(id, sending)?;
+    let token = sending.server.request(Method::POST, &format!("/v1/runs/{id}/token"));
+    let JobKey { key } = sending.ask(token).await.map_err(setup)?;
+    let tells = Tells { server: sending.server.address.clone(), run: id.to_owned(), key };
+    let beat = Beat::new(sending, id);
+    let kept = Mutex::new(None);
+    let show = |output| match output {
+        Output::Kept(folder) => *kept.lock().unwrap() = Some(folder),
+        output => show(output),
+    };
+    let ended = everytest_remote::check(NAME, &format!("cloud://{id}"), directory, options, given, Some(tells), &show).await;
+    drop((beat, pass));
+    let since = Instant::now();
+    while matches!(ended, Ok(Ending::Passed | Ending::Failed)) && since.elapsed() < LAST {
+        if matches!(state(sending, id).await, Some(State::Passed | State::Failed)) {
+            say(Ok(sending.page.clone()));
+            return ended;
+        }
+        sleep(PAUSE / 5).await;
+    }
+    if let Some(folder) = kept.into_inner().unwrap().filter(|folder| folder.is_dir()) {
+        sending.folder = folder;
+        let (_over, is_over) = watch::channel(true);
+        say(send(sending, is_over).await);
+    }
+    ended
+}

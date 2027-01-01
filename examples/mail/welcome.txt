@@ -1,0 +1,6 @@
+From: Shop <shop@example.com>
+To: Ada <ada@example.com>
+Subject: Welcome
+Content-Type: text/html; charset=utf-8
+
+<p>Hello Ada</p><a href="https://example.com/confirm?user=ada&amp;code=42">Confirm</a>

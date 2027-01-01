@@ -1,0 +1,226 @@
+//! Looks at the window as it is drawn, with texts that are hard to fit, and finds what a person would call broken.
+
+use std::{array, collections::BTreeSet, fs, iter::successors};
+
+use rune::{
+    Color, Cx, El, Env, Runtime,
+    color::{srgb_decode, srgb_encode},
+    el, text,
+};
+use serde_json::{Value, json};
+
+use super::{began, click, ended, finished, keep, lines, list_runs, open, step, step_ended, team_answers, team_window};
+use crate::state::{Panel, State};
+
+const SIZES: [(f32, f32); 3] = [(900.0, 560.0), (1440.0, 900.0), (2560.0, 1300.0)];
+
+const WORDS: [&str; 6] = [
+    "AveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAveryAvery",
+    "keeps the delivery note for the driver when somebody pays with a saved card, changes the address and comes back a day later",
+    "يحتفظ بملاحظة التسليم للسائق عندما يدفع شخص ما ببطاقة محفوظة ثم يغير العنوان",
+    "保存されたカードで支払った後に住所を変更しても配達員へのメモが残っていることを確認する",
+    "Rechtsschutzversicherungsgesellschaftsangestelltenbetriebsratsvorsitzender",
+    "👩‍👩‍👧‍👦🛒🚚👩‍👩‍👧‍👦🛒🚚👩‍👩‍👧‍👦🛒🚚👩‍👩‍👧‍👦🛒🚚👩‍👩‍👧‍👦🛒🚚",
+];
+
+/// The same fault in every row of a list is one fault.
+fn faults<S>(window: &Runtime<S>) -> BTreeSet<String> {
+    let elements = window.elements();
+    let up = |at: usize| successors(Some(at), |&at| elements[at].parent);
+    let place = |at: usize| {
+        let keys: Vec<_> = up(at).filter_map(|at| elements[at].key.as_deref()).take(2).collect();
+        keys.join(" in ").replace(|one: char| one.is_ascii_digit(), "")
+    };
+    let texts: Vec<_> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| !one.exiting && one.opacity > 0.05 && one.visible[2] > 1.0 && one.visible[3] > 1.0)
+        .filter_map(|(at, one)| Some((at, one, one.text.as_deref().filter(|text| !text.trim().is_empty())?)))
+        .collect();
+    let mut faults = BTreeSet::new();
+    for &(at, one, text) in &texts {
+        let short: String = text.chars().take(40).collect();
+        // The hint can say it in other words, but not leave out how it ends.
+        let end: String =
+            text.trim_end_matches(['”', ')', '\'']).chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
+        if one.text_cut && !up(at).any(|at| elements[at].help.as_ref().is_some_and(|help| help.contains(&end))) {
+            faults.insert(format!("cut off: {} “{short}”, and nothing says the rest", place(at)));
+        }
+        let wide = if one.text_cut { one.rect[2] } else { one.text_size.map_or(one.rect[2], |size| size[0].max(one.rect[2])) };
+        for holder in up(at).skip(1).map(|at| &elements[at]) {
+            if holder.scroll_axes[0] {
+                break;
+            }
+            let past = (one.rect[0] + wide - holder.rect[0] - holder.rect[2]).max(holder.rect[0] - one.rect[0]);
+            if past > 2.0 {
+                faults.insert(format!("sticks out: {} “{short}” goes {past:.0} past what holds it", place(at)));
+                break;
+            }
+        }
+    }
+    let raised = |at: usize| up(at).find(|&at| elements[at].raised);
+    for (nth, &(at, one, text)) in texts.iter().enumerate() {
+        for &(other_at, other, other_text) in &texts[nth + 1..] {
+            let across =
+                (one.visible[0] + one.visible[2]).min(other.visible[0] + other.visible[2]) - one.visible[0].max(other.visible[0]);
+            let down =
+                (one.visible[1] + one.visible[3]).min(other.visible[1] + other.visible[3]) - one.visible[1].max(other.visible[1]);
+            // A line is higher than its letters.
+            if across > 3.0 && down > one.visible[3].min(other.visible[3]) * 0.4 && raised(at) == raised(other_at) {
+                let [text, other_text] = [text, other_text].map(|text| text.chars().take(40).collect::<String>());
+                faults.insert(format!("on top of each other: {} “{text}” and {} “{other_text}”", place(at), place(other_at)));
+            }
+        }
+    }
+    for &(at, one, text) in &texts {
+        let Some(ink) = one.text_color.filter(|_| !one.disabled) else { continue };
+        // Colours are laid over each other as they are written, not as light adds up.
+        let on = |below: [f32; 3], color: Color, alpha: f32| {
+            let color = [color.r, color.g, color.b].map(srgb_encode);
+            array::from_fn(|at| color[at] * alpha + below[at] * (1.0 - alpha))
+        };
+        let light = |[r, g, b]: [f32; 3]| 0.2126 * srgb_decode(r) + 0.7152 * srgb_decode(g) + 0.0722 * srgb_decode(b);
+        let fills: Vec<_> = up(at).filter_map(|at| elements[at].effective_fill).collect();
+        let paper = fills.into_iter().rev().fold([1.0; 3], |below, fill| on(below, fill, fill.a));
+        let [ink, paper] = [on(paper, ink, ink.a * one.opacity), paper].map(light);
+        let contrast = (ink.max(paper) + 0.05) / (ink.min(paper) + 0.05);
+        if contrast < 4.5 && text.chars().any(char::is_alphanumeric) {
+            let short: String = text.chars().take(40).collect();
+            faults.insert(format!("too little contrast: {} “{short}” has {contrast:.2}, and needs 4.5", place(at)));
+        }
+    }
+    faults
+}
+
+/// The faults in each size, light and dark.
+fn everywhere(window: &mut Runtime<State>, state: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for size in SIZES {
+        for dark in [false, true] {
+            window.set_viewport(size, 1.0);
+            window.set_system_dark(dark);
+            window.frame(1.0);
+            window.frame(1.0);
+            let theme = if dark { "dark" } else { "light" };
+            all.extend(faults(window).into_iter().map(|fault| format!("{state}, {}, {theme}: {fault}", size.0)));
+        }
+    }
+    all
+}
+
+/// A window with an earlier run in it, in which everything is called `words`.
+fn hard(words: &str) -> Runtime<State> {
+    let (mut window, root) = open();
+    let list = fs::read_to_string(root.join("list")).unwrap().replace("saves for later", words);
+    let title = format!("page.getByRole('button', {{ name: '{words}' }}).click()");
+    let error = format!("TimeoutError: {title}: no element matches\n\n{words}\n{words}");
+    let events = [
+        began("saves", 0),
+        step("saves", 1, &format!("page.goto('/{words}')")),
+        step_ended("saves", 1, None),
+        step("saves", 2, &title),
+        step_ended("saves", 2, Some(&error)),
+        json!({ "event": "printed", "text": format!("{words}\n{words}\n"), "is_error": false }),
+        ended("saves", "failed", true, &[&error]),
+        began("opens", 0),
+        ended("opens", "passed", false, &[]),
+        finished(false),
+    ];
+    for ago in 1..4 {
+        keep(&root, ago, &(list.clone() + &lines(&events)), &json!({ "branch": words, "agent": words, "commit": words }));
+    }
+    list_runs(&mut window);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.open_run(past);
+        state.wait_for_opened();
+    });
+    window.frame(3.0);
+    fs::remove_dir_all(root).unwrap();
+    window
+}
+
+#[test]
+fn every_word_fits_in_an_earlier_run() {
+    let mut all = Vec::new();
+    for words in WORDS {
+        let mut window = hard(words);
+        all.extend(everywhere(&mut window, "steps"));
+        window.update(|state, _| state.panel = Panel::Code);
+        all.extend(everywhere(&mut window, "code"));
+        window.update(|state, _| state.panel = Panel::Output);
+        all.extend(everywhere(&mut window, "output"));
+        window.update(|state, _| (state.panel, state.lists_runs) = (Panel::Steps, true));
+        all.extend(everywhere(&mut window, "the list of runs"));
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+#[test]
+fn every_word_fits_in_a_project() {
+    let mut nothing = Runtime::new(State::default(), crate::view::view, SIZES[0], Env::new(true, 1.0));
+    let mut all = everywhere(&mut nothing, "no project");
+    let (mut window, root) = open();
+    all.extend(everywhere(&mut window, "before a run"));
+    click(&mut window, "option", "saves for later");
+    window.update(|state, _| {
+        state.start_selected();
+        state.wait();
+    });
+    all.extend(everywhere(&mut window, "after a run"));
+    for words in WORDS {
+        window.update(|state, _| state.problem = Some(format!("{words}\n{words}")));
+        all.extend(everywhere(&mut window, "a problem"));
+    }
+    fs::remove_dir_all(root).unwrap();
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+#[test]
+fn every_word_fits_in_the_runs_of_a_team() {
+    let mut all = Vec::new();
+    for words in WORDS {
+        let (answers, root) = team_answers();
+        let harder = |answer: &Value| {
+            let said = answer.to_string();
+            let said = ["saves for later", "gifts", "Claude Code"].iter().fold(said, |said, easy| said.replace(easy, words));
+            serde_json::from_str(&said).unwrap()
+        };
+        let mut window = team_window(answers.iter().map(|(path, answer)| (*path, harder(answer))).collect());
+        all.extend(everywhere(&mut window, "the team"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+/// What `faults` says of a window with only this in it.
+fn alone(view: fn(&(), &mut Cx<()>) -> El) -> Vec<String> {
+    let mut window = Runtime::new((), view, (400.0, 300.0), Env::new(false, 1.0));
+    window.frame(0.0);
+    faults(&window).into_iter().map(|fault| fault.split(':').next().unwrap().to_owned()).collect()
+}
+
+fn line() -> El {
+    text(WORDS[1]).color(Color::srgb(0)).max_lines(1)
+}
+
+fn word(left: f32) -> El {
+    text("Tinmug").color(Color::srgb(0)).absolute(left, 10.0)
+}
+
+fn on_white(color: u32) -> El {
+    el().size(300.0, 60.0).fill(Color::WHITE).child(text("Tinmug").color(Color::srgb(color)))
+}
+
+#[test]
+fn each_kind_of_fault_is_seen_and_what_is_meant_is_not() {
+    let nothing: [&str; 0] = [];
+    assert_eq!(alone(|_, _| el().w(120.0).child(line().truncate())), ["cut off"]);
+    assert_eq!(alone(|_, _| el().w(120.0).help(WORDS[1]).child(line().truncate())), nothing);
+    assert_eq!(alone(|_, _| el().w(120.0).child(text(WORDS[0]).color(Color::srgb(0)).w_full().wrap())), ["sticks out"]);
+    assert_eq!(alone(|_, _| el().w(120.0).child(text(WORDS[0]).color(Color::srgb(0)).w_full().wrap_anywhere())), nothing);
+    assert_eq!(alone(|_, _| el().size(300.0, 60.0).child(word(10.0)).child(word(20.0))), ["on top of each other"]);
+    assert_eq!(alone(|_, _| el().size(300.0, 60.0).child(word(10.0)).child(word(150.0))), nothing);
+    assert_eq!(alone(|_, _| on_white(0xc0_c0c0)), ["too little contrast"]);
+    assert_eq!(alone(|_, _| on_white(0x40_4040)), nothing);
+}

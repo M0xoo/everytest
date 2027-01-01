@@ -1,0 +1,8 @@
+appId: com.android.settings
+---
+- launchApp
+- extendedWaitUntil:
+    visible:
+      text: "Network & internet"
+      enabled: false
+    timeout: 1500

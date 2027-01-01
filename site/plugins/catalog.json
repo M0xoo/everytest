@@ -1,0 +1,101 @@
+{
+  "plugins": [
+    {
+      "id": "web", "picture": "page", "name": "Web pages", "program": "everytest-chromium", "fixture": "page", "guide": "web", "tags": ["browser", "chromium", "playwright", "chrome"],
+      "summary": "Pages in Chromium, with the API of Playwright.",
+      "about": "Drives Chromium with the test API you know from Playwright. Test files that import @playwright/test run too.",
+      "needs": "macOS or Linux, with Chromium, Chrome or Edge",
+      "example": ["import { test, expect } from 'everytest';", "", "test('places an order', async ({ page }) => {", "  await page.goto('/cart');", "  await page.getByRole('button', { name: 'Place order' }).click();", "  await expect(page.getByText('Order placed')).toBeVisible();", "});"],
+      "options": { "list": [["baseURL", "What addresses like <code>/cart</code> begin with"], ["isolate", "<code>false</code> lets tests share a browser context that is reset in between"], ["video, screenshot, trace", "What to keep of a run, as in Playwright"]] },
+      "areas": [["Fixtures", [["page", "A page in a browser context of its own"], ["context", "Cookies, permissions, routes and more pages"], ["browser", "More contexts, for tests with several people"], ["request", "Requests without a page"]]], ["Check", [["expect(locator)", "Waits until an element is as you say"], ["expect(page)", "Checks the address, the title or a picture of the page"], ["expect(response)", "Checks the answer to a request"]]]]
+    },
+    {
+      "id": "terminal", "picture": "terminal", "name": "Terminal", "program": "everytest-terminal", "fixture": "terminal", "guide": "terminal", "actions": true, "tags": ["cli", "tui", "shell", "command line"],
+      "summary": "Command line programs, full-screen ones too.",
+      "about": "Runs a program in a real terminal, types into it and reads the screen, with its colours and its exit code.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('asks for a name', async ({ terminal }) => {", "  await terminal.run('./greet --color');", "  await expect(terminal.getByText('Name?')).toBeVisible();", "  await terminal.submit('Ada');", "  await expect(terminal.getByText('Hello Ada')).toHaveStyle({ color: 'green', bold: true });", "  await expect(terminal).toHaveExitCode(0);", "});"],
+      "options": { "under": "terminalOptions", "list": [["columns, rows", "The size of the terminal"], ["cwd", "The folder programs start in"], ["env", "Added to the environment; <code>null</code> removes a variable"]] }
+    },
+    {
+      "id": "android", "picture": "android", "name": "Android", "program": "everytest-android", "fixture": "android", "guide": "android", "actions": true, "tags": ["phone", "mobile", "emulator", "apk", "app"],
+      "summary": "Apps on an emulator, or on your phone.",
+      "about": "Installs your app on an emulator and uses it the way a person does. Every test gets a fresh copy of the app.",
+      "needs": "macOS or Linux, with the Android SDK",
+      "example": ["import { test, expect } from 'everytest';", "", "test.use({ androidOptions: { app: 'build/app-debug.apk' } });", "", "test('keeps the address', async ({ android }) => {", "  await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');", "  await android.getByRole('button', { name: 'Save' }).tap();", "  await android.launch();", "  await expect(android.getByText('me@studio')).toBeVisible();", "});"],
+      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["leavesRunning", "Leave the app as it is when the test ends"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
+    },
+    {
+      "id": "ios", "picture": "ios", "name": "iPhone and iPad", "program": "everytest-ios", "fixture": "ios", "guide": "ios", "actions": true, "tags": ["phone", "mobile", "simulator", "xcode", "app", "ios"],
+      "summary": "Apps in simulators, without an Xcode test project.",
+      "about": "Runs your app in simulators of its own and leaves yours alone. You need no Xcode project and no test bundle.",
+      "needs": "macOS with Xcode",
+      "example": ["import { test, expect } from 'everytest';", "", "test.use({ iosOptions: { app: 'build/Shop.app', askPermissions: true } });", "", "test('asks before it looks where you are', async ({ ios }) => {", "  await ios.getByRole('button', { name: 'Shops nearby' }).tap();", "  await ios.getByRole('button', { name: 'Allow Once' }).tap();", "});"],
+      "options": { "under": "iosOptions", "list": [["app", "An app built for the simulator, a folder that ends in <code>.app</code>"], ["bundleId", "An app that is there already"], ["device", "A model, such as <code>iPad mini</code>"], ["devices", "How many simulators may run, for as many tests at once"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["udid", "One of your own simulators"]] }
+    },
+    {
+      "id": "desktop", "picture": "desktop", "name": "Mac, Windows and Linux apps", "program": "everytest-desktop", "fixture": "desktop", "guide": "desktop", "actions": true, "tags": ["macos", "windows", "linux", "app", "window", "menu", "native"],
+      "summary": "Windows, menus and buttons.",
+      "about": "Uses your app through what it tells assistive technology.",
+      "needs": "macOS, Windows, or Linux with Xvfb",
+      "example": ["import { test, expect } from 'everytest';", "", "test.use({ desktopOptions: { app: 'build/Notes.app' } });", "", "test('writes a note', async ({ desktop }) => {", "  await desktop.getByPlaceholder('Title').fill('Buy milk');", "  await desktop.getByRole('button', { name: 'Add' }).click();", "  await expect(desktop.getByText('Buy milk')).toBeVisible();", "});"],
+      "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"], ["shown", "Opens the windows on the screen, which double clicks and drag and drop need"], ["display", "On Linux: <code>x11</code>, or <code>wayland</code>"]] }
+    },
+    {
+      "id": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "postgres", "postgresql", "mysql", "mariadb", "sql", "db", "s3"],
+      "summary": "What is in an SQLite, Postgres or MySQL database, and what your app writes to it.",
+      "about": "Fills an SQLite, Postgres or MySQL database, runs statements, and waits until your app has written a row. Every test gets a database of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('adds a customer', async ({ database }) => {", "  await database.run('CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)');", "  await database.insert('customers', { name: 'Ada' });", "  await expect(database.table('customers')).toContainRow({ name: 'Ada' });", "});"],
+      "options": { "under": "databaseOptions", "list": [["server", "Where every test gets a database of its own: a server that runs already, an image to start one from, or <code>postgres</code>, <code>mysql</code> or <code>mariadb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
+    },
+    {
+      "id": "redis", "name": "Redis", "program": "everytest-redis", "fixture": "redis", "guide": "redis", "actions": true, "tags": ["redis", "valkey", "cache", "queue", "keys", "s3"],
+      "summary": "What your app keeps in Redis or Valkey.",
+      "about": "Puts keys into Redis or Valkey, runs commands, and waits until your app has written a value. Every test gets an empty database.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('counts what is in the cart', async ({ redis }) => {", "  await redis.set('cart:1', { items: 2 });", "  await redis.run('HINCRBY', 'cart:1', 'items', 1);", "  await expect(redis.key('cart:1')).toHaveValue({ items: 3 });", "});"],
+      "options": { "under": "redisOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>redis</code> or <code>valkey</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all that is at the url before each test"]] }
+    },
+    {
+      "id": "mongodb", "name": "MongoDB", "program": "everytest-mongodb", "fixture": "mongodb", "guide": "mongodb", "actions": true, "tags": ["mongodb", "mongo", "documents", "nosql", "db", "s3"],
+      "summary": "What is in MongoDB, and what your app writes to it.",
+      "about": "Adds documents to MongoDB, runs commands, and waits until your app has written a document. Every test gets a database of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('finds the orders of Ada', async ({ mongodb }) => {", "  await mongodb.insert('orders', [{ customer: 'Ada', total: 12.5 }, { customer: 'Bob', total: 3 }]);", "  await expect(mongodb.find('orders', { customer: 'Ada' })).toHaveDocuments([{ total: 12.5 }]);", "});"],
+      "options": { "under": "mongodbOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>mongodb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all documents at the url before each test"]] }
+    },
+    {
+      "id": "rabbitmq", "name": "RabbitMQ", "program": "everytest-rabbitmq", "fixture": "rabbitmq", "guide": "rabbitmq", "actions": true, "tags": ["rabbitmq", "amqp", "queue", "messages", "events"],
+      "summary": "What your app sends through RabbitMQ.",
+      "about": "Sends messages through RabbitMQ, and waits until your app has sent or got one, without taking it from the queue. Every test gets a virtual host of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('sends a mail to Ada', async ({ rabbitmq }) => {", "  await rabbitmq.declare('mails');", "  await rabbitmq.publish('mails', { to: 'ada@example.com', tries: 0 });", "  await expect(rabbitmq.published('mails')).toContainMessage({ to: 'ada@example.com' });", "});"],
+      "options": { "under": "rabbitmqOptions", "list": [["server", "A server that runs already, or an image to start one from"], ["management", "Where the management plugin of that server is, if not at port 15672"]] }
+    },
+    {
+      "id": "kafka", "name": "Kafka", "program": "everytest-kafka", "fixture": "kafka", "guide": "kafka", "actions": true, "tags": ["kafka", "topic", "queue", "messages", "events"],
+      "summary": "What your app sends through Kafka.",
+      "about": "Sends messages through Kafka, and waits until your app has sent one. Every test gets a broker without topics.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('says that order 1 is paid', async ({ kafka }) => {", "  await kafka.send('orders', { id: 1, state: 'paid' }, { key: 'ada' });", "  await expect(kafka.topic('orders', 'ada')).toContainMessage({ state: 'paid' });", "});"],
+      "options": { "under": "kafkaOptions", "list": [["server", "An image to start brokers from"], ["url", "The address of a broker that runs already, which one test at a time uses"]] }
+    },
+    {
+      "id": "mail", "name": "E-mail", "program": "everytest-mail", "fixture": "mail", "guide": "mail", "actions": true, "tags": ["mail", "email", "smtp", "sign-up", "link"],
+      "summary": "The mails your app sends.",
+      "about": "Catches the mails your app sends, so that a test can read them and follow their links. Every test gets a mail server of its own, and nothing is delivered.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('signs up', async ({ page, mail }) => {", "  await page.goto('/sign-up');", "  await page.getByLabel('E-mail').fill('ada@example.com');", "  await page.getByRole('button', { name: 'Sign up' }).click();", "  await page.goto(await mail.to('ada@example.com').link());", "  await expect(page.getByText('Welcome, Ada')).toBeVisible();", "});"],
+      "options": { "under": "mailOptions", "list": [["port", "Where to listen, for an app that was started before the test"]] }
+    },
+    {
+      "id": "s3", "name": "Object storage", "program": "everytest-s3", "fixture": "s3", "guide": "s3", "actions": true, "tags": ["s3", "s3", "files", "bucket", "upload"],
+      "summary": "The files your app keeps in S3, or in what speaks like it.",
+      "about": "Puts files into object storage, reads them, and waits until your app has written one. Every test gets a bucket of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('keeps the bill of order 1', async ({ s3 }) => {", "  await s3.put('bills/1.json', { total: 12.5 });", "  await expect(s3.object('bills/1.json')).toHaveValue({ total: 12.5 });", "});"],
+      "options": { "under": "s3Options", "list": [["server", "A server that runs already, or an image to start one from"], ["url", "The one bucket that all tests use"], ["fresh", "Deletes all that is in the bucket at the url before each test"]] }
+    }
+  ]
+}

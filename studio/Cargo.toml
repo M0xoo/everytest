@@ -1,0 +1,25 @@
+[package]
+name = "everytest-studio"
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+description = "A window onto EveryTest: the screen, the steps and the time a test takes"
+
+# Apart from the rest, so that building the runner does not build a renderer.
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+everytest-protocol = { path = "../crates/protocol" }
+jiff = "1"
+rune = { git = "https://github.com/anomalyco/rune", rev = "222767328379a55b5e55a9f2b671f54f5a777eda" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+
+[profile.dev]
+debug = 0
+
+# Pictures take seconds to decode without this.
+[profile.dev.package."*"]
+opt-level = 2

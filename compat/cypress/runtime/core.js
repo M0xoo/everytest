@@ -260,7 +260,7 @@ const runQuery = async (command, list, at) => {
       try {
         return [hold(assertions, base, command)];
       } catch (error) {
-        const { assertion, subject } = command.holds ?? {};
+        const { assertion, subject } = command.holds;
         if (!mayBeNothing || subject === null || !asksForExistence([assertion])) checkExistence(command, base, chain);
         throw error;
       }
@@ -470,13 +470,20 @@ const runList = async (list, outer) => {
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
       tell('command:start', command);
-      await journal.step(command, list, at, async () => {
-        if (isAssertion(command)) {
-          if (command.isFirst) childAlone(command);
-          await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
-        } else if (command.definition.isQuery) await runQuery(command, list, at);
-        else await runAction(command, list, at);
-      });
+      const log = logCommand(command);
+      try {
+        await journal.step(command, list, at, async () => {
+          if (isAssertion(command)) {
+            if (command.isFirst) childAlone(command);
+            await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
+          } else if (command.definition.isQuery) await runQuery(command, list, at);
+          else await runAction(command, list, at);
+        });
+      } catch (error) {
+        log?.failed(error);
+        throw error;
+      }
+      log?.passed();
       command.isDone = true;
       tell('command:end', command);
       const late = command.nested;

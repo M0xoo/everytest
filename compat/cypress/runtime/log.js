@@ -1,0 +1,86 @@
+// The log of commands, as plugins fill it and hear of it. Nobody sees it here.
+
+let entries = 0;
+const logged = (options = {}) => {
+  const values = { id: `log-${location.origin}-${++entries}`, state: 'pending', ...options };
+  const log = {
+    get: (name) => (name ? values[name] : values),
+    set(name, value) {
+      Object.assign(values, typeof name === 'object' ? name : { [name]: value });
+      tell('log:changed', values, log);
+      return log;
+    },
+    snapshot: () => log,
+    error: (error) => log.set({ state: 'failed', ended: true, error, err: error }),
+    end: () => log.set({ state: 'passed', ended: true }),
+    finish: () => log.end(),
+    endGroup: () => log,
+    merge: () => log,
+    toJSON: () => values,
+    attributes: values,
+  };
+  tell('log:added', values, log);
+  return log;
+};
+
+const inLog = (value) => {
+  if (isElements(value)) return describeElements(value);
+  if (typeof value === 'function') return 'function(){}';
+  if (Array.isArray(value)) return value.map(inLog).join(', ');
+  if (!value || typeof value !== 'object' || isRegExp(value)) return String(value);
+  const names = Object.keys(value);
+  return names.length > 2 ? `Object{${names.length}}` : `{${names.map((name) => `${name}: ${inLog(value[name])}`).join(', ')}}`;
+};
+
+const UNSAID = ['as', 'each', 'fixture', 'intercept', 'spread', 'spy', 'stub', 'then'];
+const PRESSES = ['click', 'dblclick', 'rightclick'];
+const OPTIONS_SHOWN = [...PRESSES, 'type', 'clear', 'check', 'uncheck', 'select', 'selectFile', 'focus', 'blur', 'submit', 'trigger', 'getByRole', 'getByText', 'getByLabelText'];
+const isOptions = (value) => lodash.isPlainObject(value);
+/** What the log says of a command: what it was given, without what only matters to EveryTest and Cypress themselves. */
+const messageFor = ({ name, args }) => {
+  if (name === 'its') return `.${args.find((one) => !isOptions(one))}`;
+  if (name === 'invoke') return `.${args.find((one) => !isOptions(one))}()`;
+  if (name === 'tick') return `${args[0]}ms`;
+  if (name === 'request' || name === 'clock') return '';
+  if (name === 'visit') return String(isOptions(args[0]) ? args[0].url : args[0]);
+  if (['readFile', 'writeFile', 'screenshot', 'session'].includes(name)) return args.length && !isOptions(args[0]) ? inLog(args[0]) : '';
+  if (name === 'wrap') return inLog(args[0]);
+  const given = name === 'select' ? args.filter((one) => !Array.isArray(one)) : args;
+  const shown = given.map((one, index) => {
+    if (!isOptions(one) || index < given.length - 1 || name === 'log' || name === 'task') return inLog(one);
+    const hidden = ['log', 'timeout', ...(name === 'type' && isVersion(16) ? ['delay'] : [])];
+    const options = lodash.omit(one, hidden);
+    return OPTIONS_SHOWN.includes(name) && Object.keys(options).length ? inLog(options) : null;
+  });
+  return shown.filter((one) => one !== null).join(', ');
+};
+const typeFor = ({ name, definition, isFirst }) => {
+  if (name === 'contains') return isVersion(16) && isFirst ? 'parent' : 'child';
+  if (name === 'get') return 'parent';
+  if (definition.isQuery || name === 'readFile' || (isVersion(16) && /^get(All|Cookie)/.test(name))) return undefined;
+  return definition.subject === false ? 'parent' : 'child';
+};
+
+/** Tells who listens that a command begins, and answers how to tell its end. */
+const logCommand = (command) => {
+  if (!isHeard('log:added') && !isHeard('log:changed')) return null;
+  const { name, args, definition } = command;
+  if (!definition.isOwn || isAssertion(command) || UNSAID.includes(name) || args.some((one) => isOptions(one) && one.log === false)) return null;
+  const begun = new Date();
+  const about = {
+    name, message: messageFor(command), type: typeFor(command), instrument: 'command', event: false, hidden: false, chainerId: command.chain, url: page.window?.location.href ?? '',
+    timeout: command.extra.timeout ?? setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'), wallClockStartedAt: begun.toJSON(), createdAtTimestamp: begun.getTime(),
+    renderProps: () => ({}), consoleProps: () => ({ name, type: 'command', props: {} }),
+  };
+  const before = about.type === 'child' && !definition.isQuery && !command.isFirst ? subjectOf(chainOf(command.chain)) : null;
+  const elements = isElements(before) ? $(before).toArray() : [];
+  const logs = (PRESSES.includes(name) && elements.length > 1 ? elements : [null]).map(() => logged({ ...about, ...(elements.length && { numElements: PRESSES.includes(name) ? 1 : elements.length }) }));
+  return {
+    passed() {
+      const given = command.subject;
+      const seen = definition.isQuery && isJQuery(given) ? { numElements: given.length, visible: given.toArray().every((one) => !isElement(one) || !whyHidden(one)) } : {};
+      for (const log of logs) log.set({ ...seen, state: 'passed', ended: true });
+    },
+    failed: (error) => logs.forEach((log) => log.error(error)),
+  };
+};

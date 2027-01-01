@@ -88,29 +88,6 @@ const Commands = {
   },
 };
 
-/** An entry of the log, as plugins fill it. Nobody sees it here. */
-const logged = (options = {}) => {
-  const values = { state: 'pending', ...options };
-  const log = {
-    get: (name) => (name ? values[name] : values),
-    set(name, value) {
-      Object.assign(values, typeof name === 'object' ? name : { [name]: value });
-      tell('log:changed', values, log);
-      return log;
-    },
-    snapshot: () => log,
-    error: (error) => log.set({ state: 'failed', error }),
-    end: () => log.set('state', 'passed'),
-    finish: () => log.end(),
-    endGroup: () => log,
-    merge: () => log,
-    toJSON: () => values,
-    attributes: values,
-  };
-  tell('log:added', values, log);
-  return log;
-};
-
 const COMPARED = ['name', 'family', 'channel', 'version', 'majorVersion', 'isHeaded', 'isHeadless'];
 const isBrowser = (wanted) => {
   const { browser } = config;

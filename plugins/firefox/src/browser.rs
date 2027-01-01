@@ -42,8 +42,6 @@ const PREFERENCES: &[(&str, &str)] = &[
     // Each window would get such a page ready.
     ("browser.newtab.preload", "false"),
     ("browser.newtabpage.enabled", "false"),
-    // A tab is there once the one before it is put away, which Firefox takes its time for.
-    ("browser.tabs.remote.unloadDelayMs", "0"),
     ("browser.sessionhistory.max_total_viewers", "0"),
     ("browser.shell.checkDefaultBrowser", "false"),
     ("browser.startup.homepage", "\"about:blank\""),

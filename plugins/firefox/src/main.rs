@@ -74,9 +74,37 @@ async fn get_ready(launch: Launch) -> Result<Idle> {
     Ok(Idle { browser, prepared })
 }
 
+/// The browsers that no session has, also those that are still starting.
+#[derive(Default)]
+struct Spares {
+    browsers: VecDeque<JoinHandle<Result<Idle>>>,
+    /// How many of those that run somebody was told of, who opens a session next.
+    promised: usize,
+}
+
+impl Spares {
+    /// Whether one runs that nobody was told of.
+    fn promise(&mut self) -> bool {
+        let is_free = self.browsers.iter().filter(|browser| browser.is_finished()).count() > self.promised;
+        self.promised += usize::from(is_free);
+        is_free
+    }
+
+    /// One that runs, before those that are still starting.
+    fn take(&mut self) -> Option<JoinHandle<Result<Idle>>> {
+        let at = self.browsers.iter().position(JoinHandle::is_finished).unwrap_or(0);
+        self.browsers.remove(at)
+    }
+
+    fn take_starting(&mut self) -> Option<JoinHandle<Result<Idle>>> {
+        let at = self.browsers.iter().position(|browser| !browser.is_finished())?;
+        self.browsers.remove(at)
+    }
+}
+
 #[derive(Default)]
 struct Firefox {
-    idle: Mutex<HashMap<Launch, VecDeque<JoinHandle<Result<Idle>>>>>,
+    idle: Mutex<HashMap<Launch, Spares>>,
     /// All that were started, to be stopped in the end.
     browsers: Mutex<Vec<Arc<Browser>>>,
 }
@@ -161,9 +189,9 @@ impl Session {
 
 impl Firefox {
     /// A browser for a new session, one that is ready if there is any.
-    async fn idle(&self, launch: &Launch) -> Result<Idle> {
+    async fn idle(&self, launch: &Launch, take: fn(&mut Spares) -> Option<JoinHandle<Result<Idle>>>) -> Result<Idle> {
         loop {
-            let ready = self.idle.lock().unwrap().get_mut(launch).and_then(VecDeque::pop_front);
+            let ready = self.idle.lock().unwrap().get_mut(launch).and_then(take);
             let Some(ready) = ready else {
                 let idle = get_ready(launch.clone()).await?;
                 self.browsers.lock().unwrap().push(Arc::clone(&idle.browser));
@@ -326,13 +354,18 @@ impl Plugin for Firefox {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         if forecast.sessions == 0 {
             // Someone waits for a browser that runs, and is the next to have it.
-            let ready = self.idle(&config.launch).await?;
+            if self.idle.lock().unwrap().entry(config.launch.clone()).or_default().promise() {
+                return Ok(());
+            }
+            let ready = self.idle(&config.launch, Spares::take_starting).await?;
             let mut idle = self.idle.lock().unwrap();
-            idle.entry(config.launch).or_default().push_front(tokio::spawn(async { Ok(ready) }));
+            let spares = idle.entry(config.launch).or_default();
+            spares.browsers.push_front(tokio::spawn(async { Ok(ready) }));
+            spares.promised += 1;
             return Ok(());
         }
         let mut idle = self.idle.lock().unwrap();
-        let ready = idle.entry(config.launch.clone()).or_default();
+        let ready = &mut idle.entry(config.launch.clone()).or_default().browsers;
         while ready.len() < forecast.sessions.min(forecast.at_once) {
             ready.push_back(tokio::spawn(get_ready(config.launch.clone())));
         }
@@ -342,7 +375,10 @@ impl Plugin for Firefox {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let Config { settings, holds_windows, downloads, launch, .. } =
             if config.is_some() { from_json(config)? } else { Config::default() };
-        let Idle { browser, prepared } = self.idle(&launch).await?;
+        let Idle { browser, prepared } = self.idle(&launch, Spares::take).await?;
+        if let Some(spares) = self.idle.lock().unwrap().get_mut(&launch) {
+            spares.promised = spares.promised.saturating_sub(1);
+        }
         let bidi = &browser.bidi;
         let accepts_insecure = settings.ignore_https_errors;
         let prepared = match prepared.filter(|prepared| prepared.accepts_insecure == accepts_insecure) {
@@ -374,14 +410,14 @@ impl Plugin for Firefox {
             let prepared = prepare(&browser, accepts_insecure).await.ok();
             Ok(Idle { browser, prepared })
         });
-        self.idle.lock().unwrap().entry(session.launch.clone()).or_default().push_back(next);
+        self.idle.lock().unwrap().entry(session.launch.clone()).or_default().browsers.push_back(next);
         Ok(())
     }
 
     async fn shutdown(&self) {
         let idle = std::mem::take(&mut *self.idle.lock().unwrap());
         // Those that are still starting go with their tasks.
-        idle.into_values().flatten().for_each(|task| task.abort());
+        idle.into_values().flat_map(|spares| spares.browsers).for_each(|task| task.abort());
         let browsers = std::mem::take(&mut *self.browsers.lock().unwrap());
         for browser in browsers {
             browser.stop().await;

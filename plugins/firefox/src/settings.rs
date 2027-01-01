@@ -51,7 +51,9 @@ const MAKE_ROOM: &str = "({ embedderElement: page }) => {
 /// before the pages of other tests.
 pub const AS_IT_WAS: &str = "async ({ embedderElement: page }) => {
     const window = page.ownerDocument.defaultView;
-    if (window.gBrowser._switcher) await new Promise((done) => window.addEventListener('TabSwitchDone', done, { once: true }));
+    if (window.gBrowser._switcher?.switchInProgress) {
+        await new Promise((shown) => window.addEventListener('TabSwitched', shown, { once: true }));
+    }
     if (window.everytest) window.resizeTo(...window.everytest);
     delete window.everytest;
 }";

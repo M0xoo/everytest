@@ -965,6 +965,7 @@ dependencies = [
  "everytest-remote",
  "everytest-sandbox",
  "everytest-server",
+ "everytest-webdriver",
  "rmcp",
  "serde",
  "serde_json",
@@ -1019,6 +1020,7 @@ dependencies = [
  "base64 0.23.1",
  "everytest-plugin-sdk",
  "everytest-web",
+ "everytest-webm",
  "libc",
  "reqwest",
  "serde",
@@ -1031,8 +1033,32 @@ dependencies = [
 name = "everytest-cloud"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "everytest-plugin-sdk",
+ "futures-util",
+ "getrandom 0.4.4",
  "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "everytest-command"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "everytest-containers"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
  "serde",
  "serde_json",
  "tokio",
@@ -1084,15 +1110,18 @@ dependencies = [
  "everytest-app-sdk",
  "everytest-plugin-sdk",
  "everytest-protocol",
+ "everytest-webm",
  "libc",
  "png",
  "serde",
  "serde_json",
  "tokio",
+ "vp8-encoder",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "x11rb",
 ]
 
@@ -1107,6 +1136,7 @@ dependencies = [
  "everytest-playwright",
  "everytest-protocol",
  "flate2",
+ "foldhash",
  "httpdate",
  "hyper",
  "indexmap",
@@ -1239,6 +1269,7 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_parser",
+ "oxc_semantic",
  "oxc_span",
  "oxc_syntax",
 ]
@@ -1262,6 +1293,7 @@ dependencies = [
  "everytest-protocol",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1312,6 +1344,7 @@ dependencies = [
  "everytest-maestro",
  "everytest-protocol",
  "flate2",
+ "futures-util",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1383,6 +1416,7 @@ name = "everytest-ssh"
 version = "0.0.1"
 dependencies = [
  "everytest-plugin-sdk",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",
@@ -1459,6 +1493,25 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "everytest-webdriver"
+version = "0.0.1"
+dependencies = [
+ "base64 0.23.1",
+ "everytest-protocol",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "regress",
+ "serde_json",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "everytest-webm"
+version = "0.0.1"
 
 [[package]]
 name = "fallible-iterator"
@@ -4678,6 +4731,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4771,6 +4836,18 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
+dependencies = [
+ "bytes",
+ "log",
+ "rand 0.9.5",
+ "thiserror",
+]
 
 [[package]]
 name = "twox-hash"
@@ -4940,6 +5017,21 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vp8-decoder"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7011d3a4631e53d8384affbae3a64d40434740d546ec618e31080eb433ebe3e0"
+
+[[package]]
+name = "vp8-encoder"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a93dc20d039e03e74d62120ecd3783a47882bb930c1481498b7d4843ed0dc4"
+dependencies = [
+ "vp8-decoder",
+]
 
 [[package]]
 name = "vsimd"

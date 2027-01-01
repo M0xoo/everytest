@@ -195,3 +195,38 @@ fn what_was_left_out_before_is_nothing_new() {
     let findings = differ(old, &old.replace("go(1)", "go(2)"));
     assert_eq!(findings.iter().map(|finding| finding.weight).collect::<Vec<_>>(), [Weight::Person], "{findings:?}");
 }
+
+#[test]
+fn a_check_that_now_waits_for_the_same_value_is_no_other() {
+    let test = |check: &str| {
+        format!(
+            "test('a', async ({{ page }}) => {{\n  await page.goto('/');\n  const left = page.locator('#left');\n  {check}\n}});"
+        )
+    };
+    for (old, new) in [
+        (
+            "expect(await page.locator('#left').textContent()).toBe('7 left');",
+            "await expect(page.locator('#left')).toHaveText('7 left');",
+        ),
+        ("expect(await left.innerText()).toEqual('7 left');", "await expect(left).toHaveText('7 left');"),
+        ("expect(await left.textContent()).toContain('7');", "await expect(left).toContainText('7');"),
+        ("expect(await left.inputValue()).toBe('7');", "await expect(left).toHaveValue('7');"),
+        ("expect(await left.count()).toBe(7);", "await expect(left).toHaveCount(7);"),
+    ] {
+        assert_eq!(differ(&test(old), &test(new)), [], "{new}");
+    }
+    let old = "expect(await left.textContent()).toBe('7 left');";
+    for (new, weight) in [
+        ("await expect(left).toHaveText('8 left');", Weight::Person),
+        ("await expect(page.locator('#right')).toHaveText('7 left');", Weight::Person),
+        ("await expect(left).toHaveValue('7 left');", Weight::Person),
+        ("await expect(left).toContainText('7 left');", Weight::Refused),
+        ("await expect(left).not.toHaveText('7 left');", Weight::Refused),
+        ("expect(left).toHaveText('7 left');", Weight::Refused),
+        ("await expect(page.locator('body')).toHaveText('7 left');", Weight::Refused),
+        ("await expect(left).toBeVisible();", Weight::Refused),
+    ] {
+        let findings = differ(&test(old), &test(new));
+        assert_eq!(findings.first().map(|finding| finding.weight), Some(weight), "{new}: {findings:?}");
+    }
+}

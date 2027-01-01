@@ -3,12 +3,12 @@
 use std::{cell::Cell, rc::Rc};
 
 use everytest_language::Name;
-use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::DateTime, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, civil::DateTime, tz::TimeZone};
 
 use super::{
     World,
     builtins::{now, to_number},
-    value::{Flow, Host, Local, Stop, Value},
+    value::{Flow, Host, Local, Stop, Value, miss},
 };
 
 /// The furthest from 1970 that a date can be.
@@ -18,8 +18,11 @@ const LIMIT: f64 = 8.64e15;
 pub struct Date(Cell<f64>);
 
 pub fn date(milliseconds: f64) -> Value {
-    let time = if milliseconds.abs() <= LIMIT { milliseconds.trunc() + 0.0 } else { f64::NAN };
-    Value::Host(Rc::new(Date(Cell::new(time))))
+    Value::Host(Rc::new(Date(Cell::new(clipped(milliseconds)))))
+}
+
+fn clipped(milliseconds: f64) -> f64 {
+    if milliseconds.abs() <= LIMIT { milliseconds.trunc() + 0.0 } else { f64::NAN }
 }
 
 /// The milliseconds of a date.
@@ -61,15 +64,24 @@ fn from_parts(parts: &[f64], zone: &TimeZone) -> f64 {
 fn assemble([year, month, day_of_month]: [f64; 3], [hour, minute, second, milli]: [f64; 4], zone: &TimeZone) -> f64 {
     let months = year * 12.0 + month;
     let milliseconds = (day_of_month - 1.0) * 86_400_000.0 + hour * 3_600_000.0 + minute * 60_000.0 + second * 1000.0 + milli;
-    if !months.is_finite() || months.abs() > 120_000.0 || !milliseconds.is_finite() || milliseconds.abs() > LIMIT {
+    if !months.is_finite() || months.abs() > 108_000.0 || !milliseconds.is_finite() || milliseconds.abs() > LIMIT {
+        if months.is_finite() && milliseconds.is_finite() {
+            miss("a date this far away");
+        }
         return f64::NAN;
     }
     let months = months as i32;
     let Ok(year) = i16::try_from(months.div_euclid(12)) else { return f64::NAN };
     let Ok(month) = i8::try_from(months.rem_euclid(12) + 1) else { return f64::NAN };
     let first = jiff::civil::Date::new(year, month, 1).map(|day| day.at(0, 0, 0, 0));
-    let moment = first.and_then(|first| first.checked_add((milliseconds as i64).milliseconds()));
-    moment.map_or(f64::NAN, |moment| in_zone(moment, zone))
+    let moment = first.and_then(|first| first.checked_add(jiff::Span::new().try_milliseconds(milliseconds as i64)?));
+    moment.map_or_else(
+        |_| {
+            miss("a date this far away");
+            f64::NAN
+        },
+        |moment| in_zone(moment, zone),
+    )
 }
 
 fn in_zone(moment: DateTime, zone: &TimeZone) -> f64 {
@@ -84,7 +96,12 @@ fn milliseconds(time: Timestamp) -> f64 {
 /// Reads a date as `Date.parse` does: the format of JSON, and the ones people write.
 pub fn parse(text: &str) -> f64 {
     let text = text.trim();
-    parse_iso(text).or_else(|| parse_words(text)).unwrap_or(f64::NAN)
+    parse_iso(text).or_else(|| parse_words(text)).unwrap_or_else(|| {
+        if text.contains(|character: char| character.is_ascii_digit()) {
+            miss("a date written like this");
+        }
+        f64::NAN
+    })
 }
 
 fn parse_iso(text: &str) -> Option<f64> {
@@ -184,7 +201,11 @@ impl Date {
         let time = self.0.get();
         #[expect(clippy::cast_possible_truncation, reason = "a date holds whole milliseconds")]
         let time = time.is_finite().then_some(time as i64)?;
-        Some(Timestamp::from_millisecond(time).ok()?.to_zoned_datetime(zone))
+        let time = Timestamp::from_millisecond(time).ok().map(|time| time.to_zoned_datetime(zone));
+        if time.as_ref().is_none_or(|time| time.year() < 0) {
+            miss("a date this far away");
+        }
+        time
     }
 
     /// `getHours`, `getUTCDay` and so on.
@@ -228,7 +249,11 @@ impl Date {
     }
 
     fn format(&self, format: &str, zone: TimeZone) -> Value {
-        self.at(zone).map_or_else(|| "Invalid Date".to_owned(), |time| time.strftime(format).to_string()).into()
+        let Some(time) = self.at(zone) else { return "Invalid Date".into() };
+        if time.offset().seconds() % 60 != 0 {
+            miss("a date from before time zones");
+        }
+        time.strftime(format).to_string().into()
     }
 
     fn iso(&self) -> Option<String> {
@@ -259,7 +284,7 @@ impl Host for Date {
         let known = match &*method {
             "getTime" | "valueOf" => Some(self.0.get().into()),
             "setTime" => {
-                self.0.set(numbers(&arguments).first().map_or(f64::NAN, |time| time.trunc()));
+                self.0.set(clipped(numbers(&arguments).first().copied().unwrap_or(f64::NAN)));
                 Some(self.0.get().into())
             }
             "getTimezoneOffset" => {

@@ -32,6 +32,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: The npm package, without the programs
+        run: |
+          npm ci --prefix npm --ignore-scripts
+          node npm/build.mjs
+          npm test --prefix npm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -92,10 +97,12 @@ jobs:
               EVERYTEST_RUNTIME=node node cases.mjs "$EVERYTEST"
               npm install --prefix "$RUNNER_TEMP/old" --no-audit --no-fund node@20
               node old-node.mjs "$EVERYTEST" "$RUNNER_TEMP/old/node_modules/node/bin/node"
+          # the tests of JavaScript itself, which mean in Rust what they mean in Node,
           # what programs that show a run get to know, no password in anything that is written, and one spec per feature, which Rust runs without any help from Node
           - name: verdicts with Node, watch, features, examples
             run: |
               EVERYTEST_RUNTIME=node xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$EVERYTEST"
+              node ../../test262/compare.mjs "$EVERYTEST"
               node watch.mjs "$EVERYTEST"
               EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
               node mask.mjs "$EVERYTEST"
@@ -212,12 +219,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # two halves that take about as long, and a new part is in one of them
+        # a new part is in the last one
         include:
           - name: server, remote
             parts: server remote
+          - name: machine
+            parts: machine
           - name: all others
-            parts: --but server remote
+            parts: --but server remote machine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

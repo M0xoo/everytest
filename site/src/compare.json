@@ -85,18 +85,26 @@
     },
     {
       "id": "iphone", "place": "kinds", "kind": "iPhone, 2 flows", "mode": "first", "race": "iPhone, 2 flows",
-      "tests": "2 iPhone flows", "about": "Maestro’s own flows for the Wikipedia app. In the round that does not count, one of them failed in EveryTest",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
-      "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
-      "total": { "tool": { "rounds": 1, "median": 262.14 }, "everytest": { "rounds": 1, "median": 80.65 } },
-      "effect": null, "app": null
+      "tests": "2 iPhone flows", "about": "Maestro’s own flows for the Wikipedia app",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "8ae7fd7",
+      "machine": "iphone", "date": "2026-12-31", "run": 53037815681, "same": [2, 2],
+      "total": { "tool": { "rounds": 10, "median": 183.61, "low": 157.43, "high": 204.55 }, "everytest": { "rounds": 10, "median": 56.75, "low": 50.73, "high": 70.05 } },
+      "effect": true, "app": null
     },
     {
       "id": "iphone-each", "place": "table",
       "tests": "2 iPhone flows, a start for each", "about": "The Wikipedia app",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
-      "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
-      "total": { "tool": { "rounds": 1, "median": 342.46 }, "everytest": { "rounds": 1, "median": 56.47 } },
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "8ae7fd7",
+      "machine": "iphone", "date": "2026-12-31", "run": 53037815681, "same": [2, 2],
+      "total": { "tool": { "rounds": 10, "median": 219.51, "low": 203.01, "high": 274.18 }, "everytest": { "rounds": 10, "median": 59.65, "low": 52.16, "high": 74.15 } },
+      "effect": true, "app": null
+    },
+    {
+      "id": "iphone-17", "place": "table",
+      "tests": "17 iPhone flows. Not faster: apps, settings of the phone. Left out: 3 that Maestro fails", "about": "Flows of our own",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "8ae7fd7",
+      "machine": "iphone", "date": "2026-12-31", "run": 53037815681, "same": [17, 17],
+      "total": { "tool": { "rounds": 10, "median": 358.78, "low": 292.75, "high": 458.97 }, "everytest": { "rounds": 10, "median": 202.77, "low": 196.26, "high": 241.5 } },
       "effect": null, "app": null
     },
     {

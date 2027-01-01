@@ -120,7 +120,7 @@ body:has(.side) { display: grid; grid-template-columns: 230px minmax(0, 1fr); gr
 .bar .how { margin-left: auto; }
 .tools { display: flex; gap: 10px; align-items: center; margin-left: auto; color: var(--soft); }
 .tools .button { color: var(--ink); }
-.tools select { max-width: 170px; border-color: var(--line); color: var(--ink); }
+.tools select { max-width: 13.1em; border-color: var(--line); color: var(--ink); }
 .tools .button[aria-pressed=true] { background: var(--ink); color: var(--panel); }
 .choice { display: flex; background: var(--up); border-radius: 7px; padding: 2px; }
 .choice button { padding: 2px 11px; border-radius: 5px; color: var(--soft); }
@@ -167,6 +167,8 @@ a.run:hover { background: var(--stage); }
 
 /* a run */
 .back { display: flex; gap: 8px; align-items: center; padding: 4px 8px 4px 0; font-weight: 600; }
+.lost { padding: 0 8px; color: var(--red); }
+.lost:empty { display: none; }
 .sum { padding: 0 8px; }
 .sum p > * + * { margin-left: 8px; }
 .message { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -334,10 +336,13 @@ details .facts { margin-top: 8px; }
   .table li { grid-template-columns: minmax(0, 1fr); }
   .table button { grid-row: auto; grid-column: 1; justify-self: start; }
 }
-/* The steps go below the screen. */
-@container (max-width: 34em) {
-  .stage { flex: none; grid-template: auto auto / minmax(0, 1fr); }
-  .beside { border: 0; }
+/* The line of time and the steps go below the screen, which would be too small to read beside them. */
+@container (max-width: 56em) {
+  .stage { display: contents; }
+  .screen, .beside { flex: none; }
+  .whole > .time { order: 1; }
+  .beside { order: 2; border: 0; }
+  .shot img { max-height: 50dvh; }
 }
 
 /* signing in, joining, and what is not there */
@@ -354,7 +359,7 @@ body:has(.alone) { display: grid; place-items: center; }
   .stage { grid-template-columns: minmax(0, 1fr) 280px; }
   /* What opens with the button beside it says this too. */
   .bar .tools > span { display: none; }
-  .find input { width: 160px; }
+  .find input { width: 12.3em; }
 }
 @media (max-width: 700px) {
   body:has(.side) { display: block; }
@@ -397,13 +402,9 @@ body:has(.alone) { display: grid; place-items: center; }
   .turns { display: flex; align-items: center; gap: 2px; color: var(--soft); }
   .turn { padding: 8px; border-radius: 7px; color: var(--ink); }
   .bar .tools { width: 100%; margin: 0; }
-  .stage { display: contents; }
   .whole { overflow: visible; }
-  .whole > .time { order: 1; }
-  .beside { order: 2; }
   .screen { padding: 12px; }
   .shot img { max-height: 60dvh; }
-  .beside { border: 0; }
   .time { padding: 6px 12px 8px; }
   .ticks span:nth-child(even) { display: none; }
   .table .link, .choice button, .tools select, .tools .find input { min-height: 40px; }

@@ -130,6 +130,17 @@ fn scripts_styles_and_the_title_are_no_text() {
 }
 
 #[test]
+fn waits_for_a_text_while_the_document_is_empty() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>sold</p>")).unwrap();
+    let empty = "() => { const all = document.documentElement; all.remove(); setTimeout(() => document.append(all), 300) }";
+    plugin.evaluate(session, empty);
+    let target = json!([{ "kind": "text", "value": "sold" }]);
+    plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
+}
+
+#[test]
 fn explains_why_a_click_cannot_happen() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
@@ -192,6 +203,42 @@ fn a_click_waits_for_what_a_neighbor_pushes_away() {
         "<div style='height: 0; transition: height 500ms linear'></div>",
         "const box = document.querySelector('div'); box.getBoundingClientRect(); box.style.height = '200px'; \
          box.ontransitionend = () => (isMoving = false)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_the_last_click_moves_by_script() {
+    click_after(
+        "let start; const step = (now) => { \
+           start ??= now; const part = Math.min((now - start) / 500, 1); \
+           menu.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; requestAnimationFrame(step)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_the_last_click_moves_by_style() {
+    click_after(
+        "menu.style.transition = 'margin-left 500ms linear'; menu.getBoundingClientRect(); menu.style.marginLeft = '300px'; \
+         menu.ontransitionend = () => (isMoving = false)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_a_neighbor_with_a_shadow_root_pushes_away() {
+    click_while(
+        "<div></div>",
+        "const root = document.querySelector('div').attachShadow({ mode: 'open' }); \
+         root.innerHTML = '<p style=\"margin: 0; height: 0\"></p>'; \
+         for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame); \
+         const start = performance.now(); \
+         const step = () => { \
+           const part = Math.min((performance.now() - start) / 500, 1); \
+           root.firstChild.style.height = part * 200 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         step()",
     );
 }
 
@@ -312,6 +359,20 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
         assert!(took >= Duration::from_millis(200), "the page did not listen yet after {took:?}");
     }
     panic!("the page never listened");
+}
+
+/// Clicks a button in a menu that `begin` moves, right after the click that begins it.
+fn click_after(begin: &str) {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = format!(
+        "<button id=begin>Begin</button><div id=menu><button onclick=\"o.textContent=isMoving\">Pay</button></div><p id=o>-</p> \
+         <script>begin.onclick = () => {{ globalThis.isMoving = true; {begin}; }}</script>"
+    );
+    plugin.call(session, "goto", page(&html)).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Begin") })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the menu was still moving");
 }
 
 /// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
@@ -1113,6 +1174,35 @@ fn sessions_with_an_owner_are_prepared_ahead() {
     assert!(open().1 > 1);
     assert_eq!(open().1, 3);
     assert_eq!(open().1, 3);
+}
+
+#[test]
+fn a_page_prepared_for_another_kind_of_session_keeps_nothing_of_it() {
+    let mut plugin = Plugin::start();
+    plugin.request(json!({ "method": "prepare", "params": { "sessions": 12, "at_once": 1 } })).unwrap();
+    let mut see = |settings: Value| {
+        let session = plugin.request(json!({ "method": "open", "params": { "settings": settings } })).unwrap().as_u64().unwrap();
+        let look = "() => [screen.width, innerWidth, devicePixelRatio, navigator.userAgent, navigator.languages.join(), \
+                    new Intl.NumberFormat().resolvedOptions().locale]";
+        let seen = plugin.evaluate(session, look);
+        plugin.close(session);
+        seen
+    };
+    let phone = json!({
+        "viewport": { "width": 390, "height": 700 }, "deviceScaleFactor": 3, "isMobile": true, "userAgent": "a phone", "locale": "fr-FR",
+    });
+    let desk = json!({ "viewport": { "width": 800, "height": 600 }, "locale": "de-DE" });
+    let plain = see(json!({}));
+    assert_ne!(plain[3], "a phone");
+    let german = json!([800, 800, 1, plain[3], "de-DE", "de-DE"]);
+    // A phone lays out a page that says nothing about it as if it were this wide.
+    let french = json!([390, 980, 3, "a phone", "fr-FR", "fr-FR"]);
+    // Two are ready at any time, so the third of a kind is the first that was prepared for it.
+    for (settings, expected) in [(&phone, &french), (&json!({}), &plain), (&phone, &french), (&desk, &german)] {
+        for _ in 0..3 {
+            assert_eq!(see(settings.clone()), *expected);
+        }
+    }
 }
 
 /// A page can be much slower with it. The machine these tests run on has room for the browser's files.

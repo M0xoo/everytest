@@ -26,6 +26,8 @@ mod shells;
 mod store;
 mod story;
 mod teams;
+mod tested;
+mod versions;
 mod web;
 
 pub use backup::{backup, restore};

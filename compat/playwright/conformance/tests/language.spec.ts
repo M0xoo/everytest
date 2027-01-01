@@ -67,6 +67,23 @@ test('goes through things one by one', () => {
   expect(map.size).toBe(1);
 });
 
+test('where a list has something last', () => {
+  expect([[1, 2, 1].findLastIndex(one => one === 1), [1].findLastIndex(one => one > 1), [, 1].findLastIndex(one => one === undefined)]).toEqual([2, -1, 0]);
+});
+
+test('the order of Buffers', () => {
+  const sorted = ['b', 'ä', 'a', 'a%'].map(one => Buffer.from(one)).sort(Buffer.compare);
+  expect(sorted.map(String)).toEqual(['a', 'a%', 'b', 'ä']);
+  expect(Buffer.compare(Buffer.from('a'), Buffer.from('a'))).toBe(0);
+});
+
+test('where a text has a pattern', () => {
+  const second = /b/g;
+  second.lastIndex = 3;
+  expect(['a b'.search(/b/), '🛒 b'.search(second), 'a'.search(/b/), ''.search(/$/)]).toEqual([2, 3, -1, 0]);
+  expect(second.lastIndex).toBe(3);
+});
+
 test('JSON with changes on the way', () => {
   const value = { a: 1, b: [1, { a: 'x', c: null }], d: undefined };
   expect(JSON.stringify(value, null, '\t')).toBe('{\n\t"a": 1,\n\t"b": [\n\t\t1,\n\t\t{\n\t\t\t"a": "x",\n\t\t\t"c": null\n\t\t}\n\t]\n}');

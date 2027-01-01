@@ -248,7 +248,8 @@ const run = async (runnable, context) => {
     const { fn } = runnable;
     let done;
     const callback = fn.length ? new Promise((resolve, reject) => (done = (error) => (error ? reject(toError(error)) : resolve()))) : null;
-    let result = fn.call(context, done);
+    let result = journal.runAgain(() => fn.call(context, done));
+    if (isPromise(result)) journal.cannotRepeat = true;
     const hasCommands = state.queue.length > 0;
     if (callback) {
       if (hasCommands && isDefined(result) && isPromise(result)) stop('Cypress detected that you returned a promise in a test, but also invoked a done callback.');
@@ -403,7 +404,8 @@ class Run {
     this.begin(test);
     const attempts = [];
     const suites = suitesAbove(test.parent);
-    for (let attempt = resumed.attempt(test); ; attempt++) {
+    for (let attempt = journal.isCarrying ? (journal.attempt ?? 0) : resumed.attempt(test); ; attempt++) {
+      journal.attempt = attempt;
       test.attempt = attempt;
       test._currentRetry = attempt;
       test.state = undefined;
@@ -416,6 +418,7 @@ class Run {
       tell('test:before:run', attributesOf(test), test);
       let blamed = null;
       const errors = [];
+      let isHeld = false;
       const began = pristine.now();
       try {
         for (const suite of suites) {
@@ -433,7 +436,15 @@ class Run {
         if (!blamed) {
           applySettings(settingsOf(test));
           const error = await run(test, test.parent.ctx);
-          if (error) errors.push(error);
+          if (error) {
+            errors.push(error);
+            if (!isTriedOut && attempt >= retriesOf(test)) isHeld = await journal.hold(test, errors, state.steps);
+          }
+          if (isTriedOut) {
+            await showSteps(test, errors);
+            await new Promise((resolve) => (journal.letGo = resolve));
+            isHeld = true;
+          }
         }
       } catch (skipped) {
         if (!(skipped instanceof Skipped)) throw skipped;
@@ -457,11 +468,11 @@ class Run {
       test.state = errors.length ? 'failed' : 'passed';
       [test.err] = errors;
       test.duration = pristine.now() - began;
-      await endOfTest(test, errors);
+      if (!isHeld) await endOfTest(test, errors);
       tell('test:after:run', { ...attributesOf(test), state: test.state, err: test.err, duration: test.duration }, test);
       attempts.push(test.state);
       if (errors.length && attempt < retriesOf(test)) {
-        this.report.again(test, errors);
+        this.report.again(test, errors, state.steps);
         state.steps = [];
         continue;
       }
@@ -475,6 +486,29 @@ class Run {
     await endOfTest(test, errors);
     this.report.end(test, errors, ['failed'], state.steps);
   }
+}
+
+/** Whether the file has steps that somebody tries out, a few at a time, and the page stays open in between. */
+const isTriedOut = Boolean(window.__everytest_given.isTriedOut);
+const showSteps = async (test, errors) => {
+  await showPage(test, errors, false);
+  say('held', { index: test.index, errors: errors.map(told), steps: state.steps, outcome: null, isWorth: true });
+};
+/** Runs the next steps in the page as it is. */
+const tryNext = async (test) => {
+  test.attempt = 0;
+  state.test = test;
+  state.steps = [];
+  applySettings(settingsOf(test));
+  const error = await run(test, test.parent.ctx);
+  await showSteps(test, error ? [error] : []);
+};
+if (isTriedOut) {
+  const { log } = console;
+  console.log = (...given) => {
+    log.apply(console, given);
+    say('log', { text: given.map((one) => (typeof one === 'string' ? one : describeSubject(one))).join(' ') });
+  };
 }
 
 /** Whether nothing is left to run in `outer` once `inner` is over. */

@@ -1,6 +1,6 @@
 //! Runs scripts in the documents of a tab, and finds the frame that a target names.
 
-use std::{pin::pin, time::Duration};
+use std::{pin::pin, sync::atomic::Ordering, time::Duration};
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
 use everytest_web::params::{Call, Elements, Outcome, Point};
@@ -306,18 +306,23 @@ impl Page {
 
     /// The element that shows `frame`, kept in the document around it.
     pub async fn frame_element(&self, frame: &str) -> Result<Json> {
+        let parent = self.tab.state.borrow().frames.get(frame).and_then(|frame| frame.parent.clone());
+        let parent = parent.ok_or_else(|| PluginError::closed("the frame was detached"))?;
+        let owner = self.tab.send_to(&parent, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
+        let Node { backend_node_id: node, .. } = from_json(Some(&*owner))?;
+        self.node_element(&parent, node).await
+    }
+
+    /// The element with the browser's own number `node`, kept in the document of `frame`.
+    pub async fn node_element(&self, frame: &str, node: i64) -> Result<Json> {
         #[derive(Deserialize)]
         struct Resolved {
             object: Remote,
         }
-        let parent = self.tab.state.borrow().frames.get(frame).and_then(|frame| frame.parent.clone());
-        let parent = parent.ok_or_else(|| PluginError::closed("the frame was detached"))?;
-        let world = self.context(&parent, World::Page).ok_or_else(navigated_away)?;
-        let owner = self.tab.send_to(&parent, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
-        let Node { backend_node_id: node, .. } = from_json(Some(&*owner))?;
+        let world = self.context(frame, World::Page).ok_or_else(navigated_away)?;
         let asked = json!({ "backendNodeId": node, "executionContextId": world });
-        let Resolved { object } = from_json(Some(&*self.tab.send_to(&parent, "DOM.resolveNode", asked).await?))?;
-        to_json(&self.keep(&parent, object))
+        let Resolved { object } = from_json(Some(&*self.tab.send_to(frame, "DOM.resolveNode", asked).await?))?;
+        to_json(&self.keep(frame, object))
     }
 
     /// The frame that `within` leads to, or the main one.
@@ -606,6 +611,7 @@ impl Page {
         arguments: Vec<serde_json::Value>,
         deadline: Instant,
     ) -> Result<Option<Json>> {
+        self.has_run_script.store(true, Ordering::Relaxed);
         let arguments = arguments.into();
         // Node interrupts an Electron app in the middle of its own code, where a window that it opens is not one yet.
         let function = if self.tab.session == NODE {

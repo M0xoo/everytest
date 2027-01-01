@@ -5,6 +5,7 @@ use std::{collections::HashMap, ops::Range};
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, Span, col, el, rich, row, text};
 
 use crate::{
+    blocks,
     code::Part,
     model::{Status, Step, Test},
     state::{Panel, State},
@@ -47,7 +48,7 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
         .child(tab("tab-code", "Code", Panel::Code).help("⌘E"))
         .child(tab("tab-output", "Output", Panel::Output));
     let (name, inside) = match state.panel {
-        Panel::Steps => ("steps", steps(state, paint, test)),
+        Panel::Steps => ("steps", steps(state, paint, test, wide - 1.0)),
         Panel::Code => ("code", code(state, paint, test, wide - 1.0)),
         Panel::Output => ("output", output(state, paint)),
     };
@@ -149,7 +150,7 @@ fn others<'a>(test: &'a Test, failed: Option<&Step>) -> impl Iterator<Item = &'a
     rest.into_iter().skip(usize::from(failed.is_none()))
 }
 
-fn steps(state: &State, paint: Paint, test: &Test) -> El {
+fn steps(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
     let here = state.at.and_then(|at| test.step_at(at - 0.01)).map(|step| step.id);
     let failed = test.failed_step().map(|step| step.id);
     // A test can have thousands, and all is drawn anew for every picture.
@@ -212,7 +213,10 @@ fn steps(state: &State, paint: Paint, test: &Test) -> El {
             )));
         }
     }
-    list
+    match blocks::about(state, paint, wide) {
+        Some(said) => list.child(el().h(12.0).shrink()).child(said),
+        None => list,
+    }
 }
 
 /// The steps that the test did not get to, as far as its code tells.
@@ -396,7 +400,7 @@ fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
                 if has_failed { paint.red } else { paint.faint },
             )));
         if has_failed {
-            shown = shown.fill(paint.red_back).child(el().size(2.0, 22.0).absolute(0.0, 0.0).fill(paint.red));
+            shown = shown.fill(paint.red_back);
         } else if here == Some(number) {
             shown = shown.fill(paint.up);
         }

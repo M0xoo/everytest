@@ -323,16 +323,25 @@ static KNOWN: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
 
 /// What Node knows besides what is known here. Any other name is not defined there either.
 const OF_NODE: &[&str] = &[
+    "ArrayBuffer",
+    "AsyncDisposableStack",
     "Atomics",
     "BigInt",
     "BigInt64Array",
     "BigUint64Array",
     "BroadcastChannel",
+    "ByteLengthQueuingStrategy",
+    "CloseEvent",
     "CompressionStream",
+    "CountQueuingStrategy",
+    "Crypto",
+    "CryptoKey",
     "CustomEvent",
     "DOMException",
     "DataView",
     "DecompressionStream",
+    "DisposableStack",
+    "ErrorEvent",
     "Event",
     "EventTarget",
     "FinalizationRegistry",
@@ -340,6 +349,7 @@ const OF_NODE: &[&str] = &[
     "Intl",
     "Iterator",
     "MessageChannel",
+    "MessageEvent",
     "MessagePort",
     "Performance",
     "PerformanceObserver",
@@ -347,6 +357,9 @@ const OF_NODE: &[&str] = &[
     "ReadableStream",
     "Reflect",
     "SharedArrayBuffer",
+    "Storage",
+    "SubtleCrypto",
+    "SuppressedError",
     "Symbol",
     "TextDecoderStream",
     "TextEncoderStream",
@@ -358,6 +371,7 @@ const OF_NODE: &[&str] = &[
     "WebAssembly",
     "WebSocket",
     "WritableStream",
+    "arguments",
     "clearImmediate",
     "crypto",
     "escape",
@@ -534,7 +548,8 @@ impl Modules {
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
-    /// the files they import, since a file must not run twice.
+    /// the files they import, since a file must not run twice. One that knows Playwright's types gets pages from tests,
+    /// which cannot be given to Node, so it only goes there if it cannot run here.
     fn leave_to_node(&self, read: &[(PathBuf, Arc<File>)]) {
         let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
             let mut reached = HashSet::from([start.to_owned()]);
@@ -555,7 +570,15 @@ impl Modules {
             }
             // Whatever imports it may as well be there, as long as that is no test.
             for (importer, _) in read {
-                let uses_playwright = |file: &File| file.imports.values().any(|found| matches!(found, Found::Playwright));
+                let uses_playwright = |file: &File| {
+                    file.imports.values().any(|found| matches!(found, Found::Playwright))
+                        || (file.obstacles.is_empty()
+                            && file
+                                .module
+                                .types
+                                .iter()
+                                .any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from) || &**from == OURS))
+                };
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)
                 {
@@ -654,7 +677,8 @@ impl Modules {
         scope.declare(&"__dirname".into(), text(path.parent()));
         let address = url::Url::from_file_path(path).map(|address| address.to_string()).unwrap_or_default();
         let about = [("url", address.into()), ("filename", text(Some(path))), ("dirname", text(path.parent()))];
-        scope.declare(&"import.meta".into(), Value::object(about.map(|(name, value)| (name.into(), value)).into()));
+        scope
+            .declare(&"import.meta".into(), Value::object(about.into_iter().map(|(name, value)| (name.into(), value)).collect()));
         if is_built_in(path) {
             scope.declare(
                 &"waiting".into(),
@@ -689,7 +713,7 @@ impl Modules {
             }
         }
         let module = file.is_common.then(|| {
-            let all = Value::object(Fields::new());
+            let all = Value::object(Fields::default());
             exports.values.borrow_mut().insert(REQUIRED.into(), all.clone());
             let module = Value::object(Fields::from_iter([("exports".into(), all.clone())]));
             scope.declare(&"module".into(), module.clone());

@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -21,6 +21,7 @@ use tokio::{
 use crate::{
     Error, Result,
     output::Console,
+    starting,
     web_server::{Tied, WebServer, shell},
 };
 
@@ -39,12 +40,21 @@ pub struct Ground {
     pub folder: PathBuf,
     /// The folder of the whole project, if that is another one.
     pub root: Option<PathBuf>,
+    pub services: Vec<Service>,
     pub steps: Vec<Step>,
     pub servers: Vec<Server>,
     /// Variables that all of it and the tests see. Like the commands, they can have `{app.port}` and `{app.url}`.
     pub env: Vec<(String, String)>,
     /// The names of variables whose values are not shown to anyone.
     pub secrets: Vec<String>,
+}
+
+/// A server that a plugin starts. It is there before the steps, and new in every run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Service {
+    pub name: String,
+    pub plugin: String,
+    pub options: Map<String, Value>,
 }
 
 /// A command that gets the project ready.
@@ -70,8 +80,8 @@ pub struct Server {
 
 impl Ground {
     /// Gives every server that asks for it with `{port}` a port that is free, and puts the variables into `env`.
-    pub(crate) fn settle(&mut self, env: &mut HashMap<String, String>) -> Result<()> {
-        let mut known = Vec::new();
+    /// `known` is what else stands for something.
+    pub(crate) fn settle(&mut self, mut known: Vec<(String, String)>, env: &mut HashMap<String, String>) -> Result<()> {
         // All are held until every one is known, so that no two get the same.
         let mut held = Vec::new();
         for server in &mut self.servers {
@@ -153,7 +163,7 @@ impl Ground {
         let mut command = shell(&step.run);
         command.current_dir(&self.folder).env_clear().envs(env);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut process = command.spawn().map_err(Error::io(format!("cannot run `{}`", step.run)))?;
+        let mut process = starting::start(&mut command).map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         // Whoever stops the run stops this too, with all it started.
         let group = Tied::to(&process).map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         let (output, errors) = (process.stdout.take(), process.stderr.take());
@@ -293,7 +303,7 @@ mod tests {
         let text = "{queue.port} {app.port} {app.url} {other}".to_owned();
         let mut first = HashMap::new();
         let mut ground = Ground { servers, env: vec![("ALL".to_owned(), text)], ..Ground::default() };
-        ground.settle(&mut first).unwrap();
+        ground.settle(vec![("{db.url}".to_owned(), "db://here".to_owned())], &mut first).unwrap();
         let port = ground.servers[0].port.unwrap();
         assert_eq!(ground.servers[0].run, format!("queue {port}"));
         assert_eq!(ground.servers[0].ready, format!("http://localhost:{port}/health"));

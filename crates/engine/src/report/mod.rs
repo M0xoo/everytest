@@ -18,9 +18,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use everytest_protocol::phase;
 use reporters::{Format, Screen};
-pub use reporters::{Reporters, places};
-use serde::Serialize;
+pub use reporters::{Reporters, places, with_added};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use told::{Chosen, Known, Told};
 
@@ -29,9 +30,13 @@ use crate::{
     aside::Aside,
     event::{Annotation, Attachment, Event, Problem},
     output::{Console, Output},
+    parts,
     run::{Again, Busy, Late},
     runtime,
-    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
+    worker::{
+        Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestIndex, TestResult,
+        Unloaded, is_unanswered,
+    },
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -60,16 +65,22 @@ pub struct Report<'a> {
     color: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
+    /// Where the entry of a test is, by its project, its file and its place there.
+    places: HashMap<(usize, &'a Path, TestIndex), usize>,
     /// How many tests are over.
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
     /// The options of the command that a failure names.
     pub again: Again,
+    /// The config that was asked for.
+    pub config_file: Option<PathBuf>,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
     /// Another file for what failed, as Playwright writes it.
     pub last_run: Option<PathBuf>,
+    /// Whether another machine makes the report, and is told everything.
+    pub is_told: bool,
     /// How long a report of Playwright may take.
     pub longest: Option<Duration>,
 }
@@ -99,11 +110,47 @@ pub fn is_out_of_time(message: &str) -> bool {
 }
 
 /// A test that ran once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "Whole", into = "Whole")]
 pub struct Run {
     pub result: TestResult,
     /// The worker's index and its parallel index.
     pub place: (usize, usize),
     pub began: SystemTime,
+}
+
+/// A run with everything that the file for agents leaves out of its result, but the index of the test.
+#[derive(Serialize, Deserialize)]
+struct Whole {
+    result: TestResult,
+    attachments: Vec<Value>,
+    video_starts: Vec<(PathBuf, f64)>,
+    said: Vec<Output>,
+    timeout: Option<u64>,
+    expected: String,
+    place: (usize, usize),
+    began: SystemTime,
+}
+
+impl From<Run> for Whole {
+    fn from(Run { mut result, place, began }: Run) -> Self {
+        Self {
+            attachments: std::mem::take(&mut result.attachments),
+            video_starts: std::mem::take(&mut result.video_starts),
+            said: std::mem::take(&mut result.said),
+            timeout: result.timeout,
+            expected: result.expected.clone(),
+            result,
+            place,
+            began,
+        }
+    }
+}
+
+impl From<Whole> for Run {
+    fn from(Whole { result, attachments, video_starts, said, timeout, expected, place, began }: Whole) -> Self {
+        Self { result: TestResult { attachments, video_starts, said, timeout, expected, ..result }, place, began }
+    }
 }
 
 impl Run {
@@ -261,6 +308,8 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
+        let place = |(at, test): (usize, &'a Test)| ((test.project, test.file.as_path(), test.index), at);
+        let places = tests.iter().enumerate().map(place).collect();
         Self {
             config,
             reporters,
@@ -269,29 +318,52 @@ impl<'a> Report<'a> {
             color,
             began: SystemTime::now(),
             entries,
+            places,
             done: 0,
             workers: 1,
             again: Again::default(),
+            config_file: None,
             stopped: None,
             last_run: None,
             longest: None,
+            is_told: false,
         }
     }
 
-    /// Adds how a test went. `is_over` says that it is not tried again.
+    /// How often a test was tried.
+    pub fn attempt(&self, test: &Test) -> u32 {
+        let entry = self.entries.iter().find(|entry| std::ptr::eq(entry.test, test));
+        entry.map_or(0, |entry| u32::try_from(entry.runs.len() + entry.left_out.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Drops how a test went that was over, as it runs again on another machine.
+    pub fn forget(&mut self, test: &Test) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| std::ptr::eq(entry.test, test)) {
+            entry.runs.clear();
+            entry.left_out.clear();
+            self.done -= 1;
+        }
+    }
+
     /// Notes that a test did not get its next try, as one that it builds on failed.
     pub fn leave_out(&mut self, test: &Test) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| std::ptr::eq(entry.test, test)) {
             entry.left_out.push(entry.runs.len() + entry.left_out.len());
+            if self.is_told {
+                self.console.ran(parts::name(test, &self.config.projects, &self.config.root), None, false);
+            }
         }
     }
 
+    /// Adds how a test went. `is_over` says that it is not tried again.
     pub fn record(&mut self, project: usize, file: &Path, run: Run, is_over: bool) {
-        let is_it =
-            |entry: &Entry| entry.test.project == project && entry.test.index == run.result.index && entry.test.file == file;
-        let Some(position) = self.entries.iter().position(is_it) else { return };
+        let Some(&position) = self.places.get(&(project, file, run.result.index)) else { return };
         let duration = run.result.duration;
         let status = run.result.status;
+        if self.is_told {
+            let name = parts::name(self.entries[position].test, &self.config.projects, &self.config.root);
+            self.console.ran(name, Some(run.clone()), is_over);
+        }
         self.entries[position].runs.push(run);
         self.done += usize::from(is_over);
         let entry = &self.entries[position];
@@ -568,7 +640,8 @@ impl<'a> Report<'a> {
                     Step { kept: true, .. } => "kept".to_owned(),
                     _ => milliseconds(step.duration),
                 };
-                let _ = writeln!(text, "      {}{mark} {} {time}", "  ".repeat(*depth), step.title);
+                let note = if is_unanswered(&step.phases) { format!(", {}", phase::UNANSWERED) } else { String::new() };
+                let _ = writeln!(text, "      {}{mark} {} {time}{note}", "  ".repeat(*depth), step.title);
             }
         }
         if !result.page_errors.is_empty() {
@@ -578,7 +651,7 @@ impl<'a> Report<'a> {
             }
         }
         if let Some(page) = &result.page {
-            text += &outline(page);
+            text += &outline(page, &self.config.root);
         }
         text.extend(result.views.iter().map(sight));
         let _ = write!(text, "\n    Run it again: {}", self.command(test));
@@ -666,6 +739,9 @@ impl<'a> Report<'a> {
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
+            /// Its config, from the folder that this is kept for.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            config: Option<&'a Path>,
             totals: &'a Totals,
             duration_ms: u128,
             workers: usize,
@@ -733,9 +809,9 @@ impl<'a> Report<'a> {
         let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
-        let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
-                .map_err(std::io::Error::other);
+        let config = self.config_file.as_deref().and_then(Path::file_name).map(Path::new);
+        let file = File { config, totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests };
+        let content = serde_json::to_vec(&file).map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))
@@ -817,7 +893,8 @@ pub fn live(result: &TestResult, root: &Path) -> String {
         }
     }
     if let Some(page) = &result.page {
-        let _ = writeln!(text, "\n    The page now: {} {:?}", page.url, page.title);
+        let shown = unloaded(page, root).unwrap_or_else(|| format!("{} {:?}", page.url, page.title));
+        let _ = writeln!(text, "\n    The page now: {shown}");
         for line in page.outline.iter().take(LIVE_LINES) {
             let _ = writeln!(text, "      {line}");
         }
@@ -839,10 +916,26 @@ fn sight(subject: &SubjectView) -> String {
     text
 }
 
+/// What did not load, why, and which step asked for it.
+fn unloaded(page: &PageView, root: &Path) -> Option<String> {
+    let Unloaded { url, error, step, location, .. } = page.unloaded.as_ref()?;
+    let mut text = format!("{url} did not load");
+    if let Some(error) = error {
+        let _ = write!(text, ": {error}");
+    }
+    if let Some(step) = step {
+        let _ = write!(text, "\n      {step} asked for it");
+    }
+    if let Some(Location { file, line, .. }) = location {
+        let _ = write!(text, ", at {}:{line}", file.strip_prefix(root).unwrap_or(file).display());
+    }
+    Some(text)
+}
+
 /// The part of the page around the line that matters most.
-fn outline(page: &PageView) -> String {
+fn outline(page: &PageView, root: &Path) -> String {
     let title = if page.title.is_empty() { String::new() } else { format!(" {:?}", page.title) };
-    let mut text = format!("\n    The page then: {}{title}\n", page.url);
+    let mut text = format!("\n    The page then: {}\n", unloaded(page, root).unwrap_or_else(|| page.url.clone() + &title));
     let total = page.outline.len();
     let start = page.focus.unwrap_or(0).saturating_sub(SHOWN_LINES / 2).min(total.saturating_sub(SHOWN_LINES));
     let end = (start + SHOWN_LINES).min(total);

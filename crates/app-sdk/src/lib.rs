@@ -704,7 +704,8 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
         "area" => {
             let area = |screen: &Screen| {
                 Ok(only_one(screen, usage)?.and_then(|element| {
-                    let (whole, area) = (screen.whole().ok_or_else(nothing)?, screen.elements[element].area);
+                    let (whole, element) = (screen.whole().ok_or_else(nothing)?, &screen.elements[element]);
+                    let area = element.whole.unwrap_or(element.area);
                     let across = |x: f64| (x - whole.left) / (whole.right - whole.left);
                     let down = |y: f64| (y - whole.top) / (whole.bottom - whole.top);
                     Ok(json!({

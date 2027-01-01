@@ -342,6 +342,16 @@
     - tapOn: Tap me
     - waitForAnimationToEnd: {timeout: 40000}
     - tapOn: Tap me
+# The same where no element changes, only the picture.
+- name: waits-for-a-picture
+  platforms: [ios]
+  reads: [waited]
+  proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
+  commands:
+    - launchApp: {arguments: {flashes: "yes"}}
+    - tapOn: Tap me
+    - waitForAnimationToEnd: {timeout: 40000}
+    - tapOn: Tap me
 - name: scroll-back-until
   platforms: [android, ios, web]
   reads: [taps]

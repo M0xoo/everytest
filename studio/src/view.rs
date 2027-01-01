@@ -32,18 +32,20 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(recording) = &state.recording {
         let (wide, high) = (width - 2.0 * EDGE, height - 2.0 * EDGE);
-        return whole.child(
-            col()
-                .key("main")
-                .size(wide, high)
-                .shrink()
-                .ml(EDGE)
-                .mt(EDGE)
-                .radius(10.0)
-                .fill(paint.panel)
-                .child(recorder::view(state, paint, recording, wide, high, lights))
-                .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden()),
-        );
+        return whole
+            .child(
+                col()
+                    .key("main")
+                    .size(wide, high)
+                    .shrink()
+                    .ml(EDGE)
+                    .mt(EDGE)
+                    .radius(10.0)
+                    .fill(paint.panel)
+                    .child(recorder::view(state, paint, recording, wide, high, lights))
+                    .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden()),
+            )
+            .on_paste(|state: &mut State, text, _| state.recorder(|recording| recording.paste(text)));
     }
     let side = if state.hides_side { 0.0 } else { SIDE };
     let left = if state.hides_side { EDGE } else { 0.0 };
@@ -81,7 +83,7 @@ fn welcome(state: &State, paint: Paint) -> El {
             text("Open the folder of a project to see its tests, run them and watch what they do.")
                 .font(BODY)
                 .color(paint.soft)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(el().h(10.0))
         .child(
@@ -388,7 +390,7 @@ fn runs(state: &State, paint: Paint, height: f32) -> El {
         .border(1.0, paint.line)
         .shadow(8.0, 28.0, paint.shade)
         .scroll(ScrollSpec::default());
-    let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap());
+    let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap_anywhere());
     let today = ZonedDateTime::now().date();
     let mut day = String::new();
     match state.runs.as_deref() {
@@ -475,13 +477,14 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
                 press("open-file", format!("Open {name} in your editor"), move |_, tx| {
                     let _ = tx.open_path(&file);
                 })
-                .help("Open it in your editor")
+                .help(format!("Open {name} in your editor"))
                 .shrink()
+                .min_w((name.chars().count() as f32 * 7.0).min(120.0))
                 .radius(4.0)
                 .hover_fill(paint.up)
                 .child(label(name, BODY, paint.soft).a11y_hidden()),
             )
-            .child(label("/", BODY, paint.faint).shrink())
+            .child(label("/", BODY, paint.faint))
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);
@@ -635,7 +638,7 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
             .max_h(high - 64.0)
             .gap(10.0)
             .child(label(title, STRONG, paint.ink))
-            .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap().selectable(true))
+            .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap_anywhere().selectable(true))
             .child(if is_past {
                 el()
             } else {

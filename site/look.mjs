@@ -22,9 +22,9 @@ const VIEWS = [
   {
     feature: 'teams',
     name: 'Teams',
-    text: 'Every run of your team on your own server, and what to fix first.',
-    picture: 'teams-fix',
-    alt: 'The first page of a team: the reasons why tests fail, the most important one on top',
+    text: 'Every run of your team on your own server, and the screen where a test failed.',
+    picture: 'teams-run',
+    alt: 'A run on the server of a team: three tests that failed for the same reason, the page of a shop where the first one stopped, and its steps',
   },
 ];
 

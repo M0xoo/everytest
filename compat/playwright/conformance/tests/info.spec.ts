@@ -57,7 +57,11 @@ test.describe('once it is over', () => {
   test.describe.configure({ mode: 'serial' });
   let seen: unknown[] = [];
   test.afterEach(({}, info) => { seen = [info.status, info.expectedStatus, info.errors.length, info.error?.message.includes('toBe'), info.duration > 0]; });
-  test('expected to fail', () => { test.fail(true, 'for now'); expect(1).toBe(2); });
+  test('expected to fail', async () => {
+    test.fail(true, 'for now');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(1).toBe(2);
+  });
   test('says what came of it', () => expect(seen).toEqual(['failed', 'failed', 1, true, true]));
 });
 

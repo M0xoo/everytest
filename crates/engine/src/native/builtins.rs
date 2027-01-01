@@ -347,6 +347,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
         (Value::Regex(regex), "unicode") => regex.flags.contains('u').into(),
         (Value::Regex(regex), "dotAll") => regex.flags.contains('s').into(),
         (Value::List(list), "length") => list.borrow().len().into(),
+        (Value::List(list), _) if let Some(at) = index(&name.into()) => list.borrow().get(at).cloned().unwrap_or_default(),
         (Value::List(list), name) if list.members.borrow().contains_key(name) => list.members.borrow()[name].clone(),
         (Value::Regex(regex), "source") => Value::Text(Arc::clone(&regex.source)),
         (Value::Regex(regex), "flags") => Value::Text(Arc::clone(&regex.flags)),
@@ -366,6 +367,9 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
                     return Ok(value.clone());
                 }
                 class = here.parent.as_ref();
+            }
+            if matches!(name, "apply" | "bind" | "call" | "length" | "prototype") || super::interpret::is_of_objects(name) {
+                return Err(Stop::gap(format_args!("reading {name} of a class")));
             }
             Value::Undefined
         }
@@ -1612,8 +1616,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
                         _ => Err(Stop::type_error(format!("Iterator value {} is not an entry object", item.show()))),
                     };
                     if put.is_err() {
-                        steps.close(world).await?;
-                        return put.map(|()| Value::Undefined);
+                        return steps.close_after(world, put).await.map(|()| Value::Undefined);
                     }
                 }
             }
@@ -2198,8 +2201,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
                 while let Some(item) = steps.next(&world).await? {
                     let made = call(&world, &change, arguments.get(2).cloned(), vec![item, changed.len().into()]).await;
                     if made.is_err() {
-                        steps.close(&world).await?;
-                        return made;
+                        return steps.close_after(&world, made).await;
                     }
                     changed.extend(made);
                 }

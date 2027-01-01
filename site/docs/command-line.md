@@ -34,6 +34,7 @@ everytest check --grep "places an order"
 | `--repeat-each <number>` | How often to run every test |
 | `--timeout <ms>` | How long a test may take |
 | `--headed` | Show the browser |
+| `--ui` | Open the project in [Studio](/docs/studio/) |
 | `--add-reporter <names>` | [Reports](/docs/reports/) beside those of the config |
 | `--browser <name>` | The browser, for a config without projects |
 | `--tsconfig <file>` | One tsconfig for all files, instead of the nearest one of each |

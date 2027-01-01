@@ -21,7 +21,7 @@ use std::{
 use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
     Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
-    plugin::farewell,
+    plugin::{self, farewell},
     profile::{Profile, Run, compare, trace},
     services, session, show,
 };
@@ -455,8 +455,9 @@ struct CheckArgs {
     /// Reporters beside those of the config, separated by commas
     #[arg(long, value_name = "NAMES")]
     add_reporter: Option<String>,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-    ui: Option<String>,
+    /// Open the project in Studio, which runs its tests and shows what they do
+    #[arg(long)]
+    ui: bool,
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
     ui_host: Option<String>,
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
@@ -767,6 +768,9 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let (on, machines) = (args.on.clone(), args.machines);
     let proof = server::Proof::from_env();
+    if args.ui || args.ui_host.is_some() || args.ui_port.is_some() {
+        return studio(&directory).await;
+    }
     if let Some(missing) = missing(&args) {
         return Err(Error::Setup(missing));
     }
@@ -998,13 +1002,31 @@ fn show_report(report: Option<&Path>, is_served: bool, directory: &Path) -> Resu
     Ok(true)
 }
 
+/// Opens the project in Studio, until its window is closed.
+async fn studio(directory: &Path) -> Result<bool> {
+    let program = plugin::locate(plugin::STUDIO, directory).or_else(|| {
+        let app = "Applications/EveryTest Studio.app/Contents/MacOS/everytest-studio";
+        let folders = [Some(PathBuf::from("/")), env::home_dir()].into_iter().flatten().filter(|_| cfg!(target_os = "macos"));
+        folders.map(|folder| folder.join(app)).find(|program| program.is_file())
+    });
+    let Some(program) = program else {
+        return Err(Error::Setup(
+            "--ui opens Studio, and there is no everytest-studio on the path. https://everytest.dev/docs/studio/ says how to build it"
+                .into(),
+        ));
+    };
+    if env::args_os().skip(2).any(|word| word != "--ui") {
+        eprintln!("Studio is an app on this computer and shows all tests of the project, so only --ui has an effect.");
+    }
+    let failed = |source| Error::Io { context: format!("cannot start {}", program.display()), source };
+    let ended = plugin::command(&program).arg(directory).env("EVERYTEST", env::current_exe().map_err(failed)?).status().await;
+    Ok(ended.map_err(failed)?.success())
+}
+
 /// What `playwright test` has and we do not, with what there is instead.
 fn missing(args: &CheckArgs) -> Option<String> {
     let interactive = "--headed shows the browser, and at a terminal a failed test stays open to carry on";
     let all = [
-        ("--ui", &args.ui, interactive),
-        ("--ui-host", &args.ui_host, interactive),
-        ("--ui-port", &args.ui_port, interactive),
         ("--debug", &args.debug, interactive),
         ("--run-agents", &args.run_agents, "tests start no agents, and agents run tests with `everytest mcp`"),
         ("--update-source-method", &args.update_source_method, "-u writes snapshots to files, and never into a test"),

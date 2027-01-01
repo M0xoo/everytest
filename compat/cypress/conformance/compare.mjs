@@ -80,7 +80,7 @@ async function everytest() {
   return others.reduce(joined, whole);
 }
 /** The projects with component tests. */
-const COMPONENTS = ['react', 'vue', 'broken'];
+const COMPONENTS = ['react', 'vue', 'broken', 'react-webpack', 'vue-webpack', 'broken-webpack'];
 const asComponents = (name) => ['--component', '--config-file', `${name}.config.js`];
 const named = (prefix, one) => ({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${prefix}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${prefix}${entry.title}` })) });
 const joined = (all, more) => (more ? { ...all, effects: { ...more.effects, ...all.effects }, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
@@ -187,7 +187,7 @@ writeFileSync(opens, opening);
 
 plant();
 const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
-for (const [name, file] of [['react', 'react/effects.cy.jsx'], ['vue', 'vue/effects.cy.js']]) {
+for (const [name, file] of [['react', 'react/effects.cy.jsx'], ['vue', 'vue/effects.cy.js'], ['react-webpack', 'react/effects.cy.jsx'], ['vue-webpack', 'vue/effects.cy.js']]) {
   const one = await check(`planted-${name}`, [...asComponents(name), file], 60, join(directory, 'components'));
   for (const [test, end] of one?.tests ?? []) idle.tests.set(`${name}: ${test}`, end);
   Object.assign(idle.effects, one?.effects);
@@ -229,7 +229,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
-const names = new Map([...theirs.tests.keys()].map((name) => [`${/^(line \d+, |\w+: )/.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
+const names = new Map([...theirs.tests.keys()].map((name) => [`${/^(line \d+, |[\w-]+: )/.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
 for (const [key, facts] of theirSight) {
   const name = names.get(key.replace(/ #\d+$/, '')) ?? key;
   const others = mySight.get(key);
@@ -245,7 +245,7 @@ for (const key of mySight.keys()) if (!theirSight.has(key)) differ(key, 'only Ev
 
 
 // Whether both ended the same says little about a command that changes something: the application has to have seen the same.
-const EFFECTS = /^(?:(\w+): )?effects\.cy\.jsx? › (.+) › (.+)$/;
+const EFFECTS = /^(?:([\w-]+): )?effects\.cy\.jsx? › (.+) › (.+)$/;
 /** The command that a test is about, with its framework. */
 const aboutOf = (name) => {
   const [, framework, command, title] = EFFECTS.exec(name) ?? [];

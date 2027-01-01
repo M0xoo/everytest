@@ -1,9 +1,28 @@
-// What both projects here share. The one with React says more of itself in `react.config.js`, the one with Vue in `vue.config.js`, and files that cannot be read are in `broken.config.js`.
+// What both projects here share. Each `*.config.js` is one of them; files that cannot be read are in those called `broken`.
 const { defineConfig } = require('cypress');
 const { appendFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-exports.project = (framework, plugin, mount, folder = framework) =>
+const own = (folder, mount, name) => ({
+  alias: { '@parts': join(__dirname, folder), 'the-mount': mount },
+  words: { __BUILT__: JSON.stringify('by the config'), __PROJECT__: JSON.stringify(name) },
+});
+const withVite = (plugin) => (folder, mount) => {
+  const { alias, words } = own(folder, mount, folder);
+  return { bundler: 'vite', viteConfig: async () => ({ configFile: false, plugins: [(await import(plugin)).default()], resolve: { alias }, define: words }) };
+};
+const withWebpack = (rules, plugins = [], more = {}) => (folder, mount) => {
+  const { DefinePlugin } = require('webpack');
+  const { alias, words } = own(folder, mount, `${folder}-webpack`);
+  const css = { test: /\.css$/, use: ['style-loader', { loader: 'css-loader', options: { modules: { auto: true, namedExport: false } } }] };
+  return {
+    bundler: 'webpack',
+    webpackConfig: async () => ({ mode: 'development', resolve: { alias, extensions: ['.js', '.jsx', '.vue'] }, module: { rules: [css, ...rules] }, plugins: [new DefinePlugin(words), ...plugins], ...more }),
+  };
+};
+exports.bundlers = { withVite, withWebpack };
+
+exports.project = (framework, bundled, mount, folder = framework) =>
   defineConfig({
     video: false,
     screenshotOnRunFailure: false,
@@ -14,16 +33,7 @@ exports.project = (framework, plugin, mount, folder = framework) =>
       specPattern: `${folder}/*.cy.{js,jsx}`,
       supportFile: 'support/component.js',
       indexHtmlFile: 'support/index.html',
-      devServer: {
-        framework,
-        bundler: 'vite',
-        viteConfig: async () => ({
-          configFile: false,
-          plugins: [(await import(plugin)).default()],
-          resolve: { alias: { '@parts': join(__dirname, folder), 'the-mount': mount } },
-          define: { __BUILT__: JSON.stringify('by the config') },
-        }),
-      },
+      devServer: { framework, ...bundled(folder, mount) },
       setupNodeEvents(on, config) {
         on('task', { facts: (entry) => (appendFileSync(process.env.FACTS, `${JSON.stringify(entry)}\n`), null) });
         return config;

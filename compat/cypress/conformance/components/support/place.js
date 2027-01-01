@@ -22,13 +22,19 @@ export const place = () => {
 
   it('knows what the bundler says', () => {
     note('define', __BUILT__);
-    note('mode', [import.meta.env.MODE, import.meta.env.DEV, import.meta.env.PROD, import.meta.env.BASE_URL]);
+    note('mode', import.meta.env ? [import.meta.env.MODE, import.meta.env.DEV, import.meta.env.PROD, import.meta.env.BASE_URL] : null);
     note('NODE_ENV', typeof process === 'undefined' ? null : process.env.NODE_ENV);
   });
 
   it('asks for a public file, and for one that is not there', () => {
     cy.wrap(null).then(() => fetch('/public.txt').then((answer) => answer.text().then((text) => note('public', [answer.status, text.slice(0, 30)]))));
     cy.wrap(null).then(() => fetch('/not/there.json').then((answer) => answer.text().then((text) => note('not there', [answer.status, answer.headers.get('content-type'), /data-cy-root/.test(text)]))));
+  });
+
+  it('asks for what only a server of its own would have', () => {
+    for (const path of ['/told.js', '/effect/next']) {
+      cy.wrap(null).then(() => fetch(path).then((answer) => note(path, [answer.status, answer.headers.get('x-own')])));
+    }
   });
 
   it('answers requests of the page', () => {

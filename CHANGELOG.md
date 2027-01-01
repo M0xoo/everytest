@@ -41,7 +41,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. `cy.prompt` does not run yet; it and commands EveryTest does not know stop with their name.
-- Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite of your project.
+- Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite or webpack of
+  your project.
 - In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
   and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of

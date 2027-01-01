@@ -98,6 +98,8 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "vendor/minimatch.js",
     "vendor/sinon.js",
     "vendor/vue-test-utils.js",
+    "webpack-loader.mjs",
+    "webpack.mjs",
     "worker.mjs",
 ];
 

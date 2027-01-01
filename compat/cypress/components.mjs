@@ -6,35 +6,36 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { settledText } from './browser.mjs';
 
-const BASE = '/__cypress/src/';
-const PAGE = '/__cypress/iframes/index.html';
-const OURS = fileURLToPath(new URL('.', import.meta.url)).replace(/[/\\]$/, '');
+export const BASE = '/__cypress/src/';
+export const PAGE = '/__cypress/iframes/index.html';
+export const OURS = fileURLToPath(new URL('.', import.meta.url)).replace(/[/\\]$/, '');
 const MOUNTS = join(OURS, 'mount');
-const inSlashes = (path) => path.replaceAll(sep, '/');
+export const inSlashes = (path) => path.replaceAll(sep, '/');
 
 /** A package as the project has it, by its entry for `import`. */
-const importFrom = async (root, name) => {
+export const importFrom = async (root, name) => {
   const found = packageOf(root, name);
   if (!found) throw new Error(`the component tests of ${root} are bundled by ${name}, and it is not installed there`);
   let entry = JSON.parse(readFileSync(found, 'utf8')).exports?.['.'];
   while (entry && typeof entry === 'object') entry = entry.import ?? entry.node ?? entry.default;
   return import(pathToFileURL(entry ? join(dirname(found), entry) : createRequire(found).resolve(name)).href);
 };
-const packageOf = (root, name) => {
+export const packageOf = (root, name) => {
   try {
     return createRequire(join(root, 'package.json')).resolve(`${name}/package.json`);
   } catch {
     return null;
   }
 };
-const majorOf = (root, name) => {
+export const majorOf = (root, name) => {
   const found = packageOf(root, name);
   return found && Number.parseInt(JSON.parse(readFileSync(found, 'utf8')).version, 10);
 };
 
-const MISSING = ['cypress/vue2', 'cypress/angular', 'cypress/angular-signals', 'cypress/angular-zoneless', 'cypress/svelte'];
+const FRAMEWORKS = ['react', 'vue'];
+export const MISSING = ['cypress/vue2', 'cypress/angular', 'cypress/angular-signals', 'cypress/angular-zoneless', 'cypress/svelte'];
 /** What stands for `cypress/react` and its like. The names in it differ between versions of Cypress. */
-const mountFor = (name, { root, major }) => {
+export const mountFor = (name, { root, major }) => {
   if (MISSING.includes(name)) throw new Error(`component tests with \`${name}\` are not supported yet`);
   if (name === 'cypress/vue') return inSlashes(join(MOUNTS, major < 14 ? 'vue-13.js' : 'vue-14.js'));
   if (name !== 'cypress/react' && name !== 'cypress/react18') return null;
@@ -43,7 +44,13 @@ const mountFor = (name, { root, major }) => {
 };
 
 /** The folder with the packages that the project uses, which may be around it. */
-const homeOf = (folder) => (existsSync(join(folder, 'node_modules')) || dirname(folder) === folder ? folder : homeOf(dirname(folder)));
+export const homeOf = (folder) => (existsSync(join(folder, 'node_modules')) || dirname(folder) === folder ? folder : homeOf(dirname(folder)));
+
+/** The page of the project, with what loads the files of a test into it. */
+export const withLoader = (page, loader, before = '</body>') => {
+  const end = page.lastIndexOf(before);
+  return end < 0 ? page + loader : page.slice(0, end) + loader + page.slice(end);
+};
 
 const ours = (project, files, vite) => {
   const { root, config } = project;
@@ -81,10 +88,8 @@ const ours = (project, files, vite) => {
         if (url.pathname !== PAGE) return next();
         try {
           const page = await server.transformIndexHtml(BASE, readFileSync(html, 'utf8'));
-          const loader = '<script>window.__everytest_import = (address) => import(address);</script>';
-          const end = page.lastIndexOf('</body>');
           response.setHeader('content-type', 'text/html; charset=utf-8');
-          response.end(end < 0 ? page + loader : page.slice(0, end) + loader + page.slice(end));
+          response.end(withLoader(page, '<script>window.__everytest_import = (address) => import(address);</script>'));
         } catch (error) {
           next(error);
         }
@@ -98,10 +103,12 @@ export const serveComponents = async (project, files) => {
   const { root, config, support } = project;
   const { devServer } = config;
   if (typeof devServer === 'function') throw new Error('a `devServer` of the project\'s own is not supported yet for component tests');
-  const { bundler, viteConfig } = devServer ?? {};
-  if (bundler !== 'vite') throw new Error(`component tests with ${bundler ?? 'no bundler'} are not supported yet, only with Vite`);
+  const { framework, bundler, viteConfig } = devServer ?? {};
+  if (!FRAMEWORKS.includes(framework)) throw new Error(`component tests with ${framework ?? 'no framework'} are not supported yet, only with React and Vue`);
+  if (bundler !== 'vite' && bundler !== 'webpack') throw new Error(`component tests with ${bundler ?? 'no bundler'} are not supported yet, only with Vite and webpack`);
   const html = resolve(root, config.indexHtmlFile);
   if (!existsSync(html)) throw new Error(`component tests need the page ${relative(root, html)}, and it is not there`);
+  if (bundler === 'webpack') return (await import('./webpack.mjs')).serveWithWebpack(project, html);
   const vite = await importFrom(root, 'vite');
   const own = typeof viteConfig === 'function' ? await viteConfig() : viteConfig;
   const faults = [];
@@ -115,8 +122,10 @@ export const serveComponents = async (project, files) => {
   const maps = new WeakMap();
   return {
     origin: `http://localhost:${port}`,
-    given: { page: PAGE, files: `${BASE}@fs`, support: support && `${BASE}@fs${encodeURI(inSlashes(support))}` },
+    given: { page: PAGE, files: `${BASE}@fs`, hasNode: true, support: support && `${BASE}@fs${encodeURI(inSlashes(support))}` },
     base: BASE.slice(0, -1),
+    /** Vite reads a file when the page asks for it. */
+    add: async () => {},
     /** Where in the project something in a stack was written. */
     placeOf(stack) {
       for (const [, address, line, column] of String(stack ?? '').matchAll(/\/__cypress\/src\/([^\s?()]+?)(?:\?[^\s:()]*)?:(\d+):(\d+)/g)) {

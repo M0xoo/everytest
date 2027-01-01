@@ -1288,6 +1288,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         grep_invert: args.grep_invert,
         only_listed: args.test_list.map(|file| listed(&file, directory)).transpose()?,
         not_listed: args.test_list_invert.map(|file| listed(&file, directory)).transpose()?.unwrap_or_default(),
+        only: None,
         projects: args.project,
         no_deps: args.no_deps,
         last_failed: args.last_failed,

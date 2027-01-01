@@ -80,6 +80,8 @@ pub struct Context {
     /// Where its pages have been, which is where they can have stored something.
     origins: RefCell<IndexSet<String>>,
     has_first_page: Cell<bool>,
+    /// It was opened along with its first page, and ends with that.
+    pub is_for_page: Cell<bool>,
     /// Sent with every request of its pages.
     headers: RefCell<Fields>,
     listeners: Listeners,
@@ -163,6 +165,7 @@ impl Context {
             errors: RefCell::default(),
             origins: RefCell::default(),
             has_first_page: Cell::new(!is_whole),
+            is_for_page: Cell::default(),
             headers,
             listeners: Listeners::default(),
             routes: Routes::default(),
@@ -1761,7 +1764,9 @@ impl Host for Page {
                     Value::Undefined
                 }
                 "close" => {
-                    if !self.is_closed.get() {
+                    if self.id == 0 && self.context.is_for_page.get() {
+                        self.context.end(&world).await?;
+                    } else if !self.is_closed.get() {
                         self.ask(&world, "close_page", Params::new(), None)
                             .await
                             .map_err(|error| failed("page.close()", &error))?;

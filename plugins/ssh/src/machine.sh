@@ -81,7 +81,7 @@ prepare() {
   done
   {
     echo "[ \"\$0\" = $1 ] || { echo 'another run has this machine by now' >&2; exit 1; }"
-    echo 'HOME=$HOME/everytest-run TMPDIR=$HOME/everytest-run/tmp; export HOME TMPDIR'
+    echo 'HOME=$HOME/everytest-run; TMPDIR=$HOME/tmp; export HOME TMPDIR'
     echo 'PATH=$(cat "$HOME/.path"); export PATH'
     echo 'unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME ZDOTDIR ENV BASH_ENV'
     [ -z "$browsers" ] || echo "PLAYWRIGHT_BROWSERS_PATH=\${PLAYWRIGHT_BROWSERS_PATH:-'$browsers'}; export PLAYWRIGHT_BROWSERS_PATH"

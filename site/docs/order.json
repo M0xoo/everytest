@@ -1,6 +1,7 @@
 [
   { "title": "Start", "pages": [
-    "getting-started"
+    "getting-started",
+    "decide"
   ] },
   { "title": "What to test", "pages": [
     "web",
@@ -21,6 +22,7 @@
   ] },
   { "title": "Coming from", "pages": [
     "playwright",
+    "cypress",
     "maestro",
     "appium"
   ] },
@@ -28,6 +30,7 @@
     "command-line",
     "failures",
     "prove",
+    "fix",
     "carry-on",
     "everytest-yml",
     "studio",
@@ -49,8 +52,10 @@
     "write-a-storage",
     "write-a-sign-in",
     "write-a-ci",
+    "write-an-agent",
     "write-a-machines-plugin",
     "write-a-report",
+    "write-a-studio-page",
     "secrets",
     "write-a-format",
     "protocol"

@@ -21,6 +21,7 @@ use tokio::{
 use crate::{
     Error, Result,
     output::Console,
+    starting,
     web_server::{Tied, WebServer, shell},
 };
 
@@ -164,7 +165,7 @@ impl Ground {
         let mut command = shell(&step.run);
         command.current_dir(&self.folder).env_clear().envs(env);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut process = command.spawn().map_err(Error::io(format!("cannot run `{}`", step.run)))?;
+        let mut process = starting::start(&mut command).map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         // Whoever stops the run stops this too, with all it started.
         let group = Tied::to(&process).map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         let (output, errors) = (process.stdout.take(), process.stderr.take());

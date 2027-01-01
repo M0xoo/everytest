@@ -4,6 +4,7 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod agent;
 pub mod ci;
 pub mod connection;
 pub mod event;
@@ -15,6 +16,7 @@ pub mod report;
 pub mod secrets;
 pub mod sign_in;
 pub mod storage;
+pub mod studio;
 
 use std::io::ErrorKind;
 

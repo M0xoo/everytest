@@ -9,8 +9,9 @@ const FILE = join(import.meta.dirname, 'board.json');
 const PLATFORMS = ['web', 'android', 'iphone', 'mac', 'windows', 'linux', 'electron', 'terminal', 'api', 'database'];
 const MODES = { first: 'first run', next: 'later runs', failure: 'after a repair' };
 
-export const rowId = ({ platform, suite, tool, mode, atOnce }) =>
-  [platform, suite, tool, mode, atOnce].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
+/** The web suites run on Linux, and some on Windows too. */
+export const rowId = ({ platform, suite, tool, mode, atOnce, machine }) =>
+  [platform, suite, tool, mode, atOnce, ...(platform === 'web' && machine === 'windows' ? [machine] : [])].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
 
 export function median(values) {
   const sorted = values.toSorted((a, b) => a - b);

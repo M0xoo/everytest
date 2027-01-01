@@ -23,5 +23,8 @@ jobs:
       - run: cargo build --release --locked
         id: built
       - run: node selftest/run.mjs sandbox
-      - run: node selftest/run.mjs remote -- runs.spec.ts
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: node selftest/run.mjs services -- yml.spec.ts
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: node selftest/run.mjs machine -- services.spec.ts shop.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

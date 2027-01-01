@@ -593,7 +593,7 @@ impl Mouse {
         true
     }
 
-    fn hand_over(&self, picture: i64, to: Point) -> bool {
+    fn hand_over(&self, picture: u32, to: Point) -> bool {
         self.send(LEFT_DRAGGED, to, 1);
         let end = Instant::now() + DROPS_WITHIN;
         let mut shown = Some(picture);
@@ -612,7 +612,7 @@ impl Mouse {
 
     /// Waits until the app has taken in what was sent, for `at_least` in any case, and answers the picture of what it hands
     /// over. Meanwhile it answers nothing.
-    fn begins_to_hand_over(&self, at_least: Duration) -> Option<i64> {
+    fn begins_to_hand_over(&self, at_least: Duration) -> Option<u32> {
         let began = Instant::now();
         let (answers, answered) = mpsc::channel();
         let app = Node::app(self.pid);
@@ -636,21 +636,49 @@ impl Mouse {
         picture
     }
 
-    fn picture(&self) -> Option<i64> {
-        windows_of(self.pid, PICTURES_UNDER_POINTER).into_iter().find_map(|(number, is_shown)| is_shown.then_some(number))
+    fn picture(&self) -> Option<u32> {
+        windows_of(self.pid, PICTURES_UNDER_POINTER).into_iter().find_map(|(number, _, is_shown)| is_shown.then_some(number))
     }
 }
 
-/// The numbers that the system has for the windows of an app, the frontmost first.
-pub fn window_numbers(pid: i32) -> Vec<i64> {
-    let mut windows = windows_of(pid, 0);
-    // An app also has windows that are never shown.
-    windows.sort_by_key(|(_, is_shown)| !is_shown);
-    windows.into_iter().map(|(number, _)| number).collect()
+/// What is in front of an app, by the numbers that the system has for windows.
+#[derive(Clone)]
+pub struct Front {
+    pub window: u32,
+    /// What a sheet on it is drawn in, the lowest first, and how far from the top left of the window.
+    pub sheet: Vec<(u32, Point)>,
 }
 
-/// The numbers of the windows of an app in one layer, and whether they are on the screen.
-fn windows_of(pid: i32, layer: i64) -> Vec<(i64, bool)> {
+/// Nothing if the app does not answer.
+pub fn front(pid: i32, patience: Duration) -> Option<Front> {
+    let hurry = |node: Node| {
+        // SAFETY: changes only how long this object waits.
+        unsafe { AXUIElementSetMessagingTimeout(node.0.as_CFTypeRef(), patience.as_secs_f32()) };
+        node
+    };
+    let app = hurry(Node::app(pid));
+    let front = hurry(app.child("AXFocusedWindow").or_else(|| app.windows()?.into_iter().next())?);
+    let number = front.window_number()?;
+    if front.know()?.role != "AXSheet" {
+        return Some(Front { window: number, sheet: Vec::new() });
+    }
+    let window = hurry(front.child("AXParent")?).window_number()?;
+    let windows = windows_of(pid, 0);
+    let area = |number| windows.iter().find(|(other, ..)| *other == number).map(|(_, area, _)| *area);
+    let (below, sheet) = (area(window)?, area(number)?);
+    // The system draws a sheet in another window around that of the app.
+    let is_part = |(other, area, _): &&(u32, Area, bool)| *other != window && area.middle() == sheet.middle();
+    let from = |area: &Area| Point { x: area.left - below.left, y: area.top - below.top };
+    Some(Front { window, sheet: windows.iter().filter(is_part).map(|(number, area, _)| (*number, from(area))).rev().collect() })
+}
+
+/// The same if the app does not answer, as well as the system knows it.
+pub fn some_front(pid: i32) -> Option<Front> {
+    Some(Front { window: windows_of(pid, 0).first()?.0, sheet: Vec::new() })
+}
+
+/// All windows of an app in one layer, and whether they are on the screen, the frontmost of those first.
+fn windows_of(pid: i32, layer: i64) -> Vec<(u32, Area, bool)> {
     // SAFETY: answers a new list of dictionaries that is ours to release.
     let list = unsafe {
         let list = CGWindowListCopyWindowInfo(ALL_WINDOWS, 0);
@@ -665,8 +693,23 @@ fn windows_of(pid: i32, layer: i64) -> Vec<(i64, bool)> {
     let is_ours = |window: &CFDictionary<CFString, CFType>| {
         number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(layer)
     };
+    let area = |window: &CFDictionary<CFString, CFType>| {
+        let bounds = window.find(CFString::from_static_string("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
+        let side = |name| {
+            let side = *bounds.find(CFString::from_static_string(name).as_CFTypeRef())?;
+            // SAFETY: the entry holds an object, which is retained here.
+            unsafe { CFType::wrap_under_get_rule(side) }.downcast::<CFNumber>()?.to_f64()
+        };
+        let (left, top) = (side("X")?, side("Y")?);
+        Some(Area { left, top, right: left + side("Width")?, bottom: top + side("Height")? })
+    };
     let is_shown =
         |window: &CFDictionary<CFString, CFType>| window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen"));
-    let windows = list.iter().filter(|window| is_ours(window));
-    windows.filter_map(|window| Some((number(&window, "kCGWindowNumber")?, is_shown(&window)))).collect()
+    let known = |window: &CFDictionary<CFString, CFType>| {
+        Some((number(window, "kCGWindowNumber")?.try_into().ok()?, area(window)?, is_shown(window)))
+    };
+    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).filter_map(|window| known(&window)).collect();
+    // An app also has windows that are never shown.
+    windows.sort_by_key(|(.., is_shown)| !is_shown);
+    windows
 }

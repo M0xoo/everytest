@@ -61,7 +61,7 @@ test('the tests of the example pass, two apps at once, and nothing of them is on
   const seen = await watch(terminal);
   // This one opens the menu of a button, which the next test is about.
   const { exitCode, said } = await check(EXAMPLES, 'notes.spec.ts', '--grep-invert=checks, chooses and slides', '--workers=2');
-  expect(said).toContain('6 passed');
+  expect(said).toContain('9 passed');
   expect(exitCode).toBe(0);
 
   const all = await seen();

@@ -65,6 +65,14 @@ test('uses web content', async ({ desktop }) => {
   await expect(page.getByRole('textbox', { name: 'Customer' })).toHaveValue('Ada B');
 });
 
+test('clicks a field of web content that does something then', async ({ desktop }) => {
+  const page = desktop.getByRole('document');
+  await page.getByRole('textbox', { name: 'Customer' }).click();
+  await expect(page.getByText('Who is it for?')).toBeVisible();
+  await desktop.type('Ada');
+  await expect(page.getByRole('textbox', { name: 'Customer' })).toHaveValue('Ada');
+});
+
 test('copies and pastes without the clipboard of the computer', async ({ desktop }) => {
   await desktop.getByPlaceholder('Copy from here').fill('oak');
   await desktop.press('Meta+a');

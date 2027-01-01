@@ -87,7 +87,7 @@ fn asks(paint: Paint, title: &str, more: &str, (wide, high): (f32, f32), answer:
     let said = col()
         .gap(6.0)
         .child(label(title, STRONG, paint.ink))
-        .child(text(more.to_owned()).font(BODY.lh(18.0)).color(paint.soft).wrap().selectable(true))
+        .child(text(more.to_owned()).font(BODY.lh(18.0)).color(paint.soft).wrap_anywhere().selectable(true))
         .child(row().pt(10.0).child(answer));
     col().size(wide, high).center().child(said.w(420.0f32.min(wide - 32.0)))
 }
@@ -138,7 +138,13 @@ fn sign(paint: Paint, tone: Tone) -> Option<El> {
 }
 
 fn signed(paint: Paint, said: &str, tone: Tone) -> El {
-    let said = text(said.to_owned()).font(BODY.lh(18.0)).color(colour(paint, tone)).wrap().selectable(true).grow(1.0).min_w(0.0);
+    let said = text(said.to_owned())
+        .font(BODY.lh(18.0))
+        .color(colour(paint, tone))
+        .wrap_anywhere()
+        .selectable(true)
+        .grow(1.0)
+        .min_w(0.0);
     let line = row().w_full().gap(8.0).items_start();
     match sign(paint, tone) {
         Some(sign) => line.child(el().pt(1.0).shrink().child(sign)).child(said),
@@ -240,7 +246,7 @@ impl Draw<'_> {
                                 text(field.text.clone())
                                     .font(BODY.lh(18.0))
                                     .color(paint.ink)
-                                    .wrap()
+                                    .wrap_anywhere()
                                     .selectable(true)
                                     .grow(1.0)
                                     .min_w(0.0),
@@ -441,7 +447,7 @@ impl Draw<'_> {
             .gap(8.0)
             .center_y()
             .shrink()
-            .child(text(question.clone()).font(BODY).color(paint.ink).wrap().max_w((self.wide - 200.0).max(80.0)))
+            .child(text(question.clone()).font(BODY).color(paint.ink).wrap_anywhere().max_w((self.wide - 200.0).max(80.0)))
             .child(go)
             .child(button(paint, "not-sure", "Cancel", None, "", false, |state, _| state.pages.sure = None))
     }

@@ -123,7 +123,7 @@ fn output(state: &State, paint: Paint) -> El {
         inside = inside.child(label(format!("The last {MOST} lines"), SMALL, paint.faint));
     }
     let last = state.output.lines().skip(lines.saturating_sub(MOST)).collect::<Vec<_>>().join("\n");
-    inside.child(text(last).font(MONO.lh(18.0)).color(paint.ink).w_full().wrap().selectable(true))
+    inside.child(text(last).font(MONO.lh(18.0)).color(paint.ink).w_full().wrap_anywhere().selectable(true))
 }
 
 /// What the steps alone do not say about how the test ended.
@@ -180,7 +180,7 @@ fn steps(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
                 .py(12.0)
                 .gap(12.0)
                 .fill(paint.red_back)
-                .child(text(sentence(state, test)).font(BODY).color(paint.ink).wrap().selectable(true))
+                .child(text(sentence(state, test)).font(BODY).color(paint.ink).wrap_anywhere().selectable(true))
                 .child(advice(state, paint, test)),
         );
     }
@@ -197,12 +197,14 @@ fn steps(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
                     .gap(8.0)
                     .items_start()
                     .child(el().pt(1.0).shrink().child(icon(Icon::Cross, paint.red)))
-                    .child(text(said).font(BODY.lh(18.0)).color(paint.soft).grow(1.0).min_w(0.0).wrap().selectable(true)),
+                    .child(
+                        text(said).font(BODY.lh(18.0)).color(paint.soft).grow(1.0).min_w(0.0).wrap_anywhere().selectable(true),
+                    ),
             );
         }
     }
     if let Some(note) = note(state, test) {
-        list = list.child(text(note).key("note").font(BODY).color(paint.soft).w_full().pl(40.0).pr(14.0).py(8.0).wrap());
+        list = list.child(text(note).key("note").font(BODY).color(paint.soft).w_full().pl(40.0).pr(14.0).py(8.0).wrap_anywhere());
     }
     if matches!(test.status, Status::Failed | Status::Aside | Status::New | Status::Stopped) {
         for (at, line) in left_over(state, test).into_iter().enumerate() {
@@ -247,7 +249,12 @@ fn step_row(state: &State, paint: Paint, test: &Test, step: &Step, now: f64, is_
     let is_told_inside = || test.steps.iter().any(|other| other.parent == step.id && other.error.is_some());
     if let Some(error) = step.error.as_deref().filter(|_| !is_told_inside()) {
         words = words.child(
-            text(words::failure(&step.title, error, None)).font(BODY.lh(18.0)).color(paint.soft).w_full().max_lines(6).wrap(),
+            text(words::failure(&step.title, error, None))
+                .font(BODY.lh(18.0))
+                .color(paint.soft)
+                .w_full()
+                .max_lines(6)
+                .wrap_anywhere(),
         );
     }
     let end = test.after(step, now);
@@ -279,16 +286,23 @@ fn failure(state: &State, paint: Paint, test: &Test, step: &Step) -> El {
                 .child(label(state.plain(test, step), STRONG.lh(18.0), paint.ink).grow(1.0).min_w(0.0))
                 .child(label(words::time(step.duration.unwrap_or_default()), SMALL.lh(18.0), paint.red).shrink()),
         )
-        .child(text(sentence(state, test)).font(BODY.lh(18.0)).color(paint.soft).w_full().mt(2.0).wrap().selectable(true));
+        .child(
+            text(sentence(state, test)).font(BODY.lh(18.0)).color(paint.soft).w_full().mt(2.0).wrap_anywhere().selectable(true),
+        );
     match state.fix(test) {
         Some(fix) => {
-            let old = text(fix.old.clone()).font(MONO.lh(20.0)).color(paint.faint).wrap().strike(0, fix.old.len(), None);
+            let old = text(fix.old.clone()).font(MONO.lh(20.0)).color(paint.faint).wrap_anywhere().strike(0, fix.old.len(), None);
             let new = coloured(paint, &fix.new, &crate::code::colour(&fix.new).pop().unwrap_or_default(), 1.0, None);
             inside = inside.child(el().key("gap").h(8.0)).child(old.key("old")).child(new.key("new"));
         }
         None => {
             inside = inside.child(
-                text(words::locator(&step.title).to_owned()).font(MONO.lh(18.0)).color(paint.faint).w_full().mt(6.0).wrap(),
+                text(words::locator(&step.title).to_owned())
+                    .font(MONO.lh(18.0))
+                    .color(paint.faint)
+                    .w_full()
+                    .mt(6.0)
+                    .wrap_anywhere(),
             );
         }
     }
@@ -300,7 +314,7 @@ fn failure(state: &State, paint: Paint, test: &Test, step: &Step) -> El {
                 .w_full()
                 .mt(6.0)
                 .max_lines(3)
-                .wrap()
+                .wrap_anywhere()
                 .key(format!("page-{at}")),
         );
     }
@@ -387,12 +401,12 @@ fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
                     paint,
                     line,
                     &source.colours[at],
-                    if is_later { 0.5 } else { 1.0 },
+                    if is_later { 0.8 } else { 1.0 },
                     wrong.clone().filter(|_| has_failed),
                 )
                 .w((wide - 48.0 - 66.0).max(60.0))
                 .shrink()
-                .wrap(),
+                .wrap_anywhere(),
             )
             .child(row().w(66.0).shrink().pr(14.0).justify_end().child(label(
                 time.map_or_else(String::new, |(took, _)| words::time(took)),
@@ -425,7 +439,7 @@ fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
                     .pt(8.0)
                     .pb(12.0)
                     .gap(8.0)
-                    .child(text(sentence(state, test)).font(BODY.lh(18.0)).color(paint.ink).wrap().selectable(true))
+                    .child(text(sentence(state, test)).font(BODY.lh(18.0)).color(paint.ink).wrap_anywhere().selectable(true))
                     .child(advice(state, paint, test)),
             );
         }

@@ -11,6 +11,8 @@ use std::{
 
 use everytest_language::Name;
 use everytest_protocol::phase;
+#[cfg(target_os = "linux")]
+use reqwest::Certificate;
 use reqwest::{Client, Method, NoProxy, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -203,23 +205,36 @@ impl Clients {
         if let Some(client) = self.known.borrow().get(&key) {
             return Ok(client.clone());
         }
-        let mut client =
-            Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
-        // Zero would be forever.
-        client = if idle.is_zero() { client.pool_max_idle_per_host(0) } else { client.pool_idle_timeout(idle) };
-        if is_plain {
-            client = client.tls_certs_only([]);
-        }
-        if !proxy.is_nothing() {
-            let [server, bypass, username, password] =
-                ["server", "bypass", "username", "password"].map(|name| proxy.field(name).as_text().cloned());
-            let mut proxy = reqwest::Proxy::all(&*server.unwrap_or_default()).map_err(failed)?;
-            if let Some(username) = username {
-                proxy = proxy.basic_auth(&username, &password.unwrap_or_default());
+        let make = || {
+            let mut client =
+                Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
+            // Zero would be forever.
+            client = if idle.is_zero() { client.pool_max_idle_per_host(0) } else { client.pool_idle_timeout(idle) };
+            if is_plain {
+                client = client.tls_certs_only([]);
             }
-            client = client.proxy(proxy.no_proxy(bypass.and_then(|bypass| NoProxy::from_string(&bypass))));
-        }
-        let client = client.build().map_err(failed)?;
+            if !proxy.is_nothing() {
+                let [server, bypass, username, password] =
+                    ["server", "bypass", "username", "password"].map(|name| proxy.field(name).as_text().cloned());
+                let mut proxy = reqwest::Proxy::all(&*server.unwrap_or_default()).map_err(failed)?;
+                if let Some(username) = username {
+                    proxy = proxy.basic_auth(&username, &password.unwrap_or_default());
+                }
+                client = client.proxy(proxy.no_proxy(bypass.and_then(|bypass| NoProxy::from_string(&bypass))));
+            }
+            Ok(client)
+        };
+        let client = make()?.build();
+        // A small container has no certificates. Like Node, EveryTest then takes those that Mozilla trusts.
+        #[cfg(target_os = "linux")]
+        let client = match client {
+            Err(_) => {
+                let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|root| Certificate::from_der(root).ok());
+                make()?.tls_certs_only(roots).build()
+            }
+            made => made,
+        };
+        let client = client.map_err(failed)?;
         self.known.borrow_mut().insert(key, client.clone());
         Ok(client)
     }

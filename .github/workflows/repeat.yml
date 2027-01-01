@@ -11,8 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 3fa28a45fcf79e40c648cdca6f3aaad1b85b5336 }
-          - { name: before, commit: 627db3bb98adb1156b92cdcbc2df6afec5a6e93b }
+          - { name: ours, commit: 7908c99406da1950b3e036a6b071a18a6fb6fb92 }
+          - { name: before, commit: d996a325bd195f9ecb41e884f728bddbda756db3 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

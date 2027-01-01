@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, room_in, session, session::Reply};
 use everytest_protocol::connection::PLACE;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -24,8 +24,10 @@ use tokio::{
 };
 
 use crate::{
+    about::About,
     files::{Draft, Pieces, compare, left},
     plugin::{apart, is_ours, locate},
+    tunnel::Doors,
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
@@ -53,6 +55,8 @@ struct Home {
     /// What tests changed since then, and went to the other computer.
     fetched: PathBuf,
     runs: PathBuf,
+    /// Says which agent has the ports of the other computer.
+    doors: PathBuf,
     /// Whether a run ends when whoever started it is gone.
     is_bound: bool,
 }
@@ -68,7 +72,7 @@ impl Home {
         let place = env::var(PLACE).ok().filter(|place| is_name(place)).map(|place| format!("-{place}")).unwrap_or_default();
         let base = home.join("everytest").join(project.key.clone() + &place);
         // Next to it is what EveryTest keeps itself.
-        let is_taken = ["runs", USED, SENT, FETCHED].contains(&project.name.to_lowercase().as_str());
+        let is_taken = ["runs", USED, SENT, FETCHED, DOORS].contains(&project.name.to_lowercase().as_str());
         let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
@@ -81,7 +85,15 @@ impl Home {
         let root = paths::canonical(&root).map_err(failed)?;
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
-        Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })
+        Ok(Self {
+            root,
+            directory,
+            sent: base.join(SENT),
+            fetched: base.join(FETCHED),
+            doors: base.join(DOORS),
+            runs,
+            is_bound: project.is_bound,
+        })
     }
 
     fn log(&self, run: &str) -> PathBuf {
@@ -126,6 +138,8 @@ impl Home {
 const SENT: &str = "sent.json";
 /// Which files it changed itself, that were fetched.
 const FETCHED: &str = "fetched.json";
+/// Which agent has the ports of the other computer.
+const DOORS: &str = "doors";
 /// Its time says when a project was last asked for.
 const USED: &str = "used";
 
@@ -133,7 +147,7 @@ fn listed(file: &Path) -> Vec<Entry> {
     fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
-fn logs(runs: &Path) -> Vec<PathBuf> {
+pub fn logs(runs: &Path) -> Vec<PathBuf> {
     let logs = fs::read_dir(runs).into_iter().flatten().flatten().map(|file| file.path());
     logs.filter(|path| path.extension().is_some_and(|extension| extension == "log")).collect()
 }
@@ -161,6 +175,8 @@ pub enum Act {
     Leave,
     /// Says whether another one of these is still running.
     Alone,
+    /// Says what there is to know about the machine, and then sends back what it gets.
+    About,
     /// Starts a plugin that came with EveryTest, and passes on what goes to it and comes from it.
     Plugin,
 }
@@ -168,7 +184,7 @@ pub enum Act {
 impl Act {
     /// How many bytes [`Act::Leave`] writes.
     pub const LAST_WORDS: usize = 300_000;
-    const ALL: [Self; 6] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::Plugin];
+    const ALL: [Self; 7] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::About, Self::Plugin];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -177,6 +193,7 @@ impl Act {
             Self::Silence => "silence",
             Self::Leave => "leave",
             Self::Alone => "alone",
+            Self::About => "about",
             Self::Plugin => "plugin",
         }
     }
@@ -195,6 +212,9 @@ pub async fn act(name: &str) -> Result<()> {
     println!("{GREETING}{{\"variables\":[]}}");
     let (mut stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
     let failed = |source| Error::Io { context: "the connection is gone".to_owned(), source };
+    if act == Act::About {
+        println!("{}", serde_json::to_string(&About::here()).map_err(|error| Error::Setup(error.to_string()))?);
+    }
     match act {
         Act::Leave => {
             stdout.write_all(&vec![b'x'; Act::LAST_WORDS]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -213,7 +233,7 @@ pub async fn act(name: &str) -> Result<()> {
         Act::Silence => {
             let _ = std::io::copy(&mut stdin, &mut std::io::sink());
         }
-        Act::Echo | Act::Serve | Act::Plugin => {
+        Act::Echo | Act::About | Act::Serve | Act::Plugin => {
             let mut buffer = vec![0; 64 * 1024];
             while let Ok(count @ 1..) = std::io::Read::read(&mut stdin, &mut buffer) {
                 stdout.write_all(&buffer[..count]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -273,7 +293,10 @@ fn beside_us(name: &str) -> std::result::Result<Child, String> {
 
 /// Does what the other side orders, over stdin and stdout, until it hangs up.
 async fn serve() -> Result<()> {
-    let hello = Hello { variables: env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect() };
+    let hello = Hello {
+        variables: env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect(),
+        room: env::home_dir().and_then(|home| room_in(&home)),
+    };
     let hello = serde_json::to_string(&hello).map_err(|error| Error::Setup(error.to_string()))?;
     println!("{GREETING}{hello}");
     let (outbox, mut outgoing) = mpsc::channel::<(Answer, Vec<u8>)>(16);
@@ -295,7 +318,8 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
+        let mut agent =
+            Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, doors: None, outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -327,6 +351,8 @@ struct Agent {
     changed: Vec<Entry>,
     /// The file that is arriving, and which of the expected ones it is.
     draft: Option<(usize, Draft)>,
+    /// The ports of the other computer that are open here.
+    doors: Option<Doors>,
     outbox: Outbox,
 }
 
@@ -378,6 +404,24 @@ impl Agent {
                 });
                 let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
                 self.draft = written.map(|draft| (index, draft));
+            }
+            Order::Open(ports) => {
+                let outbox = self.outbox.clone();
+                let (sender, mut pieces) = mpsc::channel(16);
+                tokio::spawn(async move {
+                    while let Some((piece, bytes)) = pieces.recv().await {
+                        let _ = outbox.send((Answer::App(piece), bytes)).await;
+                    }
+                });
+                self.doors = None;
+                let (doors, unsure) = Doors::open(&ports, &self.home()?.doors, sender).await?;
+                self.doors = Some(doors);
+                self.answer(Answer::Open(unsure)).await;
+            }
+            Order::App(piece) => {
+                if let Some(doors) = &self.doors {
+                    doors.tunnel.take(piece, bytes);
+                }
             }
             Order::Run { run, from, options, tells } => {
                 let home = self.home()?;
@@ -508,11 +552,12 @@ fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
 async fn follow(log: PathBuf, from: usize, outbox: Outbox) {
     let Ok(file) = File::open(&log) else { return };
     let mut lines = Lines::new(file);
-    let (mut line, mut seen, mut is_over) = (String::new(), 0, false);
+    let (mut line, mut seen, mut is_over) = (Vec::new(), 0, false);
     loop {
-        match lines.read_line(&mut line) {
-            Ok(1..) if line.ends_with('\n') => {
-                let reply = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
+        // As bytes, as what is there may end in the middle of a character.
+        match lines.read_until(b'\n', &mut line) {
+            Ok(1..) if line.ends_with(b"\n") => {
+                let reply = serde_json::from_slice::<serde_json::Value>(&line).unwrap_or_default();
                 line.clear();
                 let is_last = reply.get("finished").is_some();
                 seen += 1;
@@ -600,5 +645,25 @@ mod tests {
         forget_unused(&projects, UNUSED);
         assert!(!busy.exists());
         fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_rest_of_a_character() {
+        let log = env::temp_dir().join(format!("everytest-half-{}.log", std::process::id()));
+        let mark = File::create(session::mark(&log)).unwrap();
+        mark.lock().unwrap();
+        let line = "{\"output\":{\"out\":\"\u{203a}\"}}\n";
+        let (half, rest) = line.as_bytes().split_at(line.find('\u{203a}').unwrap() + 1);
+        let mut file = File::create(&log).unwrap();
+        file.write_all(half).unwrap();
+        let (outbox, mut said) = mpsc::channel(4);
+        tokio::spawn(follow(log.clone(), 0, outbox));
+        sleep(LOOK * 10).await;
+        file.write_all(rest).unwrap();
+        let Some((Answer::Reply(reply), _)) = said.recv().await else { panic!("it says nothing") };
+        assert_eq!(reply["output"]["out"], "\u{203a}", "{reply}");
+        mark.unlock().unwrap();
+        fs::remove_file(session::mark(&log)).unwrap();
+        fs::remove_file(log).unwrap();
     }
 }

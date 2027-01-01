@@ -54,7 +54,7 @@ pub fn meant(
     }
 
     let has_key = has_key || of("--key").is_some();
-    let mut meant = Meant { directory: project, ..Meant::default() };
+    let mut meant = Meant { directory: project.clone(), ..Meant::default() };
     let mut said = Map::new();
     let (mut idle, mut cloud) = (Vec::new(), Vec::new());
     for (name, value) in &words {
@@ -85,11 +85,16 @@ pub fn meant(
                 _ => return Err(Error::Setup(format!("Cypress tests cannot run in {text} yet, only in Chrome and Chromium"))),
             },
             "--reporter" if text == "spec" => meant.args.extend(["--reporter".into(), "list".into()]),
-            "--component" => return Err(Error::Setup("component tests of Cypress are not supported yet".into())),
+            "--reporter" if is_of_project(root, text) => drop(said.insert("reporter".to_owned(), text.into())),
+            "--reporter-options" => drop(said.insert("reporterOptions".to_owned(), text.into())),
+            "--component" => drop(said.insert("component".to_owned(), true.into())),
             "--no-exit" => return Err(Error::Setup("--no-exit is not supported: a run always ends".into())),
+            "--headless" if words.iter().any(|(one, _)| one == "--headed") => {
+                return Err(Error::Setup("give either --headed or --headless, not both".into()));
+            }
             // That is how it is here.
             "--e2e" | "--headless" | "--no-runner-ui" | "--posix-exit-codes" => {}
-            "--port" | "--runner-ui" | "--reporter-options" => idle.push(name.as_str()),
+            "--port" | "--runner-ui" => idle.push(name.as_str()),
             "--parallel" | "--key" | "--group" | "--tag" | "--ci-build-id" | "--auto-cancel-after-failures" => {
                 cloud.push(name.as_str())
             }
@@ -114,6 +119,13 @@ pub fn meant(
 /// What goes to the project's settings, if the option was given.
 pub fn settings(given: Option<&str>) -> Option<(String, Value)> {
     Some(("cypress".to_owned(), serde_json::from_str(given?).ok()?))
+}
+
+/// Whether a reporter is a file or a package of the project, and none of EveryTest's.
+fn is_of_project(root: &Path, name: &str) -> bool {
+    name.starts_with('.')
+        || root.join(name).is_file()
+        || root.ancestors().any(|folder| folder.join("node_modules").join(name).is_dir())
 }
 
 fn is_setting(text: &str) -> bool {
@@ -182,6 +194,8 @@ mod tests {
             ["--config", "other.config.js", "-q", "--cypress", r#"{"configFile":"other.config.js"}"#]
         );
         assert_eq!(args("--reporter spec -q"), ["--reporter", "list", "-q"]);
+        assert_eq!(args("-r ./mine.js -o a=1"), ["--cypress", r#"{"reporter":"./mine.js","reporterOptions":"a=1"}"#]);
+        assert_eq!(args("--reporter junit"), ["--reporter", "junit"]);
         assert_eq!(args("-x a=1"), ["--cypress", r#"{"expose":"a=1"}"#]);
     }
 
@@ -204,8 +218,14 @@ mod tests {
     }
 
     #[test]
+    fn component_tests() {
+        let meant = asked("--component --config-file react.config.js").unwrap().unwrap();
+        assert!(meant.args.iter().any(|one| one.to_string_lossy().contains(r#""component":true"#)));
+    }
+
+    #[test]
     fn what_cannot_be() {
-        for line in ["--component", "--no-exit", "--browser firefox", "-b /opt/chrome"] {
+        for line in ["--no-exit", "--browser firefox", "-b /opt/chrome", "--headed --headless"] {
             assert!(asked(line).is_err(), "{line}");
         }
     }

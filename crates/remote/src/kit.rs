@@ -95,7 +95,8 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, example.replace("NAME", &name)));
     written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
     let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
-    let shown = shown.display();
+    // With `/` on Windows too: in the config, `\t` would be a tab.
+    let shown = shown.display().to_string().replace(std::path::MAIN_SEPARATOR, "/");
     if kind == fixture::KIND {
         println!(
             "  {shown} lets tests write and read the files of a folder. Change `actions` in it, and see whether it still works:\n"

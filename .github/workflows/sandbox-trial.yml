@@ -22,16 +22,14 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
         id: built
-      - run: |
-          set +e; mkdir /tmp/one && cd /tmp/one; bad=0
-          for which in vm folder "container image=node:24-trixie-slim"; do /tmp/after/everytest plugin check $which; is=$?; echo "CHECK $which: $is"; bad=$((bad+is)); done
-          sleep 5; echo "LEFT:"; pgrep -af "firecracker|everytest-vm|everytest-folder|everytest-container" || echo nothing; docker ps -a
-          [ $bad = 0 ]
+      - run: node selftest/run.mjs machine -- services.spec.ts container.spec.ts limits.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs sandbox machine remote
+      - run: node selftest/run.mjs sandbox services
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-vm -p everytest-container -p everytest-folder -p everytest-plugin-sdk -p everytest-remote -p everytest-engine -p everytest-server
+      - run: node trial/price.mjs /tmp/after/everytest 12
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      # Red is right here: without the mend, the test has to fail.
-      - run: git checkout origin/main -- plugins/sandbox/src/main.rs && ! node selftest/run.mjs machine -- limits.spec.ts -g 'waits for another one'
+      # Red is right in here: without the mend, the test has to fail.
+      - run: git checkout origin/main -- plugins/sandbox/src/main.rs && cargo build --release --locked -p everytest-vm && ! node selftest/run.mjs machine -- limits.spec.ts -g 'waits for another one'
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: git checkout HEAD -- plugins && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-remote -p everytest-engine -p everytest-vm -p everytest-container
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

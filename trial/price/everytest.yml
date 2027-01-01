@@ -1,0 +1,14 @@
+sandbox:
+  machine: { plugin: container, image: "node:24-trixie-slim", memory: 4096 }
+  services:
+    db: { postgres: 17 }
+  setup:
+    - run: npm install --no-audit --no-fund pg && npx -y playwright@1.66.1 install --with-deps chromium-headless-shell > /dev/null 2>&1
+      when: [package.json]
+  app:
+    run: node server.mjs
+    ready: "http://127.0.0.1:{port}/ready"
+  env:
+    APP: "{app.url}"
+    PASSED: "{db.url}"
+    WAY: passed

@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. What is described here works, and can still change.
+> This is new and can still change.
 
 A server is one program and one file. In an empty folder, on the computer where it will run:
 

@@ -59,12 +59,6 @@ test.use({ desktopOptions: { app: 'build/Notes.exe' } });
 
 The apps run on a desktop of their own that nobody sees, so there is no `shown`, and double clicks, dragging and context menus work without it. What an app drags for other apps to take cannot be dropped, and shortcuts with the Windows key are refused. Somebody has to be signed in: a service or an SSH session has no desktop.
 
-To build only what works on Windows so far:
-
-```sh
-cargo build --release -p everytest -p everytest-chromium -p everytest-desktop
-```
-
 It is tested on Windows Server 2025, with Windows Forms, WPF and Notepad. Other kinds of apps are not tested yet.
 
 ## On Linux

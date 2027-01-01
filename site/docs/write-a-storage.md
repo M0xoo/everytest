@@ -3,7 +3,7 @@ title: Write a storage
 description: Keep what a server of EveryTest knows in a place of your own, such as the database your company runs already.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A storage keeps the accounts, teams, projects, keys and runs of an [`everytest server`](/docs/server/), and its files, such as pictures. The one that comes with EveryTest writes all of it to an SQLite file. Yours can use any database that can change several entries together. A plugin can also be only for the [files](#only-the-files).
 

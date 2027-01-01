@@ -3,7 +3,7 @@ title: Write a way to sign in
 description: Let people sign in to a server of EveryTest with whatever knows them already.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 People sign in to an [`everytest server`](/docs/server/) in their browser. The plugin `oauth` does that with GitHub, GitLab, Google, Microsoft and every other service that speaks OAuth 2. For anything else, such as SAML or a page of your own, write a plugin.
 

@@ -5,7 +5,7 @@ description: Let everytest.yml start a machine of your own for each run, such as
 
 > This is not in a release yet.
 
-With an [`everytest.yml`](/docs/everytest-yml/), a run can have a machine that is started for it alone. `vm` is ours. Yours is a program that starts such a machine, is the way to it, and leaves nothing of it behind.
+With an [`everytest.yml`](/docs/everytest-yml/), a run can have a machine that is started for it alone. `vm` and `container` are ours. Yours is a program that starts such a machine, is the way to it, and leaves nothing of it behind.
 
 ## Start from one that works
 
@@ -53,12 +53,13 @@ Your plugin is a [connection](/docs/write-a-connection/) that also starts the ma
 
 **`close` takes all of it away:** the programs, the files and what else you made for it. Answer when nothing is left. EveryTest waits 5 seconds for that, so go on by yourself if it takes longer. Do the same when stdin ends, as after a crash nobody sends `close`.
 
-A `call` can have two more actions. Answer those you do not have with the code `unsupported`:
+A `call` can have three more actions. Answer those you do not have with the code `unsupported`:
 
 | `action` | `params` | What to do |
 |---|---|---|
 | `check` | None | Say whether this computer can start your machines. If not, fail with the reason and the code `invalid` |
 | `keep` | `{ "name": "a-1" }` | Save the machine under that name, and end it. The session is only closed after that |
+| `reach` | `{ "ports": [40865] }` | Say which [services](#services) your machine reaches by itself |
 
 ### Machines that are kept
 
@@ -76,6 +77,17 @@ A setup such as `npm ci` takes long, so EveryTest does it once and keeps the mac
 ```
 
 Two runs can also keep the same name at once. Give the name only to a copy that is whole, and let the later one win. Nobody tells you when a kept machine is no longer needed: remove those that nothing began from for some days.
+
+### Services
+
+The [services](/docs/everytest-yml/#services) of a project run beside the machine, on ports of 127.0.0.1 of this computer. Before the tests, `reach` has those ports. Answer with the places of those that your machine reaches by itself:
+
+```json
+{ "id": 9, "method": "call", "session": 3, "action": "reach", "params": { "ports": [40865] } }
+{ "id": 9, "result": { "places": { "40865": "172.17.0.3:5432" } } }
+```
+
+The tests still use 127.0.0.1:40865. EveryTest passes on the others, and all if you answer `unsupported`, through your `write` and `data`. That takes longer, and works with the network off.
 
 ### A place that stays
 

@@ -11,12 +11,12 @@ use std::{
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random, trusted};
 use mongodb::{
     Client, Database,
     bson::{Document, doc, from_slice, to_vec},
     error::{Error, ErrorKind, WriteFailure},
-    options::ClientOptions,
+    options::{ClientOptions, Tls},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -127,6 +127,11 @@ async fn connect(address: &str, name: &str) -> Result<Client> {
     let place = place.rsplit(['@', '/']).next().unwrap_or_default();
     let failed = |error: Error| PluginError::invalid(format!("no connection to {place}: {}", told(&error).message));
     let mut options = ClientOptions::parse(address).await.map_err(failed)?;
+    if let Some(Tls::Enabled(tls)) = &mut options.tls
+        && tls.ca_file_path.is_none()
+    {
+        tls.ca_file_path = trusted().map_err(PluginError::internal)?;
+    }
     options.app_name = Some(name.to_owned());
     options.server_selection_timeout.get_or_insert(CONNECTS_WITHIN);
     let client = Client::with_options(options).map_err(failed)?;

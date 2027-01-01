@@ -11,7 +11,7 @@ use std::{
 use everytest_protocol::{
     ErrorCode, Method, SessionId,
     connection::{DATA, Data, ENDED, PLACE, SAID, START, STAYS, Said, Start, Target},
-    from_json,
+    from_json, program,
 };
 use tokio::{
     process::Command,
@@ -249,7 +249,7 @@ struct Process {
 }
 
 async fn processes() -> Answer<Vec<Process>> {
-    let listed = Command::new("ps").args(["-axo", "pid=,ppid=,stat=,comm="]).output().await;
+    let listed = program::output(Command::new("ps").args(["-axo", "pid=,ppid=,stat=,comm="])).await;
     let listed = listed.map_err(|error| format!("cannot list the processes: {error}"))?;
     let read = |line: &str| {
         let mut parts = line.split_whitespace();

@@ -569,7 +569,12 @@ fn run_row(state: &State, paint: Paint, run: &Run, wide: f32) -> El {
         .gap(8.0)
         .center_y()
         .min_w(0.0)
-        .child(label(&*run.project, BODY, paint.ink).shrink().max_w(wide * 0.3))
+        .child(
+            label(&*run.project, BODY, paint.ink)
+                .shrink()
+                .min_w((run.project.chars().count() as f32 * 7.0).min(wide * 0.3))
+                .max_w(wide * 0.3),
+        )
         .child(label(branch, BODY, paint.soft).min_w(0.0));
     let mut inside = row().child(label(run.number.to_string(), BODY, paint.faint).w(36.0).shrink());
     inside = if goes_on {

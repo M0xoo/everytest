@@ -95,7 +95,9 @@ export async function serve(shape: Shape, more: string | ((folder: string, table
   mkdirSync(results, { recursive: true });
   const folder = mkdtempSync(join(results, 'server-'));
   const kept = shape === 'aws' ? await place() : undefined;
-  const env = { STAND_IN_SECRET: SECRET, ...kept?.env };
+  // All that it asks is on this computer, where no proxy leads. Nobody listens at this one.
+  const nowhere = 'http://127.0.0.1:1';
+  const env = { STAND_IN_SECRET: SECRET, HTTP_PROXY: nowhere, http_proxy: nowhere, NO_PROXY: '', no_proxy: '', ...kept?.env };
   const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
   const rest = typeof more === 'string' ? more : await more(folder, kept?.name);
   writeFileSync(
@@ -202,12 +204,27 @@ export interface Somebody {
   ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
 }
 
+/** Signs somebody in on the pages of the server, and answers their token. */
+async function signIn(server: Server, name: string): Promise<string> {
+  const visit = (url: string, headers: Record<string, string> = {}) => fetch(url, { redirect: 'manual', headers });
+  const left = await visit(`${server.address}/v1/sign-in/stand-in?page=/`);
+  const agreed = await visit(left.headers.get('location')!, { 'x-person': name });
+  const back = await visit(agreed.headers.get('location')!, { cookie: left.headers.get('set-cookie')!.split(';')[0] });
+  return back.headers.get('set-cookie')!.match(/=([^;]+)/)![1];
+}
+
 /** Signs somebody in with the command, and goes on with their token. */
 export async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
-  const somebody = person(name);
-  const { exitCode, stderr } = await somebody.run(['login'], { EVERYTEST_SERVER: server.address });
-  expect(exitCode, stderr).toBe(0);
-  const token = somebody.token(server.address)!;
+  let token: string;
+  if (process.platform === 'win32') {
+    // There the command opens the browser of the system, and nothing can take its place.
+    token = await signIn(server, name);
+  } else {
+    const somebody = person(name);
+    const { exitCode, stderr } = await somebody.run(['login'], { EVERYTEST_SERVER: server.address });
+    expect(exitCode, stderr).toBe(0);
+    token = somebody.token(server.address)!;
+  }
   const authorization = `Bearer ${token}`;
   const ask = async (method: string, path: string, data?: object) => {
     const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });

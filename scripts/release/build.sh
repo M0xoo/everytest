@@ -24,7 +24,7 @@ export RUSTFLAGS="${RUSTFLAGS:-} $flags --remap-path-prefix=$here=everytest --re
 # Such a build can get those for other systems from its release. Without a tag it is a preview of its commit.
 version=$(node scripts/release/workspace.mjs version)
 if [ "${GITHUB_REF_NAME:-}" != "v$version" ] && ! git tag --points-at HEAD | grep -qx "v$version"; then
-  version=$version-preview.$(git rev-parse HEAD | cut -c 1-8)
+  version=$version-preview.7b7bf5f8
 fi
 export EVERYTEST_RELEASE="$version"
 # shellcheck disable=SC2046,SC2086 # one option per program

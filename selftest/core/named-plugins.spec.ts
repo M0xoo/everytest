@@ -207,6 +207,7 @@ for (const [action, step, where] of [
   test(`a browser that refuses \`${action}\` fails the test that needs it`, async ({ project }) => {
     const program = browser(`{ ask(m) { if (!is(m, '${action}')) return true; send({ id: m.id, error: { code: 'unsupported', message: 'not here' } }); return false; } }`);
     const sha256 = createHash('sha256').update(program).digest('hex');
+    project.env.CI = '1';
     const body = (steps: string) => `async ({ page }) => { ${steps} await page.goto('about:blank'); }`;
     project.write({
       'tools/browser.mjs': program,

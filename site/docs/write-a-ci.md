@@ -3,7 +3,7 @@ title: Write a way in for CI
 description: Let the jobs of any CI service send their runs to a server of EveryTest, without a key that somebody has to keep.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A CI service can give each job a token that says which repository it belongs to. An [`everytest server`](/docs/server/) asks a plugin whether such a token is a true one. The plugin `oidc` does that for GitHub Actions, GitLab and every other service that speaks OpenID Connect. For anything else, write a plugin.
 

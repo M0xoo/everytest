@@ -3,7 +3,7 @@ title: everytest.yml
 description: One file that says what your tests need, so that they run the same on a laptop, on another machine and in CI.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 Put the file next to your project:
 

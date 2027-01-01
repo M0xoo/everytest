@@ -3,7 +3,7 @@ title: Write a plugin for machines
 description: Let a server of EveryTest start machines for its runs in a place of your own, such as your cloud or a rack in the office.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 With `everytest check --on everytest`, tests run on a machine that your [server](/docs/server/) starts for them and stops afterwards. The server decides who gets one, for how long, and in which order. Your plugin starts and stops them, and is the way to each.
 

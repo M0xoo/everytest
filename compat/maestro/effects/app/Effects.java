@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.location.LocationManager;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -18,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -35,6 +37,7 @@ public class Effects extends Activity {
   private final JSONObject state = new JSONObject();
   private long touched;
   private long lifted;
+  private long rested;
 
   private void tell(String name, Object value) {
     try {
@@ -177,8 +180,41 @@ public class Effects extends Activity {
     }
     ScrollView page = new ScrollView(this);
     page.addView(list);
-    page.setOnScrollChangeListener((view, x, y, oldX, oldY) -> tell("scrolled", Math.round(y / dp)));
-    setContentView(page);
+    page.setOnScrollChangeListener(
+        (view, x, y, oldX, oldY) -> {
+          rested = SystemClock.elapsedRealtime();
+          tell("scrolled", Math.round(y / dp));
+        });
+    boolean ticks = getIntent().hasExtra("ticks");
+    if (!ticks && !getIntent().hasExtra("flashes")) {
+      setContentView(page);
+      return;
+    }
+    FrameLayout all = new FrameLayout(this);
+    all.addView(page);
+    TextView clock = new TextView(this);
+    clock.setPadding((int) (200 * dp), (int) (36 * dp), 0, 0);
+    all.addView(clock, new FrameLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    setContentView(all);
+    all.post(
+        new Runnable() {
+          private int ticked;
+
+          @Override
+          public void run() {
+            ticked++;
+            if (ticks) clock.setText("Tick " + ticked);
+            all.setBackgroundColor(Color.HSVToColor(new float[] {ticked * 49 % 360, 0.5f, 1}));
+            all.postDelayed(this, 100);
+          }
+        });
+  }
+
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent event) {
+    if (event.getAction() == MotionEvent.ACTION_DOWN) tell("waited", rested != 0 && SystemClock.elapsedRealtime() - rested > 24_000);
+    if (event.getAction() == MotionEvent.ACTION_UP) rested = SystemClock.elapsedRealtime();
+    return super.dispatchTouchEvent(event);
   }
 
   @Override

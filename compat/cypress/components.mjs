@@ -36,7 +36,7 @@ const MISSING = ['cypress/vue2', 'cypress/angular', 'cypress/angular-signals', '
 /** What stands for `cypress/react` and its like. The names in it differ between versions of Cypress. */
 const mountFor = (name, { root, major }) => {
   if (MISSING.includes(name)) throw new Error(`component tests with \`${name}\` are not supported yet`);
-  if (name === 'cypress/vue') return inSlashes(join(MOUNTS, 'vue.js'));
+  if (name === 'cypress/vue') return inSlashes(join(MOUNTS, major < 14 ? 'vue-13.js' : 'vue-14.js'));
   if (name !== 'cypress/react' && name !== 'cypress/react18') return null;
   if ((majorOf(root, 'react-dom') ?? 18) < 18) throw new Error('component tests with React 17 and older are not supported yet');
   return inSlashes(join(MOUNTS, major < 14 ? 'react-13.js' : 'react-14.js'));

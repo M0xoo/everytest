@@ -55,7 +55,12 @@ async function everytest() {
     const line = `line ${index + 1}, `;
     const one = await check(`line-${index + 1}`, words, 60);
     if (!one) unfinished.push(`line ${index + 1} of the options`);
-    else others.push({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${line}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${line}${entry.title}` })), told: [] });
+    else others.push({ ...named(line, one), told: [] });
+  }
+  for (const name of COMPONENTS) {
+    const one = await check(name, asComponents(name), 90, join(directory, 'components'));
+    if (!one) unfinished.push(`the component tests with ${name}`);
+    else others.push(named(`${name}: `, one));
   }
   if (all) return others.reduce(joined, all);
   console.log('EveryTest did not finish: now each file on its own');
@@ -74,7 +79,11 @@ async function everytest() {
   }
   return others.reduce(joined, whole);
 }
-const joined = (all, more) => (more ? { ...all, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
+/** The projects with component tests. */
+const COMPONENTS = ['react', 'vue', 'broken'];
+const asComponents = (name) => ['--component', '--config-file', `${name}.config.js`];
+const named = (prefix, one) => ({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${prefix}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${prefix}${entry.title}` })) });
+const joined = (all, more) => (more ? { ...all, effects: { ...more.effects, ...all.effects }, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
 const unfinished = [];
 
 async function check(name, files, seconds, project = directory) {
@@ -178,6 +187,11 @@ writeFileSync(opens, opening);
 
 plant();
 const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
+for (const [name, file] of [['react', 'react/effects.cy.jsx'], ['vue', 'vue/effects.cy.js']]) {
+  const one = await check(`planted-${name}`, [...asComponents(name), file], 60, join(directory, 'components'));
+  for (const [test, end] of one?.tests ?? []) idle.tests.set(`${name}: ${test}`, end);
+  Object.assign(idle.effects, one?.effects);
+}
 
 /** What differs from run to run in Cypress itself, and its links to its own pages, which EveryTest leaves out. */
 const settled = (value) =>
@@ -215,7 +229,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
-const names = new Map([...theirs.tests.keys()].map((name) => [`${/^line \d+, /.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
+const names = new Map([...theirs.tests.keys()].map((name) => [`${/^(line \d+, |\w+: )/.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
 for (const [key, facts] of theirSight) {
   const name = names.get(key.replace(/ #\d+$/, '')) ?? key;
   const others = mySight.get(key);
@@ -231,11 +245,16 @@ for (const key of mySight.keys()) if (!theirSight.has(key)) differ(key, 'only Ev
 
 
 // Whether both ended the same says little about a command that changes something: the application has to have seen the same.
-const EFFECTS = 'effects.cy.js › ';
+const EFFECTS = /^(?:(\w+): )?effects\.cy\.jsx? › (.+) › (.+)$/;
+/** The command that a test is about, with its framework. */
+const aboutOf = (name) => {
+  const [, framework, command, title] = EFFECTS.exec(name) ?? [];
+  return command && { command: [framework, command].filter(Boolean).join('-'), title };
+};
 const proven = new Map();
 for (const name of theirs.tests.keys()) {
-  if (!name.startsWith(EFFECTS)) continue;
-  const [command, title] = name.slice(EFFECTS.length).split(' › ');
+  if (!aboutOf(name)) continue;
+  const { command, title } = aboutOf(name);
   const [cypress, everytest, without] = [theirs, mine, idle].map(({ effects }) => JSON.stringify(effects[`${command}-${title}`]));
   if (cypress === undefined) differ(name, 'the application saw nothing of it in Cypress');
   else if (cypress !== everytest) differ(name, `has another effect\n      ${apart(cypress, everytest)}`);
@@ -288,7 +307,7 @@ const same = [...theirs.tests.keys()].filter((name) => !differs.has(name)).lengt
 const judged = [...theirs.tests].filter(([name, { state }]) => mine.tests.get(name)?.state === state).length;
 console.log(`Cypress ${theirs.version}: ${total} tests, ${judged} end the same, ${same} also say and see the same (${wordings} fail with other words)`);
 const byEffect = [...proven.values()].filter(Boolean).length;
-const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !Object.values(watched).flat().includes(name) && !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
+const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !Object.values(watched).flat().includes(name) && !proven.get(aboutOf(name)?.command) && mine.tests.get(name)?.state === state).length;
 console.log(`proven by effect: ${byEffect} of ${proven.size} commands that change something`);
 for (const [file, names] of Object.entries(watched)) console.log(`${WATCHED[file]}: ${names.filter((name) => !differs.has(name)).length} of ${names.length} tests end the same with the same effect`);
 console.log(`same verdict only: ${verdictOnly} tests`);

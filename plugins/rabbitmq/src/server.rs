@@ -16,7 +16,7 @@ use amqprs::{
     tls::TlsAdaptor,
 };
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, Message, STARTS, Server, random};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, Message, STARTS, Server, random, trusted};
 use percent_encoding::percent_decode_str;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
@@ -108,7 +108,8 @@ async fn connect(address: &Url, space: &str, name: &str) -> Result<Connection> {
     let mut arguments = OpenConnectionArguments::new(host, port.parse().unwrap_or_default(), &user, &password);
     arguments.virtual_host(space).connection_name(name);
     if address.scheme() == "amqps" {
-        let tls = TlsAdaptor::without_client_auth(None, host.to_owned()).map_err(|error| failed(error.to_string()))?;
+        let tls = trusted().and_then(|trusted| TlsAdaptor::without_client_auth(trusted.as_deref(), host.to_owned()));
+        let tls = tls.map_err(|error| failed(error.to_string()))?;
         arguments.tls_adaptor(tls);
     }
     let opened = timeout(CONNECTS_WITHIN, Connection::open(&arguments)).await;

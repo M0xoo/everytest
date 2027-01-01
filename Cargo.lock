@@ -1405,7 +1405,10 @@ dependencies = [
 name = "everytest-service-sdk"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "everytest-plugin-sdk",
+ "rustls",
+ "rustls-native-certs",
  "serde_json",
  "tokio",
 ]

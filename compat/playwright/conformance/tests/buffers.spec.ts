@@ -42,3 +42,12 @@ test('a buffer stays the same one', () => {
     expect([keeper.is(buffer), keeper.give() === buffer, NodeBuffer.isBuffer(keeper.give())]).toEqual([true, true, true]);
   }
 });
+
+test('parts of a buffer are there at once, also in a function that Node calls', () => {
+  const hex = (buffer: Buffer) => buffer.subarray(1, 3).map((byte, at) => byte + at).toString('hex');
+  expect(hex(made(4))).toBe('0102');
+  const heard: string[] = [];
+  const tell = inNode('(listener, buffer) => { listener(buffer); }') as (listener: (buffer: Buffer) => void, buffer: Buffer) => void;
+  tell((buffer) => heard.push(hex(buffer)), made(4));
+  expect(heard).toEqual(['0102']);
+});

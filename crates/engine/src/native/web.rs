@@ -245,6 +245,11 @@ impl Host for Bytes {
         Box::pin(std::future::ready(outcome))
     }
 
+    /// Its methods answer at once, also where Node is asked.
+    fn takes_time(&self, _: &str) -> bool {
+        false
+    }
+
     fn describe(&self) -> String {
         String::from_utf8_lossy(&self.content()).into_owned()
     }

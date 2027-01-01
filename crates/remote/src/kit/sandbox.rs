@@ -133,6 +133,7 @@ async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
     if !can_keep {
         return Ok("it has no `keep`, so every run does the setup".into());
     }
+    let mut now = String::new();
     for _ in 0..2 {
         let look = format!("{HOME}; mkdir -p {folder}; cat {folder}/kept 2>&1; echo changed > {folder}/kept");
         let (room, seen) = rooms.start(Some(&name), &look).await?;
@@ -143,10 +144,11 @@ async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
         if !seen.contains("setup") {
             return Err(format!("with `{FROM}`, a file from before `keep` was not there"));
         }
-        if !seen.starts_with(&home) {
-            let now = seen.lines().next().unwrap_or_default();
-            return Err(format!("its home was {} and is {now} now, so the setup runs again each time", home.trim_end()));
-        }
+        now = seen.lines().next().unwrap_or_default().to_owned();
+    }
+    let was = home.trim_end();
+    if now != was {
+        return Err(format!("its home was {was} and is {now} now, so the setup runs again each time"));
     }
     Ok(String::new())
 }

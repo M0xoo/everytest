@@ -14,7 +14,7 @@ use tokio::process::Command;
 
 pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
 
-use crate::worker::{PageView, Step, SubjectView, Test, TestResult};
+use crate::worker::{FromWorker, PageView, Screen, Step, StepBegan, StepEnded, SubjectView, Test, TestResult};
 
 pub fn listed(test: &Test, project: &str) -> Listed {
     Listed {
@@ -54,6 +54,21 @@ pub fn of_subject(subject: &mut SubjectView) -> Seen {
     }
 }
 
+/// What a worker tells of a test while it runs, if this is about that.
+pub fn meanwhile(test: &str, message: FromWorker) -> Option<Event> {
+    let test = test.to_owned();
+    Some(match message {
+        FromWorker::StepBegan(StepBegan { step, parent, title, kind, start, .. }) => {
+            Event::StepBegan { test, step, parent, title, kind, start, file: None, line: None }
+        }
+        FromWorker::StepEnded(StepEnded { step, duration, error, kept, .. }) => {
+            Event::StepEnded { test, step, duration, title: None, error, kept }
+        }
+        FromWorker::Screen(Screen { at, picture, .. }) => Event::Screen { test, at, shows: Shown::Picture(picture) },
+        _ => return None,
+    })
+}
+
 /// What happened in a test whose worker only tells it at the end, in the order it did.
 pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
     fn add(test: &str, steps: &[Step], parent: u64, last: &mut u64, events: &mut Vec<Event>) {
@@ -78,7 +93,9 @@ pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
         }
     }
     let mut events = Vec::new();
-    add(test, &result.steps, 0, &mut 0, &mut events);
+    if !result.is_told {
+        add(test, &result.steps, 0, &mut 0, &mut events);
+    }
     let views = result.page.as_deref_mut().map(of_page).into_iter().chain(result.views.iter_mut().map(of_subject));
     events.extend(views.map(|view| Event::Seen { test: test.to_owned(), view }));
     events

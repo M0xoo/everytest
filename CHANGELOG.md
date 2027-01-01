@@ -41,6 +41,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
+- In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
+  and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
   `appium`. Commands and capabilities it does not know stop with their name. iPhones are not there yet. For typing like a keyboard on the
   screen and for notifications it installs a small app on the phone, `org.everytest.companion`.

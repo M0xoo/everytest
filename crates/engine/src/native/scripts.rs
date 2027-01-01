@@ -292,7 +292,7 @@ impl Page {
             let content = |file: &Value| match file.field("buffer").as_host::<Bytes>() {
                 Some(content) => Ok(json!({
                     "name": file.field("name").to_text(), "type": file.field("mimeType").to_text(),
-                    "content": web::to_base64(&content.0),
+                    "content": web::to_base64(&content.content()),
                 })),
                 None => Err(Stop::error(format!("{title}: a file needs a path, or a name, a mimeType and a buffer"))),
             };

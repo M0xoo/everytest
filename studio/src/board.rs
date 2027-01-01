@@ -438,7 +438,7 @@ pub fn notice(paint: Paint, (title, more): &(String, String), wide: f32, high: f
             .w(360.0f32.min(wide - 32.0))
             .gap(6.0)
             .child(label(&**title, STRONG, paint.ink))
-            .child(text(more.clone()).font(BODY.lh(18.0)).color(paint.soft).wrap().selectable(true)),
+            .child(text(more.clone()).font(BODY.lh(18.0)).color(paint.soft).wrap_anywhere().selectable(true)),
     )
 }
 
@@ -659,7 +659,7 @@ fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     }
     let mut top = col().w_full().shrink().padding(18.0).gap(10.0).child(path).child(headline(paint, story, run));
     if let Some(under) = under(story, run) {
-        top = top.child(text(under).font(BODY.lh(18.0)).color(paint.soft).w_full().wrap());
+        top = top.child(text(under).font(BODY.lh(18.0)).color(paint.soft).w_full().wrap_anywhere());
     }
     if let Some(picture) = picture(state, paint, story, wide - 36.0) {
         top = top.child(picture);
@@ -723,7 +723,7 @@ pub fn marked(paint: Paint, said: String) -> El {
         from = end;
     }
     let font = if said.contains('\n') { TextStyle::new(14.0, 500.0).lh(20.0) } else { TextStyle::new(18.0, 600.0).lh(28.0) };
-    rich(said, marks).font(font).color(paint.ink).w_full().max_lines(8).wrap().selectable(true)
+    rich(said, marks).font(font).color(paint.ink).w_full().max_lines(8).wrap_anywhere().selectable(true)
 }
 
 fn under(story: &Story, run: &Run) -> Option<String> {

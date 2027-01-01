@@ -151,6 +151,55 @@ for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0'
   });
 }
 
+/** A browser that leaves the work to ours, and changes what goes past. */
+const browser = (change: string) => `import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+const ours = spawn(${JSON.stringify(join(dirname(everytest), 'everytest-chromium'))}, { stdio: ['pipe', 'pipe', 'inherit'] });
+const asked = new Map();
+const give = (message) => ours.stdin.write(JSON.stringify(message) + '\\n');
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+const is = (message, action) => message.action === action;
+const change = { ask() {}, answer() {}, ...${change} };
+createInterface(process.stdin).on('line', (line) => {
+  const message = JSON.parse(line);
+  asked.set(message.id, message);
+  if (change.ask(message) !== false) give(message);
+}).on('close', () => ours.stdin.end());
+createInterface(ours.stdout).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.id !== undefined) change.answer(message, asked.get(message.id));
+  send(message);
+});
+ours.on('exit', () => process.exit());
+`;
+
+test('our own chromium passes the checks for a browser, also through another program', async ({ project }) => {
+  project.write({ 'tools/browser.mjs': browser('{}') });
+  for (const name of ['chromium', './tools/browser.mjs']) {
+    const checked = await project.run([everytest, 'plugin', 'check', name]);
+    expect(checked.said).not.toContain('✗');
+    expect(checked.stdout.match(/✓/g)).toHaveLength(14);
+    expect(checked.exitCode).toBe(0);
+  }
+});
+
+for (const [what, change, said] of [
+  ['clicks through what lies over a button', "{ ask(m) { if (is(m, 'click')) m.params.force = true; } }", 'does not click what is covered'],
+  ['agrees to every check', "{ answer(m, a) { if (is(a, 'expect')) { delete m.error; m.result = null; } } }", 'fails a check that does not hold, when its time is over: `expect` was answered as if it had worked'],
+  ['has no time to wait', "{ ask(m) { if (is(m, 'expect')) m.params.timeout = 1; } }", 'waits for what comes later'],
+  ['takes the first of two buttons', "{ answer(m, a) { if (is(a, 'click') && m.error?.code === 'invalid') { delete m.error; m.result = null; } } }", 'does not choose between two that fit'],
+  ['has one session for all tests', "{ answer(m, a) { if (a.method === 'open') this.first = m.result; }, ask(m) { if (m.method !== 'close' && (m.method !== 'open' || !this.first)) return true; send({ id: m.id, result: m.method === 'open' ? this.first : null }); return false; } }", 'a second session found what the first one stored'],
+  ['takes no pictures', "{ answer(m, a) { if (is(a, 'screenshot')) m.result = 'none'; } }", '`screenshot` has to answer'],
+  ['never answers what it cannot do', "{ ask(m) { return !is(m, 'fly'); } }", '`fly` was not answered 5 s after its time was over'],
+]) {
+  test(`plugin check finds a browser that ${what}`, async ({ project }) => {
+    project.write({ 'tools/browser.mjs': browser(change) });
+    const checked = await project.run([everytest, 'plugin', 'check', './tools/browser.mjs']);
+    expect(checked.stdout.split('\n').filter((line) => line.includes('✗')).join('\n')).toContain(said);
+    expect(checked.exitCode).toBe(1);
+  });
+}
+
 /** What a plugin of ours answers to `hello` and to `open` with an option it does not have, which it refuses before it needs a device. */
 async function asked(name: string) {
   const plugin = spawn(join(dirname(everytest), `everytest-${name}`), { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -166,7 +215,7 @@ async function asked(name: string) {
 }
 
 // The rest of `plugin check` needs a device, a window or a server for most of them.
-for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
+for (const name of ['android', 'chromium', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
   test(`our own ${name} lists every option it takes`, async ({ project }) => {
     test.skip(process.platform === 'win32' && name === 'ios', 'it is not built for Windows');
     const { hello, refusal } = await asked(name);

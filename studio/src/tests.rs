@@ -12,9 +12,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod looks;
+
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCES};
-use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use serde_json::{Value, json};
 
 use crate::{
@@ -92,7 +94,7 @@ fn folder() -> PathBuf {
     fs::write(root.join("fails"), lines(&fails)).unwrap();
     fs::write(root.join("passes"), lines(&passes)).unwrap();
     let engine = "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in *--list*) cat list; exit;; esac\n\
-        if [ \"$1\" = recorder ]; then while read -r wish; do echo \"$wish\" >> wishes; case \"$wish\" in *nowhere*) cat refused;; *) cat answered;; esac; done; exit; fi\n\
+        if [ \"$1\" = recorder ]; then while read -r wish; do printf '%s\\n' \"$wish\" >> wishes; case \"$wish\" in *nowhere*) cat refused;; *) cat answered;; esac; done; exit; fi\n\
         if grep -q \"'Save'\" a.spec.ts; then cat passes; else cat fails; exit 1; fi\n";
     let command = root.join("node_modules/.bin/everytest");
     fs::write(&command, engine).unwrap();
@@ -1210,6 +1212,65 @@ fn a_step_that_fails_is_no_line_and_undo_goes_there_again() {
     assert_eq!(recorded(&window), ["await page.goto('http://localhost/a');"]);
     let wishes = fs::read_to_string(root.join("wishes")).unwrap();
     let last: Value = serde_json::from_str(wishes.lines().last().unwrap()).unwrap();
-    assert_eq!(last, json!({ "code": "await page.goto('http://localhost/a');", "starts_over": true }));
+    assert_eq!(last, json!({ "code": "await page.goto('http://localhost/a');", "starts_over": true, "in_terminal": false }));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn what_is_typed_into_a_terminal_becomes_the_test() {
+    let (mut window, root) = open();
+    let screen = |text: &str| json!({ "event": "screen", "test": "r", "at": 32, "shows": { "text": text } });
+    let finished = json!({ "event": "finished", "passed": false, "duration": 50, "problem": null });
+    fs::write(root.join("answered"), lines(&[finished, screen("$ greet\nYour name?")])).unwrap();
+    window.click_by_role("button", "Record a test");
+    window.frame(1.0);
+    window.click_by_role("button", "A program in a terminal");
+    window.frame(1.1);
+    window.update(|state, _| {
+        state.recorder(|recording| {
+            recording.address = TextEdit::new("./greet");
+            recording.go();
+        });
+        state.wait_for_text("Your name?");
+    });
+    window.update(|_, tx| tx.blur());
+    window.frame(2.0);
+    let mut press = |key: Key, mods: Mods| {
+        // The window of the tests has no keys of its own.
+        window.update(|state, tx| assert!(crate::keys(state, &KeyEvent { key, mods }, tx)));
+        answer(&mut window);
+    };
+    press(Key::Text("A".into()), Mods::default());
+    press(Key::Text("da".into()), Mods::default());
+    press(Key::Enter, Mods::default());
+    press(Key::Up, Mods::default());
+    press(Key::Tab, Mods { shift: true, ..Mods::default() });
+    press(Key::Text("c".into()), Mods { ctrl: true, ..Mods::default() });
+    press(Key::Escape, Mods::default());
+    window.click_by_role("button", "Check something");
+    window.frame(2.5);
+    window.click_by_role("button", "Check “Your name?”");
+    window.frame(2.6);
+    window.click_by_role("menuitem", "shows “Your name?”");
+    answer(&mut window);
+    window.update(|state, _| state.recorder(|recording| recording.paste("it's")));
+    answer(&mut window);
+    let lines = [
+        "await terminal.run('./greet');",
+        "await terminal.submit('Ada');",
+        "await terminal.press('ArrowUp');",
+        "await terminal.press('Shift+Tab');",
+        "await terminal.press('Control+c');",
+        "await terminal.press('Escape');",
+        "await expect(terminal.getByText('Your name?')).toBeVisible();",
+        "await terminal.paste('it\\'s');",
+    ];
+    assert_eq!(recorded(&window), lines);
+    let wishes = fs::read_to_string(root.join("wishes")).unwrap();
+    let wishes: Vec<Value> = wishes.lines().map(|wish| serde_json::from_str(wish).unwrap()).collect();
+    assert_eq!(wishes[1], json!({ "code": "await terminal.type('A');", "starts_over": false, "in_terminal": true }));
+    assert_eq!(wishes[3]["code"], "await terminal.press('Enter');");
+    let source = window.state.recording.as_ref().unwrap().source();
+    assert!(source.contains("async ({ terminal }) => {\n  await terminal.run('./greet');\n"), "{source}");
     fs::remove_dir_all(root).unwrap();
 }

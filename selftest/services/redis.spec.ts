@@ -1,5 +1,5 @@
 // Redis and Valkey: a server that runs, one in a container and one that is installed.
-import { readdirSync } from 'node:fs';
+import { chmodSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
 import { checkWithout, provesSteps } from './outside';
 import { containers, gone, has, killed, leaks } from './shared';
@@ -115,6 +115,40 @@ for (const [name, server] of [['an installed program', 'redis'], ['a container',
     });
   });
 }
+
+test('a container goes away when its server hears no signal', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({
+    Dockerfile: `FROM ${image}\nCOPY --chmod=755 start /usr/local/bin/docker-entrypoint.sh\n`,
+    start: '#!/bin/sh\ntrap "" INT TERM\n"$@" &\nwait\n',
+    'everytest.config.ts': config("server: 'everytest-selftest-deaf'"),
+    'a.spec.ts': ALONE,
+  });
+  const built = await project.run(['docker', 'build', '-q', '-t', 'everytest-selftest-deaf', '.']);
+  expect(built.exitCode).toBe(0);
+  const there = () => containers(project);
+  await gone(project, there, 20_000);
+  expect((await project.check()).said).toContain('24 passed');
+  await gone(project, there, 20_000);
+});
+
+test('a container goes away when Docker loses the end of its input', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  const docker = (await project.run(['sh', '-c', 'command -v docker'])).stdout.trim();
+  project.write({
+    'bin/docker': `#!/bin/sh\n[ "$1" = run ] || exec ${docker} "$@"\nsleep 50 | ${docker} "$@"\n`,
+    'everytest.config.ts': config(`server: '${image}'`),
+    'a.spec.ts': HOLDS,
+  });
+  chmodSync(project.at('bin/docker'), 0o755);
+  const there = () => containers(project);
+  await gone(project, there, 20_000);
+  project.env.PATH = `${project.at('bin')}:${process.env.PATH}`;
+  const run = killed(project, 'everytest-redis');
+  await expect.poll(there, { timeout: 60_000 }).not.toBe('');
+  expect((await run).said).toContain('the redis plugin failed');
+  await gone(project, there, 20_000);
+});
 
 test.describe('on a server that runs', () => {
   test.describe.configure({ mode: 'serial' });

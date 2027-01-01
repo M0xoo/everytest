@@ -205,13 +205,43 @@ function share(value) {
   // What holds itself is a library rather than data, such as `posix` of node:path.
   if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
   const id = keep(value);
-  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed) });
+  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed), parts: partsOf(value) });
   return { $: 'shared', id, value: packed };
+}
+
+/** Goes through a list or an object and all in it while `isFine`. Whether it came to the end, and nothing was there that can change by itself. */
+function everyPart(value, isFine, depth = 0) {
+  if (typeof value !== 'object' || value === null) return isFine(value);
+  if (depth > 100 || types.isProxy(value)) return false;
+  if (Array.isArray(value)) {
+    if (!isFine(value) || !isFine(value.length)) return false;
+    for (let at = 0; at < value.length; at++) if (!everyPart(value[at], isFine, depth + 1)) return false;
+    return true;
+  }
+  if (value instanceof Date || value instanceof RegExp || value instanceof URL || ArrayBuffer.isView(value)) return false;
+  if (!isPlain(value)) return isFine(value) && isFine(isThenable(value)) && isFine(describe(value));
+  if (isElement(value) || isThenable(value)) return false;
+  const names = Object.keys(value);
+  return isFine(value) && isFine(names.length) && names.every((name) => isFine(name) && everyPart(value[name], isFine, depth + 1));
+}
+
+/** All that a list or an object consists of, if that says everything about it. */
+function partsOf(value) {
+  const parts = [];
+  return everyPart(value, (part) => parts.push(part) < 100_000) ? parts : null;
+}
+
+/** Whether it still consists of the same. To pack it takes many times as long. */
+function isAsKnown({ value, parts }) {
+  let at = 0;
+  return parts !== null && everyPart(value, (part) => at < parts.length && Object.is(parts[at++], part)) && at === parts.length;
 }
 
 function changes() {
   const changed = [];
   for (const [id, entry] of shared) {
+    if (isAsKnown(entry)) continue;
+    entry.parts = partsOf(entry.value);
     const packed = pack(entry.value, true);
     const now = JSON.stringify(packed);
     if (now === entry.last) continue;
@@ -242,6 +272,7 @@ function applyChanges(changed) {
       Object.assign(entry.value, fresh);
     }
     entry.last = JSON.stringify(pack(entry.value, true));
+    entry.parts = partsOf(entry.value);
   }
 }
 

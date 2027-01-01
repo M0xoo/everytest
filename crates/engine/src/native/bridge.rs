@@ -94,8 +94,60 @@ struct Helper {
     next_buffer: Cell<u64>,
     callbacks: RefCell<Vec<Value>>,
     /// Lists and objects that modules export, with what the helper knows of them.
-    shared: RefCell<HashMap<u64, (Value, Json)>>,
+    shared: RefCell<HashMap<u64, Shared>>,
     environment: RefCell<Fields>,
+}
+
+struct Shared {
+    value: Value,
+    /// What the helper knows of it.
+    known: Json,
+    /// All it consisted of then, if that says everything about it.
+    parts: Option<Vec<Value>>,
+}
+
+impl Shared {
+    fn new(value: Value, known: Json) -> Self {
+        let mut parts = Vec::new();
+        let says_all = every_part(&value, 0, &mut |part| {
+            parts.push(part.clone());
+            true
+        });
+        Self { value, known, parts: says_all.then_some(parts) }
+    }
+
+    fn is_as_known(&self) -> bool {
+        let Some(parts) = &self.parts else { return false };
+        let mut parts = parts.iter();
+        every_part(&self.value, 0, &mut |part| match (part, parts.next()) {
+            (Value::Number(now), Some(Value::Number(then))) => now.to_bits() == then.to_bits(),
+            (now, Some(then)) => now.is_identical(then),
+            (_, None) => false,
+        }) && parts.next().is_none()
+    }
+}
+
+/// Goes through a list or an object and all in it while `is_fine`. Whether it came to the end, and nothing was there
+/// that can change by itself.
+fn every_part(value: &Value, depth: usize, is_fine: &mut impl FnMut(&Value) -> bool) -> bool {
+    const DEEPEST: usize = 100;
+    match value {
+        Value::List(items) if depth < DEEPEST => {
+            let items = items.borrow();
+            is_fine(value) && is_fine(&items.len().into()) && items.iter().all(|item| every_part(item, depth + 1, is_fine))
+        }
+        Value::Object(object) if depth < DEEPEST && object.class.is_none() => {
+            let fields = object.fields.borrow();
+            is_fine(value)
+                && is_fine(&fields.len().into())
+                && fields.iter().all(|(name, field)| is_fine(&Value::Text(name.clone())) && every_part(field, depth + 1, is_fine))
+        }
+        Value::Host(_) => value.as_host::<Remote>().is_some() && is_fine(value),
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) | Value::Function(_) => {
+            is_fine(value)
+        }
+        _ => false,
+    }
 }
 
 /// The name of the first `Buffer` made here. Node counts its own things from one.
@@ -316,27 +368,32 @@ impl Helper {
     /// Sends a message, with everything the helper has to know before it reads it.
     fn send(self: &Rc<Self>, world: &Rc<World>, mut message: Json) -> Flow<()> {
         let mut changed = Vec::new();
-        for (id, (value, known)) in &mut *self.shared.borrow_mut() {
-            let now = self.pack(value)?;
-            if now != *known {
-                changed.push(json!([id, now]));
-                *known = now;
+        for (id, shared) in &mut *self.shared.borrow_mut() {
+            if shared.is_as_known() {
+                continue;
             }
+            let now = self.pack(&shared.value)?;
+            if now != shared.known {
+                changed.push(json!([id, now]));
+            }
+            *shared = Shared::new(shared.value.clone(), now);
         }
         if !changed.is_empty() {
             message["shared"] = changed.into();
         }
-        let environment = environment_of(world);
-        let mut known = self.environment.borrow_mut();
-        let changed: Vec<_> = environment
-            .iter()
-            .filter(|(name, value)| known.get(*name).is_none_or(|known| !known.is_identical(value)))
-            .map(|(name, value)| json!([&**name, value.to_text()]))
-            .chain(known.keys().filter(|name| !environment.contains_key(*name)).map(|name| json!([&**name, null])))
-            .collect();
-        if !changed.is_empty() {
-            message["env"] = changed.into();
-            *known = environment;
+        if let Value::Object(environment) = &world.environment {
+            let environment = environment.fields.borrow();
+            let mut known = self.environment.borrow_mut();
+            let changed: Vec<_> = environment
+                .iter()
+                .filter(|(name, value)| known.get(*name).is_none_or(|known| !known.is_identical(value)))
+                .map(|(name, value)| json!([&**name, value.to_text()]))
+                .chain(known.keys().filter(|name| !environment.contains_key(*name)).map(|name| json!([&**name, null])))
+                .collect();
+            if !changed.is_empty() {
+                message["env"] = changed.into();
+                known.clone_from(&environment);
+            }
         }
         // To look at the numbers of one array changes none of another.
         let only_looks = message["op"] == "part" && message.get("shared").is_none();
@@ -360,7 +417,7 @@ impl Helper {
                 }
                 continue;
             }
-            let known = self.shared.borrow().get(&id).map(|(value, _)| value.clone());
+            let known = self.shared.borrow().get(&id).map(|shared| shared.value.clone());
             let Some(value) = known else { continue };
             match (&value, self.unpack(&change[1])?) {
                 (Value::List(old), Value::List(new)) => *old.borrow_mut() = new.take(),
@@ -370,7 +427,7 @@ impl Helper {
             // While the list is taken, packing looks into the value instead of only naming it.
             let mut shared = self.shared.borrow_mut();
             let known = self.pack(&value)?;
-            shared.insert(id, (value, known));
+            shared.insert(id, Shared::new(value, known));
         }
         if let (Some(changes), Value::Object(environment)) = (message["env"].as_array(), &world.environment) {
             for change in changes {
@@ -448,7 +505,7 @@ impl Helper {
         let shared = |value: &Value| {
             // Not while its own content is being packed.
             let shared = self.shared.try_borrow().ok()?;
-            shared.iter().find(|(_, (known, _))| known.is_identical(value)).map(|(id, _)| json!({ "$": "shared", "id": id }))
+            shared.iter().find(|(_, shared)| shared.value.is_identical(value)).map(|(id, _)| json!({ "$": "shared", "id": id }))
         };
         let all = |items: &[Value]| items.iter().map(|item| self.pack_part(item, depth + 1)).collect::<Flow<Vec<_>>>();
         Ok(match value {
@@ -545,12 +602,12 @@ impl Helper {
     fn remote(self: &Rc<Self>, packed: &Map<String, Json>) -> Flow<Value> {
         let id = packed["id"].as_u64().unwrap_or_default();
         if packed["$"] == "shared" {
-            if let Some((value, _)) = self.shared.borrow().get(&id) {
+            if let Some(Shared { value, .. }) = self.shared.borrow().get(&id) {
                 return Ok(value.clone());
             }
             let value = self.unpack(&packed["value"])?;
             let known = self.pack(&value)?;
-            self.shared.borrow_mut().insert(id, (value.clone(), known));
+            self.shared.borrow_mut().insert(id, Shared::new(value.clone(), known));
             return Ok(value);
         }
         if packed["$"] == "bytes" {

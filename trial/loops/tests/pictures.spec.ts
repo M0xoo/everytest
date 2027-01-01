@@ -13,8 +13,8 @@ const hasInk = (rgba: Uint8Array) => {
 test('a page with ink in its middle', ({}, info) => {
   const [width, height] = [2383, 3371];
   const page = new PNG({ width, height });
-  page.data.fill(255);
-  page.data.fill(0, width * 200 * 4, width * 200 * 4 + 400);
+  const before = width * 200 * 4;
+  page.data = Buffer.concat([Buffer.alloc(before, 255), Buffer.alloc(400, 0), Buffer.alloc(width * height * 4 - before - 400, 255)]);
   const image = PNG.sync.write(page);
   const a = timed('read', () => new Uint8Array(PNG.sync.read(image).data));
   const b = timed('read', () => new Uint8Array(PNG.sync.read(image).data));

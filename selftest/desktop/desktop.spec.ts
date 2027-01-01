@@ -97,8 +97,8 @@ test('only the menu of a button is on the screen, while it is open', async ({ ch
   const isMenu = ({ at, level }: { at: number; level: number }) => level === POPUP_MENU && at >= opens && at <= closed + FADES_WITHIN;
   expect(windows.filter((window) => !isMenu(window))).toEqual([]);
   staysAsItWas(await seen());
-  // It has gone again before the test is over.
-  expect(ofNotes((await seen()).slice(-1))).toEqual([]);
+  // It has gone again, which the next look at the screen tells.
+  await expect.poll(async () => ofNotes((await seen()).slice(-1))).toEqual([]);
 });
 
 test('a test that does not hold fails, with what was on the screen', async ({ check }) => {

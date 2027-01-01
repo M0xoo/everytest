@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use everytest_protocol::machines::{Reach, Wants};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use url::Url;
 
 use crate::{jobs::Running, story::Reason};
 
@@ -178,6 +180,8 @@ pub struct Key {
     pub id: String,
     pub name: String,
     pub project: String,
+    /// Whether it only sees runs, and can neither send nor stop one.
+    pub reads: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     /// The minutes used with it in this month.
@@ -195,6 +199,9 @@ pub struct Key {
 pub struct NewKey {
     pub name: String,
     pub project: String,
+    /// As in [`Key`].
+    #[serde(default)]
+    pub reads: bool,
     pub minutes: Option<u32>,
     pub ends: Option<u64>,
 }
@@ -219,6 +226,8 @@ pub struct KeyFor {
     pub name: String,
     pub account: String,
     pub project: String,
+    /// As in [`Key`].
+    pub reads: bool,
     pub ends: u64,
 }
 
@@ -394,6 +403,9 @@ pub struct Run {
     /// What it waits for, or why it was stopped or did not begin, for people to read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The address of the pull request that it tests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull: Option<String>,
 }
 
 /// `GET /v1/accounts/{account}/usage`: what it used in this month.
@@ -542,11 +554,159 @@ pub struct Tested {
     pub failing: usize,
 }
 
+/// What a webhook can hear of.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Happened {
+    #[serde(rename = "run.started")]
+    Started,
+    #[serde(rename = "run.passed")]
+    Passed,
+    #[serde(rename = "run.failed")]
+    Failed,
+    /// Somebody stopped it, nothing was heard of it any more, or it got no machine.
+    #[serde(rename = "run.stopped")]
+    Stopped,
+    /// It passed, and the run before it on the same branch failed.
+    #[serde(rename = "run.recovered")]
+    Recovered,
+    /// Tests failed, and passed when they were tried again.
+    #[serde(rename = "test.flaky")]
+    Flaky,
+}
+
+impl Happened {
+    pub const ALL: [Self; 6] = [Self::Started, Self::Passed, Self::Failed, Self::Stopped, Self::Recovered, Self::Flaky];
+}
+
+/// What a webhook gets.
+#[derive(Serialize)]
+pub struct Message<'a> {
+    /// The same if it is sent again.
+    pub id: &'a str,
+    #[serde(rename = "type")]
+    pub happened: Happened,
+    pub version: u32,
+    pub at: u64,
+    /// Where people see the run.
+    pub page: &'a str,
+    pub run: Run,
+    /// The run that finished before it on the same branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<&'a Previous>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub failures: &'a [Failure],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub flaky: &'a [Flaky],
+}
+
+#[derive(Serialize)]
+pub struct Previous {
+    pub run: String,
+    pub state: State,
+}
+
+/// Why tests failed, in short.
+#[derive(Serialize)]
+pub struct Failure {
+    pub titles: Vec<String>,
+    pub file: String,
+    pub line: u32,
+    pub error: String,
+    /// How many failed for this reason.
+    pub tests: usize,
+}
+
+#[derive(Serialize)]
+pub struct Flaky {
+    pub titles: Vec<String>,
+    pub file: String,
+    pub line: u32,
+}
+
+/// `GET /v1/accounts/{account}/projects/{project}/webhooks`
+#[derive(Serialize)]
+pub struct Webhook {
+    pub id: String,
+    pub url: Url,
+    pub events: Vec<Happened>,
+    pub by: String,
+    pub made: u64,
+    /// What became of the newest message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<Delivered>,
+}
+
+/// `POST` there
+#[derive(Deserialize)]
+pub struct NewWebhook {
+    pub url: Url,
+    /// All, if nothing is said.
+    pub events: Option<Vec<Happened>>,
+}
+
+/// The only answer that has the secret.
+#[derive(Serialize)]
+pub struct MadeWebhook {
+    pub secret: String,
+    #[serde(flatten)]
+    pub about: Webhook,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivered {
+    /// To be sent, or to be tried again.
+    Waiting,
+    Sent,
+    /// Tried too often.
+    Failed,
+}
+
+/// One time that a message was sent.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Try {
+    pub at: u64,
+    /// What was answered, if anything was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `GET …/webhooks/{id}/deliveries?after=…&limit=…`, the newest first. `POST …/deliveries/{id}/again` sends one again.
+#[derive(Serialize)]
+pub struct Deliveries {
+    pub deliveries: Vec<Delivery>,
+    /// What `after` has to be for the ones before these. Missing if there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Delivery {
+    pub id: String,
+    pub event: String,
+    #[serde(rename = "type")]
+    pub happened: Happened,
+    pub run: String,
+    pub at: u64,
+    pub state: Delivered,
+    /// When it is tried next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
+    pub tries: Vec<Try>,
+    /// What was sent. Missing if the run was removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Box<RawValue>>,
+}
+
 /// How whoever began a run gets onto its machine.
 #[derive(Serialize)]
 pub struct OnMachine {
     /// Whether it can be used. If not, ask again a moment later.
     pub is_on: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// If there is none, all goes through the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,

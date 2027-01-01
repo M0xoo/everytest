@@ -159,6 +159,9 @@ pub struct Options {
     /// Whether to tell which folder that is.
     #[serde(default)]
     pub tells_where: bool,
+    /// Whether to stop before each step until somebody at the terminal says to go on. Nothing has a time limit then.
+    #[serde(default)]
+    pub debug: bool,
     #[serde(default)]
     pub again: Again,
 }
@@ -447,6 +450,18 @@ impl Engine {
     pub async fn share(&mut self, options: Options, machines: Machines, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         self.crew.machines = Some(machines);
         self.run(options, reader).await
+    }
+
+    /// Whether a run with these options is for a single test, apart from what that one depends on.
+    pub async fn has_one_goal(&mut self, mut options: Options) -> Result<bool> {
+        options.list = true;
+        options.ground.settle(Vec::new(), &mut options.env)?;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(&options));
+        let opened = open(&mut self.crew, &options).await;
+        self.abandon().await;
+        let Opened { config, tests, .. } = opened?;
+        Ok(only_goal(&tests, &config.projects).is_some())
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -1560,6 +1575,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_)
+            | FromWorker::Pause { .. }
             | FromWorker::Secrets(_)
             | FromWorker::Doing(_)
             | FromWorker::NotCleanedUp { .. }
@@ -1824,6 +1840,7 @@ struct Run {
     overrides: serde_json::Value,
     keep_after: Option<u32>,
     live: Option<PathBuf>,
+    debug: bool,
     env: HashMap<String, String>,
     started: usize,
     most_at_once: usize,
@@ -1844,6 +1861,7 @@ impl Run {
             overrides: options.overrides.clone(),
             keep_after: options.keep_after,
             live: options.live.clone(),
+            debug: options.debug,
             env: options.env.clone(),
             started: 0,
             most_at_once: 0,
@@ -1888,6 +1906,7 @@ impl Crew {
             overrides: run.overrides.clone(),
             keep_after: run.keep_after,
             live: run.live.clone(),
+            debug: run.debug,
             env: run.env.clone(),
             worker_index: run.started,
             parallel_index,

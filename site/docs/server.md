@@ -125,6 +125,7 @@ sign-in:
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
+| `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read. If you name none, only the owner can sign in |
 
 ## Signing in
@@ -153,6 +154,16 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 ## Projects and keys
 
 A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
+
+For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
+
+```sh
+curl https://tests.acme.com/v1/accounts/acme/keys \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{ "name": "board", "project": "shop", "reads": true }'
+```
+
+`TOKEN` is your own sign-in.
 
 ## Runs
 

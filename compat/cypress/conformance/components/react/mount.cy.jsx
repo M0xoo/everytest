@@ -84,6 +84,20 @@ describe('mount', () => {
       theMount[name](() => useState('first'));
     });
   }
+  for (const option of ['alias', 'style', 'styles', 'stylesheet', 'stylesheets', 'cssFile', 'cssFiles', 'css']) {
+    it(`is given ${option}`, () => {
+      failsWith();
+      cy.mount(<Counter />, { [option]: 'x' });
+      cy.then(() => note('root', root()));
+    });
+  }
+  // Adapters that are installed ask for these.
+  for (const path of ['mount.cleanup_styles', 'mount.inject_styles_before_element']) {
+    (Cypress.version.startsWith('13') ? it : it.skip)(`says ${path}`, () => {
+      failsWith();
+      Cypress.utils.throwErrByPath(path);
+    });
+  }
   it('gives unmount', () => {
     failsWith();
     cy.mount(<Counter />).then((given) => given.unmount());

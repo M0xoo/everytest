@@ -321,7 +321,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
         if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, relative(project.root, file));
         else runner?.hear(heard);
       } catch (error) {
-        finish.reject(new Error(`The reporter ${typeof config.reporter === 'string' ? config.reporter : 'of the config'} failed: ${error?.stack ?? error}`));
+        finish.reject(reporterFailed(error));
       }
     },
     broken({ errors }) {
@@ -439,11 +439,18 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
   if (!isOpen) await finished();
   return [];
 
+  async function ended() {
+    try {
+      return await runner?.end();
+    } catch (error) {
+      throw reporterFailed(error);
+    }
+  }
   async function finished() {
     const count = (state) => seen.filter((one) => one.state === state).length;
     const endedAt = new Date();
     const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
-    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: config.reporter, reporterStats: (await runner?.end()) ?? null };
+    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: config.reporter, reporterStats: (await ended()) ?? null };
     await told('after:spec', spec, results);
     totals.runs.push(results);
     totals.totalTests += stats.tests;
@@ -453,6 +460,8 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     totals.totalSkipped += stats.skipped;
   }
 };
+
+const reporterFailed = (error) => new Error(`The reporter ${typeof project.config.reporter === 'string' ? project.config.reporter : 'of the config'} failed: ${error?.stack ?? error}`);
 
 // --- carrying on ---
 

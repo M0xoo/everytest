@@ -3,7 +3,6 @@ name: Speed
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [crates/**, plugins/chromium/**, plugins/terminal/**, plugins/database/**, compat/playwright/*, Cargo.lock, bench/**, .github/workflows/speed-gate.yml]
   workflow_dispatch:
     inputs:
       before:
@@ -15,8 +14,28 @@ concurrency:
   group: speed-gate-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
-  build:
+  changes:
     if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      measured: ${{ steps.look.outputs.measured }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: look
+        run: |
+          # a pull request is checked out as merged into main: the first parent is main without it
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then changed=$(git diff --name-only HEAD^1 -- $MEASURED); else changed=asked; fi
+          echo "${changed:-nothing that is measured}"
+          echo "measured=${changed:+yes}" >> "$GITHUB_OUTPUT"
+        env:
+          MEASURED: crates plugins/chromium plugins/terminal plugins/database compat/playwright Cargo.lock bench .github/workflows/speed-gate.yml
+  build:
+    needs: changes
+    if: ${{ needs.changes.outputs.measured }}
     strategy:
       matrix:
         which: [before, after]
@@ -53,7 +72,6 @@ jobs:
           retention-days: 1
   compare:
     needs: build
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -69,3 +87,16 @@ jobs:
       - run: for which in before after; do tar -xzf "$which.tar.gz"; done
       - run: node bench/gate.mjs before/everytest after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash # -o pipefail: a slower build fails the step
+  # A rule for main can ask for this one. GitHub takes a job that was skipped for a green one, so this one looks at all of them.
+  speed:
+    if: ${{ always() && !github.event.pull_request.draft }}
+    needs: [changes, build, compare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "$RESULTS, measured: ${MEASURED:-no}"
+          if [ "$MEASURED" ]; then test "$RESULTS" = "success success success"; else test "$RESULTS" = "success skipped skipped"; fi
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          MEASURED: ${{ needs.changes.outputs.measured }}

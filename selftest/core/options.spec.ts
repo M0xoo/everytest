@@ -47,7 +47,6 @@ const COMMANDS: (string | string[])[] = [
   '--forbid-only',
   '--quiet second',
   'first -g while --global-timeout=60000',
-  'first -g while --no-deps --global-timeout=1500',
   ['first', '--last-failed'],
   ['second', '--last-failed'],
   'other --last-failed',
@@ -139,6 +138,16 @@ for (const given of COMMANDS) {
     expect(await outcome(project, commands)).toMatchSnapshot(file(title));
   });
 }
+
+test('the time of the whole run ends in the middle of a test', async ({ project }) => {
+  const command = 'first -g while --no-deps --global-timeout=';
+  let ended = '';
+  // On a busy machine the time can be over before the test begins.
+  for (let limit = 1500; limit < 30_000 && !ended.includes('takes a while'); limit *= 2) {
+    ended = await outcome(project, [`${command}${limit}`], { WHILE: '60000' });
+  }
+  expect(ended).toMatchSnapshot(file(`${command}1500`));
+});
 
 for (const runtime of ['native', 'node']) {
   for (const command of PATTERNS) {

@@ -1,9 +1,11 @@
 // Fails a component test, changes it or its component, and checks what the next run does again and what it does not.
+// Then an agent tries steps of a component test, one call after the other.
 // usage: node carry.mjs <everytest>   (with the packages of this folder installed)
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import versions from './version.js';
 
@@ -48,6 +50,7 @@ export default ({ items, onAdd }) => {
     spec: 'steps.cy.jsx',
     test: test('Steps.jsx', "<Steps items={['a', 'b']} onAdd={cy.stub().as('add')} />"),
     handler: ["cy.stub().as('add')", '() => {}'],
+    tried: "<Steps items={['a']} onAdd={() => {}} />",
   },
   vue: {
     mount: 'cypress/vue',
@@ -68,6 +71,7 @@ const add = () => { tell('clicked'); emit('add', ++count.value); };
     spec: 'steps.cy.js',
     test: test('Steps.vue', "Steps, { props: { items: ['a', 'b'], onAdd: cy.stub().as('add') } }"),
     handler: ["cy.stub().as('add')", '() => {}'],
+    tried: "Steps, { props: { items: ['a'] } }",
   },
 };
 
@@ -95,8 +99,42 @@ const run = (folder, ...given) =>
     child.on('close', (exitCode) => done({ said, exitCode, log: [...log] }));
   });
 
+/** What an agent does with the project. Answers what was wrong. */
+const byAgent = async (folder, component, tried) => {
+  log.length = 0;
+  const { CI, ...env } = process.env;
+  const child = spawn(program, ['mcp'], { cwd: folder, env: { ...env, XDG_CACHE_HOME: join(folder, 'cache') }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = new Map();
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const { id, result, error } = JSON.parse(line);
+    waiting.get(id)?.(error ? { content: [{ text: error.message }] } : result);
+  });
+  const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  let last = 0;
+  const ask = (method, params) => new Promise((done) => {
+    waiting.set(++last, done);
+    send({ id: last, method, params });
+  });
+  await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'carry', version: '1' } });
+  send({ method: 'notifications/initialized' });
+  const wrong = [];
+  const call = async (name, given, ...wanted) => {
+    const text = (await ask('tools/call', { name, arguments: given })).content.map((one) => one.text).join('\n');
+    for (const one of wanted) if (!one.test(text)) wrong.push(`${name} ${JSON.stringify(given)} did not say ${one}:\n${text}`);
+  };
+  await call('try_steps', { component: true, code: `import Steps from './${component}';\ncy.mount(${tried});` }, /✓ done/, /add/);
+  await call('try_steps', { code: "cy.get('button').click();\ncy.get('i').should('have.text', 'left', { timeout: 100 });" }, /✗ stopped/, /right/);
+  await call('try_steps', { code: "cy.get('output').should('have.text', '1');" }, /^(?!.*Started)[^]*✓ done/);
+  if (`${log}` !== `${MOUNTED}`) wrong.push(`the steps did ${log}`);
+  await call('list_tests', { component: true }, /steps\.cy\.jsx?:3[^]*counts/);
+  await call('run_tests', { component: true }, /steps\.cy\.jsx?:3[^]*to have text 'wrong'/, /1 failed/);
+  child.stdin.end();
+  child.kill();
+  return wrong;
+};
+
 let failed = 0;
-for (const [kind, { mount, plugin, component, source, spec, test, handler }] of Object.entries(KINDS)) {
+for (const [kind, { mount, plugin, component, source, spec, test, handler, tried }] of Object.entries(KINDS)) {
   const folder = mkdtempSync(join(here, 'carried-'));
   const files = { component: join(folder, component), spec: join(folder, spec) };
   const edit = ([file, from, to]) => {
@@ -133,9 +171,15 @@ for (const [kind, { mount, plugin, component, source, spec, test, handler }] of 
     console.log(`${wrong.length ? '✗' : '✓'} ${kind}: ${name}${wrong.map((one) => `\n    ${one}`).join('')}`);
     if (wrong.length) console.log(first.said.replace(/^/gm, '    1 | '), second.said.replace(/^/gm, '    2 | '));
   }
+  writeFileSync(files.component, source);
+  writeFileSync(files.spec, test);
+  const wrong = await byAgent(folder, component, tried);
+  failed += wrong.length > 0;
+  console.log(`${wrong.length ? '✗' : '✓'} ${kind}: an agent goes on with the component that it mounted${wrong.map((one) => `\n    ${one}`).join('')}`);
   await new Promise((done) => spawn(program, ['stop'], { cwd: folder, env: { ...process.env, XDG_CACHE_HOME: join(folder, 'cache') } }).on('close', done));
   rmSync(folder, { recursive: true, force: true });
 }
 server.close();
-console.log(failed ? `${failed} of ${CASES.length * 2} failed` : `${CASES.length * 2} of ${CASES.length * 2} as they should be`);
+const all = (CASES.length + 1) * 2;
+console.log(failed ? `${failed} of ${all} failed` : `${all} of ${all} as they should be`);
 process.exitCode = failed ? 1 : 0;

@@ -9,7 +9,7 @@ const SHARED = [
 /** Gives the page what a test file finds in its window. */
 const share = (win) => {
   for (const name of SHARED) win[name] = window[name];
-  Object.assign(win, { global: win, process: processLike });
+  if (component.hasNode) Object.assign(win, { global: win, process: processLike });
 };
 
 /** Opens a page for a test file and runs it there, behind its support file. All tests of the file share this page. */

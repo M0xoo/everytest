@@ -187,7 +187,7 @@ writeFileSync(opens, opening);
 
 plant();
 const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
-for (const [name, file] of [['react', 'react/effects.cy.jsx'], ['vue', 'vue/effects.cy.js']]) {
+for (const [name, file] of [['react', 'react/effects.cy.jsx'], ['vue', 'vue/effects.cy.js'], ['react-webpack', 'react/effects.cy.jsx'], ['vue-webpack', 'vue/effects.cy.js']]) {
   const one = await check(`planted-${name}`, [...asComponents(name), file], 60, join(directory, 'components'));
   for (const [test, end] of one?.tests ?? []) idle.tests.set(`${name}: ${test}`, end);
   Object.assign(idle.effects, one?.effects);
@@ -229,7 +229,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
-const names = new Map([...theirs.tests.keys()].map((name) => [`${/^(line \d+, |\w+: )/.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
+const names = new Map([...theirs.tests.keys()].map((name) => [`${/^(line \d+, |[\w-]+: )/.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
 for (const [key, facts] of theirSight) {
   const name = names.get(key.replace(/ #\d+$/, '')) ?? key;
   const others = mySight.get(key);

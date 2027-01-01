@@ -3,21 +3,21 @@ const { defineConfig } = require('cypress');
 const { appendFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-const own = (folder, mount) => ({
+const own = (folder, mount, name) => ({
   alias: { '@parts': join(__dirname, folder), 'the-mount': mount },
-  words: { __BUILT__: JSON.stringify('by the config') },
+  words: { __BUILT__: JSON.stringify('by the config'), __PROJECT__: JSON.stringify(name) },
 });
 const withVite = (plugin) => (folder, mount) => {
-  const { alias, words } = own(folder, mount);
+  const { alias, words } = own(folder, mount, folder);
   return { bundler: 'vite', viteConfig: async () => ({ configFile: false, plugins: [(await import(plugin)).default()], resolve: { alias }, define: words }) };
 };
-const withWebpack = (rules, plugins = []) => (folder, mount) => {
+const withWebpack = (rules, plugins = [], more = {}) => (folder, mount) => {
   const { DefinePlugin } = require('webpack');
-  const { alias, words } = own(folder, mount);
+  const { alias, words } = own(folder, mount, `${folder}-webpack`);
   const css = { test: /\.css$/, use: ['style-loader', { loader: 'css-loader', options: { modules: { auto: true, namedExport: false } } }] };
   return {
     bundler: 'webpack',
-    webpackConfig: { mode: 'development', resolve: { alias, extensions: ['.js', '.jsx', '.vue'] }, module: { rules: [css, ...rules] }, plugins: [new DefinePlugin(words), ...plugins] },
+    webpackConfig: async () => ({ mode: 'development', resolve: { alias, extensions: ['.js', '.jsx', '.vue'] }, module: { rules: [css, ...rules] }, plugins: [new DefinePlugin(words), ...plugins], ...more }),
   };
 };
 exports.bundlers = { withVite, withWebpack };

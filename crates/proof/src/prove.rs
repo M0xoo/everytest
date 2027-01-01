@@ -57,7 +57,7 @@ pub struct Proof {
 }
 
 /// Files that say how tests run, and what agents and services do. No repair of a test needs them.
-fn is_setting(path: &str) -> bool {
+pub fn is_setting(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let is_config =
         name.starts_with("everytest.") || name.starts_with("playwright.config.") || name.starts_with("playwright-ct.config.");
@@ -66,11 +66,11 @@ fn is_setting(path: &str) -> bool {
         || [".github/", ".cursor/", ".claude/", ".circleci/"].iter().any(|folder| path.starts_with(folder))
 }
 
-fn is_snapshot(path: &str) -> bool {
+pub fn is_snapshot(path: &str) -> bool {
     path.split('/').any(|part| part.ends_with("-snapshots") || part == "__snapshots__") || path.ends_with(".aria.yml")
 }
 
-fn is_code(path: &str) -> bool {
+pub fn is_code(path: &str) -> bool {
     ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].iter().any(|end| path.rsplit('.').next() == Some(end))
 }
 

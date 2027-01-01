@@ -198,13 +198,17 @@ impl App {
     pub async fn open_menu(&self, element: usize) -> Result<()> {
         let seen = self.last_seen();
         let area = seen.screen.elements.get(element).map(|element| element.area).unwrap_or_default();
-        self.use_first(seen.at(area.middle(), Some(element)), "AXShowMenu").await
-    }
-
-    /// The first of the nodes that can do it does it.
-    async fn use_first(&self, nodes: Vec<Node>, action: &'static str) -> Result<()> {
-        let used = act(move || nodes.iter().any(|node| node.can(action) && node.perform(action))).await?;
-        used.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
+        let nodes = seen.at(area.middle(), Some(element));
+        let mouse = self.mouse(&nodes)?;
+        // With AXShowMenu the app would not hear what the menu is for.
+        let open = move || {
+            let has_menu = nodes.iter().any(|node| node.can("AXShowMenu"));
+            if has_menu {
+                mouse.right_click(area.middle());
+            }
+            has_menu
+        };
+        act(open).await?.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
     }
 
     async fn focused(&self) -> Result<Option<Node>> {
@@ -534,6 +538,12 @@ impl Driver for App {
                 if takes_text {
                     // Some can be written to without ever having the focus.
                     let has_focus = node.turn_on("AXFocused") && node.know().is_some_and(|known| known.is_focused);
+                    // That of a page may do something when it is clicked, such as open a calendar. Without the focus, it would
+                    // also choose all its text.
+                    let is_of_page = nodes.iter().any(|node| is(node, "AXWebArea"));
+                    if is_of_page && node.can("AXPress") && !node.perform("AXPress") {
+                        mouse?.click(point, 1);
+                    }
                     return Ok((!has_focus).then(|| node.clone()));
                 }
                 if (node.can("AXPress") && node.perform("AXPress")) || (is_row && node.turn_on("AXSelected")) {
@@ -563,13 +573,16 @@ impl Driver for App {
         let mouse = self.mouse(&self.last_seen().at(*from, finger.on))?;
         let path = finger.path.clone();
         let root = self.root.clone();
-        let drag = move || {
-            mouse.drag(&path);
-            root.windows().is_some()
-        };
+        let drag = move || (mouse.drag(&path), root.windows().is_some());
+        let (is_sure, answers) = spawn_blocking(drag).await.map_err(PluginError::internal)?;
         // An app that hands something to other apps waits for the pointer, which is not ours to move.
-        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(true).ok_or_else(|| {
-            PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
+        if !answers {
+            return Err(PluginError::invalid(
+                "the app began to drag something that other apps can take, which only the real pointer can drop",
+            ));
+        }
+        is_sure.then_some(true).ok_or_else(|| {
+            PluginError::invalid("the app let go of what was dragged on the way, so it is not known where it was dropped")
         })
     }
 

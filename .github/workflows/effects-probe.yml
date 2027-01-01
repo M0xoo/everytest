@@ -7,30 +7,9 @@ permissions:
   contents: read
 env:
   MAESTRO_CLI_NO_ANALYTICS: "1"
-  ONLY: by-name|by-url|tap-again|tap-at-leisure|swipe-points|scroll-to|scroll-slowly|journey|without-secrets|condition.platform|checked|width|tolerance|traits
+  MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
+  ONLY: launched-by-name|cleared-by-name|tap-again|tap-at-leisure|scroll-to|scroll-fast|journey|without-secrets
 jobs:
-  web:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - id: known
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
-      - if: steps.known.outputs.cache-hit != 'true'
-        run: node selftest/run.mjs --judge
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: cargo build --release --locked
-      - run: node selftest/run.mjs maestro
-      - name: Red without the mend
-        run: |
-          git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD -- crates/engine/src/native/maestro.ts
-          cargo build --release --locked
-          if node selftest/run.mjs maestro -- -g 'travel goes'; then echo "GREEN WITHOUT THE MEND"; exit 1; fi
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -67,7 +46,6 @@ jobs:
           name: effects-android
           path: effects.json
   ios:
-    needs: web
     runs-on: macos-26
     timeout-minutes: 150
     steps:

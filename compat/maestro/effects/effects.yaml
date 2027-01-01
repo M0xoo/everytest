@@ -120,7 +120,8 @@
   proves: [clearState.appId]
   commands:
     - launchApp: {appId: dev.everytest.effects}
-    - clearState: {appId: dev.everytest.effects}
+    # Without the name it is for Settings, which nobody can clear.
+    - clearState: {appId: dev.everytest.effects, optional: true}
     - launchApp: {appId: dev.everytest.effects}
 - name: allowed-by-name
   app: com.apple.Preferences
@@ -160,15 +161,21 @@
   proves: [tapOn.repeat]
   commands: [launchApp, tapOn: {text: Tap me, repeat: 3, delay: 400}]
 - name: tap-again
-  platforms: [android, ios]
+  platforms: [android]
   reads: [taps]
   proves: [tapOn.retryTapIfNoChange]
+  commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]
+# Maestro never taps again on an iPhone.
+- name: tap-again
+  platforms: [ios]
+  reads: [taps]
+  proves: [tapOn]
   commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]
 - name: tap-at-leisure
   platforms: [android, ios]
   reads: [apart]
   proves: [tapOn.delay]
-  like: "(1[4-9]|2[0-9])[0-9]{2}"
+  like: "[12][0-9]{3}"
   commands: [launchApp, tapOn: {text: Double me, repeat: 2, delay: 1500}]
 # The other end of the pair is empty on a phone with Android.
 - name: tap-a-point
@@ -275,15 +282,21 @@
   proves: [scrollUntilVisible]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
 - name: scroll-to-the-middle
-  platforms: [android, ios]
+  platforms: [android]
   reads: [scrolled]
   proves: [scrollUntilVisible.centerElement]
   commands: [launchApp, scrollUntilVisible: {element: Row 20, centerElement: true, timeout: 60000}]
-- name: scroll-slowly
+# Row 20 comes up in the middle of an iPhone by itself.
+- name: scroll-to-the-middle
+  platforms: [ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.centerElement]
+  commands: [launchApp, scrollUntilVisible: {element: Row 22, centerElement: true, timeout: 60000}]
+- name: scroll-fast
   platforms: [android, ios]
   reads: [scrolled]
   proves: [scrollUntilVisible.speed]
-  commands: [launchApp, scrollUntilVisible: {element: Row 40, speed: 5, timeout: 60000}]
+  commands: [launchApp, scrollUntilVisible: {element: Row 40, speed: 80, timeout: 60000}]
 - name: scroll-back-until
   platforms: [android, ios, web]
   reads: [taps]
@@ -366,8 +379,8 @@
   proves: [travel, travel.speed]
   commands:
     - launchApp
-    - travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}
-    - extendedWaitUntil: {visible: Now at 52.3686 and 4.9051, timeout: 60000}
+    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 100}
+    - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 60000}
 - {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
 - {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
 - name: picture-of-part

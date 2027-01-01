@@ -298,6 +298,41 @@ test('a run has what its commit says, and how many tests were skipped', async ({
   expect(await about()).toMatchObject({ ...said, state: 'failed' });
 });
 
+test('how each test went in the last runs, by branch, and no more once they are removed', async ({ server, person, request }) => {
+  const [rosa, eve] = [await enter(server, person, request, 'rosa-times'), await enter(server, person, request, 'eve-times')];
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const look = (query: string) => rosa.ask('GET', `/accounts/${rosa.account}/tests?${query}`);
+  expect((await look('project=shop')).body).toEqual({ runs: [], tests: [] });
+
+  const oldest = await ran(server, key, 'a', { gone: undefined, a: undefined });
+  const second = await begin(server, key, 'b');
+  const events = [found('a', 'b', 'c'), began('a'), ended('a', 'late\nand more'), { ...began('a'), attempt: 1 }, ended('a'), began('b'), { ...ended('b'), status: 'skipped' }, finished(true)];
+  expect((await send(server, key, 'POST', `/runs/${second}/events?from=0`, lines(...events))).status).toBe(200);
+  const newest = await ran(server, key, 'c', { b: undefined, a: 'too slow' });
+  await ran(server, key, 'd', { a: undefined }, { branch: 'cart' });
+  // One that goes on says nothing yet.
+  await begin(server, key, 'e');
+
+  const { body } = await look('project=shop&branch=main');
+  expect(body.runs).toMatchObject([{ id: newest, number: 3 }, { id: second, number: 2 }, { id: oldest, number: 1 }]);
+  const named = (test: string) => ({ test, project: '', file: 'a.spec.ts', line: 1, titles: [test] });
+  const passed = { verdict: 'passed', duration: 5 };
+  expect(body.tests).toEqual([
+    { ...named('b'), runs: [passed, { verdict: 'skipped', duration: 5 }, null] },
+    { ...named('a'), runs: [{ verdict: 'failed', duration: 5, error: 'too slow' }, { verdict: 'flaky', duration: 5, error: 'late' }, passed] },
+    { ...named('c'), runs: [null, { verdict: 'not-run' }, null] },
+    { ...named('gone'), runs: [null, null, passed] },
+  ]);
+  expect((await look('project=shop')).body.runs).toHaveLength(4);
+  expect((await look('project=shop&branch=main&test=a&runs=2')).body.tests).toMatchObject([{ test: 'a', runs: [{ verdict: 'failed' }, { verdict: 'flaky' }] }]);
+  expect((await send(server, key, 'GET', `/accounts/${rosa.account}/tests`)).body.runs).toHaveLength(4);
+
+  expect(await look('')).toMatchObject({ status: 400, body: { error: expect.stringContaining('project') } });
+  expect((await eve.ask('GET', `/accounts/${rosa.account}/tests?project=shop`)).status).toBe(404);
+  expect((await rosa.ask('DELETE', `/runs/${newest}`)).status).toBe(200);
+  expect((await look('project=shop&branch=main')).body.runs).toMatchObject([{ id: second }, { id: oldest }]);
+});
+
 test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-large');
   const key = await keyFor(rosa, 'rosa-large', 'shop');

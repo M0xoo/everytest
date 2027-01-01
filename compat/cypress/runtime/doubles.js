@@ -30,8 +30,8 @@ const nameable = (double, kind) => {
   return double;
 };
 const boxes = {
-  stub: (...given) => nameable(box.stub(...given), 'stub'),
-  spy: (...given) => nameable(box.spy(...given), 'spy'),
+  stub: (...given) => journal.double(() => nameable(box.stub(...given), 'stub')),
+  spy: (...given) => journal.double(() => nameable(box.spy(...given), 'spy')),
   restore: () => box.restore(),
 };
 

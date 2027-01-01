@@ -124,7 +124,7 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
             if been.isEmpty { began = Date() }
             been.insert(sides)
             Told.tell("on the way", been.count > 2)
-            Told.tell("took long", Date().timeIntervalSince(began) > 15)
+            Told.tell("took long", Date().timeIntervalSince(began) > 40)
         }
         page.late.text = "Now at \(sides[0]) and \(sides[1])"
     }

@@ -290,7 +290,9 @@ class RunningTest {
   }
 
   obey(type, description) {
-    if (type === 'skip' || type === 'fixme') throw new Skipped(description ?? '');
+    const expected = { skip: 'skipped', fixme: 'skipped', fail: 'failed' }[type];
+    if (expected) this.info.expectedStatus = expected;
+    if (expected === 'skipped') throw new Skipped(description ?? '');
     if (type === 'fail') this.expected = 'failed';
     if (type === 'slow') this.setTimeout(this.limit * 3);
   }

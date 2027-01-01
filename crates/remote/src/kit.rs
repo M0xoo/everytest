@@ -3,6 +3,7 @@
 mod ci;
 mod fixture;
 mod format;
+mod machines;
 mod report;
 mod secrets;
 mod sign_in;
@@ -21,6 +22,7 @@ use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
     connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
     from_json,
+    machines::KIND as MACHINES,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -45,7 +47,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 11] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -56,6 +58,7 @@ const KINDS: [&str; 10] = [
     sign_in::KIND,
     ci::KIND,
     studio::KIND,
+    MACHINES,
 ];
 
 /// Writes a plugin that works, for someone to change.
@@ -71,6 +74,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         sign_in::KIND => include_str!("sign_in.mjs"),
         ci::KIND => include_str!("ci.mjs"),
         studio::KIND => include_str!("studio.mjs"),
+        MACHINES => include_str!("machines.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
@@ -156,6 +160,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} file=tickets.json\n\n  Then name it in the config:\n");
         println!("    studio: [{{ plugin: '{shown}', file: 'tickets.json' }}],");
+        return Ok(());
+    }
+    if kind == MACHINES {
+        println!(
+            "  {shown} pretends that folders of this computer are machines. Change `start`, `stop`, `list` and `connect` in it, \
+             and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
+        println!("    machines: {{ plugin: {shown}, folder: machines }}");
         return Ok(());
     }
     if kind == report::KIND {
@@ -279,6 +292,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return ci::examine(&program, name, &Target { directory, options }).await;
     } else if is(studio::KIND) {
         return studio::examine(&program, name, &Target { directory, options }, files).await;
+    } else if is(MACHINES) {
+        return machines::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
@@ -288,8 +303,15 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
             KINDS[1..].join(", ")
         )));
     }
-    let names = options_of(manifest);
-    let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
+    let mut checks = Checks { are_fine: true };
+    checks.tell("says which options it has", options_of(manifest));
+    Ok(ways(plugin, &program, name, Target { directory, options }).await? && checks.are_fine)
+}
+
+/// The checks of a plugin that is a way to a machine.
+async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Result<bool> {
+    let options = target.options.clone();
+    let target = Arc::new(target);
     let opened = plugin.open(&*target).await;
     let (session, _events) =
         opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
@@ -310,7 +332,6 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         passed &= checked.is_ok();
         checked.is_ok()
     };
-    tell("says which options it has", names);
     tell("refuses an action it does not know", unknown_action(&way).await);
     tell("says what a program complained of, and how it ended", endings(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {

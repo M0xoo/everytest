@@ -1,6 +1,8 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Project } from '../project';
 import { ask } from './aws';
@@ -135,6 +137,32 @@ test('a test that waited and is carried on with stays in its run', async ({ serv
   expect(runs).toHaveLength(1);
   expect(runs[0]).toMatchObject({ number: 1, state: 'passed', tests: 1, done: 1, failed: 0 });
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body).toMatchObject({ failing: 0, fixes: [] });
+});
+
+// As AWS Lambda says it for the server when it has no place left.
+test('a run arrives whole when the server is crowded for a moment', async ({ server, person, project, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-crowded');
+  let turnedAway = 0;
+  const door = createServer(async (asked, answer) => {
+    if (asked.url!.includes('/events') && turnedAway < 3) {
+      turnedAway++;
+      asked.resume();
+      return answer.writeHead(429).end('{"Message":"Rate Exceeded."}');
+    }
+    const parts: Buffer[] = [];
+    for await (const part of asked) parts.push(part);
+    const { host, connection, 'content-length': _, ...headers } = asked.headers as Record<string, string>;
+    const got = await fetch(server.address + asked.url, { method: asked.method, headers, body: parts.length ? Buffer.concat(parts) : undefined });
+    answer.writeHead(got.status, { 'content-type': got.headers.get('content-type') ?? 'text/plain' }).end(await got.text());
+  });
+  await new Promise<void>(resolve => door.listen(0, '127.0.0.1', resolve));
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
+  const env = { EVERYTEST_KEY: await keyFor(rosa, rosa.account, 'shop'), EVERYTEST_SERVER: `http://127.0.0.1:${(door.address() as AddressInfo).port}` };
+  const run = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check'], env);
+  door.close();
+  expect(run.exitCode, run.said).toBe(0);
+  expect(turnedAway).toBe(3);
+  expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs`)).body.runs, run.said).toMatchObject([{ state: 'passed', tests: 1, done: 1 }]);
 });
 
 test('tests that are found again are counted once, also while they run', async ({ server, person, request }) => {

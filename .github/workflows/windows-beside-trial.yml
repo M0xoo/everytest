@@ -1,0 +1,49 @@
+name: Windows beside trial
+on:
+  push:
+    branches: [windows-beside-trial]
+permissions:
+  contents: read
+jobs:
+  beside:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
+      - run: cargo test --locked -p everytest-desktop
+      - name: With turns and without
+        shell: bash
+        run: |
+          cargo build --release --locked -p everytest -p everytest-desktop
+          mkdir -p target/with target/without; cp target/release/*.exe target/with/
+          git checkout ed3f8caec -- plugins
+          cargo build --release --locked -p everytest -p everytest-desktop; cp target/release/*.exe target/without/
+          ls -l target/with target/without; cmp target/with/everytest-desktop.exe target/without/everytest-desktop.exe && exit 1
+          rm target/release/everytest*.exe
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - name: Looks in turns, and all at once as before
+        shell: bash
+        working-directory: examples/desktop/windows
+        run: |
+          temp="$(cygpath "$TEMP")"; bad=0
+          for round in 1 2 3 4; do for turns in without with; do
+            everytest=../../../target/$turns/everytest.exe
+            rm -f "$temp/stop" "$temp/neighbour.txt"
+            (while [ ! -e "$temp/stop" ]; do $everytest check --no-session --workers=1 -g scrolls order.spec.ts 2>&1 | grep -E '[✓✗] ' >> "$temp/neighbour.txt" || true; done) & other=$!
+            sleep 3
+            for turn in 1 2; do
+              $everytest check --no-session --workers=1 -g 'chooses from a table' workbench.spec.ts > said 2>&1 || true
+              echo "=== round $round, $turns turns, beside scrolls: $(grep -E '[✓✗] ' said | head -1)"
+            done
+            touch "$temp/stop"; wait $other || true; sed 's/^/   beside it: /' "$temp/neighbour.txt"
+            code=0; $everytest check --no-session > said 2>&1 || code=$?
+            if [ $code != 0 ]; then bad=1; grep -vE '^ *$' said; fi
+            echo "=== round $round, $turns turns, all examples: $(grep -E '[0-9]+ passed' said)"; grep -E '[✓✗] ' said | sort -u
+          done; done
+          test $bad = 0

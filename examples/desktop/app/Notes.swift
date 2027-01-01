@@ -56,10 +56,14 @@ final class Window: NSWindow {
     override func constrainFrameRect(_ frame: NSRect, to _: NSScreen?) -> NSRect { frame }
 }
 
-private extension Binding {
+private extension Binding where Value: Equatable {
     /// Tells each change at once. A window that is drawn again later knows only the last one.
     func telling(_ line: @escaping (Value) -> String) -> Self {
-        Self(get: { wrappedValue }, set: { tell(line($0)); wrappedValue = $0 })
+        Self(get: { wrappedValue }, set: { value in
+            // A field that gets the focus may be given what it has.
+            if value != wrappedValue { tell(line(value)) }
+            wrappedValue = value
+        })
     }
 }
 

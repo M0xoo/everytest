@@ -32,15 +32,16 @@ export const majorOf = (root, name) => {
   return found && Number.parseInt(JSON.parse(readFileSync(found, 'utf8')).version, 10);
 };
 
-const FRAMEWORKS = ['react', 'vue'];
+const FRAMEWORKS = ['react', 'vue', 'create-react-app'];
 export const MISSING = ['cypress/vue2', 'cypress/angular', 'cypress/angular-signals', 'cypress/angular-zoneless', 'cypress/svelte'];
 /** What stands for `cypress/react` and its like. The names in it differ between versions of Cypress. */
 export const mountFor = (name, { root, major }) => {
   if (MISSING.includes(name)) throw new Error(`component tests with \`${name}\` are not supported yet`);
   if (name === 'cypress/vue') return inSlashes(join(MOUNTS, major < 14 ? 'vue-13.js' : 'vue-14.js'));
   if (name !== 'cypress/react' && name !== 'cypress/react18') return null;
-  if ((majorOf(root, 'react-dom') ?? 18) < 18) throw new Error('component tests with React 17 and older are not supported yet');
-  return inSlashes(join(MOUNTS, major < 14 ? 'react-13.js' : 'react-14.js'));
+  if (major < 14) return inSlashes(join(MOUNTS, name === 'cypress/react' ? 'react-17.js' : 'react-13.js'));
+  if ((majorOf(root, 'react-dom') ?? 18) < 18) throw new Error(`\`cypress/react\` of Cypress ${major} needs React 18 or newer`);
+  return inSlashes(join(MOUNTS, 'react-14.js'));
 };
 
 /** The folder with the packages that the project uses, which may be around it. */
@@ -104,6 +105,7 @@ export const serveComponents = async (project, files, specs) => {
   const { devServer } = config;
   if (typeof devServer === 'function') return (await import('./server.mjs')).serveWithTheirs(project, specs);
   const { framework, bundler, viteConfig } = devServer ?? {};
+  if (framework === 'create-react-app' && project.major > 13) throw new Error(`Cypress ${project.major} has no \`create-react-app\` any more: give \`react\` and a \`webpackConfig\``);
   if (!FRAMEWORKS.includes(framework)) throw new Error(`component tests with ${framework ?? 'no framework'} are not supported yet, only with React and Vue`);
   if (bundler !== 'vite' && bundler !== 'webpack') throw new Error(`component tests with ${bundler ?? 'no bundler'} are not supported yet, only with Vite and webpack`);
   const html = resolve(root, config.indexHtmlFile);

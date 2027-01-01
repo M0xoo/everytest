@@ -79,6 +79,24 @@ describe('mount', () => {
     cy.then(() => note('root', root()));
   });
 
+  for (const option of ['alias', 'style', 'styles', 'stylesheet', 'stylesheets', 'cssFile', 'cssFiles', 'css']) {
+    it(`is given ${option}`, () => {
+      failsWith();
+      cy.mount(Counter, { [option]: 'x' });
+      cy.then(() => note('root', root()));
+    });
+  }
+  (theMount.mountCallback ? it : it.skip)('exports mountCallback', () => {
+    failsWith();
+    theMount.mountCallback(Counter)();
+  });
+  for (const name of ['find', 'setProps', 'vm', 'unmount']) {
+    it(`gives ${name}`, () => {
+      failsWith();
+      cy.mount(Counter).then((given) => note(name, typeof given[name]));
+    });
+  }
+
   it('is an alias for the bundler', () => { cy.mount(Aliased).get('output').should('exist'); });
 
   it('has its root in the page', () => {

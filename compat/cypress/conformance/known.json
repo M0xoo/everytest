@@ -35,6 +35,7 @@
   "react: place.cy.jsx › knows where it is": "`window.parent === window.top` is true in EveryTest",
   "react-webpack: place.cy.jsx › knows where it is": "`window.parent === window.top` is true in EveryTest",
   "react-server: place.cy.jsx › knows where it is": "`window.parent === window.top` is true in EveryTest",
+  "react-17: place.cy.jsx › knows where it is": { "13": "`window.parent === window.top` is true in EveryTest" },
   "vue: place.cy.js › knows where it is": "`window.parent === window.top` is true in EveryTest",
   "vue-webpack: place.cy.js › knows where it is": "`window.parent === window.top` is true in EveryTest",
   "broken: throws.cy.jsx › An uncaught error was detected outside of a test": "Cypress runs the hooks of the support file for a file that it could not load",
@@ -42,6 +43,8 @@
   "react: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too",
   "react-webpack: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too",
   "react-server: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too",
+  "react-17: mount.cy.jsx › must fail › a component that breaks": { "13": "Cypress reports the error a second time, as a rejection" },
+  "react-17: may switch off what keeps tests apart #0": { "13": "EveryTest runs the hooks around it too" },
   "vue: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too",
   "vue-webpack: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too"
 }

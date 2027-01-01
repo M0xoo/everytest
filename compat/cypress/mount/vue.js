@@ -1,9 +1,9 @@
 // `mount` for Vue 3, as test files import it from `cypress/vue`.
 import * as VueTestUtils from '../vendor/vue-test-utils.js';
+import { gone, isOld, refuseStyles } from './gone.js';
 
 const ROOT = '[data-cy-root]';
 
-const isOld = Number.parseInt(Cypress.version, 10) < 14;
 let wrapper = null;
 const clear = () => {
   wrapper?.unmount();
@@ -16,8 +16,15 @@ Cypress.on('test:after:run', clear);
 
 const nameOf = ({ name, __name, __file } = {}) => name || __name || __file?.split('/').at(-1).replace(/\.\w+$/, '') || 'unknown';
 
-export const mount = (shown, options = {}) =>
-  cy.then({ log: false }, () => {
+/** What Cypress 13 gives: two parts that do not show, and an error for who takes it for the wrapper that it once was. */
+const oldMounted = (parts) =>
+  new Proxy(Object.defineProperties({}, { wrapper: { value: parts.wrapper }, component: { value: parts.component } }), {
+    get: (own, name) => (Object.hasOwn(own, name) ? own[name] : name in parts.wrapper && !(name in Object.prototype) ? Cypress.utils.throwErrByPath('mount.vue_yielded_value') : undefined),
+  });
+
+export const mount = (shown, options = {}) => {
+  refuseStyles(options);
+  return cy.then({ log: false }, () => {
     clear();
     const root = document.querySelector(ROOT);
     if (!root) throw new Error(`No element found that matches selector ${ROOT}. Please add a root element with data-cy-root attribute to your "component-index.html" file so that Cypress can attach your component to the DOM.`);
@@ -29,10 +36,10 @@ export const mount = (shown, options = {}) =>
     Cypress.vue = wrapper.vm;
     if (log !== false) Cypress.log({ name: 'mount', message: [`<${nameOf(shown)} ... />`] });
     const component = wrapper.vm;
-    // Cypress 13 still gives the wrapper itself, with these two in it.
-    const mounted = isOld ? Object.defineProperties(Object.create(wrapper), { wrapper: { value: wrapper }, component: { value: component } }) : { wrapper, component };
+    const mounted = isOld ? oldMounted({ wrapper, component }) : { wrapper, component };
     return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => mounted);
   });
+};
 
-export const mountCallback = (component, options) => () => mount(component, options);
+export const mountCallback = gone('mount_callback');
 export { VueTestUtils };

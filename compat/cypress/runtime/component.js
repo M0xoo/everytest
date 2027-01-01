@@ -12,6 +12,18 @@ const share = (win) => {
   if (component.hasNode) Object.assign(win, { global: win, process: processLike });
 };
 
+const isGone = (name) => () => `\`${name}\` is no longer supported.`;
+const REMOVED = {
+  'mount.alias': (name) => `passing \`alias\` to mounting options is no longer supported. Use mount(...).as('${name}') instead.`,
+  'mount.cleanup_styles': isGone('cleanupStyles'),
+  'mount.inject_styles_before_element': isGone('injectStylesBeforeElement'),
+  'mount.mount_callback': isGone('mountCallback'),
+  'mount.mount_hook': isGone('mountHook'),
+  'mount.removed_style_mounting_options': (name) => `The \`${name}\` mounting option is no longer supported.`,
+  'mount.unmount': isGone('unmount'),
+  'mount.vue_yielded_value': () => 'As of Cypress 11, mount now yields an object with VueWrapper and the component as properties. Destructure using `{ wrapper, component }` to access the VueWrapper and component.',
+};
+
 /** Opens a page for a test file and runs it there, behind its support file. All tests of the file share this page. */
 window.__everytest_open = async (spec) => {
   page.renew();
@@ -38,6 +50,8 @@ if (component) {
   Cypress.action = (name) => {
     if (name !== 'app:window:before:load') throw new Error(`\`Cypress.action('${name}')\` is not supported yet`);
   };
+  // The `mount` that is installed with Cypress 13 asks for these.
+  if (major < 14) Cypress.utils = { throwErrByPath: (path, value) => stop(`${REMOVED[path]?.(value) ?? missing(`\`Cypress.utils.throwErrByPath('${path}')\``)}\n\nhttps://on.cypress.io/migration-11-0-0-component-testing-updates`) };
   for (const name of ['visit', 'origin', 'session']) {
     commands.get(name).run = () => {
       throw new Error(`cy.${name} from a component spec is not allowed`);

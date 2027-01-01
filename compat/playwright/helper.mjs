@@ -285,7 +285,9 @@ const operations = {
   // Some numbers of an array at once, after how many it has.
   part({ id, from, count }) {
     const thing = things.get(id);
-    return { ok: pack([thing.length, ...thing.subarray(from, from + count)]) };
+    const items = thing.subarray(from, from + count);
+    const isOfBytes = items instanceof Uint8Array || items instanceof Uint8ClampedArray;
+    return { ok: pack([thing.length, ...(isOfBytes ? [Buffer.from(items.buffer, items.byteOffset, items.length).toString('base64')] : items)]) };
   },
   set({ id, name, value }) {
     things.get(id)[name] = unpack(value);

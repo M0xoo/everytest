@@ -1017,6 +1017,10 @@ fn quick(world: &World, expr: &Expr, scope: &Scope) -> Option<Value> {
             if let ExprKind::Text(key) = &key.kind {
                 return match &object {
                     Value::List(list) if &**key == "length" => Some(list.borrow().len().into()),
+                    Value::Host(host) if &**key == "length" => match object.as_host::<Remote>() {
+                        Some(remote) => remote.at_hand(key, None),
+                        None => object.as_host::<Bytes>().and_then(|_| host.get(key)),
+                    },
                     _ => None,
                 };
             }
@@ -1024,6 +1028,9 @@ fn quick(world: &World, expr: &Expr, scope: &Scope) -> Option<Value> {
             match &object {
                 Value::List(list) => Some(list.borrow().get(index).cloned().unwrap_or_default()),
                 other => {
+                    if let Some(remote) = other.as_host::<Remote>() {
+                        return remote.at_hand("", Some(index));
+                    }
                     let bytes = other.as_host::<Bytes>().filter(|bytes| !bytes.is_unread())?;
                     Some(bytes.content().get(index).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
                 }

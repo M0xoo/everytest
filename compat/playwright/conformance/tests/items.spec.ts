@@ -32,6 +32,18 @@ test('an item is always the one that is there now', async () => {
   await expect.poll(() => array[0]).toBe(1);
 });
 
+test('a long walk sees every item once, also what is written on the way', () => {
+  for (const kind of ['Uint8Array', 'Uint8ClampedArray', 'Int16Array']) {
+    const array = runInThisContext(`${kind}.from({ length: 30_001 }, (_, at) => at % 100)`) as Uint8Array;
+    let sum = 0;
+    for (let index = 0; index < array.length; index++) {
+      if (index === 20_000) write(array, 20_001, 101);
+      sum += array[index];
+    }
+    expect([sum, array[30_001]]).toEqual([1_485_100, undefined]);
+  }
+});
+
 test('items of other arrays of numbers', () => {
   const numbers = runInThisContext('new Float64Array([0.5, NaN, -0])') as Float64Array;
   expect([numbers[0], numbers[1], numbers[2]]).toEqual([0.5, NaN, -0]);

@@ -115,7 +115,7 @@ pub struct Refused {
 impl Refused {
     /// Whether it may go well when it is asked again.
     pub fn may_pass(&self) -> bool {
-        self.status.is_none_or(|status| status.is_server_error())
+        self.status.is_none_or(|status| status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS)
     }
 }
 

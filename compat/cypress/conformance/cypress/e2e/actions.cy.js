@@ -364,7 +364,7 @@ describe('choices', () => {
   });
   it('picks from a list of none', () => {
     show(menu);
-    cy.get('#s').select([]).should('have.value', '1');
+    cy.get('#s').select([]).invoke('val').should('be.null');
   });
   it('refuses a list of two where one can be picked', () => {
     failsWith('multiple');

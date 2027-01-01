@@ -458,6 +458,7 @@ const noted = async (into, title, kind, work) => {
 const runList = async (list, outer) => {
   const run = state.run;
   let last = outer?.chain;
+  if (outer) endInLog(outer);
   for (let at = 0; at < list.length; at++) {
     const command = list[at];
     if (state.run !== run) return new Promise(() => {});

@@ -2,7 +2,7 @@
 
 const FIELDS = ['command', 'displayName', 'text', 'type', 'event', 'instrument', 'alias', 'aliasType', 'referencesAlias', 'ended', 'state', 'visible', 'numElements', 'groupLevel', 'selector'];
 // What has a name and a message is taken for an error by `note`.
-const shape = ({ name: command, message: text, ...given }) => Object.fromEntries(Object.entries({ command, text, ...given }).filter(([name, value]) => FIELDS.includes(name) && value !== undefined).map(([name, value]) => [name, typeof value === 'function' ? 'function' : value]));
+const shape = ({ name: command, message: text, ...given }) => Object.fromEntries(Object.entries({ command, text, ...given }).sort().filter(([name, value]) => FIELDS.includes(name) && value !== undefined).map(([name, value]) => [name, typeof value === 'function' ? 'function' : value]));
 /** Everything said while a test runs, each entry with how it began and how it ended. */
 const listen = () => {
   const entries = new Map();
@@ -95,9 +95,9 @@ describe('the log', () => {
     cy.get('#a').trigger('mouseover');
     cy.get('#a').scrollIntoView();
     cy.scrollTo(0, 0, { ensureScrollable: false });
-    cy.get('#i').selectFile({ contents: Cypress.Buffer.from('x'), fileName: 'x.txt' }, { force: true, action: 'drag-drop' });
-    cy.get('#f').submit();
   });
+  says('a file', () => { cy.get('#i').selectFile({ contents: Cypress.Buffer.from('x'), fileName: 'x.txt' }, { force: true, action: 'drag-drop' }); });
+  says('a form that is sent', () => { cy.get('#f').submit(); });
   says('assertions', () => {
     cy.get('#a').should('exist');
     cy.get('#a').should('have.class', 'one').and('be.visible');
@@ -112,14 +112,18 @@ describe('the log', () => {
     cy.get('#a').invoke('text').should('include', 'b').and('not.be.empty').and('match', /^A/);
     cy.get('.p').should('have.length', 2).and('have.length.gt', 1);
     cy.wrap([1, 2]).should('have.length', 2).and('include', 1);
-    cy.wrap("it's 'so'").should('eq', "it's 'so'");
+    cy.wrap({ a: 1 }).should('have.property', 'a', 1);
+    cy.wrap(() => {}).should('not.throw');
     cy.wrap({ a: 1, b: 2 }).should('have.property', 'a').and('be.gt', 0);
-    cy.then(() => { expect(null).to.be.null; expect([1]).to.deep.include(1); expect(() => {}).not.to.throw(); assert.equal(1, 1, 'why'); });
+    cy.then(() => { expect(null).to.be.null; expect([1]).to.deep.include(1); expect(() => {}).not.to.throw(); assert.equal(1, 1, 'why'); expect([1, 2]).to.have.length(2); expect([1, 2]).to.have.length.above(1); });
   });
+  says('quotes', () => { cy.wrap("it's 'so'").should('eq', "it's 'so'"); });
   says('an unnamed double', () => {
     const one = { a: () => 1 };
     cy.stub(one, 'a');
-    cy.then(() => { one.a(3, 'x', { a: 1 }); });
+    const alone = cy.stub();
+    const spy = cy.spy();
+    cy.then(() => { one.a(3, 'x', { a: 1 }, [1], null); alone(1); spy(); });
   });
   says('names', () => {
     cy.get('#a').as('div');
@@ -148,6 +152,9 @@ describe('the log', () => {
     cy.intercept('GET', '/nowhere', (req) => req.reply('x'));
     cy.request('/html?body=x');
     cy.request('POST', '/html?body=x', { a: 1 });
+  });
+  says('a request of the page', () => {
+    cy.intercept('/html*', { body: 'x' }).as('page');
     cy.window().then((window) => window.fetch('/html?body=y'));
     cy.wait('@page');
     cy.get('@page');
@@ -179,8 +186,8 @@ describe('the log', () => {
     Cypress.log({ name: 'mine', message: 'words', displayName: 'MINE' });
     Cypress.log({ name: 'mine', message: ['a', 1], groupStart: true });
     Cypress.log({ groupEnd: true, emitOnly: true });
-    cy.session('log', () => { cy.setCookie('s', '1'); });
   });
+  says('a session', () => { cy.session('log', () => { cy.setCookie('s', '1'); }); });
   it('with an own command', () => {
     Cypress.Commands.add('logged', (words) => { cy.get('#a'); return cy.log(words); });
     Cypress.Commands.add('quiet', { prevSubject: true }, (subject) => cy.wrap(subject, { log: false }));

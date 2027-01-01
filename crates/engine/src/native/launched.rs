@@ -191,7 +191,7 @@ impl Browser {
 
     /// A page that the test does not see, for talking to the browser itself.
     async fn hidden_page(self: &Rc<Self>, world: &Rc<World>) -> Flow<Rc<Page>> {
-        let context = Context::open(self, world, Fields::new(), false).await?;
+        let context = Context::open(self, world, Fields::default(), false).await?;
         self.contexts.borrow_mut().pop();
         context.new_page(world).await
     }
@@ -357,7 +357,7 @@ async fn join(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Brows
     };
     let alone = remote(address, given);
     let options = Fields::from_iter([("viewport".into(), Value::Null)]);
-    Ok(Browser::take(world, Fields::new(), alone, options).await?.0)
+    Ok(Browser::take(world, Fields::default(), alone, options).await?.0)
 }
 
 /// Where a browser runs already, and what it wants to hear.
@@ -383,7 +383,8 @@ async fn connect(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Br
     alone["is_public"] = true.into();
     alone["number"] = next_number().into();
     let hold = Hold::open(world, "browserType.connect", &alone).await?;
-    let browser = Rc::new(Browser { launch: Some(Fields::new()), alone: Some(alone), hold: Some(hold), ..Browser::default() });
+    let browser =
+        Rc::new(Browser { launch: Some(Fields::default()), alone: Some(alone), hold: Some(hold), ..Browser::default() });
     let holder: Weak<dyn Holder> = Rc::downgrade(&(Rc::clone(&browser) as Rc<dyn Holder>));
     browser.hold.iter().for_each(|hold| hold.tell(world, Weak::clone(&holder)));
     Ok(browser)

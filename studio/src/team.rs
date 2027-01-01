@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::event::{Event, Shown};
+use everytest_protocol::{
+    event::{Event, Listed, Shown},
+    studio::{self, Subject},
+};
 use rune::{TextEdit, Tx};
 
 use crate::{
@@ -29,6 +32,8 @@ pub enum Page {
     Runs,
     Fixes,
     Tests,
+    /// One that a plugin adds.
+    Plugin,
 }
 
 /// What a list to choose from is about.
@@ -96,6 +101,8 @@ pub struct Failure {
     pub duration: f64,
     /// What the server calls the last picture of it.
     pub picture: Option<String>,
+    /// What plugins are told of it.
+    pub about: studio::Test,
 }
 
 struct Answer {
@@ -210,6 +217,20 @@ impl Team {
         self.run(&story.run).or(story.other.as_ref())
     }
 
+    /// The run or the failure that is told about.
+    pub fn subject(&self) -> Option<Subject> {
+        let story = self.story.as_ref().filter(|_| matches!(self.page, Page::Runs | Page::Fixes))?;
+        let failure = story.failure();
+        // Until it is known what failed.
+        let run = self.told().filter(|_| failure.is_some() || !story.is_loading)?;
+        Some(Subject {
+            run: Some(run.id.clone()),
+            project: Some(run.project.clone()),
+            commit: run.commit.clone(),
+            test: failure.map(|failure| failure.about.clone()),
+        })
+    }
+
     fn take_in(&mut self, answer: Answer, before: Option<u64>) {
         self.is_asking = false;
         self.is_known = true;
@@ -264,7 +285,7 @@ impl Story {
 /// Finds the failures in what a run tells.
 #[derive(Default)]
 struct Reader {
-    titles: HashMap<String, String>,
+    tests: HashMap<String, Listed>,
     /// The step that each test does.
     steps: HashMap<(String, u64), String>,
     /// The step in which each test failed first.
@@ -277,7 +298,7 @@ impl Reader {
     fn read(&mut self, event: Event) -> Option<Failure> {
         match event {
             Event::Found { tests } => {
-                self.titles.extend(tests.into_iter().filter_map(|mut test| Some((test.id, test.titles.pop()?))));
+                self.tests.extend(tests.into_iter().map(|test| (test.id.clone(), test)));
             }
             Event::Began { test, .. } => {
                 self.steps.retain(|(of, _), _| *of != test);
@@ -307,8 +328,16 @@ impl Reader {
                 }
                 let step = self.failed.get(&test).map_or("", String::as_str);
                 let message = errors.first().map_or("", |error| &*error.message);
+                let listed = self.tests.get(&test);
                 return Some(Failure {
-                    title: self.titles.get(&test).unwrap_or(&test).clone(),
+                    title: listed.and_then(|listed| listed.titles.last()).unwrap_or(&test).clone(),
+                    about: studio::Test {
+                        file: listed.map(|listed| listed.file.to_string_lossy().replace('\\', "/")).unwrap_or_default(),
+                        line: listed.map_or(0, |listed| listed.line),
+                        titles: listed.map(|listed| listed.titles.clone()).unwrap_or_default(),
+                        status: "failed".into(),
+                        error: Some(message.to_owned()).filter(|message| !message.is_empty()),
+                    },
                     said: words::failure(step, message, self.closest.get(&test).map(String::as_str)),
                     duration,
                     picture: self.pictures.get(&test).cloned(),
@@ -339,6 +368,9 @@ impl State {
         self.team.shows += 1;
         self.ask_team(None);
         self.follow_team();
+        if self.team.page == Page::Plugin {
+            self.ask_page();
+        }
     }
 
     pub fn show_mine(&mut self) {
@@ -422,7 +454,7 @@ impl State {
 
     pub fn choose_first(&mut self) {
         let first = match self.team.page {
-            Page::Tests => return,
+            Page::Tests | Page::Plugin => return,
             Page::Runs => self
                 .team
                 .found()
@@ -441,6 +473,7 @@ impl State {
         let story = self.team.story.as_ref();
         let (all, at): (Vec<_>, _) = match self.team.page {
             Page::Tests => return self.step_through_tests(is_down),
+            Page::Plugin => return,
             Page::Runs => {
                 // As they are shown: those that go on come first.
                 let (going_on, over): (Vec<_>, Vec<_>) = self.team.found().partition(|run| run.state.goes_on());
@@ -611,6 +644,9 @@ impl State {
     pub fn open_team_run(&mut self) {
         if self.team.page == Page::Tests {
             return self.open_last_of_test();
+        }
+        if self.team.page == Page::Plugin {
+            return;
         }
         let (Some(place), Some(story)) = (self.team.here(), &self.team.story) else { return };
         let Some(past) = self.team.told().map(Run::past) else { return };

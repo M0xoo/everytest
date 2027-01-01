@@ -221,7 +221,8 @@ for (const runtime of ['', 'node']) {
     test('a server that gives the tests other variables when it starts again: the test starts over', async ({ shop }) => {
       shop.readOnce();
       shop.edit('playwright.config.ts', 'port:', "wait: { stdout: /key (?<shop_key>\\d+)/ }, name: 'shop ' +");
-      shop.edit('server.mjs', '() => appendFileSync(', "() => console.log('key ' + process.pid) || appendFileSync(");
+      // It writes its line first: who reads the key may end it at once.
+      shop.edit('server.mjs', "'start\\n')", "'start\\n') || console.log('key ' + process.pid)");
       await shop.run();
       shop.edit('second.html', 'wrong', 'right');
       const second = await shop.run();

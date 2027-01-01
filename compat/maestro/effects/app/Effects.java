@@ -37,7 +37,7 @@ public class Effects extends Activity {
   private final JSONObject state = new JSONObject();
   private long touched;
   private long lifted;
-  private long rested;
+  private long rested = SystemClock.elapsedRealtime();
 
   private void tell(String name, Object value) {
     try {
@@ -203,16 +203,17 @@ public class Effects extends Activity {
           @Override
           public void run() {
             ticked++;
-            if (ticks) clock.setText("Tick " + ticked);
+            if (ticks) clock.setText("Tick " + SystemClock.uptimeMillis() / 100);
             all.setBackgroundColor(Color.HSVToColor(new float[] {ticked * 49 % 360, 0.5f, 1}));
-            all.postDelayed(this, 100);
+            // With every frame, as two pictures can be taken within a tenth of a second.
+            all.postOnAnimation(this);
           }
         });
   }
 
   @Override
   public boolean dispatchTouchEvent(MotionEvent event) {
-    if (event.getAction() == MotionEvent.ACTION_DOWN) tell("waited", rested != 0 && SystemClock.elapsedRealtime() - rested > 24_000);
+    if (event.getAction() == MotionEvent.ACTION_DOWN) tell("waited", SystemClock.elapsedRealtime() - rested > 24_000);
     if (event.getAction() == MotionEvent.ACTION_UP) rested = SystemClock.elapsedRealtime();
     return super.dispatchTouchEvent(event);
   }

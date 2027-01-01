@@ -7,6 +7,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { Session } from 'node:inspector';
+import { writeFileSync as writeProfile, appendFileSync as appendNote } from 'node:fs';
 import { runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
@@ -492,6 +494,7 @@ function receive(message) {
     stillness.is_later = true;
     return;
   }
+  globalThis[Symbol.for('speed.asked')]?.();
   const begun = performance.now();
   const reply = (outcome) => {
     const done = performance.now();
@@ -589,3 +592,25 @@ function overPipes(path) {
 }
 
 const engine = (process.platform === 'win32' ? overPipes : overSocket)(process.argv[2]);
+
+const profiles = process.env.SPEED_PROFILE;
+if (profiles) {
+  const session = new Session();
+  session.connect();
+  session.post('Profiler.enable');
+  session.post('Profiler.setSamplingInterval', { interval: 500 });
+  session.post('Profiler.start');
+  let asked = 0;
+  globalThis[Symbol.for('speed.asked')] = () => {
+    if (++asked % 250) return;
+    session.post('Profiler.stop', (error, result) => { if (!error) writeProfile(`${profiles}/${process.pid}-${asked}.cpuprofile`, JSON.stringify(result.profile)); });
+    for (const [id, { value, last, parts }] of shared) {
+      let why = '';
+      if (!parts) everyPart(value, (part) => { why = typeof part === 'string' ? part.slice(0, 40) : typeof part; return true; });
+      const from = performance.now(); pack(value, true); const packing = performance.now() - from;
+      appendNote(`${profiles}/shared.txt`, `${process.pid} ${asked} id ${id} parts ${parts?.length ?? 'NONE after ' + why} json ${last.length} pack ${packing.toFixed(2)} ms: ${last.slice(0, 120)}\n`);
+    }
+    appendNote(`${profiles}/shared.txt`, `${process.pid} ${asked} things ${things.size} told ${told.size} buffers ${buffers.size} ${[...buffers.values()].map((one) => one.length)}\n`);
+    session.post('Profiler.start');
+  };
+}

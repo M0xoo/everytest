@@ -12,7 +12,7 @@ use crate::{
     server::{Fix, Kind, Only, Problem, Run, State as Was},
     state::State,
     team::{Failure, Menu, Page, Story},
-    ui::{BODY, Icon, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
+    ui::{BODY, Icon, Paint, SMALL, STRONG, button, icon, icon_button, label, press, shortcut},
     view::{EDGE, SIDE, TOP, switch},
     words,
 };
@@ -102,7 +102,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
                 .placeholder(wanted, paint.soft)
                 .on_edit(|state: &mut State| &mut state.team.find),
         )
-        .child(label("⌘K", SMALL, paint.faint));
+        .child(label(shortcut("⌘K"), SMALL, paint.faint));
     let mut parts = col().key("team-parts").w_full().px(8.0).pb(8.0).grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
     let going_on = team.runs.iter().filter(|run| run.state.goes_on()).count();
     let turn = |page| {

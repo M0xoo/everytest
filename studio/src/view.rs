@@ -11,7 +11,7 @@ use crate::{
     recorder, stage,
     state::{Goal, Opened, Panel, State},
     timeline,
-    ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
+    ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press, shortcut},
     words,
 };
 
@@ -186,7 +186,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
                 .placeholder("Find a test", paint.soft)
                 .on_edit(|state: &mut State| &mut state.find),
         )
-        .child(label("⌘K", SMALL, paint.faint));
+        .child(label(shortcut("⌘K"), SMALL, paint.faint));
     let mut list = col()
         .key("tests")
         .role("listbox")

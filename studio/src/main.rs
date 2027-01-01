@@ -1,6 +1,8 @@
 //! EveryTest Studio: the tests of a project, and what each of them does.
 //! `cargo run -- <folder>` opens the window; `cargo run -- --snap a.png --scene steps` draws it without one.
 
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod aside;
 mod blocks;
 mod board;
@@ -161,6 +163,10 @@ fn team(state: &mut State, page: Page) {
 
 fn main() {
     rune::set_app_id("dev.everytest.studio");
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(target_os = "linux")]
+    let _ = rune::set_app_icon(include_bytes!("../icon.png"));
     let spec = AppSpec::<State> {
         min_size: Some((900.0, 560.0)),
         poll: Some(|state, _, _| state.look_at_result()),
@@ -228,7 +234,7 @@ fn main() {
         let mut state = State::default();
         state.handle = Some(handle);
         state.remember();
-        let folder = given.and_then(|given| given.canonicalize().ok());
+        let folder = given.and_then(|given| runner::whole(&given));
         if let Some(folder) = folder.or_else(|| state.recent.first().cloned()) {
             state.open(folder);
         }

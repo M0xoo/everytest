@@ -63,9 +63,9 @@ This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://
 - **Same effect:** what the page or the app got, such as clicks, keys and text, and how it ended.
 - **Different on purpose, on Android:** `doubleTapOn` is a real double tap, while Maestro's is two single ones there. `scroll` and `swipe` right after a start move the app, while Maestro's move nothing.
 - **Different on an iPhone:** three flows that open Settings fail in Maestro, always or in some rounds. Settings adds a row while it opens, and Maestro taps where the row it looked for was before. EveryTest passes them in all 10 rounds.
-- **How the phone was left:** the picture on the screen, light or dark, the photos and the running apps. One of the three that differ could not be compared, as Maestro fails it. One types a random text. The third has the icon of Maestro's helper app on the home screen.
+- **How the phone was left:** the picture on the screen, light or dark, the photos and the running apps. Three flows differ here, and not the same three: one could not be compared, as Maestro fails it. One types a random number. The third has the icon of Maestro's helper app on the home screen.
 
-30 of 166 commands and options are not compared on Android yet, such as the speed of `scrollUntilVisible` and of `travel`. On an iPhone we compared whole flows, not each command.
+30 of 166 commands and options are not compared on Android yet, such as the speed of `scrollUntilVisible` and of `travel`. On an iPhone, 135 of the 166 have the same effect, 2 differ on purpose, 8 do not exist there and 21 are not compared yet. [A script](https://github.com/M0xoo/everytest/blob/main/compat/maestro/covered.py) counts that from the results of our runs, here those up to 1 January 2027.
 
 ### How long it takes on an iPhone
 
@@ -79,6 +79,7 @@ This is the median of 10 rounds on the simulator above, on a machine of GitHub w
 
 ## What does not run yet
 
+- **`retryTapIfNoChange` on an iPhone:** it never taps again, as with Maestro 2.14.0, which takes every screen that stands still for a changed one there.
 - **Maestro's cloud:** `assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` are an error. EveryTest sends your screens nowhere.
 - **On the web:** commands that only phones know are skipped with a warning. `startRecording` writes WebM instead of MP4.
 - **`enabled` on the web:** Maestro 2.14.0 does not know whether something on a page is enabled, so `enabled: false` never finds anything there. In EveryTest it does.

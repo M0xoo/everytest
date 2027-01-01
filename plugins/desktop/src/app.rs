@@ -522,7 +522,8 @@ impl Driver for App {
                 let is_row = matches!(&*known.role, "AXRow" | "AXCell");
                 if takes_text {
                     // That of a page may do something when it is clicked, such as open a calendar.
-                    if nodes.iter().any(|node| is(node, "AXWebArea")) {
+                    let is_of_page = nodes.iter().any(|node| is(node, "AXWebArea"));
+                    if is_of_page && node.can("AXPress") && !node.perform("AXPress") {
                         mouse?.click(point, 1);
                     }
                     // Some can be written to without ever having the focus.

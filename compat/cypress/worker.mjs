@@ -33,8 +33,8 @@ const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0,
 /** Puts files together with what they import: with the project's own means where it has some, otherwise with ours. */
 const bundle = async (files) => {
   if (project.config.testingType === 'component') {
-    components ??= await serveComponents(project, specFiles());
-    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base });
+    components ??= await serveComponents(project, specFiles(), specFiles().map(specOf));
+    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base, ...(project.support && { supportFile: inSlashes(project.support) }) });
     await components.add(files);
     return;
   }

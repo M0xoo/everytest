@@ -1267,7 +1267,7 @@ impl Attempt<'_> {
         let Value::List(list) = self.running.info.field("attachments") else { return told };
         for (attachment, value) in told.iter_mut().zip(&*list.borrow()) {
             if let Some(body) = value.field("body").as_host::<Bytes>() {
-                attachment["body"] = to_base64(&body.0).into();
+                attachment["body"] = to_base64(&body.content()).into();
             }
         }
         told

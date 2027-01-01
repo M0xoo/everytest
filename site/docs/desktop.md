@@ -49,6 +49,22 @@ An Electron app is only started with `shown: true`, because it shows its windows
 
 Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
 
+## Pictures and videos
+
+```ts
+use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
+```
+
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are WebM, with up to ten pictures a second. On a Mac and on Windows they show the window in front, and on Linux the whole display of the app. They go on when a test stops the app and starts it again.
+
+To film a part of a test, into `videos/adding.webm` next to your config:
+
+```ts
+await desktop.startRecording();
+await desktop.getByRole('button', { name: 'Add' }).click();
+await desktop.stopRecording({ path: 'videos/adding' });
+```
+
 ## On Windows
 
 Name the program, and nothing else changes:
@@ -98,6 +114,8 @@ It is tested on Ubuntu 24.04, on both kinds of display, with GTK 3, GTK 4, Qt 6 
 ## Allow it once on a Mac
 
 macOS asks once whether your terminal may use other apps. Allow it in Privacy & Security › Accessibility.
+
+For videos, also allow it in Privacy & Security › Screen Recording. EveryTest does not open that question by itself: without the permission, the video fails and says so.
 
 There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
 

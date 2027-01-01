@@ -331,8 +331,6 @@ const checkAssertion = ({ args: [chainer, ...given], name }, subject) => {
   }
   if (typeof chainer !== 'string') stop(`\`cy.${name}()\` must be passed a chainer or a callback. You passed: \`${describeSubject(chainer)}\``, { isFinal: true });
   const { _obj: value } = inOldWords(() => apply(subject, chainer, given));
-  // What should not be there and is not goes on as `null`.
-  if (/^not(\.\w+)*\.exist$/.test(chainer) && isJQuery(subject) && !subject.length) return null;
   return NOTHING_CHANGES.test(chainer) ? subject : value;
 };
 define('should', { subject: true, isOwn: true, check: checkAssertion });

@@ -102,7 +102,8 @@ start)
   [ "$7" -le "$(memory)" ] || { echo other; exit; }
   clear_old
   claim=$2:$3:$(($(date +%s) + $4))
-  if ln -s "$claim" "$link" 2>/dev/null; then
+  # The name of a server can begin with a dash.
+  if ln -s -- "$claim" "$link" 2>/dev/null; then
     # `nohup` refuses to start anything on a Mac over SSH.
     (trap '' HUP; exec sh "$0" watch "$claim") >/dev/null 2>&1 </dev/null &
   fi
@@ -111,6 +112,7 @@ start)
     [ -f "$run/.enter" ] || prepare "$3"
     echo on
     ;;
+  '') echo "cannot be set aside" ;;
   *) echo taken ;;
   esac
   ;;

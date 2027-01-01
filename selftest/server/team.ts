@@ -1,6 +1,6 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { freePort } from '../project';
@@ -80,6 +80,11 @@ export async function ended(child: ChildProcess) {
   await exit;
 }
 
+/** The machines of machines.mjs have their homes elsewhere, as the way there has to be short. */
+export function removeMachines(folder: string) {
+  for (const name of readdirSync(folder)) if (name.endsWith('.home')) rmSync(readFileSync(join(folder, name), 'utf8'), { recursive: true, force: true });
+}
+
 /** Machines like those of AWS Lambda, in a folder. */
 export const lambda = (folder: string) =>
   started(['node', join(__dirname, 'lambda.mjs'), folder, new URL(process.env.SELFTEST_DYNAMODB!).origin], folder, {});
@@ -138,6 +143,7 @@ ${kept && !rest.includes('files:') ? `${kept.files}\n` : ''}${rest}`,
     async end() {
       await ended(running.process);
       await ended(service.process);
+      removeMachines(folder);
     },
   };
 }

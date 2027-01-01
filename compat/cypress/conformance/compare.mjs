@@ -119,7 +119,7 @@ async function check(name, files, seconds, project = directory) {
     }
     for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
   };
-  for (const suite of suites) visit(suite, [suite.title.split('/').at(-1)]);
+  for (const suite of suites) visit(suite, [suite.title.split(/[/\\]/).at(-1)]);
   const lines = existsSync(facts) ? readFileSync(facts, 'utf8').trim().split('\n') : [];
   return { tests, seen: lines.filter(Boolean).map((line) => JSON.parse(line)), effects: seenIn(process.env.EFFECTS), told: existsSync(told) ? read(told).tests : [] };
 }

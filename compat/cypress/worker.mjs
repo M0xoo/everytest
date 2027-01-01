@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join, matchesGlob, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, matchesGlob, relative, resolve, sep } from 'node:path';
 // The next two are those of `compat/playwright`, which lie here when it runs.
 import { Connection } from '../connection.mjs';
 import '../loader.mjs';
@@ -79,8 +79,8 @@ const specOf = (file) => {
   const name = basename(file);
   return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
 };
-/** Pages are files of the project when it names no server. */
-const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder });
+/** Pages are files of the project when it names no server. Cypress names them without their drive. */
+const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder, shown: config.fileServerFolder.replace(/^[A-Z]:/i, '').replaceAll(sep, '/') });
 const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isTriedOut = false } = {}) => {
   const { config, major, version } = project;
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
@@ -124,7 +124,7 @@ const specFiles = () => {
   const excluded = [excludeSpecPattern].flat().filter(Boolean);
   const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
   const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
-  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split(/[/\\]/).includes('node_modules')).sort().map((path) => join(project.root, path));
+  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split(sep).includes('node_modules')).sort().map((path) => join(project.root, path));
   return project.specs ? all.filter((path) => project.specs.some((spec) => path === spec || matchesGlob(path, spec))) : all;
 };
 const selects = ({ file }, path) => {
@@ -466,11 +466,11 @@ const carryOn = async (follow) => {
 let common;
 const commonFolder = () => {
   if (common) return common;
-  const folders = specFiles().map((path) => path.split('/').slice(0, -1));
+  const folders = specFiles().map((path) => path.split(sep).slice(0, -1));
   const [first = []] = folders;
   let depth = 0;
   while (depth < first.length && folders.every((one) => one[depth] === first[depth])) depth++;
-  return (common = first.slice(0, depth).join('/') || project.root);
+  return (common = first.slice(0, depth).join(sep) || project.root);
 };
 
 const HANDLERS = {

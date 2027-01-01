@@ -424,7 +424,7 @@ const checkLoaded = async (url, given, failOnStatusCode) => {
   // A file is called what the test called it.
   const asked = isFile(url) ? given : url;
   if (isFile(url) && failOnStatusCode && status === 404) {
-    stop(LOAD_FAILED(asked, `We failed looking for this file at the path:\n\n${config.files.folder}${decodeURIComponent(new URL(url).pathname)}\n\nThe internal Cypress web server responded with:\n\n  > 404: Not Found`));
+    stop(LOAD_FAILED(asked, `We failed looking for this file at the path:\n\n${config.files.shown}${decodeURIComponent(new URL(url).pathname)}\n\nThe internal Cypress web server responded with:\n\n  > 404: Not Found`));
   }
   if (failOnStatusCode && status >= 400) {
     stop(LOAD_FAILED(url, `The response we received from your web server was:\n\n  > ${status}: ${STATUS_TEXTS[status] ?? ''}\n\nThis was considered a failure because the status code was not \`2xx\`.\n\nIf you do not want status codes to cause failures pass the option: \`failOnStatusCode: false\``));

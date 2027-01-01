@@ -238,9 +238,8 @@ const queryBy = (name, prepare) => {
       this.set('timeout', options.timeout ?? this.extra.timeout);
       const shadows = goesIntoShadows(options);
       let from;
-      let isWhole;
       let all = [];
-      const placed = () => (!isWhole && isElement(from[0]) ? `${what} within the element: ${describeElements(from)}` : what);
+      const placed = () => (isElement(from[0]) && from[0] !== page.document.body ? `${what} within the element: ${describeElements(from)}` : what);
       this.set('onFail', (error) => {
         if (/never found it|^Not enough elements found\. Found '0'/.test(error.message) && from) error.message = `Expected to find ${placed()}, but never did.${more(all)}`;
         else if (/not to exist in the DOM/.test(error.message)) error.message = `Expected not to find ${placed()}, but continuously found it.`;
@@ -252,7 +251,6 @@ const queryBy = (name, prepare) => {
           checkAttached(this, subject);
         }
         const start = this.isFirst ? base() : isJQuery(subject) ? subject : $(subject);
-        isWhole = isWindow(start[0]) || isDocument(start[0]);
         from = isWindow(start[0]) ? $(start[0].document.body) : isDocument(start[0]) ? $(start[0].body) : start;
         all = [...new Set(from.toArray().flatMap((root) => below(root, shadows)))];
         if (from.length > 1 && !shadows) all.sort(inOrder);

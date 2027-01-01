@@ -355,9 +355,12 @@ describe('what comes behind nothing', () => {
     cy.get('#a').find('.b').should('not.exist').then(shown('find'));
     cy.contains('B').should('not.exist').then(shown('contains'));
     cy.get('#a').children().should('not.exist').then(shown('children'));
-    cy.get('.b').should('not.exist').and('not.be.visible').then(shown('two'));
     cy.get('.b').should('not.exist').should('not.exist').then(shown('again'));
     cy.focused().should('not.exist').then(shown('focused'));
+  });
+  it('that should not be seen either', () => {
+    failsWith('never found it');
+    cy.get('.b', { timeout: 100 }).should('not.exist').and('not.be.visible');
   });
   it('that has no length', () => {
     cy.get('.b').should('have.length', 0).then(shown('length'));

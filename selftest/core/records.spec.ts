@@ -1,7 +1,7 @@
 // What is kept of a run on disk, when it does not end as it should or is not the only one.
 import { everytest, expect, Project, test } from '../project';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { once } from 'node:events';
 
 const WAITS = (title: string, seconds: number) => `import { test } from 'everytest';
@@ -29,23 +29,31 @@ const events = (project: Project, name: string) => {
   return lines.slice(0, -1).map(line => JSON.parse(line));
 };
 const count = (project: Project, name: string, event: string) => events(project, name).filter(one => one.event === event).length;
+const canBeRead = (project: Project) => {
+  try {
+    return records(project).every(name => events(project, name));
+  } catch {
+    return false;
+  }
+};
 
 test('a run that is killed can be read up to there, and does not disturb the next one', async ({ project }) => {
   project.write({
     'a.spec.ts': WAITS('waits', 0).replace("'-e', 'setTimeout(() => {}, 0)'", "'waits.mjs'"),
-    'waits.mjs': `import { existsSync, writeFileSync } from 'node:fs';
-writeFileSync('waits', '');
-setInterval(() => existsSync('waits') || process.exit(), 100);
-`,
+    'waits.mjs': "import { writeFileSync } from 'node:fs'; writeFileSync('waits', `${process.pid}\\n`); setTimeout(() => {}, 60_000);",
   });
   const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
   const run = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: 'ignore' });
   const ended = once(run, 'exit');
   // Nobody can read a record on Windows before its run is over.
-  await expect.poll(() => existsSync(project.at('waits')), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => existsSync(project.at('waits')) && project.read('waits'), { timeout: 30_000 }).toContain('\n');
+  const program = Number(project.read('waits'));
   run.kill('SIGKILL');
   await ended;
-  rmSync(project.at('waits'));
+  // The session that had the run ends with it, and so does what the test started.
+  const look = ['node', '-e', `try { process.kill(${program}, 0); console.log('runs'); } catch { console.log('is gone'); }`];
+  await expect.poll(async () => (await project.run(look)).stdout, { timeout: 10_000 }).toContain('is gone');
+  await expect.poll(() => canBeRead(project), { timeout: 10_000 }).toBe(true);
   const [killed] = records(project);
   const left = events(project, killed);
   expect(left.find(({ event }) => event === 'step_ended')).toMatchObject({ step: 1, error: null });

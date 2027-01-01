@@ -260,7 +260,7 @@ const runQuery = async (command, list, at) => {
       try {
         return [hold(assertions, base, command)];
       } catch (error) {
-        const { assertion, subject } = command.holds ?? {};
+        const { assertion, subject } = command.holds;
         if (!mayBeNothing || subject === null || !asksForExistence([assertion])) checkExistence(command, base, chain);
         throw error;
       }

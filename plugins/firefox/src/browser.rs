@@ -35,6 +35,8 @@ const ANNOUNCEMENT: Duration = Duration::from_secs(60);
 const PREFERENCES: &[(&str, &str)] = &[
     ("browser.chrome.site_icons", "false"),
     ("browser.download.folderList", "2"),
+    // A list of what earlier tests typed would open over the page and take the next click.
+    ("browser.formfill.enable", "false"),
     ("browser.link.open_newwindow", "2"),
     ("browser.link.open_newwindow.restriction", "0"),
     ("browser.sessionhistory.max_total_viewers", "0"),
@@ -52,8 +54,8 @@ const PREFERENCES: &[(&str, &str)] = &[
     // A tap would wait for a second one, which makes the page larger.
     ("apz.allow_double_tap_zooming", "false"),
     ("remote.events.async.wheel.enabled", "true"),
-    // A frame out of sight would be drawn once a second, and a click there wait for it.
-    ("layout.throttled_frame_rate", "60"),
+    ("signon.autofillForms", "false"),
+    ("signon.rememberSignons", "false"),
     ("toolkit.telemetry.reportingpolicy.firstRun", "false"),
     ("ui.prefersReducedMotion", "0"),
     ("ui.systemUsesDarkTheme", "0"),

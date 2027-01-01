@@ -58,6 +58,26 @@ for (const name of ['first', 'second', 'third', 'fourth']) {
   expect(place.asked.filter((path) => path === '/kept.js')).toHaveLength(4);
 });
 
+test('what one test typed is not offered to the next', async ({ project, place }) => {
+  project.write({
+    'everytest.config.ts': CONFIG,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+for (const name of ['first', 'second', 'third', 'fourth']) {
+  test(name, async ({ page }) => {
+    await page.goto('${place.url}');
+    await page.setContent('<form onsubmit="done.textContent = who.value; return false"><input id="who" name="who"><br><button>Send</button></form><p id="done"></p>');
+    await page.locator('#who').click();
+    await page.locator('#who').pressSequentially('Ada');
+    await page.waitForTimeout(500);
+    await page.getByRole('button').click();
+    await expect(page.locator('#done')).toHaveText('Ada', { timeout: 1000 });
+  });
+}`,
+  });
+  const { said, exitCode } = await project.check();
+  expect(exitCode, said).toBe(0);
+});
+
 test('contexts of one test share nothing', async ({ project, place }) => {
   project.write({
     'everytest.config.ts': CONFIG,

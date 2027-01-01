@@ -9,15 +9,15 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, ChildStderr, Command},
-    sync::watch,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStderr, ChildStdin, Command},
+    sync::{Mutex as AsyncMutex, watch},
     time::timeout,
 };
 
@@ -26,16 +26,31 @@ const LINES: usize = 12;
 /// How long a server may take to end.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
-/// The server becomes the first process of the container, which ends with it. Postgres ends at once on INT, MySQL only on TERM.
+/// What a container says when it has started. It wants an answer, as Docker may lose the end of its input before that.
+const STARTED: &str = "everytest: the container has started";
+
+/// A shell is the first process of the container, and nothing in a container outlives that one. So no server has to follow a
+/// signal: Redis can hang in its own exit, and nobody needs its data any more.
 const IN_CONTAINER: &str = r#"
 exec 3<&0
-(cat <&3 >/dev/null; while kill -INT 1 && kill -TERM 1; do sleep 0.1; done) &
+trap exit INT TERM
+echo 'everytest: the container has started' >&2
 case "$1" in /*) ;; *) set -- docker-entrypoint.sh "$@" ;; esac
-exec "$@" </dev/null
+"$@" </dev/null 3<&- &
+server=$!
+(
+  (sleep 10; kill -TERM 1) 3<&- &
+  unanswered=$!
+  read -r _ <&3 && kill $unanswered
+  cat <&3 >/dev/null
+  kill -TERM 1
+) &
+wait $server
 "#;
 
 pub struct Server {
     process: Mutex<Option<Child>>,
+    input: Arc<AsyncMutex<Option<ChildStdin>>>,
     said: Arc<Mutex<VecDeque<String>>>,
     ended: watch::Receiver<bool>,
     pub port: u16,
@@ -105,10 +120,11 @@ impl Server {
         let mut process = command.spawn().map_err(|error| PluginError::internal(format!("cannot start the server: {error}")))?;
         let said = Arc::default();
         let (end, ended) = watch::channel(false);
+        let input = Arc::new(AsyncMutex::new(process.stdin.take()));
         if let Some(output) = process.stderr.take() {
-            tokio::spawn(listen(output, Arc::clone(&said), end));
+            tokio::spawn(listen(output, Arc::downgrade(&input), Arc::clone(&said), end));
         }
-        Ok(Self { process: Mutex::new(Some(process)), said, ended, port: ports[0], ports })
+        Ok(Self { process: Mutex::new(Some(process)), input, said, ended, port: ports[0], ports })
     }
 
     /// Fails when the server is not running any more.
@@ -123,15 +139,29 @@ impl Server {
     pub async fn stop(&self) {
         let process = self.process.lock().unwrap().take();
         if let Some(mut process) = process {
-            drop(process.stdin.take());
+            drop(self.input.lock().await.take());
             let _ = timeout(ENDS_WITHIN, process.wait()).await;
         }
     }
 }
 
-async fn listen(output: ChildStderr, said: Arc<Mutex<VecDeque<String>>>, end: watch::Sender<bool>) {
+async fn listen(
+    output: ChildStderr,
+    input: Weak<AsyncMutex<Option<ChildStdin>>>,
+    said: Arc<Mutex<VecDeque<String>>>,
+    end: watch::Sender<bool>,
+) {
     let mut lines = BufReader::new(output).lines();
     while let Ok(Some(line)) = lines.next_line().await {
+        if line == STARTED {
+            if let Some(input) = input.upgrade()
+                && let Some(input) = &mut *input.lock().await
+            {
+                let _ = input.write_all(b"\n").await;
+                let _ = input.flush().await;
+            }
+            continue;
+        }
         let mut said = said.lock().unwrap();
         if said.len() == LINES {
             said.pop_front();

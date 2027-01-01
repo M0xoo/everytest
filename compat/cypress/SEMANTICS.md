@@ -199,7 +199,7 @@ Seen with React 18 in 13.17, 15.21 and 16.7, and with Vue 3.
 - The test file and the component share one window. All tests of a file share one page: what a test leaves in `window` or in the body is there in the next one. `localStorage`, `sessionStorage`, cookies and the size of the page begin anew.
 - The page is 500 by 500 pixels, unless the config says otherwise. It is `/__cypress/iframes/index.html?specPath=…`, made from `indexHtmlFile`. `baseUrl` is the server of the bundler, and its files are below `/__cypress/src/`.
 - `window` has `cy`, `Cypress`, `expect`, `assert`, `chai` and Mocha's functions, but neither `$` nor `_`.
-- A component goes away before the first `beforeEach` of the next test, not at the end of its own. That of the last test stays. A second `mount` takes the first component away, `rerender` keeps its state.
+- A component goes away at the end of its test, behind the `afterEach` hooks, also in the last test. A second `mount` takes the first component away, `rerender` keeps its state.
 - `mount` waits for its turn in the queue. In the log it is `mount` with `<Name ... />`, or `<Unknown ... />` without a name, in Vue `<unknown ... />`.
 - React: `mount` gives `component` and `rerender`, in 13 also `unmount`. Vue: `wrapper` and `component`. Transitions are stubs there.
 - Without `[data-cy-root]` in the page `mount` fails. A root that a test has removed is missing in the tests behind it too.

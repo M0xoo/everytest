@@ -34,9 +34,7 @@
   "log.cy.js › the log › has these fields": "EveryTest leaves out the fields that it has nothing to say in",
   "react: place.cy.jsx › knows where it is": "`window.parent === window.top` is true in EveryTest",
   "vue: place.cy.js › knows where it is": "`window.parent === window.top` is true in EveryTest",
-  "broken: missing.cy.jsx › An uncaught error was detected outside of a test": "Cypress runs the hooks of the support file for a file that it could not load",
-  "broken: syntax.cy.jsx › An uncaught error was detected outside of a test": "Cypress runs the hooks of the support file for a file that it could not load",
   "broken: throws.cy.jsx › An uncaught error was detected outside of a test": "Cypress runs the hooks of the support file for a file that it could not load",
-  "react: place.cy.jsx › may switch off what keeps tests apart": "EveryTest runs the hooks around it too",
-  "vue: place.cy.js › may switch off what keeps tests apart": "EveryTest runs the hooks around it too"
+  "react: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too",
+  "vue: may switch off what keeps tests apart #0": "EveryTest runs the hooks around it too"
 }

@@ -16,7 +16,9 @@ const clear = () => {
   shown?.unmount();
   shown = null;
 };
+// A test that a hook ended tells nothing behind it.
 Cypress.on('test:before:run', clear);
+Cypress.on('test:after:run', clear);
 
 const nameOf = (type) => (typeof type === 'string' ? type : type?.displayName || type?.name) || 'Unknown';
 

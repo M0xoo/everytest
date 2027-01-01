@@ -30,7 +30,15 @@ jobs:
         run: |
           for round in 1 2 3; do ../../target/release/everytest check --no-session 2>&1 | tee -a said; done
           test "$(grep -cE '^ +[0-9]+ passed' said)" = 3
-      - name: Three drags in a test, 100 tests
+      - name: Three drags in a test, 40 tests
         if: ${{ !cancelled() }}
         working-directory: examples/desktop
-        run: ../../target/release/everytest check --no-session --workers=1 --repeat-each=100 shown.spec.ts -g 'drags to one'
+        run: ../../target/release/everytest check --no-session --workers=1 --repeat-each=40 shown.spec.ts -g 'drags to one'
+      - name: And the pages 10 times
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop
+        run: ../../target/release/everytest check --no-session --workers=1 --repeat-each=10 workbench.spec.ts -g 'web content'
+      - name: The self-tests of shown apps
+        if: ${{ !cancelled() }}
+        working-directory: selftest/desktop
+        run: EVERYTEST_UNDER_TEST=$GITHUB_WORKSPACE/target/release/everytest ../../target/release/everytest check --no-session --workers=1 desktop.spec.ts

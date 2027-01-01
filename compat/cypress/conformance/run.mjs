@@ -39,12 +39,12 @@ const run = async (options, line = '') => {
     seen.push({ title: `${line}${title}`, ...more });
   }
 };
-//await run({ spec });
-//await run({ project: 'files' });
-for (const name of ['react-server']) await run({ project: 'components', configFile: `${name}.config.js`, testingType: 'component' }, `${name}: `);
+await run({ spec });
+await run({ project: 'files' });
+for (const name of ['react', 'vue', 'broken', 'react-webpack', 'vue-webpack', 'broken-webpack', 'react-server']) await run({ project: 'components', configFile: `${name}.config.js`, testingType: 'component' }, `${name}: `);
 // Cypress looks for reporters nowhere else.
 if (!existsSync('options/node_modules')) symlinkSync(resolve('node_modules'), 'options/node_modules', 'junction');
-//for (const [index, words] of lines(versions.version).entries()) await run(await cypress.cli.parseRunArguments(['cypress', 'run', ...words]), `line ${index + 1}, `);
+for (const [index, words] of lines(versions.version).entries()) await run(await cypress.cli.parseRunArguments(['cypress', 'run', ...words]), `line ${index + 1}, `);
 close();
 writeFileSync(output, JSON.stringify({ version: versions.version, failure: failures.join('\n') || undefined, tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
 const states = Object.values(tests).map(({ state }) => state);

@@ -2,7 +2,6 @@
 const { appendFileSync, readFileSync } = require('node:fs');
 const { join, relative } = require('node:path');
 
-const V = process.env.VARIANT;
 const note = (title, facts) => appendFileSync(process.env.FACTS, `${JSON.stringify({ title, facts })}\n`);
 const inSlashes = (path) => path.replaceAll('\\', '/');
 
@@ -13,9 +12,7 @@ const loads = [];
 const support = Cypress.config('supportFile');
 if (support) loads.push(() => import(/* @vite-ignore */ route + support.replace(Cypress.config('projectRoot'), '')));
 loads.push(() => import(/* @vite-ignore */ route + '/' + Cypress.spec.relative));
-const objects = ${V === 'objects'};
-fetch('/told/' + [typeof Cypress.onSpecWindow, typeof Cypress.action, loads.length].join('-'));
-Cypress.onSpecWindow(window, objects ? loads.map((load) => ({ load, absolute: '', relative: '', relativeUrl: '' })) : loads);
+Cypress.onSpecWindow(window, loads);
 Cypress.action('app:window:before:load', window);
 `;
 
@@ -30,12 +27,6 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
     ['repo', root.startsWith(cypressConfig.repoRoot)],
     ['events', [typeof devServerEvents?.on, typeof devServerEvents?.emit]],
   ]);
-  if (V === 'plain') {
-    const plain = require('node:http').createServer((request, response) => { console.log('ASKED', request.url); response.end('<p>here</p>'); });
-    await new Promise((done) => plain.listen(4610, '127.0.0.1', done));
-    console.log('LISTENS plain');
-    return { port: 4610, close: (done) => plain.close(done) };
-  }
   const { createServer } = await import('vite');
   const route = cypressConfig.devServerPublicPathRoute;
   const page = {
@@ -43,7 +34,6 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {
         const { pathname } = new URL(request.url, 'http://localhost');
-        if (!/node_modules|@/.test(pathname)) console.log('ASKED', request.method, request.url, JSON.stringify(Object.fromEntries(Object.entries(request.headers).filter(([name]) => /cypress/i.test(name)))));
         if (pathname !== `${route}/index.html`) return next();
         const html = readFileSync(join(__dirname, cypressConfig.indexHtmlFile), 'utf8').replace('</head>', `<script type="module">${script}</script></head>`);
         response.setHeader('content-type', 'text/html');
@@ -58,18 +48,17 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
     base: `${route}/`,
     cacheDir: '../node_modules/.vite/own',
     logLevel: 'silent',
-    server: { port: 4610, ...(V === 'four' && { host: '127.0.0.1' }), ...(V === 'all' && { host: true }), hmr: false, watch: null, fs: { allow: [join(__dirname, '..')] } },
+    // Cypress 13 does not find a server that listens on ::1 alone.
+    server: { host: '127.0.0.1', port: 4610, hmr: false, watch: null, fs: { allow: [join(__dirname, '..')] } },
     optimizeDeps: { entries: files },
     plugins: [(await import(plugin)).default(), page],
     resolve: { alias },
     define: words,
   });
   await server.listen();
-  console.log('LISTENS', JSON.stringify(server.httpServer.address()), V, process.version);
-  if (V !== 'silent') devServerEvents.emit('dev-server:compile:success', V === 'bare' ? undefined : { specFile: undefined });
-  if (V === 'later') setTimeout(() => devServerEvents.emit('dev-server:compile:success'), 3000);
+  devServerEvents.emit('dev-server:compile:success', { specFile: undefined });
   return {
-    port: server.httpServer.address().port,
+    port: server.config.server.port,
     close: (done) => server.close().then(() => done?.()),
   };
 };

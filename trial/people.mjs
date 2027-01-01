@@ -80,6 +80,14 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
         for (const [gap, title, line] of gaps.sort((a, b) => b[0] - a[0]).slice(0, 10)) console.log(`  ${gap} ms after line ${line} ${title}`);
       }
     }
+    if (round) for (const { spec, name: title } of all(json)) for (const test of spec.tests) {
+      const last = test.results.at(-1);
+      const marks = (last?.stdout ?? []).flatMap(({ text = '' }) => [...text.matchAll(/MARK (\d+) (\d+)/g)].map(([, line, at]) => [Number(line), Number(at)])).sort((a, b) => a[1] - b[1]);
+      if (!marks.length) continue;
+      const spent = {};
+      marks.forEach(([line, at], i) => { spent[line] = (spent[line] ?? 0) + (marks[i + 1]?.[1] ?? Date.parse(last.startTime) + last.duration) - at; });
+      console.log(`MARKS ${round} ${tool} ${title} | ${JSON.stringify({ start: marks[0][1] - Date.parse(last.startTime), ...spent })}`);
+    }
     const counts = {};
     let sum = 0;
     for (const { spec, name: title } of all(json)) for (const test of spec.tests) {

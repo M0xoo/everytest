@@ -93,24 +93,44 @@ pub async fn check_several(
     if place.machines.len() < count {
         return Err(Error::Setup(format!("\"{on}\" names {} machines, and not {count}", place.machines.len())));
     }
+    let mut here = options.clone();
+    here.env.insert("EVERYTEST_ON".to_owned(), on.to_owned());
+    here.env.extend(given.clone());
+    let mut engine = Engine::new(unprefixed(&directory.canonicalize().unwrap_or_else(|_| directory.to_owned())))?;
     let mut waiting = place.machines.into_iter();
-    let mut there = Vec::new();
-    while there.len() < count {
-        let asked: Vec<_> = waiting.by_ref().take(count - there.len()).collect();
-        if asked.is_empty() {
-            break;
-        }
-        let run = &runs[0];
-        let links = join_all(asked.iter().map(|one| Link::open(one, place.file.as_deref(), &run.project, &run.root))).await;
-        for (machine, link) in asked.into_iter().zip(links) {
-            match link {
-                Ok(link) => there.push((machine, link)),
-                Err(trouble) => tell(show, format!("  ! {trouble}")),
+    let connect = async {
+        let mut there = Vec::new();
+        while there.len() < count {
+            let asked: Vec<_> = waiting.by_ref().take(count - there.len()).collect();
+            if asked.is_empty() {
+                break;
+            }
+            let run = &runs[0];
+            let links = join_all(asked.iter().map(|one| Link::open(one, place.file.as_deref(), &run.project, &run.root))).await;
+            for (machine, link) in asked.into_iter().zip(links) {
+                match link {
+                    Ok(link) => there.push((machine, link)),
+                    Err(trouble) => tell(show, format!("  ! {trouble}")),
+                }
             }
         }
-    }
+        there
+    };
+    // What is wrong with the config or the tests is said by the run.
+    let can_wait = async { here.keep_after.is_some() && engine.has_one_goal(here.clone()).await.unwrap_or_default() };
+    let (mut there, can_wait) = join!(connect, can_wait);
     if there.is_empty() {
         return Err(Error::Setup(format!("none of the machines of \"{on}\" answers")));
+    }
+    if can_wait {
+        // There is nothing to share, and if it fails it waits there for the next run.
+        let (machine, link) = there.swap_remove(0);
+        tell(show, format!("  Running on {}, as it is a single test", machine.name));
+        let mut run = Run::new(on, on, directory, new_name(), show)?;
+        (run.file, run.machine, run.link) = (place.file, Some(machine), Some(link));
+        (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
+        (run.options, run.given) = (Some(options), given);
+        return run.finish().await;
     }
     let names: Vec<_> = there.iter().map(|(machine, _)| machine.name.as_str()).collect();
     tell(show, format!("  Running on {}", names.join(", ")));
@@ -151,11 +171,7 @@ pub async fn check_several(
         });
     }
 
-    let mut here = options;
     here.keep_after = None;
-    here.env.insert("EVERYTEST_ON".to_owned(), on.to_owned());
-    here.env.extend(given);
-    let mut engine = Engine::new(unprefixed(&directory.canonicalize().unwrap_or_else(|_| directory.to_owned())))?;
     let (printer, mut printed) = unbounded_channel();
     let whole = async {
         let print = async {

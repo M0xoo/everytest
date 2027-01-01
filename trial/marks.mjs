@@ -8,5 +8,5 @@ for (const file of process.argv.slice(2)) {
     if (line.trim() && !/^\s*(\/\/|\*|\/\*)/.test(line)) before = line.trim();
     return begins ? line.replace(/^\s+/, (space) => `${space}mark(${at + 1}); `) : line;
   });
-  writeFileSync(file, `${marked.join('\n')}\nfunction mark(line: number) { console.log('MARK', line, Date.now()); }\n`);
+  writeFileSync(file, `${marked.join('\n')}\nfunction mark(line: number) { console.log('MARK ' + line + ' ' + Date.now()); }\n`);
 }

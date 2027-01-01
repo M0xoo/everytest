@@ -40,7 +40,7 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: documenso-ui, node: 24, shard: '', rounds: 4, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
+          - { project: documenso-ui, node: 24, shard: '', rounds: 3, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

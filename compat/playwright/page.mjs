@@ -448,9 +448,11 @@ export class Page extends Emitter(Documents(Finders(Object))) {
     this.#routes.remove(url, handler);
     return apiCall(`page.unroute('${url}')`, () => this._holdRequests());
   }
-  unrouteAll() {
-    this.#routes.clear();
-    return apiCall('page.unrouteAll()', () => this._holdRequests());
+  unrouteAll({ behavior } = {}) {
+    return apiCall('page.unrouteAll()', async () => {
+      await this.#routes.clearAs(behavior);
+      await this._holdRequests();
+    });
   }
   waitForRequest(wanted, { timeout = this._defaults.action } = {}) {
     return this.#waitForTraffic('waitForRequest', 'request', wanted, timeout);
@@ -891,9 +893,11 @@ export class BrowserContext extends Emitter(Object) {
     this._routes.remove(url, handler);
     return apiCall(`context.unroute('${url}')`, () => this.#holdRequests());
   }
-  unrouteAll() {
-    this._routes.clear();
-    return apiCall('context.unrouteAll()', () => this.#holdRequests());
+  unrouteAll({ behavior } = {}) {
+    return apiCall('context.unrouteAll()', async () => {
+      await this._routes.clearAs(behavior);
+      await this.#holdRequests();
+    });
   }
   #holdRequests() {
     const workers = this._ask('hold_worker_requests', { patterns: this._routes.patterns });

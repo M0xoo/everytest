@@ -227,7 +227,8 @@ impl Round<'_> {
                     self.report.workers = self.hands.iter().filter_map(|hand| hand.workers).sum();
                 }
                 if lines == self.hands[machine].lines {
-                    self.hands[machine].open.clear();
+                    let open = std::mem::take(&mut self.hands[machine].open);
+                    self.name_missing(machine, &open);
                 }
             }
             News::Away(is_away) => self.hands[machine].away = is_away.then(Instant::now),
@@ -253,6 +254,18 @@ impl Round<'_> {
                 } else {
                     self.give_up(machine, "it ended too early");
                 }
+            }
+        }
+    }
+
+    /// Names the tests that a machine says are done without a word on how they went.
+    fn name_missing(&self, machine: usize, open: &[usize]) {
+        for test in open.iter().flat_map(|entry| &self.entries[*entry]) {
+            let state = &self.states[*test];
+            let was_given_up = self.is_full || self.abandoned.contains(&self.tests[*test].project);
+            if !state.is_over && !state.is_left_out && !was_given_up {
+                let (name, test) = (&self.hands[machine].name, &self.names[*test]);
+                self.console.error_line(format_args!("  ! {name} is done, but did not say how \"{test}\" went"));
             }
         }
     }
@@ -533,7 +546,10 @@ mod tests {
                 let works = |name: &str| {
                     let title = name.rsplit(" › ").next().unwrap_or_default().to_owned();
                     let status = does(machine, &title);
-                    did.lock().unwrap().push((machine, title));
+                    did.lock().unwrap().push((machine, title.clone()));
+                    if title == "mute" {
+                        return true;
+                    }
                     status.inspect(|status| run(name, *status == Status::Failed)).is_some()
                 };
                 works("setup › a.ts › setup");
@@ -601,6 +617,14 @@ mod tests {
         assert!(passed && said.contains("23 passed"), "{said}");
         assert!(said.contains("! m0 is gone: it burned down. The "), "{said}");
         assert!((0..22).all(|index| did.contains(&(1, format!("t{index}")))));
+    }
+
+    #[tokio::test]
+    async fn names_a_test_that_no_machine_speaks_of() {
+        let tests = vec![test(1, "setup", "setup"), test(0, "t0", "0"), test(0, "mute", "1")];
+        let (passed, said, _) = shared(tests, 0, |_, _| Some(Status::Passed)).await;
+        assert!(!passed && said.contains("1 did not run"), "{said}");
+        assert!(said.contains("is done, but did not say how \"shop › a.ts › mute\" went"), "{said}");
     }
 
     #[tokio::test]

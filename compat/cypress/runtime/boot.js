@@ -2,7 +2,7 @@
 
 const given = window.__everytest_given;
 Object.assign(config, { values: given.config, files: given.files, major: given.major, browser: given.browser });
-Object.assign(Cypress, { version: given.version, spec: given.spec, browser: given.browser, platform: given.platform, arch: given.arch, testingType: 'e2e' });
+Object.assign(Cypress, { version: given.version, spec: given.spec, browser: given.browser, platform: given.platform, arch: given.arch, testingType: component ? 'component' : 'e2e' });
 
 /** What was done before the tests moved to another origin. */
 const resumed = {
@@ -51,16 +51,20 @@ const ownCommands = new Map(commands);
 window.__everytest_read_again = async (index, scripts) => {
   const before = numbered()[index]?.body ?? '';
   window.__everytest_forget(Cypress.spec);
-  for (const name of commands.keys()) {
-    if (ownCommands.has(name)) continue;
-    delete cy[name];
-    delete Chainer.prototype[name];
+  if (component) backToSupport();
+  else {
+    for (const name of commands.keys()) {
+      if (ownCommands.has(name)) continue;
+      delete cy[name];
+      delete Chainer.prototype[name];
+    }
+    commands.clear();
+    for (const [name, definition] of ownCommands) commands.set(name, definition);
   }
-  commands.clear();
-  for (const [name, definition] of ownCommands) commands.set(name, definition);
   chance.rewind();
   chance.depth = 1;
-  for (const src of scripts) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next })));
+  if (component) await page.frame.contentWindow.__everytest_import(scripts[0]).catch((error) => loadErrors.push(toError(error)));
+  else for (const src of scripts) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next })));
   chance.depth = 0;
   return JSON.stringify({ before, now: numbered()[index]?.body ?? null, error: loadErrors.splice(0)[0]?.message ?? null });
 };
@@ -84,7 +88,7 @@ window.__everytest_run = async (chosen) => {
     if (setting('screenshotOnRunFailure') !== false) await call('failed', { titles: ['An uncaught error was detected outside of a test'], attempt: 0, hasPicture: true }).catch(() => {});
     return say('broken', { errors: loadErrors.map((error) => told(fromTest(error, false))) });
   }
-  page.renew();
+  if (!component) page.renew();
   tell('run:start');
   try {
     await new Run(new Set(chosen), report).all();

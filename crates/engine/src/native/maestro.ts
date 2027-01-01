@@ -370,7 +370,7 @@ class Flow {
     if (this.platform === "ios") await this.app.clearKeychain();
   }
 
-  async setPermissions({ appId = this.appId, permissions }) {
+  async setPermissions({ url = this.appId, appId = url, permissions }) {
     await this.app.allow(appId, permissions);
   }
 
@@ -389,7 +389,8 @@ class Flow {
     const target = selects ? this.find(rest) : this.app;
     const place = given.point === undefined ? CENTER : point(given.point);
     const times = taps ?? count(repeat, 1);
-    const before = isTrue(retryTapIfNoChange) ? await this.app.outline() : undefined;
+    // On an iPhone, Maestro 2.14.0 takes every screen that stands still for a changed one, and never taps again.
+    const before = isTrue(retryTapIfNoChange) && this.platform !== "ios" ? await this.app.outline() : undefined;
     const touch = async () => {
       await target.tapAt({ ...place, held, times, apart: Number(delay), rest: this.platform === "web" ? TAPS_APART : 0 }, patience(given));
       await this.settle(given);
@@ -615,15 +616,22 @@ class Flow {
     await this.app.setLocation({ latitude: Number(latitude), longitude: Number(longitude) });
   }
 
-  async travel({ points, speed }) {
+  /** As somebody walks it, so that an app hears of the places in between: 4 metres a second, and 50 places from point to point. */
+  async travel({ points, speed = 4 }) {
     const places = points.map((text) => text.split(",").map(Number));
     for (const [at, [latitude, longitude]] of places.entries()) {
-      if (at > 0 && speed !== undefined) {
-        const [before, beside] = places[at - 1];
-        const across = (longitude - beside) * Math.cos((latitude * Math.PI) / 180);
-        await pause((Math.hypot(latitude - before, across) * 111_320 * 1000) / Number(speed));
+      if (at === 0) {
+        await this.app.setLocation({ latitude, longitude });
+        continue;
       }
-      await this.app.setLocation({ latitude, longitude });
+      const [before, beside] = places[at - 1];
+      const across = (longitude - beside) * Math.cos((latitude * Math.PI) / 180);
+      const time = (Math.hypot(latitude - before, across) * 111_320 * 1000) / Number(speed);
+      for (let step = 1; step <= 50; step++) {
+        const part = step / 50;
+        await this.app.setLocation({ latitude: before + (latitude - before) * part, longitude: beside + (longitude - beside) * part });
+        await pause(time / 50);
+      }
     }
   }
 

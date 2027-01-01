@@ -134,6 +134,9 @@ pub struct Options {
     /// What has to be there before them.
     #[serde(default)]
     pub ground: Ground,
+    /// Whether the servers of the config run on the computer that asked, and are reached here as if they were here.
+    #[serde(default)]
+    pub has_servers_afar: bool,
     /// Whether the steps of `ground` are all there is to do.
     #[serde(default)]
     pub only_set_up: bool,
@@ -462,6 +465,26 @@ impl Engine {
         Ok(leaves)
     }
 
+    /// Starts only the servers of the config, for tests on another machine, and answers where they are. They run until
+    /// [`Engine::abandon`].
+    pub async fn serve(&mut self, mut options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<Vec<String>> {
+        let console = self.crew.launcher.console.clone();
+        console.connect(Some(reader));
+        options.ground.settle(Vec::new(), &mut options.env)?;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(&options));
+        let read = read_config(&mut self.crew, &options).await;
+        self.abandon().await;
+        let servers = read?.config.web_servers;
+        let places = servers.iter().map(WebServer::place).collect::<Result<_>>()?;
+        // They are on this computer, whatever the config was told.
+        options.env.remove("EVERYTEST_ON");
+        for started in start_servers(&servers, &console, &options).join_all().await {
+            self.crew.servers.extend(started?);
+        }
+        Ok(places)
+    }
+
     /// What the config has for Studio.
     pub(crate) async fn for_studio(&mut self, mut options: Options) -> Result<pages::Config> {
         options.ground.settle(Vec::new(), &mut options.env)?;
@@ -755,6 +778,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let servers = if options.list || crew.machines.is_some() {
         JoinSet::new()
     } else {
+        if options.has_servers_afar {
+            config.web_servers.clear();
+        }
         config.web_servers.splice(0..0, options.ground.web_servers(&options.env));
         start_servers(&config.web_servers, &console, options)
     };

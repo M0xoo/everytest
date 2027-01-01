@@ -28,13 +28,14 @@ use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     signal,
-    sync::{Mutex as Shared, mpsc},
-    task::{JoinHandle, JoinSet},
+    sync::mpsc,
+    task::{AbortHandle, JoinHandle, JoinSet},
     time::{Instant, sleep, timeout, timeout_at},
 };
 
 use self::several::Part;
 use crate::{
+    about::too_little,
     agent::Act,
     files::{
         self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
@@ -44,10 +45,10 @@ use crate::{
     machines::{self, Connection, Machine},
     paths::Folders,
     plugin::{Held, Plugin, content, is_ours, locate},
-    ports::{Passages, sign},
     stream::{self, Ends, Stream, Way, is, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive, send},
+    tunnel::{Piece, Tunnel, sign},
+    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -153,6 +154,62 @@ pub async fn check(
     tells: Option<Tells>,
     show: &Show<'_>,
 ) -> Result<Ending> {
+    let run = reach(on, address, directory, options, given, tells, show).await?;
+    run.finish().await
+}
+
+/// The same with the app on this computer: what `webServer` starts runs here, and tests there reach its ports.
+pub async fn check_app_here(on: &str, directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
+    // A test that waits there would have no app once this is over.
+    let options = Options { keep_after: None, has_servers_afar: true, ..options };
+    let mut run = reach(on, on, directory, options.clone(), given, None, show).await?;
+    let mut engine = Engine::new(unprefixed(&run.directory))?;
+    let mut here = options;
+    here.env.insert("EVERYTEST_ON".to_owned(), on.to_owned());
+    let (printer, mut printed) = mpsc::unbounded_channel();
+    let whole = async {
+        let started = tokio::select! {
+            started = engine.serve(here, printer) => started,
+            _ = signal::ctrl_c() => return Ok(Ending::Stopped),
+        };
+        run.app = started?;
+        if run.app.is_empty() {
+            return Err(Error::Setup(
+                "--app-here starts the `webServer` of the config on this computer, and there is none. If your app runs already, name \
+                 it there with `reuseExistingServer: true`"
+                    .into(),
+            ));
+        }
+        let (name, places) = (run.machine_name(), run.app.join(", "));
+        tell(show, format!("  The app stays on this computer: tests on {name} reach {places} through the connection"));
+        run.finish().await
+    };
+    let ending = {
+        tokio::pin!(whole);
+        loop {
+            tokio::select! {
+                ending = &mut whole => break ending,
+                Some(output) = printed.recv() => show(output),
+            }
+        }
+    };
+    engine.abandon().await;
+    while let Ok(output) = printed.try_recv() {
+        show(output);
+    }
+    ending
+}
+
+/// Connects to the first machine that answers.
+async fn reach<'s>(
+    on: &str,
+    address: &str,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    tells: Option<Tells>,
+    show: &'s Show<'s>,
+) -> Result<Run<'s>> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
     run.tells = tells;
     let place = machines::find(address, &run.directory)?;
@@ -182,7 +239,7 @@ pub async fn check(
     (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.given = given;
-    run.finish().await
+    Ok(run)
 }
 
 /// Why this computer cannot start the sandbox, if its plugin says so. Starts none.
@@ -336,14 +393,10 @@ pub async fn check_in(
             target.options.insert(FROM.to_owned(), kept.clone().into());
             Way::Plugin { plugin: Arc::clone(starts), target: Arc::new(target), is_here: *is_here }
         };
-        let gone = |trouble: Trouble| match trouble {
-            Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
-            Trouble::Final(error) | Trouble::Refused(error) => error,
-        };
         let mut unusable = None;
         if can_keep {
             match run.connect_through(&kept_way(), machine.clone()).await {
-                Ok(()) => return run.let_reach(&mut starting).await.map_err(gone),
+                Ok(()) => return run.find_services(&mut starting).await,
                 // Nothing was kept yet.
                 Err(Trouble::Refused(_)) => {}
                 Err(trouble) => unusable = Some(trouble),
@@ -353,7 +406,11 @@ pub async fn check_in(
         if let Some(trouble) = unusable {
             eprintln!("  ! What was kept of the last setup cannot be used, so it is done again: {trouble}");
         }
-        run.let_reach(&mut starting).await.map_err(gone)?;
+        let gone = |trouble: Trouble| match trouble {
+            Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
+            Trouble::Final(error) | Trouble::Refused(error) => error,
+        };
+        run.find_services(&mut starting).await?;
         run.set_up().await.map_err(gone)?;
         if !can_keep {
             return Ok(());
@@ -362,7 +419,6 @@ pub async fn check_in(
         if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
             run.hang_up().await;
             run.connect_through(&kept_way(), machine).await.map_err(failed)?;
-            run.let_reach(&mut starting).await.map_err(gone)?;
         }
         Ok(())
     };
@@ -506,6 +562,10 @@ struct Run<'s> {
     /// Those that run beside the sandbox.
     services: Vec<Served>,
     tells: Option<Tells>,
+    /// Where the app and the services are on this computer that tests there use.
+    app: Vec<String>,
+    /// What it says to them over this connection.
+    pieces: Option<mpsc::Receiver<(Piece, Vec<u8>)>>,
     /// If it is one of several machines.
     part: Option<Part>,
     /// Whether it may have begun.
@@ -554,6 +614,8 @@ impl<'s> Run<'s> {
             given: Variables::new(),
             services: Vec::new(),
             tells: None,
+            app: Vec::new(),
+            pieces: None,
             part: None,
             is_ordered: false,
             seen: 0,
@@ -586,27 +648,17 @@ impl<'s> Run<'s> {
         starting
     }
 
-    /// Waits for them if they are not there yet, and lets the sandbox reach them.
-    async fn let_reach(&mut self, starting: &mut Starting) -> Attempt<()> {
+    /// Waits for them, so that the next order lets the sandbox reach them.
+    async fn find_services(&mut self, starting: &mut Starting) -> Result<()> {
         if let Some(started) = starting.join_next().await {
             let (served, known) = started.map_err(|error| Error::Setup(error.to_string()))??;
             self.services = served;
+            self.app = services::places(&known);
             if let Some(options) = &mut self.options {
                 options.ground.known = known;
             }
         }
-        let places = services::ports(self.options.as_ref().map_or(&[], |options| &options.ground.known));
-        if places.is_empty() {
-            return Ok(());
-        }
-        let word = new_name();
-        let signed = sign(word.clone()).await;
-        let (at, signing) = signed.map_err(|source| Error::Io { context: "there is no free port".to_owned(), source })?;
-        let link = self.link()?;
-        link.tasks.push(signing);
-        let ports = places.keys().copied().collect();
-        link.passages.allow(places);
-        link.send(&Order::Ports { ports, at, word }, &[]).await
+        Ok(())
     }
 
     /// Does only the setup, as a run of its own.
@@ -816,6 +868,9 @@ impl<'s> Run<'s> {
             listing.entries.extend(self.last_runs());
         }
         let name = self.machine_name().to_owned();
+        if let Some(why) = self.link()?.hello.room.and_then(too_little) {
+            tell(show, format!("  ! {name}: {why}"));
+        }
         let root = self.root.clone();
         let entries = listing.entries;
         self.sent = entries.iter().map(|entry| (entry.path.clone(), entry.hash.clone())).collect();
@@ -879,6 +934,7 @@ impl<'s> Run<'s> {
     }
 
     async fn order(&mut self) -> Attempt<()> {
+        self.open_app().await?;
         let mut options = self.options.clone().unwrap_or_default();
         options.env = seen(&options.env, &self.given);
         if !self.is_apart || self.is_afar {
@@ -972,11 +1028,50 @@ impl<'s> Run<'s> {
         is_free
     }
 
+    /// Opens the ports of the app there.
+    async fn open_app(&mut self) -> Attempt<()> {
+        if self.app.is_empty() {
+            return Ok(());
+        }
+        let places: HashMap<u16, String> =
+            self.app.iter().filter_map(|place| Some((place.rsplit_once(':')?.1.parse().ok()?, place.clone()))).collect();
+        let (show, name, is_apart) = (self.show, self.machine_name().to_owned(), self.is_apart);
+        let link = self.link()?;
+        let sign = if is_apart {
+            let word = new_name();
+            let signed = sign(word.clone()).await;
+            let (port, saying) = signed.map_err(|source| Error::Io { context: "there is no free port".to_owned(), source })?;
+            link.saying = Some(saying);
+            Some((port, word))
+        } else {
+            None
+        };
+        link.send(&Order::Open { ports: places.keys().copied().collect(), sign }, &[]).await?;
+        let unsure = loop {
+            if let (Answer::Open(unsure), _) = link.next().await? {
+                break unsure;
+            }
+        };
+        let (sender, pieces) = mpsc::channel(16);
+        link.app = Some(Tunnel::new(places, sender));
+        self.pieces = Some(pieces);
+        for port in unsure {
+            tell(
+                show,
+                format!(
+                    "  ! [::1]:{port} on {name} was in use already, so http://localhost:{port} may be another app there. 127.0.0.1 is yours"
+                ),
+            );
+        }
+        Ok(())
+    }
+
     /// Picks up a run that may have begun, and starts it if it never did.
     async fn follow(&mut self) -> Attempt<()> {
         if let Some(part) = &mut self.part {
             part.start_again();
         }
+        self.open_app().await?;
         let order = Order::Follow { run: self.name.clone(), from: self.seen };
         self.link()?.send(&order, &[]).await
     }
@@ -984,8 +1079,8 @@ impl<'s> Run<'s> {
     /// Shows what the run says until it is over.
     async fn listen(&mut self) -> Attempt<()> {
         while self.finished.is_none() {
-            let answer = match (&mut self.part, &mut self.link) {
-                (Some(part), Some(link)) if !part.is_given_up => {
+            let answer = match (&mut self.part, &mut self.link, &mut self.pieces) {
+                (Some(part), Some(link), _) if !part.is_given_up => {
                     if let Some(order) = part.next(&self.name) {
                         link.send(&order, &[]).await?;
                     }
@@ -999,9 +1094,21 @@ impl<'s> Run<'s> {
                         }
                     }
                 }
+                (_, Some(link), Some(pieces)) => tokio::select! {
+                    answer = link.next() => answer?,
+                    Some((piece, bytes)) = pieces.recv() => {
+                        link.send(&Order::App(piece), &bytes).await?;
+                        continue;
+                    }
+                },
                 _ => self.link()?.next().await?,
             };
             match answer {
+                (Answer::App(piece), bytes) => {
+                    if let Some(tunnel) = &self.link()?.app {
+                        tunnel.take(piece, bytes);
+                    }
+                }
                 (Answer::Reply(mut reply), _) => {
                     self.link()?.folders.value_home(&mut reply);
                     self.seen += 1;
@@ -1285,7 +1392,7 @@ impl<'s> Run<'s> {
 }
 
 /// Asks for the commands of all machines at once: another one may answer the next time, and in CI nobody can be asked.
-fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
+pub fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
     if env::var_os("CI").is_some() {
         return Ok(());
     }
@@ -1322,7 +1429,7 @@ fn names_word(text: &str, word: &str) -> bool {
 }
 
 /// Finds out how to start programs on a machine, once the user agreed to what that runs here.
-async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
+pub async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
     let folder = file.and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| env::current_dir().unwrap_or_default());
     match &machine.connection {
         Connection::Command(command) => {
@@ -1399,14 +1506,11 @@ async fn start_afar(way: &Way, on: &Machine, name: &str) -> Attempt<Plugin> {
 
 /// A connection to an agent.
 struct Link {
-    writer: Arc<Shared<Box<dyn AsyncWrite + Send + Unpin>>>,
+    writer: Box<dyn AsyncWrite + Send + Unpin>,
     arrives: mpsc::Receiver<(Answer, Vec<u8>)>,
     /// When anything came last.
     heard: Arc<Mutex<Instant>>,
-    /// What goes on as long as it is there.
-    tasks: Vec<JoinHandle<()>>,
-    /// The connections of what runs there to services here.
-    passages: Passages<Order>,
+    reading: JoinHandle<()>,
     told: crate::stream::Told,
     /// What the user calls the machine.
     name: String,
@@ -1415,11 +1519,18 @@ struct Link {
     folders: Folders,
     hello: Hello,
     ends: Ends,
+    /// What tests there reach on this computer.
+    app: Option<Tunnel>,
+    /// What says to a sandbox whether it has the ports of this computer.
+    saying: Option<AbortHandle>,
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        self.tasks.iter().for_each(JoinHandle::abort);
+        self.reading.abort();
+        if let Some(saying) = &self.saying {
+            saying.abort();
+        }
     }
 }
 
@@ -1436,42 +1547,29 @@ impl Link {
         let (sender, arrives) = mpsc::channel(16);
         let mut reader = BufReader::with_capacity(PIECE, Heard { reader, at: Arc::clone(&heard) });
         let still_heard = Arc::clone(&heard);
-        let writer = Arc::new(Shared::new(stream.writer));
-        let (orders, mut leaving) = mpsc::channel::<(Order, Vec<u8>)>(16);
-        let passages = Passages::new(orders);
-        let (heard_by, written_by) = (passages.clone(), Arc::clone(&writer));
-        let passing = tokio::spawn(async move {
-            while let Some((order, bytes)) = leaving.recv().await {
-                if send(&mut *written_by.lock().await, &order, &bytes).await.is_err() {
-                    break;
-                }
-            }
-        });
         let reading = tokio::spawn(async move {
             let mut line = String::new();
             while let Ok(Some(answer)) = receive::<Answer>(&mut reader, &mut line).await {
-                match answer {
-                    (Answer::Alive {}, _) => {}
-                    (Answer::Passage(passage), bytes) => heard_by.hear(passage, bytes),
-                    answer if sender.send(answer).await.is_err() => break,
-                    _ => {}
+                if !matches!(answer.0, Answer::Alive {}) && sender.send(answer).await.is_err() {
+                    break;
                 }
                 // While there was no room, nobody listened.
                 *still_heard.lock().unwrap() = Instant::now();
             }
         });
         let mut link = Self {
-            writer,
+            writer: stream.writer,
             arrives,
             heard,
-            tasks: vec![reading, passing],
-            passages,
+            reading,
             told: stream.told,
             name: name.to_owned(),
             root: root.to_owned(),
             folders: Folders::new(root, root),
             hello,
             ends: stream.ends,
+            app: None,
+            saying: None,
         };
         link.send(&Order::Project(project.clone()), &[]).await?;
         Ok(link)
@@ -1481,16 +1579,14 @@ impl Link {
         debug_assert_eq!(order.bytes(), bytes.len());
         let mut line = serde_json::to_vec(order).map_err(|error| Error::Setup(error.to_string()))?;
         line.push(b'\n');
-        let writer = Arc::clone(&self.writer);
-        let mut writer = writer.lock().await;
         for piece in line.chunks(PIECE).chain(bytes.chunks(PIECE)) {
-            match timeout(PATIENCE, writer.write_all(piece)).await {
+            match timeout(PATIENCE, self.writer.write_all(piece)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return Err(self.lost(&error.to_string())),
                 Err(_) => return Err(self.lost("nothing gets through")),
             }
         }
-        writer.flush().await.map_err(|error| self.lost(&error.to_string()))
+        self.writer.flush().await.map_err(|error| self.lost(&error.to_string()))
     }
 
     async fn next(&mut self) -> Attempt<(Answer, Vec<u8>)> {

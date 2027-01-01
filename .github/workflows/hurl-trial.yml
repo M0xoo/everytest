@@ -1,7 +1,7 @@
-name: What one test waits for
+name: The work of a step in one place
 on:
   push:
-    branches: [busy-trial]
+    branches: [copies-trial]
 permissions:
   contents: read
 jobs:
@@ -11,12 +11,8 @@ jobs:
       matrix:
         include:
           - { name: 0-main, ref: 1de98dbee }
-          - { name: 1-git, ref: 475171d4e }
-          - { name: 2-processors, ref: a8bd7eee2 }
-          - { name: 3-new-file, ref: 57a2c8057 }
-          - { name: 4-record, ref: f4917ccb6 }
-          - { name: 5-record-ended, ref: a3560bb96 }
-          - { name: 6-december, ref: 540f1ad4 }
+          - { name: 1-stay-put, ref: 9c4e65c21 }
+          - { name: 2-december, ref: 540f1ad4 }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -27,6 +23,8 @@ jobs:
       - run: |
           git checkout -q ${{ matrix.ref }}; git log -1 --format='%H %s'
           cargo build --release --locked -p everytest
+          mkdir -p /tmp/lint; echo 'future-size-threshold = 2048' > /tmp/lint/clippy.toml
+          CLIPPY_CONF_DIR=/tmp/lint cargo clippy -q --locked -p everytest-engine --lib -- -A clippy::all -W clippy::large_futures 2>&1 | grep -A1 'large future' | grep -v '^--' || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}

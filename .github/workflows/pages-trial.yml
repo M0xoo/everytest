@@ -14,9 +14,11 @@ jobs:
       matrix:
         include:
           - name: Edge
+            suites: 1
             browser: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
-          - name: Chrome
-            browser: C:\Program Files\Google\Chrome\Application\chrome.exe
+          - name: Edge, twice the load
+            suites: 2
+            browser: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
     name: a quiet network, ${{ matrix.name }}
     runs-on: windows-2025
     timeout-minutes: 25
@@ -35,6 +37,6 @@ jobs:
           save-if: false
       - run: cargo test --locked -p everytest-chromium --test drives_a_page --no-run
       - timeout-minutes: 10
-        run: node times.mjs "$(find target/debug -name 'drives_a_page-*.exe' | head -1)"
+        run: node times.mjs "$(find target/debug -name 'drives_a_page-*.exe' | head -1)" ${{ matrix.suites }}
         env:
           EVERYTEST_CHROMIUM: ${{ matrix.browser }}

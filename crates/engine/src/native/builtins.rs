@@ -1374,7 +1374,7 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
     }
     let begun = Rc::clone(&world);
     let work = async move {
-        let outcome = super::interpret::wait(Value::Promise(promise)).await;
+        let outcome = super::interpret::finish(&world, Value::Promise(promise)).await;
         let handler = |at: usize| arguments.get(at).filter(|handler| handler.is_function());
         match (&*name, outcome) {
             ("finally", outcome) => {

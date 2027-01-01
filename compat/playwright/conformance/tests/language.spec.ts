@@ -77,6 +77,33 @@ test('the order of Buffers', () => {
   expect(Buffer.compare(Buffer.from('a'), Buffer.from('a'))).toBe(0);
 });
 
+test('loops that count', () => {
+  const later: (() => number)[] = [];
+  for (let i = 0; i < 3; i++) later.push(() => i);
+  expect(later.map(one => one())).toEqual([0, 1, 2]);
+  const bytes = new Uint8Array([7, 300, 9]);
+  let sum = 0;
+  for (let i = 0; i < bytes.length + 1; i += 1) sum += bytes[i] ?? 0.5;
+  expect(sum).toBe(60.5);
+  let text = 'a';
+  for (let i = 2; i > 0; i--) text += i;
+  expect(text).toBe('a21');
+  let changes = 0;
+  const next = () => ++changes;
+  for (let i = 0; i < 2; i++) if (changes < next() && !(bytes[i] === 7 && changes > 5)) changes += 1;
+  expect(changes).toBe(4);
+  for (let i = 0; i < 4; i++) { i += 1; changes = i; }
+  expect(changes).toBe(3);
+});
+
+test('waits in a loop keep the variables of their turn', async () => {
+  const seen: number[] = [];
+  const all: Promise<void>[] = [];
+  for (let i = 0; i < 3; i++) all.push((async () => { await null; seen.push(i); })());
+  await Promise.all(all);
+  expect(seen).toEqual([0, 1, 2]);
+});
+
 test('where a text has a pattern', () => {
   const second = /b/g;
   second.lastIndex = 3;

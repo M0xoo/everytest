@@ -38,7 +38,7 @@ const listen = () => {
     if (entry.states.at(-1) !== given.state) entry.states.push(given.state);
     Object.assign(entry, { ended: shape(given, ids), shown: told(given.renderProps), details: told(given.consoleProps) });
   });
-  return () => [...entries.values()].map(({ began: { text, type, displayName, url }, ...more }) => ({ began: { text, type, displayName, url }, ...more }));
+  return () => [...entries.values()].map(({ began: { text, type, displayName, url }, states: _, ...more }) => ({ began: { text, type, displayName, url }, ...more }));
 };
 const PAGE = '<a id="to" href="/html?body=there">there</a><a id="part" href="#part">part</a><form id="f" action="/html"><input name="n" value="1"><button id="send">Send</button></form><p class="p">1</p><p class="p">2</p>';
 
@@ -175,7 +175,6 @@ describe('the details of the log', () => {
     cy.get('#part').scrollIntoView();
     cy.get('input').clear();
     cy.get('input').focus().blur();
-    cy.get('#f').submit();
     cy.fixture('user.json').then(() => {});
     cy.writeFile('cypress/written/details.txt', 'x');
     cy.getCookies();
@@ -190,6 +189,7 @@ describe('the details of the log', () => {
     cy.get('a').each(() => {});
     cy.get('a').filter('#to').parent().find('input').should('have.value', '1');
     cy.screenshot('details', { capture: 'viewport' });
+    cy.get('#f').submit();
   }, 0);
   says('doubles', () => {
     const one = { a: (x) => x };
@@ -210,7 +210,7 @@ describe('the details of the log', () => {
       show(PAGE);
       cy.then(() => {
         const heard = listen();
-        cy.on('fail', () => { heard().forEach(({ states, ...entry }, index) => note(`entry ${index}`, entry)); return false; });
+        cy.on('fail', () => { heard().forEach((entry, index) => note(`entry ${index}`, entry)); return false; });
         run();
       });
     });
@@ -226,6 +226,7 @@ describe('the details of the log', () => {
       const log = Cypress.log({ name: 'mine', displayName: 'MINE', message: 'words', autoEnd: false, consoleProps: () => ({ a: 1 }), renderProps: () => ({ indicator: 'bad', message: 'shown' }) });
       log.set('message', 'others').snapshot('before').set({ more: 1 });
       log.end();
+      note('read', [told(log.get('consoleProps')), told(log.get('consoleProps')?.()), told(log.get('renderProps')), Object.keys(log.toJSON()).includes('consoleProps'), log.get('ended')]);
       Cypress.log({ name: 'wrong' }).error(new Error('mine'));
       Cypress.log({ name: 'bare', type: 'parent', $el: Cypress.$('body'), message: [1, { a: 2 }, [3]] });
     });

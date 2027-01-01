@@ -7,14 +7,14 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use everytest_protocol::{
-    ErrorCode, Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame,
-    to_json, write_frame,
+    ErrorCode, Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, connection::STAYS,
+    from_json, read_frame, to_json, write_frame,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -220,6 +220,9 @@ impl Plugin {
         let crash = Arc::new(Notify::new());
         let crashes = Arc::clone(&crash);
         let (needed, unneeded) = oneshot::channel::<()>();
+        // What waits in a place that stays goes on without its plugin.
+        let stays = Arc::new(AtomicBool::new(false));
+        let lets_go = Arc::clone(&stays);
         let ending = tokio::spawn(async move {
             let serves = async move {
                 while let Some(request) = outgoing.recv().await {
@@ -242,10 +245,12 @@ impl Plugin {
                 // One that reads nothing never sees the end of its input.
                 () = async { _ = unneeded.await; sleep(FAREWELL).await } => false,
             };
-            if let Held::Process(process, _) = &mut held
-                && !has_ended
-            {
-                let _ = process.start_kill();
+            if let Held::Process(mut process, tied) = held {
+                if !has_ended {
+                    let _ = process.start_kill();
+                } else if lets_go.load(Ordering::Relaxed) {
+                    tied.leave();
+                }
             }
             has_ended
         });
@@ -257,6 +262,7 @@ impl Plugin {
                 version: String::new(),
                 protocol: PROTOCOL_VERSION,
                 kinds: Vec::new(),
+                about: String::new(),
                 options: None,
                 actions: Vec::new(),
             },
@@ -276,6 +282,7 @@ impl Plugin {
         let manifest: Manifest =
             from_json(answer.as_deref()).map_err(|error| failed(format!("answers `hello` wrongly: {error}")))?;
         plugin.manifest = manifest.understood().map_err(|problem| failed(format!("cannot be used: {problem}")))?;
+        stays.store(plugin.manifest.kinds.iter().any(|kind| kind == STAYS), Ordering::Relaxed);
         Ok(plugin)
     }
 

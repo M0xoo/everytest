@@ -185,6 +185,9 @@ pub struct Manifest {
     /// What it is besides something to test, such as [`connection::KIND`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// For a sandbox: what people read about it before a run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
     /// What can be set where it is named. EveryTest then refuses everything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<Setting>>,

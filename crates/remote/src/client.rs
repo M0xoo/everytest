@@ -5,7 +5,7 @@ pub mod several;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env, fmt, fs,
-    fs::{File, TryLockError},
+    fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
@@ -16,7 +16,7 @@ use std::{
 };
 
 use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply, share::News};
-use everytest_protocol::connection::{KIND, Target};
+use everytest_protocol::connection::{KIND, SANDBOX, STAYS, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -39,7 +39,7 @@ use crate::{
     machines::{self, Connection, Machine},
     paths::Folders,
     plugin::{Held, Plugin, content, is_ours, locate},
-    stream::{self, Ends, SANDBOX, Stream, Way, target},
+    stream::{self, Ends, Stream, Way, is, target},
     trust::{self, Named},
     tunnel::{Piece, Tunnel},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
@@ -70,39 +70,6 @@ const HEARD: usize = 1 << 20;
 /// What tests see of the environment here. All else, and with it every secret, stays.
 const TOLD: &[&str] = &["CI", "EVERYTEST_MAESTRO", "EVERYTEST_RUNTIME", "FORCE_COLOR", "NO_COLOR", "TZ"];
 const TOLD_FAMILIES: &[&str] = &["PLAYWRIGHT_JSON_OUTPUT_", "PLAYWRIGHT_JUNIT_"];
-
-/// What programs of this computer need to work at all, besides what [`TOLD`] has.
-const NEEDED: &[&str] = &[
-    "APPDATA",
-    "COMSPEC",
-    "DEVELOPER_DIR",
-    "DISPLAY",
-    "EVERYTEST_NODE",
-    "HOME",
-    "LANG",
-    "LOCALAPPDATA",
-    "LOGNAME",
-    "NUMBER_OF_PROCESSORS",
-    "PATH",
-    "PATHEXT",
-    "PLAYWRIGHT_BROWSERS_PATH",
-    "PROCESSOR_ARCHITECTURE",
-    "PROGRAMDATA",
-    "PROGRAMFILES",
-    "SHELL",
-    "SYSTEMDRIVE",
-    "SYSTEMROOT",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "USER",
-    "USERNAME",
-    "USERPROFILE",
-    "WAYLAND_DISPLAY",
-    "WINDIR",
-    "XAUTHORITY",
-];
-const NEEDED_FAMILIES: &[&str] = &["LC_", "XDG_"];
 
 /// Variables of an environment.
 pub type Variables = HashMap<String, String>;
@@ -266,34 +233,11 @@ async fn reach<'s>(
     Ok(run)
 }
 
-/// Runs tests on this computer in a folder of their own, which no other run uses at that time. They see the variables in
-/// `given`, and of all others only those that programs cannot do without.
-pub async fn check_here(directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
-    const NAME: &str = "this computer";
-    show(Output::Err("  Sandbox: a folder of its own on this computer. Tests can still read your other files.\n".to_owned()));
-    let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
-    let _place = take_place(&mut run.project)?;
-    run.is_apart = true;
-    run.project.is_bound = true;
-    // Windows does not care how the name of a variable is written.
-    let is_needed = |name: &str| {
-        NEEDED.contains(&if cfg!(windows) { name.to_uppercase() } else { name.to_owned() }.as_str())
-            || is_told(name)
-            || NEEDED_FAMILIES.iter().any(|family| name.starts_with(family))
-    };
-    let variables = options.env.iter().filter(|(name, _)| is_needed(name)).map(|(name, value)| (name.clone(), value.clone()));
-    run.machine =
-        Some(Machine { name: NAME.to_owned(), connection: Connection::Here(variables.collect()), is_windows: cfg!(windows) });
-    run.options = Some(options);
-    run.given = given;
-    run.finish().await
-}
-
 /// Why this computer cannot start the sandbox, if its plugin says so. Starts none.
 pub async fn why_no_sandbox(plugin: String, options: Map<String, Value>, file: &Path) -> Result<Option<String>> {
     let connection = Connection::Plugin { plugin, options };
     let machine = Machine { name: String::new(), connection, is_windows: false };
-    let Way::Plugin { plugin, target } = way(&machine, Some(file)).await? else { return Ok(None) };
+    let Way::Plugin { plugin, target, .. } = way(&machine, Some(file)).await? else { return Ok(None) };
     Ok(match stream::open(&plugin, &target).await {
         Ok((ends, ..)) => {
             let why = ends.check().await;
@@ -342,6 +286,11 @@ impl Afar {
     }
 }
 
+/// The option that names what a sandbox begins as.
+pub const FROM: &str = "from";
+/// The plugin whose sandbox tests run in if nobody names another one.
+pub const FOLDER: &str = "folder";
+
 /// The sandbox that `file` asks for.
 pub struct Asked<'a> {
     pub plugin: String,
@@ -350,7 +299,7 @@ pub struct Asked<'a> {
 }
 
 /// Runs tests in a sandbox that a plugin starts for them alone, here or on another machine. How it is after the setup is kept
-/// there, so that the next run goes on from it.
+/// there, so that the next run goes on from it, unless what is in the sandbox stays anyway.
 pub async fn check_in(
     asked: Asked<'_>,
     directory: &Path,
@@ -363,7 +312,6 @@ pub async fn check_in(
     let Asked { plugin, options: sandbox, file } = asked;
     let on = afar.as_ref().map(|afar| afar.on.clone());
     let place = on.as_ref().map(|on| format!(" on {on}")).unwrap_or_default();
-    show(Output::Err(format!("  Sandbox: {plugin}, started for this run alone{place}\n")));
     let mut run = Run::new(on.as_deref().unwrap_or(NAME), NAME, directory, new_name(), show)?;
     if let Some(on) = on.as_ref().filter(|_| plugin.contains(['/', '\\'])) {
         return Err(Error::Setup(format!(
@@ -379,53 +327,87 @@ pub async fn check_in(
     };
     run.is_afar = host.is_some();
     let kept = name_of_setup(&plugin, &sandbox, &run.project, &options.ground)?;
-    let machine = |from: Option<&str>| {
-        let from = from.map(|name| ("from".to_owned(), name.into()));
-        let options = sandbox.clone().into_iter().chain(from).collect();
-        let plugin = plugin.clone();
-        let connection = match &host {
-            Some(host) => Connection::Afar { plugin, options, on: Box::new(host.clone()), file: machines_file.clone() },
-            None => Connection::Plugin { plugin, options },
-        };
-        Machine { name: NAME.to_owned(), connection, is_windows: false }
+    let is_windows = host.as_ref().map_or(cfg!(windows), |host| host.is_windows);
+    let connection = match host {
+        Some(host) => Connection::Afar { plugin: plugin.clone(), options: sandbox, on: Box::new(host), file: machines_file },
+        None => Connection::Plugin { plugin: plugin.clone(), options: sandbox },
     };
+    let machine = Machine { name: NAME.to_owned(), connection, is_windows: false };
     run.is_apart = true;
     run.file = Some(file.to_owned());
-    // It ends with the run, so there is nothing to carry on with.
-    run.options = Some(Options { keep_after: None, ..options });
+    run.options = Some(options);
     run.given = given;
     let ready = async {
-        let unusable = match run.connect(machine(Some(&kept))).await {
-            Ok(()) => return run.needs_sandbox(&plugin),
-            // Nothing was kept yet.
-            Err(Trouble::Refused(_)) => None,
-            Err(trouble) => Some(trouble),
-        };
         let failed = |trouble: Trouble| {
             let instead = on.as_ref().map_or_else(
                 || "in a folder of their own on this computer, and can read your other files".to_owned(),
                 |on| format!("on {on} itself, and can read its other files"),
             );
+            let instead = format!("\n  Without `machine` there, they run {instead}");
             Error::Setup(format!(
-                "cannot run tests in the sandbox `{plugin}` that {} asks for{place}: {trouble}\n  Without `machine` there, they run \
-                 {instead}",
-                file.display()
+                "cannot run tests in the sandbox `{plugin}` that {} asks for{place}: {trouble}{}",
+                file.display(),
+                if plugin == FOLDER { "" } else { &instead }
             ))
         };
-        run.connect(machine(None)).await.map_err(failed)?;
+        let way = way(&machine, Some(file)).await.map_err(|error| failed(error.into()))?;
+        let Way::Plugin { plugin: starts, target, is_here } = &way else {
+            return Err(Error::Setup(format!("{plugin} is no plugin")));
+        };
+        if !is(starts, SANDBOX) {
+            return Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")));
+        }
+        show(Output::Err(match starts.manifest.about.trim() {
+            "" => format!("  Sandbox: {plugin}, started for this run alone{place}\n"),
+            about => format!("  Sandbox: {about}\n"),
+        }));
+        if is(starts, STAYS) {
+            run.project.is_bound = true;
+            return run.connect_through(&way, Machine { is_windows, ..machine }).await.map_err(failed);
+        }
+        if let Some(options) = &mut run.options {
+            if let Some(service) = options.ground.services.first() {
+                return Err(Error::Setup(format!(
+                    "the service `{}` of {} needs a plugin, and with `machine` only services with `run` and `ready` start yet. \
+                     Take `machine` out, or install and start it in the machine yourself",
+                    service.name,
+                    file.file_name().unwrap_or_default().display()
+                )));
+            }
+            // It ends with the run, so there is nothing to carry on with.
+            options.keep_after = None;
+        }
+        let can_keep = starts.manifest.accepts([&FROM.to_owned()].into_iter()).is_ok();
+        let kept_way = || {
+            let mut target = Target::clone(target);
+            target.options.insert(FROM.to_owned(), kept.clone().into());
+            Way::Plugin { plugin: Arc::clone(starts), target: Arc::new(target), is_here: *is_here }
+        };
+        let mut unusable = None;
+        if can_keep {
+            match run.connect_through(&kept_way(), machine.clone()).await {
+                Ok(()) => return Ok(()),
+                // Nothing was kept yet.
+                Err(Trouble::Refused(_)) => {}
+                Err(trouble) => unusable = Some(trouble),
+            }
+        }
+        run.connect_through(&way, machine.clone()).await.map_err(failed)?;
         if let Some(trouble) = unusable {
             eprintln!("  ! What was kept of the last setup cannot be used, so it is done again: {trouble}");
         }
-        run.needs_sandbox(&plugin)?;
         let gone = |trouble: Trouble| match trouble {
             Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
             Trouble::Final(error) | Trouble::Refused(error) => error,
         };
         run.set_up().await.map_err(gone)?;
+        if !can_keep {
+            return Ok(());
+        }
         let is_kept = run.link().map_err(gone)?.ends.keep(&kept).await;
         if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
             run.let_go().await;
-            run.connect(machine(Some(&kept))).await.map_err(failed)?;
+            run.connect_through(&kept_way(), machine).await.map_err(failed)?;
         }
         Ok(())
     };
@@ -458,27 +440,6 @@ fn name_of_setup(plugin: &str, sandbox: &Map<String, Value>, project: &Project, 
     });
     let all = json!([launch::build()?, plugin, sandbox, project.key, ground.folder, steps.collect::<Vec<_>>()]);
     Ok(hash(all.to_string().as_bytes())[..32].to_owned())
-}
-
-/// Gives the project a number that no other run on this computer has, the lowest one, so that a test that waits is found again.
-/// The number is free again when the file is closed, however this process ends.
-fn take_place(project: &mut Project) -> Result<File> {
-    let places = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("sandboxes");
-    let failed = |source| Error::Io { context: format!("cannot use {}", places.display()), source };
-    fs::create_dir_all(&places).map_err(failed)?;
-    for number in 1_u32.. {
-        let key = format!("{}-{number}", project.key);
-        let file = File::options().create(true).append(true).open(places.join(&key)).map_err(failed)?;
-        match file.try_lock() {
-            Ok(()) => {
-                project.key = key;
-                return Ok(file);
-            }
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(source)) => return Err(failed(source)),
-        }
-    }
-    Err(Error::Setup("too many runs at once".into()))
 }
 
 /// Whether a variable of this name goes to any machine.
@@ -646,18 +607,10 @@ impl<'s> Run<'s> {
         })
     }
 
-    async fn connect(&mut self, machine: Machine) -> Attempt<()> {
-        self.link = Some(Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await?);
+    async fn connect_through(&mut self, way: &Way, machine: Machine) -> Attempt<()> {
+        self.link = Some(Link::through(way, &machine.name, machine.is_windows, &self.project, &self.root).await?);
         self.machine = Some(machine);
         Ok(())
-    }
-
-    /// A plugin that only connects may take any option without a word, so it has to say that it is one.
-    fn needs_sandbox(&self, plugin: &str) -> Result<()> {
-        if self.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
-            return Ok(());
-        }
-        Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")))
     }
 
     /// Does only the setup, as a run of its own.
@@ -704,8 +657,8 @@ impl<'s> Run<'s> {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
         };
-        let is_sandbox = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox());
-        if interrupted && !is_sandbox && self.is_ordered && self.finished.is_none() {
+        let ends_with_us = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox() && !link.ends.stays());
+        if interrupted && !ends_with_us && self.is_ordered && self.finished.is_none() {
             let stopped = tokio::select! {
                 stopped = timeout(Duration::from_secs(15), self.stop()) => matches!(stopped, Ok(Ok(()))),
                 _ = signal::ctrl_c() => false,
@@ -1387,7 +1340,7 @@ pub fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
     }
     let commands = machines.iter().filter_map(|machine| match &machine.connection {
         Connection::Command(command) => Some(Named { name: command, content: command.as_bytes(), by }),
-        Connection::Plugin { .. } | Connection::Afar { .. } | Connection::Here(_) => None,
+        Connection::Plugin { .. } | Connection::Afar { .. } => None,
     });
     let commands: Vec<_> = commands.collect();
     trust::agree_to_all(&commands)?;
@@ -1421,7 +1374,6 @@ fn names_word(text: &str, word: &str) -> bool {
 pub async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
     let folder = file.and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| env::current_dir().unwrap_or_default());
     match &machine.connection {
-        Connection::Here(variables) => Ok(Way::Here(variables.clone())),
         Connection::Command(command) => {
             if let Some(by) = file {
                 let named = Named { name: command, content: command.as_bytes(), by };
@@ -1437,7 +1389,7 @@ pub async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
                 Trouble::Final(error) | Trouble::Refused(error) => error,
             })?;
             let target = accepted(&plugin, name, target(machine, Path::new("."))).await?;
-            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target), is_here: false })
         }
         Connection::Plugin { plugin: name, .. } => {
             let program =
@@ -1450,14 +1402,14 @@ pub async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             let named = by.map(|by| Named { name, content: &content, by });
             named.as_ref().map_or(Ok(()), trust::agree)?;
             let plugin = Plugin::start(&program, name).await?;
-            if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
+            if !is(&plugin, KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
             let target = accepted(&plugin, name, target(machine, &folder)).await?;
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
-            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target), is_here: true })
         }
     }
 }

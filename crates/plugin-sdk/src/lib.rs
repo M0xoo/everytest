@@ -51,6 +51,11 @@ pub trait Plugin: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// For a sandbox: what people read about it before a run.
+    fn about(&self) -> &str {
+        ""
+    }
+
     /// What can be set where it is named. EveryTest refuses everything else, unless this is `None`.
     fn options(&self) -> Option<Vec<Setting>> {
         None
@@ -200,6 +205,7 @@ impl<P: Plugin> Server<P> {
                 version: self.plugin.version().to_owned(),
                 protocol: PROTOCOL_VERSION,
                 kinds: self.plugin.kinds(),
+                about: self.plugin.about().to_owned(),
                 options: self.plugin.options(),
                 actions: self.plugin.actions(),
             }),

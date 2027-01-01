@@ -178,6 +178,8 @@ pub struct Key {
     pub id: String,
     pub name: String,
     pub project: String,
+    /// Whether it only sees runs, and can neither send nor stop one.
+    pub reads: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     /// The minutes used with it in this month.
@@ -195,6 +197,9 @@ pub struct Key {
 pub struct NewKey {
     pub name: String,
     pub project: String,
+    /// As in [`Key`].
+    #[serde(default)]
+    pub reads: bool,
     pub minutes: Option<u32>,
     pub ends: Option<u64>,
 }
@@ -219,6 +224,8 @@ pub struct KeyFor {
     pub name: String,
     pub account: String,
     pub project: String,
+    /// As in [`Key`].
+    pub reads: bool,
     pub ends: u64,
 }
 

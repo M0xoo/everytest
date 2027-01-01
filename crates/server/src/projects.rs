@@ -36,6 +36,8 @@ pub struct KeptKey {
     made: u64,
     ends: u64,
     minutes: Option<u32>,
+    #[serde(default)]
+    reads: bool,
 }
 
 /// The way from a key to the account that it is kept under.
@@ -196,7 +198,7 @@ impl Accounts {
     }
 
     pub async fn make_key(&self, me: &str, account: &str, key: NewKey) -> Result<MadeKey, Refused> {
-        let NewKey { name, project, minutes, ends } = key;
+        let NewKey { name, project, reads, minutes, ends } = key;
         let name = name.trim().to_owned();
         if name.is_empty() || name.chars().count() > 60 {
             return Err(Refused::invalid("a key needs a name of at most 60 letters, such as the place where it is used"));
@@ -206,13 +208,16 @@ impl Accounts {
         if ends <= made {
             return Err(Refused::invalid("the end of the key has to be later than now"));
         }
+        if reads && minutes.is_some() {
+            return Err(Refused::invalid("a key that only reads runs nothing, so it cannot have minutes"));
+        }
         loop {
             let entry = self.enter(me, account, Role::Member).await?;
             let its = self.store.read::<Kept>(project_key(account, &project)).await?;
             let its = its.ok_or_else(|| no_project(account, &project))?;
             let secret = format!("{KEY}{}", random()?);
             let id = hash(&secret);
-            let key = KeptKey { name: name.clone(), project: project.clone(), by: me.to_owned(), made, ends, minutes };
+            let key = KeptKey { name: name.clone(), project: project.clone(), by: me.to_owned(), made, ends, minutes, reads };
             let changes = vec![
                 new(key_key(account, &id), &key, Some(ends)),
                 new(under_key(&id), &Under { account: account.to_owned() }, Some(ends)),
@@ -266,11 +271,12 @@ impl Accounts {
             }
             Some(_) => {}
         }
-        Ok(KeyFor { id: Some(id), job: None, name: key.name, account, project: key.project, ends: milliseconds(key.ends) })
+        let KeptKey { name, project, reads, ends, .. } = key;
+        Ok(KeyFor { id: Some(id), job: None, name, account, project, reads, ends: milliseconds(ends) })
     }
 }
 
 fn shown(id: String, key: KeptKey, by: String, last: Option<u64>, used: u32) -> Key {
-    let KeptKey { name, project, made, ends, minutes, .. } = key;
-    Key { id, name, project, minutes, used, by, made: milliseconds(made), ends: milliseconds(ends), last }
+    let KeptKey { name, project, made, ends, minutes, reads, .. } = key;
+    Key { id, name, project, reads, minutes, used, by, made: milliseconds(made), ends: milliseconds(ends), last }
 }

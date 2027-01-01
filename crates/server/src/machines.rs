@@ -23,10 +23,11 @@ use tokio::time::sleep;
 
 use crate::{
     accounts::{Accounts, now},
-    api::{Bounds, Role, Share, State, Use},
+    api::{Bounds, Happened, Role, Share, State, Use},
     config::Chosen,
     http::Refused,
     limits::{Going, Left, Month, Part, Spent, Used, lasts, left, length, millionths, minutes, most, seconds},
+    news::Details,
     runs::{Kept, Known, SILENCE, clock},
     secret::random,
     shells::Shells,
@@ -389,6 +390,9 @@ impl Accounts {
                 run.machines.retain(|machine| machine != name);
                 if run.state == State::Running {
                     run.lost(going, why, self.limits.longest);
+                    if run.state != State::Running {
+                        changes.extend(self.news(&going.account, &run, &[Happened::Stopped], &Details::default()).await?);
+                    }
                 }
                 changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             }
@@ -450,7 +454,7 @@ impl Accounts {
                     its = going;
                 }
                 Answer::Wait { why, is_for_all } => {
-                    blocked.insert(account, why.clone());
+                    blocked.insert(account.clone(), why.clone());
                     full = full.or_else(|| is_for_all.then(|| why.clone()));
                     if run.why.replace(why.clone()) == Some(why) {
                         continue;
@@ -464,6 +468,9 @@ impl Accounts {
                         changes.push(put(spent_key(month), spent_version, &spent, month.forgotten()));
                     }
                 }
+            }
+            if run.state == State::Refused {
+                changes.extend(self.news(&account, &run, &[Happened::Stopped], &Details::default()).await?);
             }
             changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             if run.state != State::Waiting {

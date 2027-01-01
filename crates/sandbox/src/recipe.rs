@@ -175,7 +175,7 @@ impl Recipe {
     }
 
     /// What the engine does before the tests.
-    pub fn ground(&self) -> Result<Ground> {
+    pub fn ground(&self) -> Ground {
         let step = |setup: &Setup| Step {
             run: setup.run.clone(),
             when: match &setup.when {
@@ -194,12 +194,6 @@ impl Recipe {
         for service in &self.services {
             match service {
                 Service::Command { name, app } => servers.push(server(name, app)),
-                Service::Plugin { name, .. } if self.machine.is_some() => {
-                    return Err(Error::Setup(format!(
-                        "the service `{name}` of {FILE} needs a plugin, and with `machine` only services with `run` and `ready` \
-                         start yet. Take `machine` out, or install and start it in the machine yourself"
-                    )));
-                }
                 Service::Plugin { name, plugin, options } => {
                     services.push(everytest_engine::Service {
                         name: name.clone(),
@@ -210,7 +204,7 @@ impl Recipe {
             }
         }
         servers.extend(self.app.as_ref().map(|app| server("app", app)));
-        Ok(Ground {
+        Ground {
             folder: self.folder.clone(),
             root: None,
             services,
@@ -218,7 +212,7 @@ impl Recipe {
             servers,
             env: self.env.clone(),
             secrets: self.secrets.clone(),
-        })
+        }
     }
 }
 

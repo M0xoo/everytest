@@ -362,6 +362,10 @@ describe('what comes behind nothing', () => {
     failsWith('never found it');
     cy.get('.b', { timeout: 100 }).should('not.exist').and('not.be.visible');
   });
+  it('that should not be, with more behind it', () => {
+    cy.get('.b').should('not.exist').and(shown('a function')).then(shown('behind it'));
+    cy.get('.b').should('not.exist').and('have.length', 0).then(shown('a length'));
+  });
   it('that has no length', () => {
     cy.get('.b').should('have.length', 0).then(shown('length'));
     cy.get('.b').should('have.length', 0).and('not.exist').then(shown('length, then not there'));

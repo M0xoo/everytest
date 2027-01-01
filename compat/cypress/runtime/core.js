@@ -221,7 +221,9 @@ const hold = (assertions, subject, command) => {
     assertion.before = command;
     subject = assertion.definition.check(assertion, subject);
   }
-  return subject;
+  // What should not be there and is not goes on as `null`.
+  const isGone = isJQuery(subject) && !subject.length && /^not(\.\w+)*\.exist$/.test(assertions.at(-1)?.args[0]);
+  return isGone ? null : subject;
 };
 
 /** Whether the test itself says something about how many there are, or whether there is one. */

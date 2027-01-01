@@ -48,7 +48,7 @@ const MAKE_ROOM: &str = "({ embedderElement: page }) => {
 }";
 
 /// Waits until the window shows the page, as input goes to the one that is shown, and gives it the size back that it had
-/// before the pages of other tests.
+/// before the pages of other tests. The mouse that one of them left over the window is gone.
 pub const AS_IT_WAS: &str = "async ({ embedderElement: page }) => {
     const window = page.ownerDocument.defaultView;
     if (window.gBrowser._switcher?.switchInProgress) {
@@ -56,6 +56,7 @@ pub const AS_IT_WAS: &str = "async ({ embedderElement: page }) => {
     }
     if (window.everytest) window.resizeTo(...window.everytest);
     delete window.everytest;
+    window.synthesizeMouseEvent('mousecancel', 0, 0, {}, {});
 }";
 
 impl Page {

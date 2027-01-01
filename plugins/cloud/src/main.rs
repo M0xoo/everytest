@@ -34,7 +34,7 @@ const SILENCE: Duration = Duration::from_secs(15);
 const MOST: usize = 4 << 20;
 const PARTS: usize = 64;
 /// Between two questions whether a machine is on.
-const PAUSE: Duration = Duration::from_millis(500);
+const PAUSE: Duration = Duration::from_millis(100);
 
 struct Cloud;
 

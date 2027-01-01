@@ -394,3 +394,12 @@ describe('what comes behind nothing', () => {
     cy.wrap('text').trigger('click', { timeout: 100 });
   });
 });
+
+describe('a cookie that comes late', () => {
+  it('is waited for, or not', () => {
+    show('<p>x</p>');
+    cy.on('fail', (error) => { note('failure', error.message); return false; });
+    cy.window().then((win) => { setTimeout(() => { win.document.cookie = 'late=1'; }, 400); });
+    cy.getCookie('late').should('exist').then(() => note('there', true));
+  });
+});

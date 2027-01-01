@@ -49,6 +49,11 @@ pub async fn check(
     let mut sending = Sending::new(server()?, proof, PathBuf::new());
     let run = describe(directory.to_owned(), options.env.clone()).await;
     let id = sending.enlist(run, 1).await.map_err(setup)?;
+    if let Some(page) = &sending.page
+        && options.tells_where
+    {
+        eprintln!("  It can be followed at {page}");
+    }
     let waited = tokio::select! {
         waited = wait(&sending, &id) => waited,
         _ = signal::ctrl_c() => Ok(false),

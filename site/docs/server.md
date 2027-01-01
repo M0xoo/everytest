@@ -125,6 +125,7 @@ sign-in:
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
+| `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read. If you name none, only the owner can sign in |
 
 ## Signing in
@@ -154,6 +155,24 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 
 A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
+A program of yours can read those runs with it:
+
+```sh
+curl "https://tests.acme.com/v1/accounts/acme/runs?limit=50" -H "Authorization: Bearer $EVERYTEST_KEY"
+```
+
+They come newest first, up to 100 at once. If there are more, `next` is in the answer: ask again with `before=` and that number. Each answer to a key says in `RateLimit-Remaining` how often it can still read in this minute, and in `RateLimit-Reset` in how many seconds the next one begins. After that the server answers 429, and `Retry-After` says when to come back. Sending results is never held up. Whatever goes wrong, the answer is `{ "error": "…" }` and says why.
+
+For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
+
+```sh
+curl https://tests.acme.com/v1/accounts/acme/keys \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{ "name": "board", "project": "shop", "reads": true }'
+```
+
+`TOKEN` is your own sign-in.
+
 ## Runs
 
 With a key, `everytest check` runs your tests where it is, and sends the run to the server while it goes on:
@@ -174,6 +193,28 @@ everytest show https://tests.acme.com/runs/r_…
 
 It prints what failed, where and why, and how to run it again. It needs `everytest login`, or the same two variables: a key opens the runs of its project, and only goes to the server that `EVERYTEST_SERVER` names.
 
+### From the command line
+
+```sh
+everytest cloud runs acme/shop
+everytest cloud run r_…
+everytest cloud wait r_…
+everytest cloud stop r_…
+```
+
+| | |
+|---|---|
+| `runs` | The last 20 runs of an account or a project, newest first; `--limit` takes up to 100 |
+| `run` | The same as `everytest show`. It takes the id of a run or the address of its page |
+| `wait` | Waits until the run is over, and shows it |
+| `stop` | Stops the run |
+
+With `--json` each prints what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
+
+```sh
+everytest cloud wait r_… && ./deploy.sh
+```
+
 ### From CI without a key
 
 GitHub Actions and GitLab can prove which repository a job belongs to, so you have no secret to keep. Name them in `server.yml`:
@@ -188,6 +229,8 @@ An owner allows the repository once, and says which account gets the runs:
 ```sh
 everytest cloud allow acme/shop-web --to acme
 ```
+
+If `ci` names several services, `--at github` says which one the repository is on.
 
 In GitHub Actions, the job asks for the right to prove itself, and says which project it is:
 
@@ -245,6 +288,7 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 | `runs` | How many machines the runs of an account have at once, and never more than 100 for one run. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
+| `requests` | How often a [key](#projects-and-keys) may read in a minute; 600 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
 | `tell` | An address that gets `{ "text": "…" }` when 80 % of the budget are used, and when no run gets a machine any more |
 

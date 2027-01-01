@@ -1,6 +1,6 @@
 // Pictures of the pages for the site: a made-up team with real runs on the real server. Nobody in it exists.
 // They are in .everytest/pictures/site under the names that the site uses, as large as the window and with two pixels for each.
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { freePort, Project } from '../project';
 import { looksGood, SCHEMES } from './looks';
@@ -38,21 +38,33 @@ const git = async (project: Project, ...given: string[]) => {
   expect(exitCode, said).toBe(0);
 };
 
+/** What people read where they sign in. A picture should not show the name that the other tests use. */
+async function callSignIn(server, from: string, to: string) {
+  const config = join(server.folder, 'server.yml');
+  await server.stop();
+  writeFileSync(config, readFileSync(config, 'utf8').replace(`title: ${from}\n`, `title: ${to}\n`));
+  await server.start();
+}
+test.beforeEach(({ server }) => callSignIn(server, 'The stand-in', 'GitHub'));
+test.afterEach(({ server }) => callSignIn(server, 'GitHub', 'The stand-in'));
+
 test('pictures of a team that has something to fix', async ({ visit, server, folder }) => {
   test.setTimeout(240_000);
   const ada = await visit('Ada', '/ada/keys');
+  let bob = ada;
   await ask(ada, 'POST', '/accounts', { id: 'tinmug', name: 'Tinmug' });
   for (const [who, role] of [['Bob', 'member'], ['Cleo', 'viewer']]) {
     const { link } = await ask(ada, 'POST', '/accounts/tinmug/invitations', { who, how: 'stand-in', role });
     const guest = await visit(who, new URL(link).pathname);
     await guest.getByRole('button', { name: `Join as ${who}` }).click();
     await expect(title(guest)).toContainText('people');
+    if (who === 'Bob') bob = guest;
   }
-  await ask(ada, 'POST', '/accounts/tinmug/invitations', { who: 'dan@example.com', how: 'stand-in', role: 'member' });
+  await ask(ada, 'POST', '/accounts/tinmug/invitations', { who: 'dan', how: 'stand-in', role: 'member' });
   const keys: Record<string, string> = {};
-  for (const [project, name] of [['tinmug', 'nightly-agent'], ['tinmug-cli', 'release-check'], ['tinmug-api', 'fix-agent']]) {
+  for (const [project, name, maker] of [['tinmug', 'nightly-agent', bob], ['tinmug-cli', 'release-check', bob], ['tinmug-api', 'fix-agent', ada]] as const) {
     await ask(ada, 'POST', '/accounts/tinmug/projects', { id: project });
-    keys[project] = (await ask(ada, 'POST', '/accounts/tinmug/keys', { name, project })).key;
+    keys[project] = (await ask(maker, 'POST', '/accounts/tinmug/keys', { name, project })).key;
   }
 
   const send = async (project: Project, id: string, person: string, passes: boolean) => {
@@ -72,8 +84,9 @@ test('pictures of a team that has something to fix', async ({ visit, server, fol
   await send(shop, 'tinmug', 'Bob', true);
 
   const command = folder();
+  const prints = (delivery: string, total: string) => ({ 'tinmug.sh': `echo 'Enamel mug, green   4 x $14'\necho 'Delivery ${delivery}'\necho 'Total               ${total}'\n` });
   command.write({
-    'tinmug.sh': `echo 'Enamel mug, green   4 x $14'\necho 'Delivery            $4.00'\necho 'Total               $60.00'\n`,
+    ...prints('free', '$56.00'),
     'order.spec.ts': `import { expect, test } from 'everytest';
 test('has free delivery from $50', async ({ terminal }) => {
   await terminal.run('sh tinmug.sh order --mugs 4');
@@ -86,9 +99,22 @@ test('ends without an error', async ({ terminal }) => {
 });
 `,
   });
-  await git(command, 'init', '-q', '-b', 'delivery');
-  await git(command, 'add', '.');
-  await git(command, 'commit', '-q', '-m', 'Order from a terminal');
+  await git(command, 'init', '-q', '-b', 'main');
+  for (const [person, words] of [['Bob', 'Order from a terminal'], ['Ada', 'Show what mugs cost'], ['Bob', 'Print the total last']]) {
+    command.write({ 'words.txt': words });
+    await git(command, 'add', '.');
+    await git(command, 'commit', '-q', '-m', words);
+    await send(command, 'tinmug-cli', person, true);
+  }
+
+  shop.write({ 'readme.md': 'Mugs, and where to buy them\n' });
+  await git(shop, 'add', '.');
+  await git(shop, 'commit', '-q', '-m', 'Tell people what this is');
+  await send(shop, 'tinmug', 'Ada', true);
+
+  await git(command, 'checkout', '-q', '-b', 'delivery');
+  command.write(prints('           $4.00', '$60.00'));
+  await git(command, 'commit', '-q', '-a', '-m', 'Take $4 for delivery');
   await send(command, 'tinmug-cli', 'Bob', false);
 
   await git(shop, 'checkout', '-q', '-b', 'checkout-words');
@@ -108,6 +134,8 @@ test('ends without an error', async ({ terminal }) => {
         if (name === 'run') await expect(page.locator('.shot img')).toBeVisible();
         await expect.poll(() => page.evaluate(() => [...document.images].every(image => image.complete && image.naturalWidth > 0))).toBe(true);
         await page.evaluate(() => document.fonts.ready);
+        // On a phone the tests come first, and the screen where one failed is further down.
+        if (name === 'run' && size) await title(page).evaluate(heading => heading.parentElement!.scrollIntoView());
         // Neither a key nor the start of one is in a picture.
         expect(await page.content()).not.toContain('everytest_key_');
         await page.screenshot({ path: join(__dirname, `.everytest/pictures/site/teams-${name}${size}-${colorScheme}.png`) });

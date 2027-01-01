@@ -168,6 +168,31 @@ test('travel goes through the places in between, and walks when no speed is give
   await on(page, `${flow('    speed: 100\n')}- assertVisible: On the way at once to 52.0001\n`, info, check);
 });
 
+test('waits for an animation that changes no element', async ({ check }, info) => {
+  const page = `<button onclick="told.textContent = Date.now() - began > 4000 ? 'After it' : 'In the middle'">Press</button><p id="told"></p><script>
+    const began = Date.now();
+    let step = 0;
+    const timer = setInterval(() => {
+      document.body.style.background = 'hsl(' + (step++ * 50) + ' 80% 50%)';
+      if (Date.now() - began > 4000) clearInterval(timer);
+    }, 20);</script>`;
+  await on(page, '- waitForAnimationToEnd\n- tapOn: Press\n- assertVisible: After it\n', info, check);
+});
+
+test('scrolls once before it gives up', async ({ check }, info) => {
+  const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
+  const scroll = '- scrollUntilVisible:\n    element: Never there\n    timeout: 0\n    optional: true\n';
+  await on(page, `${scroll}- assertVisible: At [1-9].*\n`, info, check);
+});
+
+test('a report has the properties of a flow', async ({ check }, info) => {
+  const path = info.outputPath('about.yaml');
+  writeFileSync(path, 'appId: http://127.0.0.1:9/\nproperties:\n  owner: Ada\n  priority: 1\n---\n- evalScript: ${1}\n');
+  const { said } = await check('--reporter', 'junit', path);
+  expect(said).toContain('<property name="owner" value="Ada"');
+  expect(said).toContain('<property name="priority" value="1"');
+});
+
 test('a flow that records, up to its end at the latest', async ({ check }) => {
   const { exitCode, said } = await check(flow('records'));
   expect(said).toContain('1 passed');

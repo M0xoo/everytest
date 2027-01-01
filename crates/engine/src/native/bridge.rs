@@ -121,7 +121,28 @@ struct Part {
     /// Of the whole array.
     length: Value,
     from: usize,
-    items: Vec<Value>,
+    items: Items,
+}
+
+enum Items {
+    Bytes(Vec<u8>),
+    Values(Vec<Value>),
+}
+
+impl Items {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Values(values) => values.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<Value> {
+        match self {
+            Self::Bytes(bytes) => bytes.get(index).map(|byte| f64::from(*byte).into()),
+            Self::Values(values) => values.get(index).cloned(),
+        }
+    }
 }
 
 /// Arrays of numbers, whose items are asked for many at once.
@@ -678,6 +699,11 @@ impl Remote {
         helper.ask(world, "get", json!({ "id": self.id, "name": name })).await
     }
 
+    /// What `member` answers, if that takes no question to Node.
+    pub fn at_hand(&self, name: &str, index: Option<usize>) -> Option<Value> {
+        self.known(self.helper.upgrade()?.turn.get(), name, index)
+    }
+
     /// An item or the length, if it came along with another item and Node did nothing since.
     fn known(&self, turn: u64, name: &str, index: Option<usize>) -> Option<Value> {
         let part = self.part.borrow();
@@ -685,22 +711,29 @@ impl Remote {
         if name == "length" {
             return Some(part.length.clone());
         }
-        part.items.get(index?.checked_sub(part.from)?).cloned()
+        part.items.get(index?.checked_sub(part.from)?)
     }
 
     /// An item, for which those after it come along: a loop over a picture reads millions.
     async fn item(&self, world: &Rc<World>, helper: &Rc<Helper>, index: usize) -> Flow<Value> {
-        const COUNT: usize = 1024;
+        const FEWEST: usize = 1 << 10;
+        const MOST: usize = 1 << 18;
         // How often it has to ask depends on what else goes on.
         helper.cannot_repeat(world);
+        // Who walks on behind the last ones gets more each time.
+        let count = self.part.borrow().as_ref().map_or(FEWEST, |part| match index.checked_sub(part.from + part.items.len()) {
+            Some(0..FEWEST) => (part.items.len() * 4).clamp(FEWEST, MOST),
+            _ => FEWEST,
+        });
         let turn = helper.turn.get() + 1;
-        let found = helper.ask(world, "part", json!({ "id": self.id, "from": index, "count": COUNT })).await?;
+        let found = helper.ask(world, "part", json!({ "id": self.id, "from": index, "count": count })).await?;
         let Value::List(found) = found else { return Ok(Value::Undefined) };
         let (length, items) = match &found.borrow()[..] {
-            [length, items @ ..] => (length.clone(), items.to_vec()),
+            [length, Value::Text(bytes)] => (length.clone(), Items::Bytes(web::from_base64(bytes))),
+            [length, items @ ..] => (length.clone(), Items::Values(items.to_vec())),
             [] => return Ok(Value::Undefined),
         };
-        let item = items.first().cloned().unwrap_or_default();
+        let item = items.get(0).unwrap_or_default();
         *self.part.borrow_mut() = Some(Part { turn, length, from: index, items });
         Ok(item)
     }

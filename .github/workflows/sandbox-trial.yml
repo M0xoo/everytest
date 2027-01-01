@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: 24
       - run: sudo chmod 666 /dev/kvm
-      - run: cargo build --release --locked -p everytest -p everytest-container -p everytest-folder -p everytest-database
+      - run: cargo build --release --locked
         id: built
       # Podman under the name of Docker, for EveryTest, its plugins and the self-tests. It has no way from one container to the other.
       - run: sudo mv "$(which docker)" /usr/local/docker.real && sudo ln -s "$(which podman)" /usr/bin/docker && docker --version && docker network ls

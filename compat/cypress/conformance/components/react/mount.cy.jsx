@@ -3,7 +3,6 @@ import { StrictMode, useState, version } from 'react';
 import ReactDom from 'react-dom';
 import { Counter as Aliased } from '@parts/Counter';
 import * as theMount from 'the-mount';
-import * as utils from 'cypress/mount-utils';
 import { Broken, BrokenLater, Counter } from './Counter';
 
 const root = () => document.querySelector('[data-cy-root]').innerHTML;
@@ -92,11 +91,11 @@ describe('mount', () => {
       cy.then(() => note('root', root()));
     });
   }
-  it('has these parts for who makes a mount', () => note('utils', Object.keys(utils).sort()));
-  for (const name of ['cleanupStyles', 'injectStylesBeforeElement']) {
-    (utils[name] ? it : it.skip)(`has ${name}`, () => {
+  // Adapters that are installed ask for these.
+  for (const path of ['mount.cleanup_styles', 'mount.inject_styles_before_element']) {
+    (Cypress.version.startsWith('13') ? it : it.skip)(`says ${path}`, () => {
       failsWith();
-      utils[name]({}, document, document.body);
+      Cypress.utils.throwErrByPath(path);
     });
   }
   it('gives unmount', () => {

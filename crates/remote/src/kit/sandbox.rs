@@ -85,7 +85,8 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
 
 /// The sockets of sessions are there, as their paths have to be short.
 async fn writes(rooms: &Rooms<'_>) -> Checked {
-    let script = "folder=/tmp/everytest-sessions-$(id -u) && mkdir -p -m 700 $folder && mkdir $folder/check-$$ && \
+    // No `mkdir -p`: it also looks at `/tmp`, which may be closed.
+    let script = "folder=/tmp/everytest-sessions-$(id -u); mkdir -m 700 $folder 2>/dev/null; mkdir $folder/check-$$ && \
                   rmdir $folder/check-$$";
     let (room, seen) = rooms.start(None, &format!("({script}) 2>&1 || true")).await?;
     room.close().await?;

@@ -285,6 +285,7 @@ test('a sandbox of macOS keeps its setup, and lets no test look outside', async 
   machine: { plugin: ./tools/seatbelt.py, folder: machines }
   setup:
     run: echo done >> "$HOME/setups"
+    when: [everytest.yml]
 `,
     'a.spec.ts': `import { expect, test } from 'everytest';
 test('inside', async ({ terminal }) => {

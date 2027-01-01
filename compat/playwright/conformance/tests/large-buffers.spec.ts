@@ -53,6 +53,8 @@ for (const size of SIZES) {
     expect(`${buffer}`).toBe('\u0001'.repeat(size));
     expect(Buffer.concat([buffer, Buffer.from('end')]).length).toBe(size + 3);
     expect(buffer.readUInt16BE(0)).toBe(257);
+    expect(Buffer.compare(madeInNode(size), Buffer.alloc(size, 1))).toBe(0);
+    expect([Buffer.alloc(size, 2), madeInNode(size)].sort(Buffer.compare)[0][0]).toBe(1);
     const both = { buffer, parts: [buffer] };
     expect(both.parts[0] === both.buffer).toBe(true);
   });

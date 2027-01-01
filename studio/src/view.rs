@@ -484,7 +484,7 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
                 .hover_fill(paint.up)
                 .child(label(name, BODY, paint.soft).a11y_hidden()),
             )
-            .child(label("/", BODY, paint.faint))
+            .child(label("/", BODY, paint.faint).min_w(6.0))
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);

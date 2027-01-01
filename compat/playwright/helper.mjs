@@ -12,8 +12,8 @@ import { runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
 
-// With a fixed limit of 64 MB outside the heap, V8 goes through all of a large heap again for every two pictures.
-setFlagsFromString('--external-memory-accounted-in-global-limit');
+// With a fixed limit of 64 MB outside the heap, V8 goes through all of a large heap again for every two pictures. Older ones print that they don't know the setting.
+if (Number(process.versions.node.split('.')[0]) >= 24) setFlagsFromString('--external-memory-accounted-in-global-limit');
 
 const FROM = 'everytest-from:';
 

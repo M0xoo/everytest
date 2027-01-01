@@ -24,7 +24,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p everytest-ios
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked -p everytest -p everytest-ios
       - run: app/build.sh
         working-directory: examples/ios
       # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long

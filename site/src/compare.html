@@ -16,12 +16,12 @@
 
 {{split}}
 
-<section id="projects" data-holds><div class="wrap"><div class="head"><h2>Real projects, also where we lose</h2><p>The own tests of open source projects, not changed. A result counts only when every test ended the same way in both tools, in every round. We name EveryTest the winner only after five rounds, and after a check from outside that both tools did the same to the app.</p></div>
+<section id="projects" data-holds><div class="wrap"><div class="head"><h2>Real projects, also where we lose</h2><p>The own tests of open source projects, not changed. A result counts only when every test ended the same way in both tools, in every round. We name EveryTest the winner only after five rounds, and after a check from outside that both tools did the same to the app. Without one, we show a result only when we lost.</p></div>
 <ul class="results">
 {{projects}}
 </ul></div></section>
 
-<section><div class="wrap split"><div class="txt"><h2>After a failure, it doesn’t start again</h2><p>The test waits at the step that failed, with its page open. Fix it, run the same command, and only the rest runs. Then the whole test runs once from the start, to be sure.</p><p>We have not measured yet how much time that saves, so we show no number. <a href="{{root}}docs/carry-on/">Fix and carry on</a></p></div>
+<section><div class="wrap split"><div class="txt"><h2>After a failure, it doesn’t start again</h2><p>The test waits at the step that failed, with its page open. Fix it, run the same command, and only the rest runs. Then the whole test runs once from the start, to be sure.</p><p>The column “After a failure” above has the time for one repaired test that runs again. We have not measured yet how much going on from the step saves in a long test. <a href="{{root}}docs/carry-on/">Fix and carry on</a></p></div>
 <div class="legs" role="img" aria-label="Step 6 of 8 fails. After your fix, only steps 6, 7 and 8 run."><div><p>Step 6 fails</p><div><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span class="stop">6</span><span class="rest">7</span><span class="rest">8</span></div></div><div><p>After your fix, only the rest runs</p><div><span class="kept">1</span><span class="kept">2</span><span class="kept">3</span><span class="kept">4</span><span class="kept">5</span><span class="go">6</span><span class="go">7</span><span class="go">8</span></div></div></div></div></section>
 
 <section id="close" data-holds><div class="wrap"><div class="head"><h2>Where the gap gets small</h2><p>Know these before you decide. A tool can only save the time that is its own.</p></div>
@@ -37,15 +37,16 @@
 {{runs}}
 </tbody></table></div></section>
 
-<section id="how"><div class="wrap"><div class="head"><h2>How we measured</h2><p>One tool after the other on the same machine, timed from outside, from the start of the command to its end, unless the table says otherwise. Against Maestro, and with the to-do app, one round that does not count comes first.</p></div>
-<table class="every" data-holds><caption>Every result on this page. Lower is better. With several rounds it is the median, with the lowest and the highest under it.</caption><thead><tr><th scope="col">Tests</th><th scope="col">Other tool</th><th scope="col">EveryTest</th><th scope="col">The app’s own time</th><th scope="col">Rounds</th><th scope="col">When and where</th><th scope="col">Report</th></tr></thead><tbody>
+<section id="how"><div class="wrap"><div class="head"><h2>How we measured</h2><p>One tool after the other on the same machine, timed from outside, from the start of the command to its end, unless the table says otherwise. The tool we compare with runs in the fastest way its users would use, and the table says which.</p></div>
+<p class="note">EveryTest gives every test a clean browser. “Shared browser” is the same run with <code>--isolate false</code>: the tests of a worker share one, as in tools that don’t separate them. It has a time only if every test still ended as in the other tool, also in a random order.</p>
+<p class="note">Here is every result on this page. Lower is better. It is the median of all rounds, with the lowest and the highest under it, and the command that measured it below.</p>
+<div data-holds>
 {{results}}
-</tbody></table>
-<div class="again"><div data-tool="playwright"><h3>Against Playwright, yourself</h3><p>In the EveryTest repository, with an empty folder for the copies of the tests. It needs Rust, Node with npm, and Python. The 9 is the number of rounds.</p>
+</div>
+<div class="again"><div><h3>Measure it yourself</h3><p>In the EveryTest repository. It needs Rust and Node with npm, and installs the other tool itself.</p>
 <figure class="code"><pre class="sh">cargo build --release
-bench/prepare.sh /tmp/bench
-python3 bench/compare.py /tmp/bench "$PWD/target/release/everytest" 9</pre></figure></div></div></div></section>
+node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright</pre></figure></div></div></div></section>
 </main>
 <section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Time it on your own tests</h2><p>Your Playwright tests run as they are, so you can compare on your own project.</p></div><div><a class="btn" href="{{root}}docs/">Get started</a></div></div>
-<p class="names">Playwright, Maestro, Cypress, Selenium, WebdriverIO, Puppeteer, Appium and the projects on this page are names of their owners. They are here only to say what we compared, and none of them has checked or approved it. If a number looks unfair to a tool, <a href="{{github}}/issues">tell us</a> and we measure again.</p>
+<p class="names">Playwright, Maestro, Cypress, Selenium, WebdriverIO, Puppeteer, Appium, WinAppDriver, tui-test, Bats, Vitest, Newman, Hurl and the projects on this page are names of their owners. They are here only to say what we compared, and none of them has checked or approved it. If a number looks unfair to a tool, <a href="{{github}}/issues">tell us</a> and we measure again.</p>
 {{footer}}</div></section>

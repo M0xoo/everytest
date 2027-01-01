@@ -152,7 +152,7 @@ impl Places {
             match answer.as_deref().map(|answer| answer.lines().last().unwrap_or_default()) {
                 Ok("on") => {
                     self.0.lock().unwrap().insert(name, host.clone());
-                    return Ok(Started { is_on: true });
+                    return Ok(Started { is_on: true, why: None });
                 }
                 Ok("taken") => is_taken = true,
                 Ok("other") => {}
@@ -161,7 +161,9 @@ impl Places {
             }
         }
         match problem {
-            _ if is_taken => Ok(Started { is_on: false }),
+            _ if is_taken => {
+                Ok(Started { is_on: false, why: Some("its computers all have other runs at the moment".to_owned()) })
+            }
             Some(problem) => Err(problem),
             None => Err(PluginError::invalid("none of the `hosts` is such a machine")),
         }

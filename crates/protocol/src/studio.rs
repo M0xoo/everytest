@@ -328,6 +328,15 @@ pub struct Reply {
     pub error: Option<PluginError>,
 }
 
+/// What Studio writes to `everytest recorder`: steps of a test, which are done in the page that the last ones left.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Steps {
+    pub code: String,
+    /// In a new page.
+    #[serde(default)]
+    pub starts_over: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

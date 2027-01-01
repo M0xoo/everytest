@@ -55,6 +55,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   to begin.
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
+- Coding agents can read the runs on a server over MCP, at `/v1/mcp`, and get all they need to mend a failure in one answer. That and
+  `everytest show` now also say which requests failed, and whether a test fails on `main` too.
 - Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
   minute.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and

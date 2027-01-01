@@ -13,6 +13,7 @@ mod jobs;
 mod limits;
 mod look;
 mod machines;
+mod mcp;
 mod news;
 mod owner;
 mod pace;

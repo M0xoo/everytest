@@ -220,6 +220,7 @@ test('cancelling', async ({ client, project }) => {
 
 test('the docs', async ({ client }) => {
   expect((await client.call('read_docs', { page: 'terminal' })).text).toMatch(/terminal\.run[^]*- `submit` \(act\)/);
+  expect((await client.call('read_docs', { page: 'chromium' })).text).toMatch(/`page` sends them to the browser[^]*- `goto` \(act\)/);
   expect(await client.call('read_docs', { page: 'nothing' })).toMatchObject({
     text: expect.stringContaining('getting-started'),
     isError: true,

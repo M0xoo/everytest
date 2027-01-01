@@ -134,13 +134,13 @@ test('clicks', async ({ page }) => {
   });
 }
 
-for (const [where, branch, cause, limits] of [
-  ['does not run again on the commit that it is on', false, { is: 'before', early: false }, [12000, 5000, 5000, 5000]],
-  ['has an early answer where it hangs on the main branch too', true, { is: 'before', early: true }, [12000, 5000, 5000, 5000, 5000]],
+for (const [where, branch, cause, again] of [
+  ['does not run again on the commit that it is on', false, { is: 'before', early: false }, 3],
+  ['has an early answer where it hangs on the main branch too', true, { is: 'before', early: true }, 4],
 ] as const) {
   test(`a test that hangs ${where}`, async ({ work, project }) => {
     await work.commit('a page without a button', {
-      'everytest.config.ts': 'export default { timeout: 12000 };\n',
+      'everytest.config.ts': 'export default { timeout: 16000 };\n',
       'a.spec.ts': `import { appendFileSync } from 'node:fs';
 import { test } from '@playwright/test';
 test('clicks', async ({ page }) => {
@@ -154,7 +154,12 @@ test('clicks', async ({ page }) => {
     }
     await project.check();
     expect((await work.case('--why')).cause).toMatchObject(cause);
-    expect(project.read('state').trim().split(' ').map(Number)).toEqual(limits);
+    const [first, ...limits] = project.read('state').trim().split(' ').map(Number);
+    expect(first).toBe(16000);
+    // The limit grows with the time that the steps before the hang took.
+    expect(limits).toEqual(Array(again).fill(limits[0]));
+    expect(limits[0]).toBeGreaterThanOrEqual(5000);
+    expect(limits[0]).toBeLessThanOrEqual(8000);
     const text = expect(project.read('.everytest/case/case.md'));
     if (branch) text.toContain('This is an early answer');
     else text.not.toContain('early');

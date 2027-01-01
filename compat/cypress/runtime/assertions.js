@@ -95,11 +95,25 @@ const onElements = (name, check) => {
     }));
   }
 };
-const says = (assertion, holds, what, was = '', mayBeNothing = false) => {
+const says = (assertion, holds, what, was = '', mayBeNothing = false, compared = null) => {
   const object = flagOf(assertion, 'object');
   // Of nothing neither this holds nor its opposite.
   if (isJQuery(object) && !object.length && !mayBeNothing) throw new chai.AssertionError(`expected 'subject' ${flagOf(assertion, 'negate') ? 'not ' : ''}to ${what}`);
-  assertion.assert(holds, `expected #{this} to ${what}${was}`, `expected #{this} not to ${what}`);
+  sayOf(assertion, holds, `to ${what}${was}`, `not to ${what}`, compared);
+};
+const sayOf = (assertion, holds, what, negated, compared) => {
+  try {
+    assertion.assert(holds, `expected #{this} ${what}`, `expected #{this} ${negated}`, compared?.expected, compared?.actual, true);
+  } catch (error) {
+    throw withCompared(error, compared);
+  }
+};
+/** Reporters show both sides, as texts, where two values were compared. */
+const withCompared = (error, compared) => {
+  for (const name of ['expected', 'actual', 'showDiff']) delete error[name];
+  if (!compared) return error;
+  const written = (value) => (value ? chai.util.inspect(value) : value);
+  return Object.assign(error, { expected: written(compared.expected), actual: written(compared.actual), showDiff: true });
 };
 const BUT_WAS = (what, value) => `, but the ${what} was ${chai.util.inspect(value)}`;
 
@@ -109,7 +123,7 @@ const compares = (name, word, read, tellsWas = true) =>
     const value = read($found);
     const isPart = flagOf(this, 'contains');
     const holds = isPart ? String(value).includes(wanted) : value === wanted || (name === 'value' && !Array.isArray(value) && isDefined(value) && String(value) === String(wanted)) || (Array.isArray(value) && chai.util.eql(value, wanted));
-    says(this, holds, `${isPart ? 'contain' : 'have'} ${word} ${chai.util.inspect(wanted)}`, tellsWas ? BUT_WAS(word, value) : '');
+    says(this, holds, `${isPart ? 'contain' : 'have'} ${word} ${chai.util.inspect(wanted)}`, tellsWas ? BUT_WAS(word, value) : '', false, isPart ? null : { expected: wanted, actual: value });
   });
 compares('text', 'text', ($found) => $found.text());
 compares('html', 'HTML', ($found) => $found.html());
@@ -132,7 +146,7 @@ for (const [name, word, read] of [
     const about = `have ${word} '${key}' with the value ${chai.util.inspect(wanted[0])}`;
     const was = BUT_WAS('value', value);
     const isSame = value === wanted[0] || (name === 'css' && isSameStyle($found, key, value, wanted[0]));
-    this.assert(isSame, `expected #{this} to ${about}${was}`, `expected #{this} not to ${about}${was}`);
+    sayOf(this, isSame, `to ${about}${was}`, `not to ${about}${was}`, { expected: wanted[0], actual: value });
   });
 }
 /** A colour can be written in more than one way. */
@@ -204,8 +218,8 @@ Assertion.overwriteProperty('exist', (original) =>
     if (!isJQuery(object)) return original.call(this);
     const isThere = object.length > 0 && object.toArray().every((element) => isAttached(element));
     const isNegated = Boolean(flagOf(this, 'negate'));
-    const selector = state.current?.args?.[0] ?? state.current?.name;
-    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`);
+    const selector = state.current?.name === 'contains' ? missedBy(state.current) : state.current?.args?.[0] ?? state.current?.name;
+    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`, Object.fromEntries(['expected', 'actual'].map((name) => [name, isThere ? describeElements(object) : selector])));
     if (isNegated && isThere) throw new chai.AssertionError(`Expected ${describeElements(object)} not to exist in the DOM, but it was continuously found.`);
     if (!isNegated && !isThere) throw new chai.AssertionError(state.current?.args?.length ? `Expected to find element: \`${state.current.args[0]}\`, but never found it.` : 'Expected the element to exist in the DOM, but never found it.');
   });
@@ -241,7 +255,7 @@ for (const name of ['length', 'lengthOf']) {
       const holds = (length === wanted) !== Boolean(flagOf(this, 'negate'));
       sayInLog(this, holds, `expected #{this} ${flagOf(this, 'negate') ? 'not ' : ''}to have a length of #{exp} but got #{act}`, { expected: wanted, actual: length });
       if (holds) return;
-      throw new chai.AssertionError(`${length > wanted ? 'Too many' : 'Not enough'} elements found. Found '${length}', expected '${wanted}'.`);
+      throw withCompared(new chai.AssertionError(`${length > wanted ? 'Too many' : 'Not enough'} elements found. Found '${length}', expected '${wanted}'.`), { expected: wanted, actual: length });
     }, (original) =>
     function () {
       original.call(this);
@@ -338,7 +352,8 @@ const checkAssertion = ({ args: [chainer, ...given], name }, subject) => {
   const before = state.said?.length;
   const { _obj: value } = inOldWords(() => apply(subject, chainer, given));
   // Of several things that one of them says the log has the first.
-  state.said?.splice(before + 1);
+  const more = state.said?.splice(before + 1) ?? [];
+  if (more.length) state.said[before].rest = more.at(-1);
   // What should not be there and is not goes on as `null`.
   if (/^not(\.\w+)*\.exist$/.test(chainer) && isJQuery(subject) && !subject.length) return null;
   return NOTHING_CHANGES.test(chainer) ? subject : value;

@@ -138,14 +138,14 @@ fn tell(show: &Show<'_>, text: String) {
 /// commands that a report proposes. `given` are variables that go there too.
 pub async fn check(
     on: &str,
-    address: &str,
+    place: machines::Place,
     directory: &Path,
     options: Options,
     given: Variables,
     tells: Option<Tells>,
     show: &Show<'_>,
 ) -> Result<Ending> {
-    let run = reach(on, address, directory, options, given, tells, show).await?;
+    let run = reach(on, place, directory, options, given, tells, show).await?;
     run.finish().await
 }
 
@@ -153,7 +153,8 @@ pub async fn check(
 pub async fn check_app_here(on: &str, directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
     // A test that waits there would have no app once this is over.
     let options = Options { keep_after: None, has_servers_afar: true, ..options };
-    let mut run = reach(on, on, directory, options.clone(), given, None, show).await?;
+    let place = machines::find(on, directory)?;
+    let mut run = reach(on, place, directory, options.clone(), given, None, show).await?;
     let mut engine = Engine::new(unprefixed(&run.directory))?;
     let mut here = options;
     here.env.insert("EVERYTEST_ON".to_owned(), on.to_owned());
@@ -194,16 +195,15 @@ pub async fn check_app_here(on: &str, directory: &Path, options: Options, given:
 /// Connects to the first machine that answers.
 async fn reach<'s>(
     on: &str,
-    address: &str,
+    place: machines::Place,
     directory: &Path,
     options: Options,
     given: Variables,
     tells: Option<Tells>,
     show: &'s Show<'s>,
 ) -> Result<Run<'s>> {
-    let mut run = Run::new(on, address, directory, new_name(), show)?;
+    let mut run = Run::new(on, &place.address, directory, new_name(), show)?;
     run.tells = tells;
-    let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     if let Some(file) = &run.file {
         agree_to_commands(&place.machines, file)?;
@@ -261,7 +261,7 @@ impl Afar {
 
     /// The first one that can be reached.
     async fn first(self) -> Result<Machine> {
-        let machines::Place { machines, file } = self.place;
+        let machines::Place { machines, file, .. } = self.place;
         let say = |text: String| eprintln!("  {text}");
         let mut problems = Vec::new();
         let has_choice = machines.len() > 1;
@@ -854,7 +854,7 @@ impl<'s> Run<'s> {
             let mut pieces = Pieces::of(&root, &entry.path).map_err(failed)?;
             loop {
                 let (packed, is_more) = pieces.next().map_err(failed)?;
-                link.send(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
+                link.add(&Order::Content { index, bytes: packed.len(), is_more }, &packed).await?;
                 if !is_more {
                     break;
                 }
@@ -1444,6 +1444,8 @@ async fn start_afar(way: &Way, on: &Machine, name: &str) -> Attempt<Plugin> {
 /// A connection to an agent.
 struct Link {
     writer: Box<dyn AsyncWrite + Send + Unpin>,
+    /// What waits for more, to go with it.
+    unsent: Vec<u8>,
     arrives: mpsc::Receiver<(Answer, Vec<u8>)>,
     /// When anything came last.
     heard: Arc<Mutex<Instant>>,
@@ -1491,6 +1493,7 @@ impl Link {
         });
         let mut link = Self {
             writer: stream.writer,
+            unsent: Vec::new(),
             arrives,
             heard,
             reading,
@@ -1507,17 +1510,34 @@ impl Link {
     }
 
     async fn send(&mut self, order: &Order, bytes: &[u8]) -> Attempt<()> {
+        self.add(order, bytes).await?;
+        self.write(1).await?;
+        self.writer.flush().await.map_err(|error| self.lost(&error.to_string()))
+    }
+
+    /// Like [`Self::send`], but it may stay here until more comes: on some ways each write is a message of its own, and many
+    /// small ones take long.
+    async fn add(&mut self, order: &Order, bytes: &[u8]) -> Attempt<()> {
         debug_assert_eq!(order.bytes(), bytes.len());
-        let mut line = serde_json::to_vec(order).map_err(|error| Error::Setup(error.to_string()))?;
-        line.push(b'\n');
-        for piece in line.chunks(PIECE).chain(bytes.chunks(PIECE)) {
+        serde_json::to_writer(&mut self.unsent, order).map_err(|error| Error::Setup(error.to_string()))?;
+        self.unsent.push(b'\n');
+        self.unsent.extend(bytes);
+        self.write(PIECE).await
+    }
+
+    /// Writes what waits here, except for a rest of less than `least`.
+    async fn write(&mut self, least: usize) -> Attempt<()> {
+        let unsent = std::mem::take(&mut self.unsent);
+        let mut pieces = unsent.chunks(PIECE).peekable();
+        while let Some(piece) = pieces.next_if(|piece| piece.len() >= least) {
             match timeout(PATIENCE, self.writer.write_all(piece)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return Err(self.lost(&error.to_string())),
                 Err(_) => return Err(self.lost("nothing gets through")),
             }
         }
-        self.writer.flush().await.map_err(|error| self.lost(&error.to_string()))
+        self.unsent = pieces.flatten().copied().collect();
+        Ok(())
     }
 
     async fn next(&mut self) -> Attempt<(Answer, Vec<u8>)> {

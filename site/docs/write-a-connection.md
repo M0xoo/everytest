@@ -216,3 +216,43 @@ EveryTest asks once in a terminal whether it may run your plugin, also if it is 
 All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 
 The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.
+
+## The machine of a server
+
+With [`--on everytest`](/docs/server/) a server gives each run a machine. Our plugin `cloud` reaches it, and yours can take its place:
+
+```yaml machines.yml
+everytest:
+  machines: server
+  connection: { plugin: ./tools/our-way.mjs }
+```
+
+It is a connection like any other. Besides what you write there, its `options` have:
+
+| | |
+|---|---|
+| `server` | The address of the server, such as `https://tests.acme.com` |
+| `run` | The id of the run |
+| `key` | What lets this run in. Keep it out of files, errors and what you print |
+
+List them in `hello` as well. The least work is to start `everytest-cloud`, which is next to `everytest`, and to pass on each line. To do it all yourself, ask the server where the machine is, for each program that is to run there:
+
+```http
+POST /v1/runs/<run>/reach
+Authorization: Bearer <key>
+```
+
+The answer is `{ "is_on": false }` until the machine is on, so ask again half a second later. Then it has `reach`:
+
+```json
+{ "is_on": true, "reach": { "url": "https://…", "headers": { "…": "…" } } }
+```
+
+Open a WebSocket to `url` with those `headers`. First send a text, `{ "command": "…" }`. From then on, messages in bytes are the stdin of the program, and its stdout on the way back. The machine also sends texts:
+
+- `{ "said": "…" }` is what the program wrote to its stderr.
+- `{ "ended": { "code": 0 } }` is the last one.
+
+A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`.
+
+If there is no `reach` although the machine is on, only the server can reach it. Leave those machines to `everytest-cloud`.

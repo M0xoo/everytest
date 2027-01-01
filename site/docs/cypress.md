@@ -64,11 +64,12 @@ More comes with it:
 | Our own suite, Cypress 16.7.0 | 955 of 957 tests | 40 of 41 commands |
 | Our own suite, Cypress 15.21.2 | 959 of 961 tests | 40 of 42 commands |
 | Our own suite, Cypress 13.17.0 | 956 of 959 tests | 40 of 41 commands |
+| The same on Windows, Cypress 16.7.0 | 990 of 993 tests | 40 of 41 commands |
 | A payments app, Cypress 16.7.0 | 119 of 119 tests | 90 of 91 pages |
 | A parts library, Cypress 14.5.4 | 521 of 521 tests | 96 of 101 pages |
 | An editor, Cypress 16.4.0 | 120 of 120 tests | all 165 requests |
 
-Each pair ran on one machine with Ubuntu 24.04 in December 2026: [our suite](https://github.com/M0xoo/everytest/actions/runs/53028326507), [the payments app](https://github.com/M0xoo/everytest/actions/runs/52921137867), [the parts library](https://github.com/M0xoo/everytest/actions/runs/52848848835) and [the editor](https://github.com/M0xoo/everytest/actions/runs/52962479046). Our suite runs again on every change.
+Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in December 2026 and January 2027: [our suite](https://github.com/M0xoo/everytest/actions/runs/53028326507), [on Windows](https://github.com/M0xoo/everytest/actions/runs/53078966175), [the payments app](https://github.com/M0xoo/everytest/actions/runs/52921137867), [the parts library](https://github.com/M0xoo/everytest/actions/runs/52848848835) and [the editor](https://github.com/M0xoo/everytest/actions/runs/52962479046). Our suite runs again on every change.
 
 - **Same result:** passed, failed or left out, as Cypress says.
 - **Same effect:** for a command, what a server and the page saw of it, once and twice. For a page, the events it got, in their order. For the editor, what its server was asked.

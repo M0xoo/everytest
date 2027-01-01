@@ -280,7 +280,7 @@ private func scrolling(_ view: NSView) -> NSScrollView {
 
 private let page = """
 <h1>Orders</h1>
-<label>Customer <input id="customer" placeholder="Who"></label>
+<label>Customer <input id="customer" placeholder="Who" onclick="said.textContent = 'Who is it for?'"></label>
 <label><input type="checkbox"> Express</label>
 <select aria-label="Color"><option>Red</option><option>Blue</option></select>
 <button onclick="said.textContent = 'Ordered for ' + customer.value">Order</button>

@@ -521,6 +521,10 @@ impl Driver for App {
                 let takes_text = matches!(&*known.role, "AXTextField" | "AXTextArea" | "AXComboBox");
                 let is_row = matches!(&*known.role, "AXRow" | "AXCell");
                 if takes_text {
+                    // That of a page may do something when it is clicked, such as open a calendar.
+                    if nodes.iter().any(|node| is(node, "AXWebArea")) {
+                        mouse?.click(point, 1);
+                    }
                     // Some can be written to without ever having the focus.
                     let has_focus = node.turn_on("AXFocused") && node.know().is_some_and(|known| known.is_focused);
                     return Ok((!has_focus).then(|| node.clone()));

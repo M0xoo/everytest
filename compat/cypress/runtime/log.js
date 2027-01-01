@@ -77,6 +77,7 @@ const typeFor = ({ name, definition, isFirst }) => {
   return definition.subject === false ? 'parent' : 'child';
 };
 
+const TELLS_SELECTOR = / to (exist in the DOM|contain|have a length of|have property) ?/;
 /** What is said while a command waits for it can be said many times, and only the last time is told. */
 const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}) => {
   if (!isLogHeard()) return;
@@ -86,9 +87,10 @@ const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}
   // Why it did not hold is not said where it does.
   const text = (holds ? words.replace(/,? but\b.*|\n\n {4}The following calls[^]*/s, '') : words)
     .replace(/'([^']*)'/g, '**$1**')
-    .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${(shownInMessages(places[place]) ?? chai.util.objDisplay(places[place])).replace(/^'(.*)'$/s, '$1')}**`);
+    .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${typeof places[place] === 'string' ? places[place] : (shownInMessages(places[place])?.slice(1, -1) ?? chai.util.objDisplay(places[place]))}**`);
   const prefix = flagOf(assertion, 'message');
   const elements = isJQuery(object) && object.length ? { numElements: object.length, visible: isSeen(object) } : {};
+  if (elements.numElements && TELLS_SELECTOR.test(words)) elements.selector = state.current?.args?.[0];
   const said = { name: 'assert', message: prefix ? `${prefix}: ${text}` : text, type: state.said ? 'child' : 'parent', instrument: 'command', event: false, ...elements, ...about, holds };
   if (state.said) state.said.push(said);
   else endAssertion(said);
@@ -128,7 +130,7 @@ const logDouble = (double, kind) => {
   const { invoke } = double;
   double.invoke = function (run, self, given) {
     const alias = double.__alias;
-    logged({ name, message: `${alias ?? name}(${[...given].map(inLog).join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true });
+    logged({ name, message: `${alias ?? double.displayName ?? name}(${[...given].map(shownInCall).join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true });
     return invoke.call(this, run, self, given);
   };
   return double;

@@ -112,14 +112,18 @@ describe('the log', () => {
     cy.get('#a').invoke('text').should('include', 'b').and('not.be.empty').and('match', /^A/);
     cy.get('.p').should('have.length', 2).and('have.length.gt', 1);
     cy.wrap([1, 2]).should('have.length', 2).and('include', 1);
-    cy.wrap("it's 'so'").should('eq', "it's 'so'");
+    cy.wrap({ a: 1 }).should('have.property', 'a', 1);
+    cy.wrap(() => {}).should('not.throw');
     cy.wrap({ a: 1, b: 2 }).should('have.property', 'a').and('be.gt', 0);
-    cy.then(() => { expect(null).to.be.null; expect([1]).to.deep.include(1); expect(() => {}).not.to.throw(); assert.equal(1, 1, 'why'); });
+    cy.then(() => { expect(null).to.be.null; expect([1]).to.deep.include(1); expect(() => {}).not.to.throw(); assert.equal(1, 1, 'why'); expect([1, 2]).to.have.length(2); expect([1, 2]).to.have.length.above(1); });
   });
+  says('quotes', () => { cy.wrap("it's 'so'").should('eq', "it's 'so'"); });
   says('an unnamed double', () => {
     const one = { a: () => 1 };
     cy.stub(one, 'a');
-    cy.then(() => { one.a(3, 'x', { a: 1 }); });
+    const alone = cy.stub();
+    const spy = cy.spy();
+    cy.then(() => { one.a(3, 'x', { a: 1 }, [1], null); alone(1); spy(); });
   });
   says('names', () => {
     cy.get('#a').as('div');

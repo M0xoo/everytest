@@ -205,7 +205,7 @@ Assertion.overwriteProperty('exist', (original) =>
     const isThere = object.length > 0 && object.toArray().every((element) => isAttached(element));
     const isNegated = Boolean(flagOf(this, 'negate'));
     const selector = state.current?.args?.[0] ?? state.current?.name;
-    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`, isThere ? { selector } : {});
+    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`);
     if (isNegated && isThere) throw new chai.AssertionError(`Expected ${describeElements(object)} not to exist in the DOM, but it was continuously found.`);
     if (!isNegated && !isThere) throw new chai.AssertionError(state.current?.args?.length ? `Expected to find element: \`${state.current.args[0]}\`, but never found it.` : 'Expected the element to exist in the DOM, but never found it.');
   });
@@ -239,7 +239,7 @@ for (const name of ['length', 'lengthOf']) {
       if (typeof wanted !== 'number') stop(`You must provide a valid number to a \`length\` assertion. You passed: \`${wanted}\``);
       const { length } = object;
       const holds = (length === wanted) !== Boolean(flagOf(this, 'negate'));
-      sayInLog(this, holds, `expected #{this} ${flagOf(this, 'negate') ? 'not ' : ''}to have a length of #{exp} but got #{act}`, { expected: wanted, actual: length, selector: state.current?.args?.[0] });
+      sayInLog(this, holds, `expected #{this} ${flagOf(this, 'negate') ? 'not ' : ''}to have a length of #{exp} but got #{act}`, { expected: wanted, actual: length });
       if (holds) return;
       throw new chai.AssertionError(`${length > wanted ? 'Too many' : 'Not enough'} elements found. Found '${length}', expected '${wanted}'.`);
     }, (original) =>

@@ -457,7 +457,8 @@ action('select', async function (subject, wanted, options = {}) {
   else {
     const [option] = found;
     press(element, point, { isForced: true });
-    option.selected = true;
+    if (option) option.selected = true;
+    else element.selectedIndex = -1;
   }
   const isNew = before.length !== element.selectedOptions.length || before.some((option, index) => element.selectedOptions[index] !== option);
   if (isNew || element.multiple) {

@@ -26,6 +26,7 @@
   "files.cy.js › a page that is a file of the project › is asked for by a request": { "13": "Cypress answers with its own page instead of the file", "15": "Cypress answers with its own page instead of the file" },
   "files.cy.js › what is no page of the project › a file, after a server": { "13": "Cypress moves its own page there in the middle of the test", "15": "Cypress moves its own page there in the middle of the test", "16": "Cypress moves its own page there in the middle of the test, and then refuses the test's next command" },
   "what is no page of the project a file, after a server #0": { "16": "what that test says, which Cypress does not let it say" },
+  "log.cy.js › the log › quotes": { "13": "Cypress sets its marks in the middle of a text with quotes", "15": "Cypress sets its marks in the middle of a text with quotes" },
   "log.cy.js › the log › a file": "Cypress logs the option `fileName` as `filename`",
   "log.cy.js › the log › a form that is sent": "EveryTest does not log page loads, new addresses and forms that are sent",
   "log.cy.js › the log › a request of the page": "EveryTest does not log the page's own requests",

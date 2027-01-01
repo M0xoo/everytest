@@ -3,7 +3,7 @@ title: Write an agent
 description: A plugin that has an agent work for everytest fix, in any language, with JSON over stdin and stdout.
 ---
 
-`everytest fix` has an agent [repair a failed test](/docs/fix/). The plugin `command` runs any command that reads its task from stdin. Write one of your own for an agent that is reached in another way, or to say what it used.
+`everytest fix` has an agent [repair a failed test](/docs/fix/). The plugin `command` runs any command that reads its task from stdin, and `acp` talks with [agents that speak the Agent Client Protocol](/docs/fix/#agents-that-speak-the-agent-client-protocol). Write one of your own for an agent that is reached in another way, or to say what it used.
 
 ```sh
 everytest plugin new agent tools/our-agent.mjs

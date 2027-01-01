@@ -46,6 +46,23 @@ git apply .everytest/fix/repair.patch
 - It opens no pull request.
 - What a page or a log says reaches the agent, marked as data. An agent can still fall for it. That is why it has no say in the proof.
 
+## Agents that speak the Agent Client Protocol
+
+[Many agents](https://agentclientprotocol.com/get-started/agents) can be driven by other programs over this protocol. Name the command that starts yours that way:
+
+```sh
+everytest fix --agent acp --option run='opencode acp'
+```
+
+You see each thing it does, and it gets our [MCP server](/docs/mcp/) without more options. On a second try it still knows the first. Sign in with your agent before, as EveryTest does not do it for you.
+
+Such an agent asks before it does some things. Nobody is there to answer, so these rules do:
+
+- It may do each thing once, and is never given a permission that lasts.
+- It may not change files outside of its copy of the project, nor change its own mode.
+
+An agent asks only what its own settings say. So these rules are no sandbox either.
+
 ## With the tools of EveryTest
 
 `{tools}` in the command becomes a file that names our [MCP server](/docs/mcp/), so that the agent can run tests and try steps:

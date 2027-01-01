@@ -1,4 +1,5 @@
 // Has a stand-in for an agent repair a test, honestly and not, and reads what `everytest fix` makes of it. No model runs here.
+import { join } from 'node:path';
 import { everytest, expect, Project, test as base } from '../project';
 
 const WHO = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com' };
@@ -188,12 +189,24 @@ test('a plugin that is no agent is not asked', async ({ project }) => {
   expect(exitCode).toBe(1);
 });
 
+test('an agent that speaks the Agent Client Protocol repairs a test, and remembers its task', async ({ work, project }) => {
+  const run = `run=node "${join(import.meta.dirname, 'acp-agent.mjs')}" repairs "${project.at('heard')}"`;
+  const { stdout, exitCode } = await project.run([everytest, 'fix', '--agent', 'acp', '--option', run, '--json']);
+  expect(JSON.parse(stdout)).toMatchObject({ answer: 'proven', tries: 2, said: 'The button is called Buy.', cost: 0.75 });
+  expect(exitCode).toBe(0);
+  const [, begun, first, second] = work.heard();
+  expect(begun.mcpServers).toMatchObject([{ name: 'everytest', args: ['mcp'] }]);
+  expect(first.prompt[0].text).toContain('name: \'Order\'');
+  expect(second.prompt[0].text).toContain('was refused');
+});
+
 const WRITES = `run=node -e "require('fs').writeFileSync('done.txt', 'done')"`;
 const LEAVES = `run=node -e "require('fs').writeFileSync('done.txt', 'done'); require('child_process').spawn('node', ['-e', 'setTimeout(Date, 600000)'], { stdio: 'inherit' }).unref()"`;
 
 test('the example of an agent does what it has to, and so does ours', async ({ project }) => {
   await project.run([everytest, 'plugin', 'new', 'agent', 'ours.mjs']);
-  for (const [plugin, run] of [['./ours.mjs', WRITES], ['command', WRITES], ['./ours.mjs', LEAVES]]) {
+  const acp = `run=node "${join(import.meta.dirname, 'acp-agent.mjs')}" writes "${project.at('heard')}"`;
+  for (const [plugin, run] of [['./ours.mjs', WRITES], ['command', WRITES], ['acp', acp], ['./ours.mjs', LEAVES]]) {
     const { said, exitCode } = await project.run([everytest, 'plugin', 'check', plugin, run]);
     expect(said).not.toContain('✗');
     expect(said).toContain('✓ works in the folder it is given');

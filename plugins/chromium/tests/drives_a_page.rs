@@ -1132,8 +1132,8 @@ fn a_page_prepared_for_another_kind_of_session_keeps_nothing_of_it() {
     plugin.request(json!({ "method": "prepare", "params": { "sessions": 12, "at_once": 1 } })).unwrap();
     let mut see = |settings: Value| {
         let session = plugin.request(json!({ "method": "open", "params": { "settings": settings } })).unwrap().as_u64().unwrap();
-        let look = "() => [innerWidth, devicePixelRatio, navigator.userAgent, navigator.languages.join(), \
-                    new Intl.NumberFormat().resolvedOptions().locale, matchMedia('(max-width: 400px)').matches]";
+        let look = "() => [screen.width, innerWidth, devicePixelRatio, navigator.userAgent, navigator.languages.join(), \
+                    new Intl.NumberFormat().resolvedOptions().locale]";
         let seen = plugin.evaluate(session, look);
         plugin.close(session);
         seen
@@ -1143,9 +1143,10 @@ fn a_page_prepared_for_another_kind_of_session_keeps_nothing_of_it() {
     });
     let desk = json!({ "viewport": { "width": 800, "height": 600 }, "locale": "de-DE" });
     let plain = see(json!({}));
-    assert_ne!(plain[2], "a phone");
-    let german = json!([800, 1, plain[2], "de-DE", "de-DE", false]);
-    let french = json!([390, 3, "a phone", "fr-FR", "fr-FR", true]);
+    assert_ne!(plain[3], "a phone");
+    let german = json!([800, 800, 1, plain[3], "de-DE", "de-DE"]);
+    // A phone lays out a page that says nothing about it as if it were this wide.
+    let french = json!([390, 980, 3, "a phone", "fr-FR", "fr-FR"]);
     // Two are ready at any time, so the third of a kind is the first that was prepared for it.
     for (settings, expected) in [(&phone, &french), (&json!({}), &plain), (&phone, &french), (&desk, &german)] {
         for _ in 0..3 {

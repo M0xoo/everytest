@@ -1,10 +1,13 @@
 //! The page of a team: its runs, and what went wrong in the chosen one.
 
+use everytest_protocol::studio::{Ask, Own};
 use jiff::{Timestamp, ZonedDateTime};
 use rune::{El, ScrollSpec, Span, SurfaceFit, TextStyle, col, el, rich, row, text, text_input};
 
 use crate::{
+    blocks, history,
     model::Look,
+    pages::Stand,
     past,
     server::{Fix, Kind, Only, Problem, Run, State as Was},
     state::State,
@@ -23,14 +26,21 @@ pub fn view(state: &State, paint: Paint, whole: El, (width, height): (f32, f32),
     let (wide, high) = (width - side - EDGE, height - 2.0 * EDGE);
     let below = high - TOP - 1.0;
     let told = (wide * 0.36).clamp(280.0, 420.0);
+    let is_tests = state.team.page == Page::Tests;
     let mut middle = row().key("team-middle").size(wide, below).shrink();
-    middle = if let Some(said) = empty(state) {
+    middle = if state.team.page == Page::Plugin {
+        middle.child(blocks::page(state, paint, wide, below))
+    } else if let Some(said) = empty(state) {
         middle.child(notice(paint, &said, wide, below))
     } else {
         middle
-            .child(list(state, paint, wide - told - 1.0, below))
+            .child(if is_tests {
+                history::list(state, paint, wide - told - 1.0, below)
+            } else {
+                list(state, paint, wide - told - 1.0, below)
+            })
             .child(el().size(1.0, below).shrink().fill(paint.line))
-            .child(story(state, paint, told, below))
+            .child(if is_tests { history::story(state, paint, told, below) } else { story(state, paint, told, below) })
     };
     let main = col()
         .key("team-main")
@@ -67,7 +77,12 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .justify_end()
         .window_drag()
         .child(icon_button(paint, "side", "Hide the side  ⌘B", Icon::Side, false, |state, _| state.hides_side = true));
-    let wanted = if team.page == Page::Runs { "Find a run" } else { "Find a failure" };
+    let wanted = match team.page {
+        Page::Runs => "Find a run",
+        Page::Fixes => "Find a failure",
+        Page::Tests => "Find a test",
+        Page::Plugin => "Find on this page",
+    };
     let find = row()
         .h(30.0)
         .mx(8.0)
@@ -96,11 +111,48 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
             state.choose_first();
         }
     };
-    parts =
-        parts.child(part(paint, "Runs", Icon::List, (going_on, paint.faint), team.page == Page::Runs, turn(Page::Runs))).child(
-            part(paint, "To fix", Icon::Cross, (team.fixes.fixes.len(), paint.red), team.page == Page::Fixes, turn(Page::Fixes)),
-        );
+    let stands_in = state.replaced_by_open().filter(|_| team.page == Page::Plugin);
+    // A page of a plugin may be in the place of one of ours.
+    let or_other = |own: Own, ours: Box<dyn Fn(&mut State)>| {
+        let other = state.stand_in(own).map(|(plugin, entry)| (plugin, entry.id.clone()));
+        move |state: &mut State| match &other {
+            Some((plugin, page)) => state.open_page(*plugin, Ask { page: page.clone(), at: None }),
+            None => ours(state),
+        }
+    };
+    parts = parts
+        .child(part(paint, "Runs", Icon::List, (going_on, paint.faint), team.page == Page::Runs, turn(Page::Runs)))
+        .child(part(
+            paint,
+            "To fix",
+            Icon::Cross,
+            (team.fixes.fixes.len(), paint.red),
+            team.page == Page::Fixes || stands_in == Some(Own::Fixes),
+            or_other(Own::Fixes, Box::new(turn(Page::Fixes))),
+        ))
+        .child(part(
+            paint,
+            "Tests",
+            Icon::Tests,
+            (0, paint.faint),
+            team.page == Page::Tests || stands_in == Some(Own::Tests),
+            or_other(Own::Tests, Box::new(State::show_tests)),
+        ));
+    parts = pages(state, paint, parts);
     let heading = |said: &str| el().pl(8.0).pt(16.0).pb(4.0).shrink().child(label(said, SMALL, paint.faint));
+    if team.page == Page::Tests && team.history.tests.is_some() {
+        parts = parts.child(heading("Show"));
+        let all = (None, "All", Icon::Tests);
+        let some = history::Only::ALL.map(|(only, name, shows)| (Some(only), name, shows));
+        for (only, name, shows) in [all].into_iter().chain(some) {
+            let count = (team.history.count(only), paint.faint);
+            let choose = move |state: &mut State| {
+                state.team.history.only = only;
+                state.forget_aside();
+            };
+            parts = parts.child(part(paint, name, shows, count, team.history.only == only, choose));
+        }
+    }
     if !team.fixes.projects.is_empty() {
         parts = parts.child(heading("Projects"));
     }
@@ -111,9 +163,10 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
             let id = id.clone();
             state.limit_team(move |only| only.project = (!is_on).then_some(id));
         };
-        parts = parts.child(part(paint, &project.id, Icon::Folder, (project.failing, paint.red), is_on, choose));
+        let fixes = team.fixes.fixes.iter().filter(|fix| fix.project == project.id).count();
+        parts = parts.child(part(paint, &project.id, Icon::Folder, (fixes, paint.red), is_on, choose));
     }
-    if !team.runs.is_empty() || team.only.by.is_some() {
+    if team.page != Page::Tests && (!team.runs.is_empty() || team.only.by.is_some()) {
         parts = parts.child(heading("Started by"));
         for (name, shows, kind) in
             [("People", Icon::Person, "person"), ("Agents", Icon::Agent, "agent"), ("CI", Icon::Round, "ci")]
@@ -148,6 +201,28 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .child(el().h(4.0).shrink())
         .child(parts)
         .child(foot)
+}
+
+/// The pages of plugins, and the plugins that have none or do not run.
+fn pages(state: &State, paint: Paint, mut parts: El) -> El {
+    let open = state.pages.open.as_ref().filter(|_| state.team.page == Page::Plugin);
+    for (at, plugin) in state.pages.plugins.iter().enumerate() {
+        for entry in plugin.entries() {
+            if entry.replaces.and_then(|own| state.stand_in(own)).is_some_and(|(of, is)| of == at && is.id == entry.id) {
+                continue;
+            }
+            let is_on = open.is_some_and(|open| open.plugin == at && open.ask.as_ref().is_some_and(|ask| ask.page == entry.id));
+            let ask = Ask { page: entry.id.clone(), at: None };
+            let choose = move |state: &mut State| state.open_page(at, ask.clone());
+            parts = parts.child(part(paint, &entry.name, Icon::Plain, (0, paint.faint), is_on, choose));
+        }
+        if plugin.entries().is_empty() && !matches!(plugin.stand, Stand::Starts) {
+            let is_on = open.is_some_and(|open| open.plugin == at);
+            let choose = move |state: &mut State| state.open_plugin(at);
+            parts = parts.child(part(paint, plugin.short(), Icon::Mark, (0, paint.faint), is_on, choose));
+        }
+    }
+    parts
 }
 
 fn part(
@@ -193,8 +268,15 @@ fn bar(state: &State, paint: Paint, lights: f32) -> El {
         bar =
             bar.child(icon_button(paint, "side", "Show the side  ⌘B", Icon::Side, false, |state, _| state.hides_side = false));
     }
-    let title = if team.page == Page::Runs { "Runs" } else { "To fix" };
-    bar = bar.child(label(title, STRONG, paint.ink).grow(1.0).min_w(0.0));
+    let title = match team.page {
+        Page::Runs => "Runs",
+        Page::Fixes => "To fix",
+        Page::Tests => "Tests",
+        Page::Plugin => return page_bar(state, paint, bar),
+    };
+    bar = bar.child(label(title, STRONG, paint.ink).shrink());
+    let about = if team.page == Page::Tests { history::about(state) } else { String::new() };
+    bar = bar.child(label(about, BODY, paint.soft).pl(8.0).grow(1.0).min_w(0.0));
     if team.page == Page::Fixes || team.here().is_none() {
         return bar;
     }
@@ -217,7 +299,43 @@ fn bar(state: &State, paint: Paint, lights: f32) -> El {
             )
     };
     let branch = team.only.branch.as_deref().unwrap_or("All branches");
-    bar.child(choice(Menu::Branch, "branches", branch)).child(choice(Menu::Result, "results", result(&team.only)))
+    bar = bar.child(choice(Menu::Branch, "branches", branch));
+    if team.page == Page::Tests {
+        return bar;
+    }
+    bar.child(choice(Menu::Result, "results", result(&team.only)))
+}
+
+fn page_bar(state: &State, paint: Paint, mut bar: El) -> El {
+    let Some(open) = &state.pages.open else { return bar };
+    let plugin = &state.pages.plugins[open.plugin];
+    let page = open.ask.as_ref().map(|ask| &ask.page);
+    let entry = plugin.entries().iter().find(|entry| Some(&entry.id) == page);
+    if !open.before.is_empty() {
+        bar = bar.child(button(paint, "page-back", "Back", None, "", false, |state, _| state.back_to_page()));
+    }
+    let title = entry.map_or(plugin.short(), |entry| &entry.name);
+    bar = bar.child(label(title, STRONG, paint.ink).shrink().max_w(260.0));
+    let from = if entry.is_some() { format!("from {}", plugin.short()) } else { "a plugin of this project".into() };
+    bar = bar.child(label(from, BODY, paint.soft).pl(8.0).grow(1.0).min_w(0.0));
+    let at = open.plugin;
+    if matches!(plugin.stand, Stand::There(_)) {
+        bar = bar.child(button(paint, "refuse", "Do not run it any more", None, "", false, move |state, _| state.refuse(at)));
+    }
+    let Some(entry) = entry else { return bar };
+    let ours = entry.replaces.and_then(|own| match own {
+        Own::Fixes => Some((own, "To fix")),
+        Own::Tests => Some((own, "Tests")),
+        Own::Machines | Own::Unknown => None,
+    });
+    if let Some((own, ours)) = ours {
+        let is_taken = state.replaced_by_open() == Some(own);
+        let says = if is_taken { format!("Put our “{ours}” back") } else { format!("Use it for “{ours}”") };
+        let page = entry.id.clone();
+        let take = move |state: &mut State, _: &mut rune::Tx| state.take_place(at, &page, !is_taken);
+        bar = bar.child(button(paint, "take-place", &says, None, "", false, take));
+    }
+    bar.child(icon_button(paint, "ask-page", "Ask again", Icon::Round, false, |state, _| state.ask_page()))
 }
 
 fn choices(state: &State, paint: Paint, menu: Menu, width: f32) -> El {
@@ -271,7 +389,7 @@ fn choices(state: &State, paint: Paint, menu: Menu, width: f32) -> El {
                 ),
         );
     }
-    let right = if menu == Menu::Result { 18.0 } else { 118.0 };
+    let right = if menu == Menu::Result || state.team.page == Page::Tests { 18.0 } else { 118.0 };
     el().key("choices-back")
         .w_full()
         .h_full()
@@ -301,17 +419,20 @@ fn empty(state: &State) -> Option<(String, String)> {
         _ if !team.is_known => return said("Looking for runs…", ""),
         _ => {}
     }
+    if team.page == Page::Tests {
+        return history::empty(state);
+    }
     let is_limited = team.only != Only::default() || !team.find.text.trim().is_empty();
     match team.page {
         Page::Runs if team.found().next().is_some() => None,
         Page::Fixes if team.found_fixes().next().is_some() => None,
         _ if is_limited => said("There is none like that", ""),
         Page::Runs => said("There are no runs yet", "They come here as soon as somebody sends one to the server."),
-        Page::Fixes => said("Nothing to fix", "The newest run of every branch passed."),
+        Page::Fixes | Page::Tests | Page::Plugin => said("Nothing to fix", "The newest run of every branch passed."),
     }
 }
 
-fn notice(paint: Paint, (title, more): &(String, String), wide: f32, high: f32) -> El {
+pub fn notice(paint: Paint, (title, more): &(String, String), wide: f32, high: f32) -> El {
     col().size(wide, high).center().child(
         col()
             .w(360.0f32.min(wide - 32.0))
@@ -399,7 +520,7 @@ fn heading(paint: Paint, title: &str, more: &str) -> El {
         .child(label(more, SMALL, paint.faint).shrink())
 }
 
-fn line(paint: Paint, key: String, said: String, is_chosen: bool, high: f32, inside: El) -> El {
+pub fn line(paint: Paint, key: String, said: String, is_chosen: bool, high: f32, inside: El) -> El {
     let line = el().key(key).role("option").label(said).checked(is_chosen).w_full().h(high).shrink();
     let line = line.hover_fill(if is_chosen { paint.chosen } else { paint.up });
     let line = if is_chosen { line.fill(paint.chosen) } else { line };
@@ -421,7 +542,7 @@ fn result_of(run: &Run, paint: Paint) -> (Icon, String, rune::Color) {
     }
 }
 
-fn clock(at: u64) -> String {
+pub fn clock(at: u64) -> String {
     past::time(at).strftime("%H:%M").to_string()
 }
 
@@ -554,7 +675,10 @@ fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let mut inside =
         col().key("story-inside").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(top.child(presses));
     if !story.failures.is_empty() {
-        inside = inside.child(el().w_full().h(1.0).shrink().fill(paint.line)).child(failures(paint, story, run));
+        inside = inside.child(el().w_full().h(1.0).fill(paint.line)).child(failures(paint, story, run));
+    }
+    if let Some(said) = blocks::about(state, paint, wide) {
+        inside = inside.child(said);
     }
     let place = run.machine.clone().unwrap_or_else(|| run.by.name.clone());
     let took = run.duration.map(|duration| format!("took {}", words::time(duration)));
@@ -585,6 +709,11 @@ fn headline(paint: Paint, story: &Story, run: &Run) -> El {
             Was::Running | Was::Unknown => "Nothing failed so far.".into(),
         },
     };
+    marked(paint, said)
+}
+
+/// What somebody reads first, with what it names marked.
+pub fn marked(paint: Paint, said: String) -> El {
     let mut marks = Vec::new();
     let mut from = 0;
     while let Some(start) = said[from..].find('“').map(|at| from + at)

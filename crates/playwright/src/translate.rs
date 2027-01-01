@@ -1030,6 +1030,7 @@ impl Translator<'_> {
         if let Some(method) = method {
             if let ExprKind::Member { object, .. } = &callee.kind
                 && matches!(&object.kind, ExprKind::Name(name) if &**name == "process")
+                && !(matches!(&*method, "on" | "once" | "off") && is_exit(found))
             {
                 self.out.methods.push((format!("{OF_PROCESS}{method}").into(), at));
             }
@@ -1456,6 +1457,11 @@ fn member(at: Position, object: Expr, name: &str) -> Expr {
 
 fn call(callee: Expr, arguments: Vec<Item>) -> ExprKind {
     ExprKind::Call { callee: Box::new(callee), arguments, optional: false }
+}
+
+/// Whether it is about the end of a process, the one event of it that needs no Node.
+fn is_exit(call: &ast::CallExpression) -> bool {
+    matches!(call.arguments.first(), Some(ast::Argument::StringLiteral(event)) if event.value == "exit")
 }
 
 /// The name in `object.name`.

@@ -81,12 +81,15 @@ function companyOf(test, project, index) {
 
 /** Whether a filter, a part of a path or a regular expression for one, is about a file. */
 function selects({ file }, path) {
-  if (path.includes(file)) return true;
-  try {
-    return new RegExp(file, 'i').test(path);
-  } catch {
-    return false;
-  }
+  // Windows knows two ways to write a path.
+  return [path, path.replaceAll(sep, '/')].some((spelled) => {
+    if (spelled.includes(file)) return true;
+    try {
+      return new RegExp(file, 'i').test(spelled);
+    } catch {
+      return false;
+    }
+  });
 }
 
 const writes = [process.stdout, process.stderr].map((stream) => stream.write.bind(stream));
@@ -779,7 +782,17 @@ const HANDLERS = {
       await stopped.run.finish();
       await stopped.leave();
     }
-    for (const { message } of await workerPool.tearDown()) current.connection.send({ not_cleaned_up: { why: message } });
+    const problems = await workerPool.tearDown();
+    // Now, as the engine may end the process once the connection is closed.
+    for (const listener of process.rawListeners('exit')) {
+      process.off('exit', listener);
+      try {
+        listener.call(process, 0);
+      } catch (error) {
+        problems.push(error);
+      }
+    }
+    for (const problem of problems) current.connection.send({ not_cleaned_up: { why: problem?.message ?? String(problem) } });
     await current.connection.end();
     process.exit(0);
   },
@@ -796,7 +809,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
-        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, studio: config.source.studio ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use, workers }) => ({
           name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium', workers: workers === undefined ? null : String(workers),

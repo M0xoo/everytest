@@ -264,7 +264,7 @@ const journal = {
     if (!win) return chance.during(work);
     let hasActed = false;
     const act = () => (hasActed = true);
-    const observer = new win.MutationObserver(() => {});
+    const observer = new win.MutationObserver(act);
     observer.observe(win.document, { subtree: true, childList: true, attributes: true, characterData: true });
     for (const name of DONE_BY_HAND) win.addEventListener(name, act, true);
     try {
@@ -276,7 +276,7 @@ const journal = {
         for (const name of DONE_BY_HAND) win.removeEventListener(name, act, true);
       };
       // A component shows a little later what was done to it.
-      if (component && mayFollow) this.settled = new Promise((resolve) => pristine.setTimeout(resolve)).then(look);
+      if (component && mayFollow) this.settled = new Promise((resolve) => pristine.setTimeout(resolve, 5)).then(look);
       else look();
     }
   },

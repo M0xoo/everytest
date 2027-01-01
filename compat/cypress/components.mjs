@@ -1,7 +1,7 @@
 // Serves tests of components with the bundler of the project: it alone knows what their files mean.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire, SourceMap } from 'node:module';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { settledText } from './browser.mjs';
@@ -136,7 +136,7 @@ export const serveComponents = async (project, files, specs) => {
       parts.add(one);
       open.push(...one.importedModules);
     }
-    return [...new Set([...parts].map((one) => one.file))].filter((path) => path && path !== inSlashes(file) && !path.startsWith(inSlashes(OURS)));
+    return [...new Set([...parts].map((one) => one.file))].filter((path) => path && isAbsolute(path) && path !== inSlashes(file) && !path.startsWith(inSlashes(OURS)));
   };
   const hasChanged = (path) => (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > began;
   let times = 0;

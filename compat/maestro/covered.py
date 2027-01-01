@@ -75,7 +75,7 @@ QUIET = set("""swipe.duration swipe.waitToSettleTimeoutMs scrollUntilVisible.tim
 CSS = "selector.css"  # finds nothing on a phone
 URL = "flow.url"  # makes it a flow for the web
 NOT_THERE = {
-    "android": {"clearKeychain", "launchApp.clearKeychain", CSS, URL},
+    "android": {"clearKeychain", "launchApp.clearKeychain", "scrollUntilVisible.visibilityPercentage", CSS, URL},
     "ios": {"back", "toggleAirplaneMode", "setAirplaneMode", "setAirplaneMode.value", "openLink.browser", "openLink.autoVerify", "tap.retryTapIfNoChange", CSS, URL},
     "web": {
         "addMedia", "addMedia.files", "clearKeychain", "hideKeyboard", "killApp", "killApp.appId", "launchApp.clearKeychain",

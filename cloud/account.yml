@@ -74,17 +74,22 @@ Resources:
                 Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/everytest-*'
               - Effect: Allow
                 Action:
-                  - lambda:CreateMicrovmImage
                   - lambda:UpdateMicrovmImage
                   - lambda:GetMicrovmImage
                   - lambda:GetMicrovmImageVersion
                   - lambda:ListMicrovmImageVersions
                   - lambda:DeleteMicrovmImageVersion
-                  - lambda:TagResource
                 Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:everytest*'
+              # AWS checks these with no narrower resource.
+              - Effect: Allow
+                Action: ['lambda:CreateMicrovmImage', 'lambda:TagResource']
+                Resource: '*'
+                Condition:
+                  StringEquals: { 'aws:RequestTag/project': everytest }
+                  'ForAllValues:StringEquals': { 'aws:TagKeys': [project] }
               - Effect: Allow
                 Action: lambda:PassNetworkConnector
-                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:aws:network-connector:*'
+                Resource: '*'
               - Effect: Allow
                 Action: iam:PassRole
                 Resource: !GetAtt Picture.Arn

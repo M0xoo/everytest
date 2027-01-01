@@ -58,11 +58,11 @@ test('is not left for the next test', async ({ page }) => {
 });
 for (const round of [1, 2, 3]) test(`the mouse is not left for the next test either ${round}`, async ({ page }) => {
   await page.setContent('<style>body:hover { color: red }</style><p style="height: 500px">Here</p>');
-  const isOver = () => page.evaluate(() => document.body.matches(':hover'));
+  const colour = () => page.evaluate(() => getComputedStyle(document.body).color);
   await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-  expect(await isOver()).toBe(false);
+  expect(await colour()).toBe('rgb(0, 0, 0)');
   await page.locator('p').hover();
-  expect(await isOver()).toBe(true);
+  expect(await colour()).toBe('rgb(255, 0, 0)');
 });
 test.describe('extra headers', () => {
   test.use({ extraHTTPHeaders: { 'x-extra': 'from options' } });

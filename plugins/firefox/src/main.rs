@@ -74,10 +74,14 @@ async fn get_ready(launch: Launch) -> Result<Idle> {
     Ok(Idle { browser, prepared })
 }
 
-/// The browsers that no session has, also those that are still starting.
+type Coming = JoinHandle<Result<Idle>>;
+
+/// The browsers that no session has.
 #[derive(Default)]
 struct Spares {
-    browsers: VecDeque<JoinHandle<Result<Idle>>>,
+    /// Also those that still clear away what the last session left, which takes no time next to a start.
+    running: VecDeque<Coming>,
+    starting: VecDeque<Coming>,
     /// How many of those that run somebody was told of, who opens a session next.
     promised: usize,
 }
@@ -85,20 +89,25 @@ struct Spares {
 impl Spares {
     /// Whether one runs that nobody was told of.
     fn promise(&mut self) -> bool {
-        let is_free = self.browsers.iter().filter(|browser| browser.is_finished()).count() > self.promised;
+        let started = self.starting.iter().filter(|browser| browser.is_finished()).count();
+        let is_free = self.running.len() + started > self.promised;
         self.promised += usize::from(is_free);
         is_free
     }
 
-    /// One that runs, before those that are still starting.
-    fn take(&mut self) -> Option<JoinHandle<Result<Idle>>> {
-        let at = self.browsers.iter().position(JoinHandle::is_finished).unwrap_or(0);
-        self.browsers.remove(at)
+    /// The one that is there first.
+    fn take(&mut self) -> Option<Coming> {
+        for browsers in [&mut self.running, &mut self.starting] {
+            if let Some(at) = browsers.iter().position(JoinHandle::is_finished) {
+                return browsers.remove(at);
+            }
+        }
+        self.running.pop_front().or_else(|| self.starting.pop_front())
     }
 
-    fn take_starting(&mut self) -> Option<JoinHandle<Result<Idle>>> {
-        let at = self.browsers.iter().position(|browser| !browser.is_finished())?;
-        self.browsers.remove(at)
+    fn take_starting(&mut self) -> Option<Coming> {
+        let at = self.starting.iter().position(|browser| !browser.is_finished())?;
+        self.starting.remove(at)
     }
 }
 
@@ -189,7 +198,7 @@ impl Session {
 
 impl Firefox {
     /// A browser for a new session, one that is ready if there is any.
-    async fn idle(&self, launch: &Launch, take: fn(&mut Spares) -> Option<JoinHandle<Result<Idle>>>) -> Result<Idle> {
+    async fn idle(&self, launch: &Launch, take: fn(&mut Spares) -> Option<Coming>) -> Result<Idle> {
         loop {
             let ready = self.idle.lock().unwrap().get_mut(launch).and_then(take);
             let Some(ready) = ready else {
@@ -360,14 +369,14 @@ impl Plugin for Firefox {
             let ready = self.idle(&config.launch, Spares::take_starting).await?;
             let mut idle = self.idle.lock().unwrap();
             let spares = idle.entry(config.launch).or_default();
-            spares.browsers.push_front(tokio::spawn(async { Ok(ready) }));
+            spares.running.push_front(tokio::spawn(async { Ok(ready) }));
             spares.promised += 1;
             return Ok(());
         }
         let mut idle = self.idle.lock().unwrap();
-        let ready = &mut idle.entry(config.launch.clone()).or_default().browsers;
-        while ready.len() < forecast.sessions.min(forecast.at_once) {
-            ready.push_back(tokio::spawn(get_ready(config.launch.clone())));
+        let spares = idle.entry(config.launch.clone()).or_default();
+        while spares.running.len() + spares.starting.len() < forecast.sessions.min(forecast.at_once) {
+            spares.starting.push_back(tokio::spawn(get_ready(config.launch.clone())));
         }
         Ok(())
     }
@@ -410,14 +419,14 @@ impl Plugin for Firefox {
             let prepared = prepare(&browser, accepts_insecure).await.ok();
             Ok(Idle { browser, prepared })
         });
-        self.idle.lock().unwrap().entry(session.launch.clone()).or_default().browsers.push_back(next);
+        self.idle.lock().unwrap().entry(session.launch.clone()).or_default().running.push_back(next);
         Ok(())
     }
 
     async fn shutdown(&self) {
         let idle = std::mem::take(&mut *self.idle.lock().unwrap());
         // Those that are still starting go with their tasks.
-        idle.into_values().flat_map(|spares| spares.browsers).for_each(|task| task.abort());
+        idle.into_values().flat_map(|spares| spares.running.into_iter().chain(spares.starting)).for_each(|task| task.abort());
         let browsers = std::mem::take(&mut *self.browsers.lock().unwrap());
         for browser in browsers {
             browser.stop().await;

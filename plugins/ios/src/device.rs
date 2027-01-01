@@ -10,7 +10,7 @@ use std::{
 };
 
 use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Point, Screen};
-use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
+use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot, program};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -263,7 +263,7 @@ fn directory() -> Result<PathBuf> {
 
 /// What runs in a simulator is a process of this computer.
 pub async fn is_running(pid: u64) -> bool {
-    let said = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await;
+    let said = program::output(Command::new("/bin/ps").args(["-p", &pid.to_string()])).await;
     said.map_or(true, |said| said.status.success())
 }
 
@@ -638,7 +638,7 @@ fn is_put_into(old: &str, what: &str, now: &str) -> bool {
 async fn bundle_of(app: &Path) -> Result<String> {
     let info = app.join("Info.plist");
     let mut command = Command::new("/usr/bin/plutil");
-    let said = command.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(&info).output().await;
+    let said = program::output(command.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(&info)).await;
     let said = said.map_err(PluginError::internal)?;
     if said.status.success() {
         return Ok(String::from_utf8_lossy(&said.stdout).trim().to_owned());

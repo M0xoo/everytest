@@ -15,7 +15,7 @@ interface Own {
   env: Record<string, string>;
   run(...given: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   /** Sets the server up and starts it, and answers the link of its owner. */
-  begin(): Promise<string>;
+  begin(name?: string): Promise<string>;
 }
 
 const linkIn = (text: string) => text.match(/http\S+\/v1\/owner\/\S+/)![0];
@@ -33,8 +33,8 @@ const test = base.extend<{ own: Own }>({
       address,
       env,
       run,
-      async begin() {
-        const { stdout, stderr, exitCode } = await run('server', 'setup', '--address', address);
+      async begin(name = 'grace') {
+        const { stdout, stderr, exitCode } = await run('server', 'setup', '--address', address, '--name', name);
         expect(exitCode, stderr).toBe(0);
         servers.push(await started([everytest, 'server'], folder, {}));
         return linkIn(stdout);
@@ -199,7 +199,89 @@ test('a run says that the certificate of its server is what is wrong', async ({ 
     const { stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: folder, env });
     expect(stderr).toMatch(/cannot reach https:\/\/127\.0\.0\.1:\d+: .*certificate/i);
     expect(exitCode).toBe(1);
+    // Waiting for it would not help.
+    const since = Date.now();
+    const here = await terminal.exec([everytest, 'check', '--no-session'], { cwd: folder, env });
+    expect(here.stderr).toMatch(/! the server does not have all of this run: cannot reach .*certificate/i);
+    expect(here.exitCode).toBe(0);
+    expect(Date.now() - since).toBeLessThan(30_000);
   } finally {
     server.close();
   }
+});
+
+/** Something with a certificate that is no server of EveryTest. It was good until 10 days ago. */
+async function expired(folder: string) {
+  const day = (from: number) => `${new Date(Date.now() + from * 86_400_000).toISOString().replace(/[-:T]/g, '').slice(0, 14)}Z`;
+  const at = (name: string) => join(folder, name);
+  for (const name of ['index', 'openssl.cnf', 'serial']) writeFileSync(at(name), '');
+  writeFileSync(at('serial'), '01\n');
+  writeFileSync(at('openssl.cnf'), `[req]\nprompt=no\ndistinguished_name=name\n[name]\nCN=localhost\n[ca]\ndefault_ca=own\n[own]\ndatabase=${at('index')}\nserial=${at('serial')}\nnew_certs_dir=${folder}\ndefault_md=sha256\npolicy=any\n[any]\ncommonName=supplied\n`);
+  const openssl = (...words: string[]) => execFileSync('openssl', [...words, '-config', at('openssl.cnf')], { stdio: 'pipe', cwd: folder });
+  openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'late.key', '-out', 'late.csr');
+  openssl('ca', '-batch', '-selfsign', '-keyfile', 'late.key', '-in', 'late.csr', '-out', 'late.pem', '-notext', '-startdate', day(-40), '-enddate', day(-10));
+  return createSafeServer({ key: readFileSync(at('late.key')), cert: readFileSync(at('late.pem')) }, way => way.end('HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n'));
+}
+
+test('check tells another program from the server, and so does the server', async ({ own }) => {
+  await own.run('server', 'setup', '--address', own.address);
+  const port = Number(new URL(own.address).port);
+  const other = createServer(way => way.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')).listen(port, '127.0.0.1');
+  await new Promise(resolve => other.once('listening', resolve));
+  try {
+    const wrong = `another program uses 127.0.0.1:${port}`;
+    expect((await own.run('server', 'check')).stdout).toContain(`✗ server: ${wrong}`);
+    const { stderr, exitCode } = await own.run('server');
+    expect(stderr).toContain(wrong);
+    expect(exitCode).toBe(1);
+    expect((await own.run('server', 'link')).stdout).toContain('is not where this server is');
+  } finally {
+    other.close();
+  }
+});
+
+test('check says since when a certificate is over, and who renews it', async ({ own }) => {
+  await own.begin();
+  const port = await freePort();
+  const proxy = (await expired(own.folder)).listen(port, '127.0.0.1');
+  await new Promise(resolve => proxy.once('listening', resolve));
+  try {
+    const config = join(own.folder, 'server.yml');
+    writeFileSync(config, readFileSync(config, 'utf8').replace(/address: .*/, `address: https://localhost:${port}`));
+    const { stdout } = await own.run('server', 'check');
+    expect(stdout).toContain('✓ server');
+    expect(stdout).toMatch(/✗ address: cannot reach .* because of its certificate\n/);
+    expect(stdout).toMatch(/✗ certificate: ended (9|10) days ago\. If the proxy in front gets it by itself.*If it is your own, put a new one there and start the proxy again/);
+  } finally {
+    proxy.close();
+  }
+});
+
+test('check and a new link notice that the address leads to another server of EveryTest', async ({ own }, info) => {
+  await own.begin();
+  expect((await own.run('server', 'check')).stdout).toMatch(/✓ address: \S+ leads to this server, but only on this computer\. For others, set `address`/);
+  const folder = info.outputPath('other');
+  mkdirSync(folder);
+  const config = join(own.folder, 'server.yml');
+  const mine = readFileSync(config, 'utf8');
+  const port = await freePort();
+  writeFileSync(join(folder, 'server.yml'), mine.replace(/listen: .*/, `listen: 127.0.0.1:${port}`).replace(/address: .*/, `address: http://localhost:${port}`));
+  const other = await started([everytest, 'server'], folder, {});
+  try {
+    writeFileSync(config, mine.replace(/address: .*/, `address: http://localhost:${port}`));
+    const { stdout, exitCode } = await own.run('server', 'check');
+    expect(stdout).toMatch(/✗ address: \S+ leads to another server of EveryTest, not to this one\. .*correct `address` in server\.yml/);
+    expect(exitCode).toBe(1);
+    expect((await own.run('server', 'link')).stdout).toContain('is not where this server is');
+  } finally {
+    await ended(other.process);
+  }
+});
+
+test('a new link keeps the name of the owner', async ({ own }) => {
+  await own.begin('Ada');
+  const link = linkIn((await own.run('server', 'link')).stdout);
+  expect((await own.run('login', '--link', link)).stdout).toContain('as Ada');
+  const again = await own.run('server', 'link');
+  expect((await own.run('login', '--link', linkIn(again.stdout))).stdout).toContain('as Ada');
 });

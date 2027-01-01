@@ -582,6 +582,8 @@ impl Server {
                 ".everytest/steps-{}-{number}{}",
                 process::id(),
                 match (is_cypress, component) {
+                    // webpack reads only what the project has a loader for
+                    (true, true) if !directory.join("tsconfig.json").exists() => ".cy.jsx",
                     (true, true) => ".cy.tsx",
                     (true, false) => ".cy.ts",
                     _ => ".ts",

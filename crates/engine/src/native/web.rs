@@ -15,7 +15,7 @@ use url::Url;
 
 use super::{
     World,
-    bridge::Remote,
+    bridge::{self, Remote},
     builtins,
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
@@ -145,6 +145,42 @@ impl Bytes {
             _ => Err(Stop::gap("Buffer.from() of this")),
         }
     }
+
+    /// What a buffer is filled with, again and again.
+    fn filler(value: &Value, encoding: &Value) -> Flow<Vec<u8>> {
+        let bytes = match value {
+            Value::Undefined => Vec::new(),
+            Value::Number(byte) => Self::from(&Value::list([(*byte).into()]), &Value::Undefined)?,
+            other => Self::from(other, encoding)?,
+        };
+        Ok(if bytes.is_empty() { vec![0] } else { bytes })
+    }
+
+    fn fill(&self, given: &[Value]) -> Flow<()> {
+        // The encoding comes last, wherever that is.
+        let (encoding, range) = match given.get(1..).unwrap_or_default() {
+            [range @ .., encoding @ Value::Text(_)] => (encoding.clone(), range),
+            range => (Value::Undefined, range),
+        };
+        let filler = Self::filler(&argument(given, 0), &encoding)?;
+        let mut content = self.content.borrow_mut();
+        let length = content.len();
+        let edge = |at: usize, usual: usize| match range.get(at) {
+            None | Some(Value::Undefined) => Ok(usual),
+            Some(edge) => builtins::index(edge).filter(|edge| *edge <= length).ok_or_else(|| {
+                let name = ["offset", "end"][at];
+                let message = format!(
+                    "The value of \"{name}\" is out of range. It must be >= 0 && <= {length}. Received {}",
+                    edge.to_text()
+                );
+                Stop::named("RangeError", message)
+            }),
+        };
+        let (from, to) = (edge(0, 0)?, edge(1, length)?);
+        let part = content.get_mut(from..to).unwrap_or_default();
+        part.iter_mut().zip(filler.iter().cycle()).for_each(|(byte, filler)| *byte = *filler);
+        Ok(())
+    }
 }
 
 impl Bytes {
@@ -271,6 +307,13 @@ impl Host for Bytes {
                 let to = builtins::position(&argument(&arguments, 1), length, length);
                 Ok(Self::value(self.content().get(from..to).unwrap_or_default().to_vec()))
             }
+            "fill" => {
+                let origin = self.origin.borrow().clone();
+                if let Some(origin) = origin {
+                    return Box::pin(async move { origin.invoke(&world, &method, Some(&method), &arguments, false).await });
+                }
+                self.fill(&arguments).map(|()| Value::Host(self))
+            }
             name if let Some(number) = name.strip_prefix("read") => self.number(number, &first, &argument(&arguments, 1)),
             _ => Err(Stop::gap(format_args!("{method}() of a buffer"))),
         };
@@ -291,27 +334,35 @@ impl Host for Bytes {
     }
 }
 
+/// A member of `Buffer` that Node has to answer for things that live there, such as a `Uint8Array`.
+fn shared(name: &'static str, local: fn(&[Value]) -> Flow<Value>) -> (&'static str, Value) {
+    let body = move |world: Rc<World>, given: Vec<Value>| async move {
+        // Of an `ArrayBuffer` it can be a part, which shares its bytes.
+        let is_part = given.len() > 1 && argument(&given, 0).as_host::<Memory>().is_some();
+        if !is_part && !given.iter().any(bridge::holds_remote) {
+            return local(&given);
+        }
+        let buffer = world.bridge.global(&world, "Buffer").await?;
+        let Some(buffer) = buffer.as_host::<Remote>() else { return Err(Stop::missing(name)) };
+        buffer.invoke(&world, name, Some(name), &given, false).await
+    };
+    (name, Value::native(name, body))
+}
+
 /// The members of `Buffer`.
 pub fn buffer() -> Vec<(&'static str, Value)> {
     vec![
-        ("from", Value::pure("from", |given| Ok(Bytes::value(Bytes::from(&argument(given, 0), &argument(given, 1))?)))),
+        shared("from", |given| Ok(Bytes::value(Bytes::from(&argument(given, 0), &argument(given, 1))?))),
         ("isBuffer", Value::pure("isBuffer", |given| Ok(argument(given, 0).as_host::<Bytes>().is_some().into()))),
         (
             "alloc",
             Value::pure("alloc", |given| {
-                let filler = match argument(given, 1) {
-                    Value::Undefined => vec![0],
-                    Value::Number(byte) => Bytes::from(&Value::list([byte.into()]), &Value::Undefined)?,
-                    other => Bytes::from(&other, &argument(given, 2))?,
-                };
+                let filler = Bytes::filler(&argument(given, 1), &argument(given, 2))?;
                 let length = builtins::index(&argument(given, 0)).unwrap_or(0);
                 Ok(Bytes::value(filler.into_iter().cycle().take(length).collect()))
             }),
         ),
-        (
-            "byteLength",
-            Value::pure("byteLength", |given| Ok(Bytes::from(&argument(given, 0), &argument(given, 1))?.len().into())),
-        ),
+        shared("byteLength", |given| Ok(Bytes::from(&argument(given, 0), &argument(given, 1))?.len().into())),
         (
             "compare",
             Value::pure("compare", |given| {
@@ -322,16 +373,13 @@ pub fn buffer() -> Vec<(&'static str, Value)> {
                 Ok(Value::Number(f64::from(one.content().cmp(&other.content()) as i8)))
             }),
         ),
-        (
-            "concat",
-            Value::pure("concat", |given| {
-                let mut all = Vec::new();
-                for part in builtins::iterate(&argument(given, 0))? {
-                    all.extend(Bytes::from(&part, &Value::Undefined)?);
-                }
-                Ok(Bytes::value(all))
-            }),
-        ),
+        shared("concat", |given| {
+            let mut all = Vec::new();
+            for part in builtins::iterate(&argument(given, 0))? {
+                all.extend(Bytes::from(&part, &Value::Undefined)?);
+            }
+            Ok(Bytes::value(all))
+        }),
     ]
 }
 

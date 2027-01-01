@@ -127,6 +127,8 @@ struct World {
     limit: RefCell<Option<Rc<Limit>>>,
     /// What a hook has instead that runs when no test does.
     hook: RefCell<Option<Rc<RunningTest>>>,
+    /// The `test.info()` of the test that ended last, which hooks after it still see.
+    last_info: RefCell<Option<Value>>,
     tables: RefCell<Tables>,
     table: RefCell<Option<Table>>,
     project: RefCell<Option<Rc<config::Project>>>,
@@ -184,6 +186,7 @@ impl World {
             test: RefCell::default(),
             limit: RefCell::default(),
             hook: RefCell::default(),
+            last_info: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
             project: RefCell::default(),

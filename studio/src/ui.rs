@@ -199,7 +199,7 @@ pub fn button(
     if let Some(left) = left {
         inside = inside.child(icon(left, ink));
     }
-    inside = inside.child(label(name, TextStyle::new(12.5, 500.0), ink));
+    inside = inside.child(label(name, TextStyle::new(12.5, 500.0), ink).max_w(200.0));
     if !hint.is_empty() {
         inside = inside.child(label(hint, SMALL, ink.alpha(0.65)));
     }

@@ -208,6 +208,7 @@ impl Worker {
             fields.extend(start.env.iter().map(|(name, value)| (Name::from(name.as_str()), value.as_str().into())));
             fields.extend(own.map(|(name, value)| (Name::from(name), value.to_string().into())));
         }
+        process::name_node(&self.world);
         self.place = (start.worker_index, start.parallel_index);
         self.keep_after = start.keep_after.map(f64::from);
         self.live = start.live;
@@ -600,7 +601,7 @@ impl Worker {
     /// Runs a hook that belongs to no single test.
     async fn run_hook(&self, hook: &Hook, title: &str, project: &Project, suites: &[Rc<Suite>]) -> Flow<()> {
         let table = self.table(&hook.layers, suites, project)?;
-        let own = self.world.test().map(|test| test.info.clone());
+        let own = self.world.test().map(|test| test.info.clone()).or_else(|| self.world.last_info.borrow().clone());
         let info = own.unwrap_or_else(|| Value::object(self.common_info(project)));
         let pool = Pool::new(Life::Hook, Some(Rc::clone(&self.pool)));
         let before = self.world.table.replace(Some(Rc::clone(&table)));
@@ -1387,6 +1388,7 @@ impl Attempt<'_> {
                 self.status = Status::Passed;
             }
         }
+        *self.world().last_info.borrow_mut() = Some(self.running.info.clone());
         *self.world().test.borrow_mut() = None;
     }
 }

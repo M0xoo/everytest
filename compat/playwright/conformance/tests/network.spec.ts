@@ -71,6 +71,38 @@ test.describe('network', () => {
     await page.locator('#go').click();
     await expect(out(page)).toContainText('"extra":null');
   });
+  for (const kind of ['page', 'context'] as const) {
+    test(`${kind}.unrouteAll() forgives a handler that still thinks`, async ({ page, context }) => {
+      const routed = { page, context }[kind];
+      const asked = Promise.withResolvers<void>();
+      const forgotten = Promise.withResolvers<void>();
+      await routed.route('**/api/echo?*', async (route) => {
+        asked.resolve();
+        await forgotten.promise;
+        await route.fulfill({ body: 'late' });
+      });
+      await page.locator('#go').click();
+      await asked.promise;
+      await routed.unrouteAll({ behavior: 'ignoreErrors' });
+      forgotten.resolve();
+      await expect(out(page)).toContainText('"extra":null');
+    });
+    test(`${kind}.unrouteAll() waits for a handler that still thinks`, async ({ page, context }) => {
+      const routed = { page, context }[kind];
+      const asked = Promise.withResolvers<void>();
+      await routed.route('**/api/echo?*', async (route) => {
+        asked.resolve();
+        await new Promise((done) => setTimeout(done, 100));
+        await route.fulfill({ body: 'slow' });
+      });
+      await page.locator('#go').click();
+      await asked.promise;
+      await routed.unrouteAll({ behavior: 'wait' });
+      await expect(out(page)).toHaveText('slow');
+      await page.locator('#go').click();
+      await expect(out(page)).toContainText('"extra":null');
+    });
+  }
   test('answers for another origin', async ({ page, context }) => {
     await page.locator('#other').click();
     await expect(out(page)).toHaveText('refused');

@@ -12,7 +12,7 @@ use reqwest::Method;
 use tokio::{signal, sync::watch, time::sleep};
 
 use crate::{
-    api::{Heard, JobKey, State},
+    api::{Heard, JobKey, OnMachine, State},
     send::{Beat, Failed, Proof, Sending, say, send, server},
 };
 
@@ -98,7 +98,22 @@ async fn wait(sending: &Sending, id: &str) -> Result<bool> {
     loop {
         let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/events?from=0"));
         match sending.ask::<Heard>(request).await {
-            Ok(Heard { state: State::Running, .. }) => return Ok(true),
+            Ok(Heard { state: State::Running, .. }) => {
+                let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/reach"));
+                match sending.ask::<OnMachine>(request).await {
+                    Ok(OnMachine { is_on: true, .. }) => return Ok(true),
+                    Ok(OnMachine { why, .. }) => {
+                        let why = why.unwrap_or_else(|| "it is not on yet".into());
+                        if told.as_ref() != Some(&why) {
+                            eprintln!("  Waiting for its machine: {why}");
+                            told = Some(why);
+                        }
+                    }
+                    // If it is over by now, the next answer says why.
+                    _ => {}
+                }
+                tries = 0;
+            }
             Ok(Heard { state: State::Waiting, why, .. }) => {
                 if let Some(why) = why.filter(|why| told.as_ref() != Some(why)) {
                     eprintln!("  Waiting for a machine: {why}");

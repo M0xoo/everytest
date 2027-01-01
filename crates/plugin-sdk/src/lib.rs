@@ -18,8 +18,8 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, Destination, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected,
-    SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, agent, ci, connection, event, files, from_json, machines, program,
-    report, sign_in, storage, to_json,
+    SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, agent, ci, connection, event, files, from_json, is_here, machines,
+    program, report, sign_in, storage, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, TYPING_INTO, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -49,6 +49,11 @@ pub trait Plugin: Send + Sync + 'static {
     /// What it is besides something to test, such as [`connection::KIND`].
     fn kinds(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// For a sandbox: what people read about it before a run.
+    fn about(&self) -> &str {
+        ""
     }
 
     /// What can be set where it is named. EveryTest refuses everything else, unless this is `None`.
@@ -200,6 +205,7 @@ impl<P: Plugin> Server<P> {
                 version: self.plugin.version().to_owned(),
                 protocol: PROTOCOL_VERSION,
                 kinds: self.plugin.kinds(),
+                about: self.plugin.about().to_owned(),
                 options: self.plugin.options(),
                 actions: self.plugin.actions(),
             }),

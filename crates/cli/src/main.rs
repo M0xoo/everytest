@@ -823,7 +823,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
-        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        let is_cloud = remote::is_from_server(&on, server::CLOUD, &directory)?;
         if machines.is_some() && (is_cloud || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
             let with = if is_cloud { format!("--on {on}") } else { format!("`machine` in {}", sandbox::FILE) };
             return Err(Error::Setup(format!("--machines does not go with {with} yet")));
@@ -862,7 +862,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
             let show = |output: Output| output.print();
-            return shown_afar(Box::pin(server::check(proof, &directory, options, given, &show)).await).await;
+            return shown_afar(Box::pin(server::check(&on, proof, &directory, options, given, &show)).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
@@ -873,7 +873,10 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
                 _ if app_here && !options.list => {
                     remote::check_app_here(&on, &directory, options.clone(), given.clone(), &show).await
                 }
-                _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
+                _ => {
+                    remote::check(&on, remote::find(&on, &directory)?, &directory, options.clone(), given.clone(), None, &show)
+                        .await
+                }
             })
             .await
         };

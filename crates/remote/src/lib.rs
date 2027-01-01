@@ -22,7 +22,7 @@ pub use client::{
 };
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine, read_option};
-pub use machines::{names, read_yaml};
+pub use machines::{Pass, Place, find, is_from_server, of_server, read_yaml};
 pub use wire::{Telling, Tells};
 
 /// A SHA-256 as text.

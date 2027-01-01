@@ -345,7 +345,7 @@ impl Server {
                     }
                     sandbox => {
                         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
-                        remote::check(&on, &on, &directory, options, given, None, &show).await?
+                        remote::check(&on, remote::find(&on, &directory)?, &directory, options, given, None, &show).await?
                     }
                 };
                 return Ok(ending == remote::Ending::Passed);

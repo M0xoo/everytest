@@ -171,14 +171,14 @@ fn tell(show: &Show<'_>, text: String) {
 /// commands that a report proposes. `given` are variables that go there too.
 pub async fn check(
     on: &str,
-    address: &str,
+    place: machines::Place,
     directory: &Path,
     options: Options,
     given: Variables,
     tells: Option<Tells>,
     show: &Show<'_>,
 ) -> Result<Ending> {
-    let run = reach(on, address, directory, options, given, tells, show).await?;
+    let run = reach(on, place, directory, options, given, tells, show).await?;
     run.finish().await
 }
 
@@ -186,7 +186,8 @@ pub async fn check(
 pub async fn check_app_here(on: &str, directory: &Path, options: Options, given: Variables, show: &Show<'_>) -> Result<Ending> {
     // A test that waits there would have no app once this is over.
     let options = Options { keep_after: None, has_servers_afar: true, ..options };
-    let mut run = reach(on, on, directory, options.clone(), given, None, show).await?;
+    let place = machines::find(on, directory)?;
+    let mut run = reach(on, place, directory, options.clone(), given, None, show).await?;
     let mut engine = Engine::new(unprefixed(&run.directory))?;
     let mut here = options;
     here.env.insert("EVERYTEST_ON".to_owned(), on.to_owned());
@@ -227,16 +228,15 @@ pub async fn check_app_here(on: &str, directory: &Path, options: Options, given:
 /// Connects to the first machine that answers.
 async fn reach<'s>(
     on: &str,
-    address: &str,
+    place: machines::Place,
     directory: &Path,
     options: Options,
     given: Variables,
     tells: Option<Tells>,
     show: &'s Show<'s>,
 ) -> Result<Run<'s>> {
-    let mut run = Run::new(on, address, directory, new_name(), show)?;
+    let mut run = Run::new(on, &place.address, directory, new_name(), show)?;
     run.tells = tells;
-    let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     if let Some(file) = &run.file {
         agree_to_commands(&place.machines, file)?;
@@ -317,7 +317,7 @@ impl Afar {
 
     /// The first one that can be reached.
     async fn first(self) -> Result<Machine> {
-        let machines::Place { machines, file } = self.place;
+        let machines::Place { machines, file, .. } = self.place;
         let say = |text: String| eprintln!("  {text}");
         let mut problems = Vec::new();
         let has_choice = machines.len() > 1;

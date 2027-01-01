@@ -7,7 +7,7 @@ import { CATALOG, FILES, SKILL, blocks, expect, read, steady, test } from './doc
 /** What needs a phone, or an app that only its author has. */
 const PHONES = /\b(androidOptions|iosOptions|desktopOptions)\b/;
 /** What a config names plugins for, and what `plugin new` calls it. */
-const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', reporter: 'report' };
+const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', reporter: 'report', studio: 'studio' };
 const at = ({ file, line }) => `${file}:${line}`;
 
 for (const file of FILES) {

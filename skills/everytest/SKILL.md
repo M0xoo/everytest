@@ -117,7 +117,7 @@ test('asks for a name', async ({ terminal }) => {
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
-- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android` and `ios`, and land in `test-results`.
+- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android`, `ios` and `desktop`, and land in `test-results`.
 
 Options go in `use`, in the config or with `test.use`:
 

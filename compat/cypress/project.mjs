@@ -59,7 +59,15 @@ const supportIn = (root, wanted) => {
   return found;
 };
 
-export const loadProject = async (given, directory, overrides = {}) => {
+/** `a=1,b=x` or JSON, as the options `--config`, `--env` and `--expose` have it. A comma belongs to the value unless a name follows. */
+const listed = (text) => {
+  if (!text) return {};
+  if (text.startsWith('{')) return JSON.parse(text);
+  return Object.fromEntries(text.split(/,(?=[^,=[\]{}]+=)/).map((one) => [one.slice(0, one.indexOf('=')), read(one.slice(one.indexOf('=') + 1))]));
+};
+
+/** `said` is what the options of `cypress run` say. */
+export const loadProject = async (given, directory, overrides = {}, said = {}) => {
   const path = given ? resolve(directory, given) : CONFIGS.map((name) => join(directory, name)).find((one) => existsSync(one));
   if (!path) throw new Error(`there is no cypress.config in ${directory}`);
   const root = dirname(path);
@@ -82,7 +90,10 @@ export const loadProject = async (given, directory, overrides = {}) => {
     if (setting in config && setting !== 'env') config[setting] = read(value);
     else config.env[key] = read(value);
   }
-  Object.assign(config, overrides);
+  const { env, expose, e2e: more, ...asked } = listed(said.config);
+  Object.assign(config, asked, more, overrides);
+  Object.assign(config.env, env, listed(said.env));
+  if (expose || said.expose) config.expose = { ...config.expose, ...expose, ...listed(said.expose) };
   if (config.testIsolation === 'on') config.testIsolation = true;
   for (const name of FOLDERS) if (config[name] !== false) config[name] = isAbsolute(config[name]) ? config[name] : join(root, config[name]);
   Object.assign(config, { projectRoot: root, projectName: root.split('/').at(-1), configFile: path, version, isTextTerminal: true, isInteractive: false, testingType: 'e2e', platform: platform(), arch: arch(), browsers: [], cypressBinaryRoot: root });
@@ -97,6 +108,6 @@ export const loadProject = async (given, directory, overrides = {}) => {
   const changed = await setupNodeEvents?.(on, config);
   if (changed && typeof changed === 'object') Object.assign(config, changed);
   if (typeof config.retries === 'number') config.retries = { runMode: config.retries, openMode: config.retries };
-  return { root, path, config, major, version, handlers, tasks, support: supportIn(root, config.supportFile) };
+  return { root, specs: said.spec, path, config, major, version, handlers, tasks, support: supportIn(root, config.supportFile) };
 };
 const KNOWN = ['after:browser:launch', 'after:run', 'after:screenshot', 'after:spec', 'before:browser:launch', 'before:run', 'before:spec', 'dev-server:start', 'file:preprocessor'];

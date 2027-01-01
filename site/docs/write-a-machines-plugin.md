@@ -84,7 +84,7 @@ There are two ways, and your plugin needs one of them. If it has both, `everytes
 
 ### Through the server
 
-Say `"kinds": ["machines", "connection"]` in the answer to `hello`. An `open` with `machine` among its options is a connection to that machine. It gets `start` with a `command`, and `write`, and sends the events `data`, `said` and `ended`. [Write a connection](/docs/write-a-connection/) has all of it, and `plugin check` tries it on a machine that your plugin started. Give each machine a home folder of its own, as EveryTest puts itself and the project there.
+Say `"kinds": ["machines", "connection"]` in the answer to `hello`. An `open` with `machine` among its options is a connection to that machine. It gets `start` with a `command`, and `write`, and sends the events `data`, `said` and `ended`. [Write a connection](/docs/write-a-connection/) has all of it, and `plugin check` tries it on a machine that your plugin started. If your plugin can also be a connection in `machines.yml`, without a server, answer `offer` there with the error `unsupported`, and `plugin check` with those options tries only the connection. Give each machine a home folder of its own, as EveryTest puts itself and the project there.
 
 ```json
 { "id": 5, "method": "open", "params": { "directory": "/srv/everytest", "options": { "folder": "machines", "machine": "m81x" } } }

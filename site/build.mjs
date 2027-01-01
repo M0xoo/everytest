@@ -119,6 +119,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, phone and desktop apps, with the databases, queues and mails behind them, tested the same way.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look).replace('{{order}}', () => order(lines, GITHUB)))) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name) && (name !== 'compare.css' || shows('compare')))) cpSync(join(here, 'src', file), join(out, file));
+  cpSync(join(here, 'src/fonts'), join(out, 'fonts'), { recursive: true });
   for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));
   cpSync(join(here, '../container/compose.yml'), join(out, 'compose.yml'));
   for (const file of readdirSync(join(here, 'shots')).filter(name => name.endsWith('.webp'))) cpSync(join(here, 'shots', file), join(out, 'shots', file));
@@ -130,7 +131,7 @@ rmSync(out, { recursive: true, force: true });
 await make();
 
 if (process.argv.includes('--serve')) {
-  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
+  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' };
   let soon;
   for (const folder of ['src', 'docs', 'plugins']) watch(join(here, folder), () => { clearTimeout(soon); soon = setTimeout(() => make().catch(console.error), 80); });
   const port = Number(process.env.PORT ?? 4180);

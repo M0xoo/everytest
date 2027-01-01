@@ -20,7 +20,6 @@ use super::{
     events::Blame,
     frames::Frame,
     interpret::call_and_wait,
-    request::parse_body,
     steps,
     value::{Fields, Flow, Host, Local, Promise, Stop, Value},
     web::{self, Address, Bytes, Query},
@@ -305,7 +304,7 @@ impl Request {
             let text = String::from_utf8_lossy(&body).into_owned();
             return Ok(web::fields(Query::read(&text.into())?));
         }
-        parse_body(&body)
+        Value::parse(&body)
             .map_err(|_| Stop::error(format!("POST data is not a valid JSON object: {}", String::from_utf8_lossy(&body))))
     }
 }
@@ -430,7 +429,17 @@ impl Response {
         Value::object(fields.collect())
     }
 
+    /// The body, for a test that asks for it.
     pub async fn body(&self, world: &World) -> Flow<Vec<u8>> {
+        self.read(world, true).await
+    }
+
+    /// The body, for what records the test. The test did not ask, so this is none of its steps.
+    pub async fn body_to_record(&self, world: &World) -> Flow<Vec<u8>> {
+        self.read(world, false).await
+    }
+
+    async fn read(&self, world: &World, is_step: bool) -> Flow<Vec<u8>> {
         #[derive(Deserialize)]
         struct Body {
             body: String,
@@ -444,7 +453,7 @@ impl Response {
             return Err(Stop::error("Response body is unavailable for redirect responses"));
         }
         let page = self.request.page.upgrade().ok_or_else(|| Stop::error("the page of this response is closed"))?;
-        let Body { body, encoded } = page.read_response(world, &self.request.sent.id).await?;
+        let Body { body, encoded } = page.read_response(world, &self.request.sent.id, is_step).await?;
         Ok(if encoded { web::from_base64(&body) } else { body.into_bytes() })
     }
 }
@@ -482,7 +491,7 @@ impl Host for Response {
                 }
                 "body" => Bytes::value(self.body(&world).await?),
                 "text" => String::from_utf8_lossy(&self.body(&world).await?).into_owned().into(),
-                "json" => parse_body(&self.body(&world).await?)?,
+                "json" => Value::parse(&self.body(&world).await?)?,
                 "headers" => read_headers(&method, headers_of(&self.received.headers), None, &arguments),
                 "allHeaders" | "headersArray" | "headerValue" | "headerValues" => {
                     self.request.ended.wait().await?;
@@ -703,7 +712,7 @@ impl Route {
         let page = self.request.page.upgrade().ok_or_else(|| Stop::error("route.fetch(): the page is closed"))?;
         let mut options = match given {
             Value::Object(given) => given.fields.borrow().clone(),
-            _ => Fields::new(),
+            _ => Fields::default(),
         };
         let or = |given: Option<Value>, own: Value| given.filter(|given| !given.is_nothing()).unwrap_or(own);
         let url = or(options.shift_remove("url"), self.request.url().into());
@@ -743,7 +752,7 @@ impl Route {
             implied = Some(type_of(&path));
             fs::read(&path).map_err(|error| Stop::error(format!("route.fulfill(): {}: {error}", path.display())))?
         } else if let Value::Undefined = body {
-            ask("body").await?.as_host::<Bytes>().map(|bytes| bytes.0.clone()).unwrap_or_default()
+            ask("body").await?.as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default()
         } else {
             content_of(&body)
         };
@@ -797,7 +806,7 @@ impl Route {
 /// The bytes of what a test sends: a text, a buffer, or anything else as JSON.
 fn content_of(value: &Value) -> Vec<u8> {
     match (value, value.as_host::<Bytes>()) {
-        (_, Some(bytes)) => bytes.0.clone(),
+        (_, Some(bytes)) => bytes.content().clone(),
         (Value::Text(text), _) => text.as_bytes().to_vec(),
         (other, _) => other.to_json().unwrap_or_default().to_string().into_bytes(),
     }

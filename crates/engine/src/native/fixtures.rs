@@ -23,10 +23,7 @@ use super::{
     settings, steps,
     value::{Fields, Flow, Local, Stop, Value},
 };
-use crate::{
-    plugins::{self, Need},
-    worker::BROWSER,
-};
+use crate::{plugins::Need, worker::BROWSER};
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
@@ -372,7 +369,7 @@ impl Pool {
 
     /// The fixtures called `names`, as the object a test function gets.
     pub async fn values(self: &Rc<Self>, world: &Rc<World>, names: &[Name], table: &Table, info: &Value) -> Flow<Value> {
-        let mut values = Fields::new();
+        let mut values = Fields::default();
         for name in names {
             let definition = &find(table, name)?;
             values.insert(Arc::clone(name), self.get(world, definition, table, info).await?);
@@ -430,7 +427,7 @@ impl Pool {
                 return Err(Stop::error(format!("the \"{}\" fixture belongs to a test and cannot be used here", item.name)));
             }
 
-            let mut needs = Fields::new();
+            let mut needs = Fields::default();
             for name in &item.needs {
                 // A fixture that asks for its own name gets the one it replaces.
                 let needed = match &item.previous {
@@ -586,10 +583,7 @@ fn of_fixture(name: &str) -> String {
 }
 
 fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {
-    known(table, name).ok_or_else(|| match plugins::not_here_yet(name) {
-        Some(why) => Stop::error(why),
-        None => Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")),
-    })
+    known(table, name).ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")))
 }
 
 thread_local! {

@@ -74,7 +74,7 @@ use std::{
 };
 
 use everytest_language::Expr;
-use everytest_protocol::mask::Mask;
+use everytest_protocol::mask::{Mask, names_a_secret};
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -134,6 +134,8 @@ struct World {
     /// The call whose answer the statement it is in does not use.
     unused: Cell<*const Expr>,
     is_answer_used: Cell<bool>,
+    /// What the tests want called when the worker ends.
+    at_exit: RefCell<Vec<Value>>,
 }
 
 impl World {
@@ -143,7 +145,8 @@ impl World {
         let mut mask = Mask::default();
         if let Value::Object(environment) = &self.environment {
             let fields = environment.fields.borrow();
-            let texts: Vec<_> = fields.iter().map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
+            let secrets = fields.iter().filter(|(name, _)| names_a_secret(name));
+            let texts: Vec<_> = secrets.map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
             mask.read_env(texts.iter().map(|(name, value)| (name, value)));
         }
         let mut shown = title.to_owned();
@@ -186,6 +189,7 @@ impl World {
             journal: RefCell::default(),
             unused: Cell::new(std::ptr::null()),
             is_answer_used: Cell::new(true),
+            at_exit: RefCell::default(),
         })
     }
 
@@ -280,6 +284,7 @@ pub fn launch(
         let line = Line {
             plugins: Arc::clone(&plugins),
             worker: id,
+            console: console.clone(),
             inbox: inbox.clone(),
             outbox: own,
             next: Cell::default(),

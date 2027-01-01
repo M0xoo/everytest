@@ -888,7 +888,7 @@ impl Host for Context {
                 }
                 "exposeBinding" | "exposeFunction" => {
                     let script = expose(&self.exposed, &world, &method, &arguments, &self.open_pages())?;
-                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).to_text());
+                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).label());
                     for page in self.open_pages() {
                         page.step(&world, title, "expose", params([("source", script.as_str().into())]), None).await?;
                     }
@@ -1049,7 +1049,7 @@ async fn change_routes(
         "unroute" => routes.remove(&url, &handler),
         _ => routes.clear(),
     }
-    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.to_text()) };
+    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.label()) };
     record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
         for page in context.open_pages() {
             page.hold_requests(world).await;
@@ -1170,7 +1170,7 @@ pub async fn slow_down(world: &World, kind: &str, method: &str) {
 pub fn options(value: Option<&Value>) -> Fields {
     match value {
         Some(Value::Object(object)) => object.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     }
 }
 
@@ -1261,8 +1261,18 @@ impl Page {
         [&self.routes, &self.context.routes]
     }
 
-    pub async fn read_response<T: serde::de::DeserializeOwned>(self: &Rc<Self>, world: &World, id: &str) -> Flow<T> {
-        let body = self.ask(world, "response_body", params([("id", id.into())]), None).await;
+    pub async fn read_response<T: serde::de::DeserializeOwned>(
+        self: &Rc<Self>,
+        world: &World,
+        id: &str,
+        is_step: bool,
+    ) -> Flow<T> {
+        const ACTION: &str = "response_body";
+        if !is_step {
+            let body = self.tell_plugin(world, ACTION, json!({ "id": id })).await?;
+            return parsed(body.as_ref()).map_err(|error| failed("reading a response", &error));
+        }
+        let body = self.ask(world, ACTION, params([("id", id.into())]), None).await;
         body.and_then(|body| parsed(body.as_ref())).map_err(|error| failed("reading a response", &error))
     }
 
@@ -1621,7 +1631,7 @@ impl Host for Page {
             if let Some(answer) = self.history.call(&world, &method, &first) {
                 return Ok(answer);
             }
-            let shown = first.to_text();
+            let shown = first.label();
             let given = options(Some(&first));
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
             let until = given.get("waitUntil").and_then(Value::to_json);
@@ -2150,7 +2160,7 @@ impl Host for Locator {
                 }
                 "page" => Value::Host(Rc::clone(&self.page) as _),
                 "all" => {
-                    let count = self.read(&world, "count", &Fields::new(), none()).await?;
+                    let count = self.read(&world, "count", &Fields::default(), none()).await?;
                     let count = super::builtins::index(&count).unwrap_or(0);
                     let each = |index| self.narrowed(json!({ "kind": "nth", "index": index }), &format!("nth({index})"));
                     Value::list((0..count).map(each).collect::<Flow<Vec<_>>>()?)
@@ -2269,7 +2279,7 @@ impl Host for Locator {
                 "getAttribute" => self.read(&world, &method, &second, params([("name", first.to_text().into())])).await?,
                 name if PROPERTIES.iter().any(|(method, _)| *method == name) => {
                     // These answer at once, whatever limit they are given.
-                    let given = if matches!(name, "isVisible" | "isHidden") { Fields::new() } else { own };
+                    let given = if matches!(name, "isVisible" | "isHidden") { Fields::default() } else { own };
                     self.read(&world, name, &given, none()).await?
                 }
                 "screenshot" => {

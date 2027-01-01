@@ -10,8 +10,8 @@ use std::{
 };
 
 use everytest_protocol::{
-    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, Phase, PluginError, Request, SECRET, SessionId, Typed, from_json,
-    read_frame, to_json, write_frame,
+    Destination, Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, Phase, PluginError, Request, SECRET, SessionId,
+    TYPING_INTO, Typed, from_json, read_frame, to_json, write_frame,
 };
 use serde::Deserialize;
 use tokio::{
@@ -27,6 +27,7 @@ use crate::{
     Error, hash,
     output::Console,
     plugin::{command, content, is_ours, locate},
+    starting,
     trust::{self, Named},
     worker::{Call, Outbox, ToWorker, WorkerId},
 };
@@ -37,7 +38,7 @@ const ENDS_WITHIN: Duration = Duration::from_secs(15);
 /// Who gets the answer to a request.
 enum Caller {
     Engine,
-    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing> },
+    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Box<Typing>>, console: Console },
 }
 
 /// What a worker in Node says about a call that types. Ours take care of that themselves.
@@ -70,7 +71,7 @@ impl Typing {
             // Its title does not say what is expected.
             return Some(typing);
         }
-        console.mask().hide(&typing.title, &typing.hidden);
+        console.mask().hide(&typing.title, &typing.hidden, (!typing.goes_on).then_some(&typing.text));
         if call.action.as_deref() == Some("key_up") {
             // Nobody is going to say where that was typed.
             console.mask().know(&typing.title, true);
@@ -94,6 +95,7 @@ impl Typing {
 struct Owner {
     worker: WorkerId,
     outbox: Outbox,
+    console: Console,
 }
 
 #[derive(Default)]
@@ -182,7 +184,7 @@ impl Plugins {
         }
     }
 
-    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: Option<&Console>) {
+    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: &Console) {
         match self.get(&call.plugin) {
             Ok(plugin) => plugin.send(call, worker, outbox, console),
             Err(error) => reply(outbox, call.id, Err(error), Vec::new()),
@@ -276,12 +278,8 @@ impl Plugin {
 
     fn run(name: &str, mut command: Command, executable: PathBuf, console: Console) -> Result<Arc<Self>, PluginError> {
         let built = modified(&executable);
-        let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| {
-            match not_here_yet(name).filter(|_| !executable.is_file()) {
-                Some(why) => PluginError::invalid(why),
-                None => PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())),
-            }
-        })?;
+        let mut process = starting::start(command.stdin(Stdio::piped()).stdout(Stdio::piped()))
+            .map_err(|e| PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())))?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };
@@ -318,8 +316,8 @@ impl Plugin {
         Some(self.name.clone())
     }
 
-    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: Option<&Console>) {
-        let typing = console.and_then(|console| Typing::of(&call, console));
+    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: &Console) {
+        let typing = Typing::of(&call, console).map(Box::new);
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
             return reply(outbox, call.id, Err(failure.clone()), Vec::new());
@@ -329,7 +327,8 @@ impl Plugin {
         {
             routes.sessions.remove(&session);
         }
-        let caller = Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method, typing };
+        let caller =
+            Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method, typing, console: console.clone() };
         self.request(&mut routes, caller, call.method, call.session, call.action, call.params);
     }
 
@@ -388,7 +387,7 @@ impl Plugin {
                 (None, result) => Ok(result),
             };
             match routes.callers.remove(&id) {
-                Some(Caller::Worker { worker, outbox, id, method, typing }) => {
+                Some(Caller::Worker { worker, outbox, id, method, typing, console }) => {
                     // The test may print it as soon as it has the answer.
                     match (&typing, &outcome) {
                         (Some(typing), Ok(answer)) => typing.went(answer.as_deref()),
@@ -405,7 +404,7 @@ impl Plugin {
                         && let Ok(session) = &outcome
                         && let Ok(session) = from_json(session.as_deref())
                     {
-                        routes.sessions.insert(session, Owner { worker, outbox: outbox.clone() });
+                        routes.sessions.insert(session, Owner { worker, outbox: outbox.clone(), console });
                     }
                     reply(&outbox, id, outcome, message.phases);
                 }
@@ -426,6 +425,12 @@ impl Plugin {
         } else if let (Some(session), Some(event)) = (message.session, message.event)
             && let Some(owner) = routes.sessions.get(&session)
         {
+            if event == TYPING_INTO {
+                if let Ok(into) = from_json::<Destination>(message.data.as_deref()) {
+                    owner.console.mask().found(&into.text, into.is_secret);
+                }
+                return;
+            }
             let _ = owner.outbox.send(ToWorker::Event { plugin: self.name.clone(), session, event, data: message.data });
         }
     }
@@ -486,15 +491,6 @@ fn installed(name: &str) -> PathBuf {
     let on_path = env::var_os("PATH").unwrap_or_default();
     let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));
     candidates.find(|path| path.is_file()).unwrap_or_else(|| file.into())
-}
-
-/// Why there is no such plugin, when it is one of ours that this system does not have yet.
-pub fn not_here_yet(name: &str) -> Option<&'static str> {
-    match name {
-        "chromium" if cfg!(windows) => Some("EveryTest cannot test web pages on Windows yet"),
-        "terminal" if cfg!(windows) => Some("EveryTest cannot test programs in a terminal on Windows yet"),
-        _ => None,
-    }
 }
 
 /// Whether there is a plugin by this name.

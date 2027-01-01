@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use everytest_protocol::machines::Wants;
+use everytest_protocol::machines::{Reach, Wants};
 use serde::{Deserialize, Serialize};
 
 use crate::{jobs::Running, story::Reason};
@@ -29,6 +29,9 @@ pub const CLOCK: &str = "/v1/clock";
 #[serde(rename_all = "camelCase")]
 pub struct About {
     pub version: String,
+    /// The oldest command that it takes.
+    #[serde(default)]
+    pub oldest: String,
     /// What `--on` calls this server.
     pub on: String,
     pub sign_in: Vec<Way>,
@@ -447,6 +450,66 @@ pub struct Runs {
     pub more: bool,
 }
 
+/// `GET /v1/accounts/{account}/tests?project=…&branch=…&test=…&runs=…`: how each test went in the last finished runs.
+#[derive(Serialize)]
+pub struct Tests {
+    /// The newest first.
+    pub runs: Vec<Run>,
+    pub tests: Vec<OverTime>,
+}
+
+#[derive(Serialize)]
+pub struct OverTime {
+    #[serde(flatten)]
+    pub name: Name,
+    /// One for each of the runs, `null` where it was not among the tests.
+    pub runs: Vec<Option<Outcome>>,
+}
+
+/// What a run says about one of its tests.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Went {
+    #[serde(flatten)]
+    pub name: Name,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Name {
+    pub test: String,
+    /// The project of the config, such as a browser.
+    pub project: String,
+    pub file: String,
+    pub line: u32,
+    pub titles: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Outcome {
+    pub verdict: Verdict,
+    /// Milliseconds of its last try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// In one line, also of a try that failed before it passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verdict {
+    Passed,
+    /// It failed first, and then passed.
+    Flaky,
+    Failed,
+    /// It failed, and the project says that this is fine for now.
+    Aside,
+    Skipped,
+    /// The run was over before it ended.
+    NotRun,
+}
+
 /// `GET /v1/accounts/{account}/fixes`: what the newest finished run of each project and branch says.
 #[derive(Serialize)]
 pub struct Fixes {
@@ -484,6 +547,16 @@ pub struct Tested {
     pub id: String,
     pub tests: usize,
     pub failing: usize,
+}
+
+/// How whoever began a run gets onto its machine.
+#[derive(Serialize)]
+pub struct OnMachine {
+    /// Whether it can be used. If not, ask again a moment later.
+    pub is_on: bool,
+    /// If there is none, all goes through the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
 }
 
 #[derive(Serialize, Deserialize)]

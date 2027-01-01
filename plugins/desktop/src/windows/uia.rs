@@ -12,13 +12,15 @@ use everytest_app_sdk::Area;
 use everytest_plugin_sdk::{PluginError, Result};
 use windows::{
     Win32::{
+        Foundation::{HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
             Variant::VARIANT,
         },
         UI::Accessibility::*,
     },
-    core::{BSTR, Interface, Ref, implement},
+    core::{BSTR, Interface, Ref, implement, w},
 };
 
 use super::window::{Window, area_of};
@@ -153,10 +155,38 @@ pub fn log(line: &str) {
     }
 }
 
+/// The looks of all tests of this session go one after the other.
+struct Turn(HANDLE);
+
+impl Turn {
+    fn wait() -> Option<Self> {
+        // The number of a handle that stays open.
+        static LOOKS: LazyLock<Option<isize>> = LazyLock::new(|| {
+            // SAFETY: makes or opens an object by its name.
+            unsafe { CreateMutexW(None, false, w!("Local\\everytest-desktop-look")) }.ok().map(|mutex| mutex.0 as isize)
+        });
+        if !std::env::temp_dir().join("turns").exists() {
+            return None;
+        }
+        let mutex = HANDLE(LOOKS.as_ref().copied()? as _);
+        // SAFETY: the handle stays open. An app that does not answer holds up the others only for this long.
+        let got = unsafe { WaitForSingleObject(mutex, 2_000) };
+        (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED).then(|| Self(mutex))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: this thread has it.
+        let _ = unsafe { ReleaseMutex(self.0) };
+    }
+}
+
 impl Node {
     /// A window with all that is in it.
     pub fn of(window: Window) -> Result<Option<Self>> {
         let Automation { client, everything } = automation()?;
+        let _turn = Turn::wait();
         // A window can go away at any time.
         Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self))
     }
@@ -174,6 +204,7 @@ impl Node {
     /// Itself with all that is in it by now.
     pub fn again(&self) -> Option<Self> {
         let everything = &automation().ok()?.everything;
+        let _turn = Turn::wait();
         element!(self.0.BuildUpdatedCache(everything)).ok().map(Self)
     }
 

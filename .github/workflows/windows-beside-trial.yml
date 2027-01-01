@@ -16,40 +16,34 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - run: ./build.ps1
         working-directory: examples/desktop/windows
-      - name: The table test beside a busy processor, and apart from its neighbour
+      - name: Looks in turns, and all at once as before
         shell: bash
         working-directory: examples/desktop/windows
         run: |
-          temp="$(cygpath "$TEMP")"; export everytest="$(cygpath -w "$PWD/../../../target/release/everytest.exe")"; ran=0
-          echo "processors: $NUMBER_OF_PROCESSORS"
-          # Runs everytest on the processors of a mask, 0 for all. What it starts stays on them too.
-          on() { mask=$1 name=$2 file=$3 powershell -NoProfile -Command 'if ($env:mask -ne "0") { (Get-Process -Id $PID).ProcessorAffinity = [int]$env:mask }; & $env:everytest check --no-session --workers=1 -g $env:name $env:file'; }
-          try() {
-            title=$1 own=$2 neighbour=$3; others=()
-            rm -f "$temp/looklog.txt" "$temp/stop"
-            case $neighbour in
-              nothing) ;;
-              spin*) for ((n = 0; n < ${neighbour#spin}; n++)); do (while [ ! -e "$temp/stop" ]; do :; done) & others+=($!); done ;;
-              *) (while [ ! -e "$temp/stop" ]; do on "$neighbour" scrolls order.spec.ts > /dev/null 2>&1; done) & others+=($!) ;;
-            esac
-            sleep 3
-            typeperf -sc 5 -si 1 '\System\Context Switches/sec' '\Processor(_Total)\% Processor Time' '\Processor(_Total)\% Privileged Time' '\System\Processor Queue Length' > "$temp/perf.txt" 2>&1 & perf=$!
-            for turn in 1 2 3; do
-              on "$own" 'chooses from a table' workbench.spec.ts > said 2>&1 || true
-              echo "$title: $(grep 'chooses from a table' said | head -1)"; if grep -q passed said; then ran=1; fi
+          temp="$(cygpath "$TEMP")"; everytest=../../../target/release/everytest.exe; ran=0
+          looks() {
+            for size in '[0-9]{3,}' '[0-9]{1,2}'; do
+              { grep -E " $size elements" "$temp/looklog.txt" || true; } | sed -E 's/.*look ([0-9]+) ms.*/\1/' | sort -n | awk -v size="$size" '{a[NR]=$1} END {print "   looks of", size, "elements:", NR, "median", a[int((NR+1)/2)], "largest", a[NR]}'
             done
-            touch "$temp/stop"; for other in "${others[@]}"; do wait $other || true; done; wait $perf || true
-            { grep -E ' 620 elements' "$temp/looklog.txt" || true; } | sed -E 's/.*look ([0-9]+) ms.*/\1/' | sort -n | awk '{a[NR]=$1} END {print "   looks at the table:", NR, "median", a[int((NR+1)/2)], "largest", a[NR]}'
-            grep -E '^"[0-9]' "$temp/perf.txt" || cat "$temp/perf.txt"
           }
-          for round in 1 2; do
-            echo "=== round $round"
-            try 'alone' 0 nothing
-            try 'alone, on two processors' 12 nothing
-            try 'beside 1 that only counts' 0 spin1
-            try 'beside 2 that only count' 0 spin2
-            try 'beside 4 that only count' 0 spin4
-            try 'beside another app' 0 0
-            try 'beside another app, each on two processors of its own' 12 3
-          done
+          for round in 1 2 3; do for turns in no yes; do
+            rm -f "$temp/turns"; if [ $turns = yes ]; then touch "$temp/turns"; fi
+            for beside in nothing scrolls; do
+              rm -f "$temp/looklog.txt" "$temp/stop"
+              if [ $beside != nothing ]; then
+                (while [ ! -e "$temp/stop" ]; do $everytest check --no-session --workers=1 -g "$beside" order.spec.ts 2>&1 | grep -E '[✓✗] ' >> "$temp/neighbour.txt" || true; done) & other=$!
+                sleep 3
+              fi
+              for turn in 1 2; do
+                $everytest check --no-session --workers=1 -g 'chooses from a table' workbench.spec.ts > said 2>&1 || true
+                echo "=== round $round, turns $turns, beside $beside: $(grep -E '[✓✗] ' said | head -1)"; if grep -q passed said; then ran=1; fi
+              done
+              touch "$temp/stop"; if [ $beside != nothing ]; then wait $other || true; sed 's/^/   beside it: /' "$temp/neighbour.txt"; rm -f "$temp/neighbour.txt"; fi
+              looks
+            done
+            rm -f "$temp/looklog.txt"
+            $everytest check --no-session > said 2>&1 || true
+            echo "=== round $round, turns $turns, all examples: $(grep -E '[0-9]+ passed' said)"; grep -E '[✓✗] ' said | sort -u
+            looks
+          done; done
           test $ran = 1

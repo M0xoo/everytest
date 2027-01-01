@@ -87,6 +87,9 @@ pub fn meant(
             "--reporter" if text == "spec" => meant.args.extend(["--reporter".into(), "list".into()]),
             "--component" => return Err(Error::Setup("component tests of Cypress are not supported yet".into())),
             "--no-exit" => return Err(Error::Setup("--no-exit is not supported: a run always ends".into())),
+            "--headless" if words.iter().any(|(one, _)| one == "--headed") => {
+                return Err(Error::Setup("give either --headed or --headless, not both".into()));
+            }
             // That is how it is here.
             "--e2e" | "--headless" | "--no-runner-ui" | "--posix-exit-codes" => {}
             "--port" | "--runner-ui" | "--reporter-options" => idle.push(name.as_str()),
@@ -205,7 +208,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be() {
-        for line in ["--component", "--no-exit", "--browser firefox", "-b /opt/chrome"] {
+        for line in ["--component", "--no-exit", "--browser firefox", "-b /opt/chrome", "--headed --headless"] {
             assert!(asked(line).is_err(), "{line}");
         }
     }

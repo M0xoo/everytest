@@ -143,3 +143,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.
+
+## Windows, and a window (`options/`)
+
+- On Windows `Cypress.spec.relative`, `projectRoot` and the folders are written with `\`, `absolute` and `relativeToCommonRoot` with `/`.
+  A page that is missing is named with `/` and without its drive.
+- `configFile` is what `--config-file` says, as it was typed.
+- `--headed` and `--headless` together are an error. With `--headed`, `Cypress.browser` says `isHeaded`.

@@ -35,6 +35,7 @@ const bundle = async (files) => {
   if (project.config.testingType === 'component') {
     components ??= await serveComponents(project, specFiles());
     Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base });
+    await components.add(files);
     return;
   }
   const wanted = files.filter((file) => !bundled.has(file));

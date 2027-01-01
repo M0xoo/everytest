@@ -173,7 +173,7 @@ curl https://tests.acme.com/v1/accounts/acme/keys \
 
 `TOKEN` is your own sign-in.
 
-For runs on [machines of the server](#machines-and-limits), it keeps the files of a project for 7 days after their last use. An owner can switch that off for each project.
+For runs on [machines of the server](#machines-and-limits), it keeps the files of a project for up to 7 days after their last use. An owner can switch that off for each project.
 
 ## Runs
 
@@ -278,7 +278,7 @@ everytest check --on everytest
 
 It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can only do that and reach the files of its project. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends; the command names that page when the run begins. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
 
-Each run has a new machine. So that not every file has to be sent each time, the server keeps the files of your project for the next one, and then only gets those whose content changed. Files that no run used for 7 days are removed, and all of them go with the project. Only runs of the same project can read them. What looks like a secret and is not in Git is never sent.
+Each run has a new machine. So that not every file has to be sent each time, the server keeps the files of your project for the next one, and then only gets those whose content changed. It keeps them for up to 7 days after their last use, and removes them with the project. Only runs of the same project can read them. What looks like a secret and is not in Git is never sent.
 
 An owner can switch this off for a project, which also removes what is kept. Each run then gets all files from your computer, as the first one does:
 
@@ -422,7 +422,7 @@ The credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_
 You make both yourself, and nobody else needs to reach them:
 
 - The table has the partition key `group` and the sort key `name`, both of them strings. Turn on its time to live for `expires`.
-- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing. Let another one delete what begins with `pack/` after 7 days: these are the files of projects. If the bucket keeps old versions, let it delete those of `pack/` after a day.
+- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing. Let another one delete what begins with `pack/` after 6 days: these are the files of projects, and the server removes them itself unless it is off. If the bucket keeps old versions, let it delete those of `pack/` after a day.
 - The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` and `s3:ListBucketVersions` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it, and `s3:DeleteObjectVersion` for `pack/*`, so that the files of a project leave no old versions.
 
 ## Versions

@@ -38,11 +38,11 @@ Resources:
             ExpirationInDays: 32
             NoncurrentVersionExpiration: { NoncurrentDays: 7 }
             AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
-          # The files of projects are kept for 7 days.
+          # The server removes the files of projects itself. This is for what it could not.
           - Id: files
             Status: Enabled
             Prefix: pack/
-            ExpirationInDays: 7
+            ExpirationInDays: 6
             NoncurrentVersionExpiration: { NoncurrentDays: 1 }
           - { Id: marks, Status: Enabled, ExpiredObjectDeleteMarker: true }
 

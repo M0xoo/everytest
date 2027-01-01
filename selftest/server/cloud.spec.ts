@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ask as s3 } from './aws';
+import { ask as s3, dynamo } from './aws';
 import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -129,6 +129,13 @@ test('reads them', async () => {
 function writeTexts(shop: Shop) {
   shop.write({ 'a.spec.ts': READS, ...Object.fromEntries(TEXTS.map((text, at) => [`in/${at}.txt`, text])) });
 }
+/** Does this in the file of SQLite. */
+function change(server: Server, sql: string) {
+  const script = `const store = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    store.exec('PRAGMA busy_timeout = 5000');
+    console.log(JSON.stringify(store.prepare(process.argv[2]).all()))`;
+  return JSON.parse(execFileSync('node', ['-e', script, join(server.folder, 'everytest.db'), sql], { encoding: 'utf8' }));
+}
 /** Whether all files came from the command, and what the tests read. */
 async function reads(shop: Shop, key: string) {
   const { exitCode, stdout, stderr } = await shop.check(key);
@@ -173,23 +180,43 @@ test('a project that keeps no files has none on the server, and its tests run', 
   expect((await reads(shop, key)).none).toBe(true);
 });
 
+test('the server itself removes files whose day has come', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  writeTexts(shop);
+  await reads(shop, key);
+  // As if it was the first day of 1970 plus one, and for all files of the project.
+  const files = `pack/${rosa.account}/shop/`;
+  const yml = readFileSync(join(cloud.folder, 'server.yml'), 'utf8');
+  const [, table] = /table: ([^,]+)/.exec(yml) ?? [];
+  const [, bucket] = /bucket: ([^,]+)/.exec(yml) ?? [];
+  const name = '00000001-' + 'a'.repeat(43);
+  if (table) await dynamo('PutItem', { TableName: table, Item: { group: { S: 'old-packs' }, name: { S: name }, value: { S: JSON.stringify(files) }, version: { N: '1' } } });
+  else change(cloud, `INSERT INTO entries (key, value, version) VALUES ('old-packs/${name}', '"${files}"', 1)`);
+  const left = async () =>
+    bucket
+      ? ((await s3('s3', 'GET', `/${bucket}?prefix=pack%2F&versions=`)).match(/<Key>/g) ?? []).length
+      : change(cloud, "SELECT name FROM files WHERE name LIKE 'pack/%'").length;
+  expect(await left()).toBeGreaterThan(0);
+  await cloud.stop();
+  await cloud.start();
+  await expect.poll(async () => (await request.post(`${cloud.address}/v1/clock`), await left()), { timeout: 30_000 }).toBe(0);
+  // The next run has to send them again, and is fine.
+  expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
+});
+
 test('files that no run used for 7 days are gone, and each day of use begins them anew', async ({ cloud, shop, shape, person, request }) => {
   test.skip(shape === 'aws', 'it changes the file of SQLite');
   const rosa = await enter(cloud, person, request, 'rosa');
   const key = await keyFor(rosa, 'shop');
   const DAY = 24 * 60 * 60;
-  const sql = (text: string) => {
-    const script = `const store = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
-      store.exec('PRAGMA busy_timeout = 5000');
-      console.log(JSON.stringify(store.prepare(process.argv[2]).all()))`;
-    return JSON.parse(execFileSync('node', ['-e', script, join(cloud.folder, 'everytest.db'), text], { encoding: 'utf8' }));
-  };
+  const sql = (text: string) => change(cloud, text);
   const kept = () => sql("SELECT name, expires FROM files WHERE name LIKE 'pack/%' ORDER BY name");
   writeTexts(shop);
   await reads(shop, key);
   const first = kept();
   expect(first.length).toBeGreaterThan(0);
-  for (const { expires } of first) expect(expires).toBeLessThanOrEqual(Date.now() / 1000 + 7 * DAY);
+  for (const { expires } of first) expect(expires).toBeLessThanOrEqual(Date.now() / 1000 + 6 * DAY);
   sql(`UPDATE entries SET value = json_set(value, '$.made', json_extract(value, '$.made') - ${2 * DAY}) WHERE key LIKE 'pack/%'`);
   expect((await reads(shop, key)).none).toBe(true);
   const second = kept();

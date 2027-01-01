@@ -15,12 +15,14 @@ use crate::{
     http::Refused,
     runs::SPARE,
     secret::random,
-    store::{changed, new},
+    store::{changed, new, removed},
 };
 
-/// How long they are kept after they were used last, in seconds.
-const KEPT: u64 = 7 * DAY;
+/// How long a machine gets them, in seconds. They are removed within the day after that, which makes the 7 that we promise.
+const KEPT: u64 = 6 * DAY;
 const DAY: u64 = 24 * 60 * 60;
+/// How many packs are removed in one step.
+const AT_ONCE: usize = 20;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Pack {
@@ -52,6 +54,11 @@ fn entry_key(account: &str, project: &str) -> String {
 /// What the names of its files begin with.
 fn files(account: &str, project: Option<&str>, name: &str) -> String {
     project.map_or_else(|| format!("pack/{account}/"), |project| format!("pack/{account}/{project}/{name}"))
+}
+
+/// Says on which day the files of a pack have to go. It is the same entry for each of them.
+fn old_key(day: u64, pack: &str) -> String {
+    format!("old-packs/{day:08}-{pack}")
 }
 
 fn is_name(name: &str) -> bool {
@@ -90,6 +97,9 @@ impl Accounts {
         let name = files(&key.account, Some(&key.project), &piece_name(pack, number)?);
         self.may_keep(key, run).await?;
         self.has_room(SPARE).await?;
+        // First, so that nothing stays whose end nobody knows.
+        let whose = files(&key.account, Some(&key.project), &format!("{pack}/"));
+        self.store.write(vec![new(old_key((now() + KEPT) / DAY + 1, pack), &whose, None)]).await?;
         self.store.keep(name, bytes, now() + KEPT).await?;
         self.still_keeps(key).await
     }
@@ -119,6 +129,20 @@ impl Accounts {
         self.still_keeps(key).await
     }
 
+    /// Removes the files whose day has come. Where others remove them, as a bucket does by its rules, they could be late.
+    pub async fn forget_old_packs(&self) -> Result<(), PluginError> {
+        let today = old_key(now() / DAY, "~");
+        for (name, old) in self.store.page::<String>("old-packs/", None, AT_ONCE).await? {
+            let key = format!("old-packs/{name}");
+            if key > today {
+                break;
+            }
+            self.store.erase(old.value).await?;
+            self.store.write(vec![removed(key, old.version)]).await?;
+        }
+        Ok(())
+    }
+
     async fn may_keep(&self, key: &KeyFor, run: &str) -> Result<(), Refused> {
         let known = self.own(key, run).await?;
         if !known.run.value.takes_more() {
@@ -140,7 +164,7 @@ impl Accounts {
     pub async fn forget_packs(&self, account: &str, project: Option<&str>) -> Result<(), PluginError> {
         let packs = self.store.list::<Kept>(&format!("pack/{account}/")).await?;
         for (name, pack) in packs.into_iter().filter(|(name, _)| project.is_none_or(|project| project == name)) {
-            self.store.write(vec![crate::store::removed(entry_key(account, &name), pack.version)]).await?;
+            self.store.write(vec![removed(entry_key(account, &name), pack.version)]).await?;
         }
         self.store.erase(files(account, project, "")).await
     }

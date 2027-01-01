@@ -1062,10 +1062,13 @@ async fn change_routes(
             routes.add(world, url.clone(), wanted, handler, super::builtins::index(&times));
         }
         "unroute" => routes.remove(&url, &handler),
-        _ => routes.clear(),
+        _ => {}
     }
     let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.label()) };
     record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
+        if method == "unrouteAll" {
+            routes.clear_as(&url.field("behavior")).await;
+        }
         for page in context.open_pages() {
             page.hold_requests(world).await?;
         }

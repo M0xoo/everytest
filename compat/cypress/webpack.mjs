@@ -205,7 +205,10 @@ export const serveWithWebpack = async (project, html) => {
       for (const { module, resolvedModule } of compilation.moduleGraph.getOutgoingConnections(one)) open.push(module, resolvedModule);
     }
     const paths = new Set();
-    for (const one of modules) one.addCacheDependencies?.(paths, new Set(), new Set(), new Set());
+    const taking = (take) => ({ add: take, addAll: (all) => [...all].forEach(take) });
+    const files = taking((path) => paths.add(path));
+    const others = taking(() => {});
+    for (const one of modules) one.addCacheDependencies?.(files, others, others, others);
     return [...paths].filter((path) => isAbsolute(path) && path !== spec.resource && !/[/\\]node_modules[/\\]/.test(path) && !path.startsWith(OURS));
   };
   const hasChanged = (path) => (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > began;

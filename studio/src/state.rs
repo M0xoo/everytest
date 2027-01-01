@@ -20,7 +20,9 @@ use rune::{AppHandle, FileDialogOptions, Image, ImageCache, TextEdit, Tx};
 use crate::{
     code::{self, Line},
     model::{Look, Status, Step, Test, about, short},
+    pages::Pages,
     past::{End, Folder, Past, Runs},
+    recorder::Recording,
     runner::{self, News, Run},
     saves,
     team::Team,
@@ -103,6 +105,8 @@ pub struct State {
     pub opened: Option<Opened>,
     openings: usize,
     pub team: Team,
+    pub pages: Pages,
+    pub recording: Option<Recording>,
     keeper: Option<Arc<dyn Runs>>,
     /// What the last run in this window calls itself.
     pub current: Option<String>,
@@ -127,6 +131,8 @@ pub struct State {
     is_stale: bool,
     /// Whether the chosen test runs once the tests are listed.
     then_runs: bool,
+    /// The file whose test is to be chosen once it is listed.
+    wants: Option<PathBuf>,
     has_failed: bool,
 
     pub find: TextEdit,
@@ -164,6 +170,8 @@ impl Default for State {
             opened: None,
             openings: 0,
             team: Team::default(),
+            pages: Pages::default(),
+            recording: None,
             keeper: None,
             current: None,
             run: None,
@@ -180,6 +188,7 @@ impl Default for State {
             wrote: None,
             is_stale: false,
             then_runs: false,
+            wants: None,
             has_failed: false,
             find: TextEdit::new(""),
             closed: HashSet::new(),
@@ -198,7 +207,7 @@ impl Default for State {
 }
 
 /// Where the folders that were open are noted.
-fn notes() -> Option<PathBuf> {
+pub fn notes() -> Option<PathBuf> {
     let home = env::home_dir()?;
     let folder = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
@@ -231,6 +240,7 @@ impl State {
     }
 
     pub fn open(&mut self, root: PathBuf) {
+        self.recording = None;
         self.show_mine();
         self.back_to_now();
         self.stop();
@@ -263,6 +273,16 @@ impl State {
         }
         self.root = Some(root);
         self.list();
+        // The plugins with pages are programs of their own, and tests start them themselves.
+        if self.handle.is_some() {
+            self.start_pages();
+        }
+    }
+
+    /// The folder of the project that is open, where its config is.
+    pub fn project_folder(&self) -> Option<&Path> {
+        let base = Some(&*self.base).filter(|base| !base.as_os_str().is_empty());
+        base.or(self.root.as_deref())
     }
 
     pub fn ask_for_folder(&mut self, tx: &mut Tx) {
@@ -276,6 +296,10 @@ impl State {
 
     /// Files changed, at these times, or are gone.
     fn saved(&mut self, files: &[(PathBuf, Option<SystemTime>)]) {
+        // A run would close the page that is being recorded.
+        if self.recording.is_some() {
+            return;
+        }
         let is_test = |state: &State, file: &Path| {
             let tests = state.opened.as_ref().map_or(&state.tests, |opened| &opened.now.tests);
             tests.iter().any(|test| test.listed.file == file)
@@ -309,6 +333,11 @@ impl State {
     }
 
     // --- earlier runs ---
+
+    /// What a file is called in the project.
+    pub fn name_of(&self, file: &Path) -> String {
+        file.strip_prefix(&self.base).unwrap_or(file).to_string_lossy().replace('\\', "/")
+    }
 
     fn swap(&mut self, shows: &mut Shows) {
         swap(&mut self.base, &mut shows.base);
@@ -540,6 +569,14 @@ impl State {
         tests.iter().any(|known| self.selected.as_ref() == Some(&known.listed.id))
     }
 
+    /// Opens the test that was just written to `file`, and runs it.
+    pub fn show_new(&mut self, file: &Path) {
+        let at = fs::metadata(file).and_then(|file| file.modified());
+        self.wrote = at.ok().map(|at| (file.to_owned(), at));
+        self.list();
+        (self.then_runs, self.wants) = (true, Some(file.to_owned()));
+    }
+
     pub fn stop(&mut self) {
         self.run = None;
         self.number += 1;
@@ -705,6 +742,12 @@ impl State {
     }
 
     fn choose_something(&mut self) {
+        if let Some(file) = self.wants.take()
+            && let Some(test) = self.tests.iter().find(|test| test.listed.file == file)
+        {
+            (self.project, self.selected) = (test.listed.project.clone(), Some(test.listed.id.clone()));
+            self.forget_place();
+        }
         if !self.tests.iter().any(|test| test.listed.project == self.project) {
             self.project = self.tests.first().map_or_else(String::new, |test| test.listed.project.clone());
         }

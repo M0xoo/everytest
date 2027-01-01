@@ -496,6 +496,10 @@ impl Tab {
         self.cdp.send(Some(session.as_ref().unwrap_or(&self.session)), method, params)
     }
 
+    pub fn is_followed(&self) -> bool {
+        self.state.borrow().is_followed
+    }
+
     /// Hears of every request from here on.
     pub async fn follow_requests(&self) -> Result<()> {
         if self.state.borrow().is_followed {

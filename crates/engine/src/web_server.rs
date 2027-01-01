@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs,
+    net::IpAddr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -36,6 +37,7 @@ use crate::{
     Error, Result,
     ground::Server,
     output::{Console, Output},
+    starting,
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -347,6 +349,19 @@ impl WebServer {
         Some(found)
     }
 
+    /// Its `host:port`, for a server that another machine reaches through this computer.
+    pub fn place(&self) -> Result<String> {
+        let Some(url) = &self.url else {
+            return Err(Error::Setup(format!("--app-here needs the `url` or `port` of `{}` in `webServer`", self.command)));
+        };
+        let place = address_of(url)?;
+        let host = place.rsplit_once(':').map_or("", |(host, _)| host).trim_matches(['[', ']']);
+        if host != "localhost" && !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+            return Err(Error::Setup(format!("--app-here shows only what runs on this computer, and {url} is not `localhost`")));
+        }
+        Ok(place)
+    }
+
     /// Starts the server and waits until it is ready; `None` when one already runs. `on` is what the user calls this
     /// machine, if it is not their own.
     pub async fn start(self, console: Console, color: bool, on: Option<String>) -> Result<Option<Running>> {
@@ -378,15 +393,15 @@ impl WebServer {
             };
             return Err(Error::Setup(format!("{address} is already in use{place}; {help}")));
         }
-        let mut process = shell(&self.command)
+        let mut command = shell(&self.command);
+        command
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
+            .stderr(Stdio::piped());
+        let mut process = starting::start(&mut command).map_err(Error::io(format!("cannot run `{}`", self.command)))?;
         let (ready, mut is_ready) = mpsc::unbounded_channel();
         let name = self.name.as_deref().unwrap_or("WebServer");
         let prefix = if color { format!("\x1b[2m[{name}]\x1b[22m ") } else { format!("[{name}] ") };
@@ -535,7 +550,7 @@ async fn accepts(address: &str) -> bool {
 }
 
 /// A name can stand for several places, of which the server may use only one.
-async fn connect(address: &str) -> Option<TcpStream> {
+pub async fn connect(address: &str) -> Option<TcpStream> {
     let mut tries = JoinSet::new();
     for place in lookup_host(address).await.ok()? {
         // Windows takes two seconds to find that a port of this computer is closed, and no time if it is open.
@@ -774,6 +789,16 @@ while True: listener.accept()";
                 }
             };
             assert!(timeout(Duration::from_secs(10), gone).await.is_ok(), "still there when stopped after {delay} ms");
+        }
+    }
+
+    #[test]
+    fn shows_another_machine_only_what_is_here() {
+        let place = |url: Option<&str>| WebServer { url: url.map(ToOwned::to_owned), ..WebServer::default() }.place();
+        assert_eq!(place(Some("http://localhost:3000/health")).unwrap(), "localhost:3000");
+        assert_eq!(place(Some("https://[::1]:3001")).unwrap(), "[::1]:3001");
+        for url in [None, Some("http://192.168.1.1:80"), Some("http://localhost.example.com:80")] {
+            assert!(place(url).is_err(), "{url:?}");
         }
     }
 

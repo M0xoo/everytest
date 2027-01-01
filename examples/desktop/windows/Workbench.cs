@@ -22,12 +22,22 @@ sealed class Workbench : Form {
         tree.Nodes.Add("Iron").Nodes.Add("Nails");
         tree.AfterSelect += delegate(object sender, TreeViewEventArgs e) { status.Text = "In " + e.Node.Text; };
 
-        var tools = new ListView { Name = "tools", Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+        var tools = new ListView { Name = "tools", Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, LabelEdit = true };
         tools.Columns.Add("Name", 150);
         tools.Columns.Add("Weight", 100);
-        for (var tool = 1; tool <= 200; tool++) tools.Items.Add(new ListViewItem(new[] { "Tool " + tool, tool + " g" }));
+        for (var tool = 1; tool <= 100; tool++) tools.Items.Add(new ListViewItem(new[] { "Tool " + tool, tool + " g" }));
         tools.SelectedIndexChanged += delegate { if (tools.SelectedItems.Count > 0) status.Text = "Chose " + tools.SelectedItems[0].Text; };
         tools.ColumnClick += delegate(object sender, ColumnClickEventArgs e) { status.Text = "Sorted by " + tools.Columns[e.Column].Text; };
+
+        tools.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.F2 && tools.SelectedItems.Count > 0) tools.SelectedItems[0].BeginEdit(); };
+        tools.AfterLabelEdit += delegate(object sender, LabelEditEventArgs e) { status.Text = "Renamed " + tools.Items[e.Item].Text + " to " + e.Label; };
+        var onTool = new ContextMenuStrip();
+        onTool.Items.Add("Lend out", null, delegate { status.Text = "Lent out " + (tools.SelectedItems.Count > 0 ? tools.SelectedItems[0].Text : "nothing"); });
+        tools.ContextMenuStrip = onTool;
+
+        var boxes = new ListView { Dock = DockStyle.Fill, View = View.List, CheckBoxes = true };
+        for (var tool = 1; tool <= 5; tool++) boxes.Items.Add("Tool " + tool);
+        boxes.ItemChecked += delegate(object sender, ItemCheckedEventArgs e) { if (e.Item.Checked) status.Text = "Packed " + e.Item.Text; };
 
         var inputs = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
         var oak = new RadioButton { Text = "Oak", Checked = true };
@@ -58,6 +68,7 @@ sealed class Workbench : Form {
         var tabs = new TabControl { Dock = DockStyle.Fill };
         tabs.TabPages.Add(Page("Folders", tree));
         tabs.TabPages.Add(Page("Tools", tools));
+        tabs.TabPages.Add(Page("Packing", boxes));
         tabs.TabPages.Add(Page("Inputs", inputs));
         tabs.TabPages.Add(Page("Tray", tray));
         Controls.Add(tabs);

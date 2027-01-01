@@ -3,13 +3,18 @@
 // reports, what tests write, and what a server of theirs wrote down.
 // usage: node compare.mjs <everytest binary> <machine> <folder with a config>…   (folders are named from the repository)
 // THERE is a command that runs a line of shell on the machine, if it is not one for ssh.
+// With MACHINES, a folder that machines.mjs wrote, the suites are shared between all machines in it. Then only what comes back is
+// compared, as no machine has everything.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { filmed } from './film.mjs';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
+const { MACHINES } = process.env;
+const several = MACHINES ? ['--workers', '1', '--machines', readFileSync(join(MACHINES, 'machines.yml'), 'utf8').split('\n').find(line => line.includes('linux:')).split(',').length] : [];
 const repository = resolve(import.meta.dirname, '../..');
 const plain = (text, ...projects) => projects.reduce((text, project) => text.replaceAll(project, '.'), text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
@@ -159,32 +164,48 @@ function contents(one = 'nothing', other = 'nothing') {
   return `    here:  ${left[index]?.slice(0, 300)}\n    there: ${right[index]?.slice(0, 300)}`;
 }
 
+/** The app under test, for machines that have their ports in common. */
+async function started(project) {
+  const app = spawn('node', ['server.mjs'], { cwd: project, stdio: 'inherit' });
+  const port = Number(readFileSync(globSync(join(project, '*.config.ts'))[0], 'utf8').match(/127\.0\.0\.1:(\d+)/)[1]);
+  const answers = () => new Promise(done => {
+    const socket = connect(port, '127.0.0.1', () => done(!!socket.end())).on('error', () => done(false));
+  });
+  while (!(await answers())) await new Promise(done => setTimeout(done, 50));
+  return app;
+}
+
 /** Runs the suite in a copy of `folder`, called `side`. */
 async function checked(folder, all, side, on) {
   const project = join(all, side, basename(folder));
   mkdirSync(dirname(project));
   cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
+  if (MACHINES) cpSync(MACHINES, project, { recursive: true });
   await run('git', ['init', '-q'], project);
+  const app = MACHINES && side === 'there' && existsSync(join(project, 'server.mjs')) && (await started(project));
   const began = performance.now();
   const { said, code } = await run(everytest, ['check', ...on, '--reporter=list,json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
   const seconds = ((performance.now() - began) / 1000).toFixed(1);
+  if (app) app.kill();
   const report = join(project, 'report.json');
   if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
   const found = existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map();
-  return { project, code, seconds, breaks: said.split('is lost').length - 1, found };
+  return { project, said, code, seconds, breaks: said.split('is lost').length - 1, found };
 }
 
 let differences = 0;
 for (const folder of folders) {
   const all = realpathSync(mkdtempSync('/tmp/et-compare-'));
   const here = await checked(folder, all, 'here', ['--no-session']);
-  const there = await checked(folder, all, 'there', ['--on', machine]);
+  const there = await checked(folder, all, 'there', ['--on', machine, ...several]);
+  const gone = MACHINES ? there.said.split('\n').filter(line => / is gone: /.test(line) && !existsSync(join(dirname(MACHINES), `${line.match(/(\S+) is gone: /)[1]}.gone`))) : [];
+  for (const line of gone) console.log(`did not take part to the end: ${line}`);
   const copy = join(all, 'machine');
-  const place = fetched(basename(folder), copy);
+  const places = MACHINES ? globSync(join(dirname(MACHINES), '*/everytest/*', basename(folder))) : [fetched(basename(folder), copy)];
   const mine = files(here.project, here.project);
   // Traces keep the paths of the machine.
-  const back = files(there.project, there.project, place);
-  const left = files(copy, place);
+  const back = files(there.project, there.project, ...places);
+  const left = MACHINES ? new Map(mine) : files(copy, ...places);
   // Only what was there before the run: what tests write has to be there too.
   const wasThere = name => existsSync(join(repository, folder, name));
   for (const name of [...mine.keys()].filter(name => !left.has(name) && wasThere(name))) {
@@ -198,6 +219,11 @@ for (const folder of folders) {
     if ((await run('git', ['check-ignore', '-q', name], there.project)).code) continue;
     console.log(`stays on the machine, as Git ignores it: ${name}`);
     back.set(name, left.get(name));
+  }
+  if (MACHINES) {
+    // The app hears all machines at once, so in another order.
+    const lines = content => content?.split('\n').sort().join('\n');
+    if (lines(back.get('heard.log')) === lines(mine.get('heard.log'))) back.set('heard.log', mine.get('heard.log'));
   }
   const late = new Set();
   for (const [name, { late: folders }] of [...here.found, ...there.found]) {
@@ -215,18 +241,26 @@ for (const folder of folders) {
   // What is not even the same in two runs here says nothing about the machine.
   const isAny = Object.values(kinds).some(found => found.size);
   const again = isAny ? await checked(folder, all, 'again', ['--no-session']) : here;
-  const shaky = new Set([
+  // One that did not even begin says nothing.
+  const shaky = new Set(!again.found.size ? [] : [
     ...differing(here.found, again.found, results).keys(),
     ...(isAny ? differing(mine, files(again.project, again.project), contents).keys() : []),
   ]);
-  let different = 0;
+  if (MACHINES && kinds.run.size) {
+    // What a test says may depend on those before it in its worker, of which other machines run some.
+    const titles = [...kinds.run.keys()].map(name => name.split(' › ').at(-2).replace(/[^\w ]/g, '.'));
+    const alone = await checked(folder, all, 'alone', ['--no-session', '--grep', titles.join('|')]);
+    for (const name of kinds.run.keys()) if (alone.found.has(name) && JSON.stringify(alone.found.get(name)) === JSON.stringify(there.found.get(name))) shaky.add(name);
+  }
+  let different = gone.length;
   for (const [kind, found] of Object.entries(kinds)) {
     for (const [name, how] of found) {
       if (!shaky.has(name)) different++;
-      console.log(`${shaky.has(name) ? 'differs in two runs here as well, ' : ''}${kind}: ${name}\n${how}`);
+      console.log(`${shaky.has(name) ? 'differs here as well, ' : ''}${kind}: ${name}\n${how}`);
     }
   }
-  if (!here.found.size || (here.code !== there.code && here.code === again.code)) different++;
+  if (!here.found.size || !again.found.size || (here.code !== there.code && here.code === again.code)) different++;
+  if (different) console.log(`what it said there:\n${there.said}`);
   const passed = [...here.found.values()].filter(({ status }) => status === 'passed').length;
   console.log(`${folder}: ${here.found.size} runs, ${mine.size} files, ${passed} passed here, ${different} differences, ${shaky.size} shaky, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
   differences += different;

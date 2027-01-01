@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { test, expect } from 'everytest';
 
 test('writes a note', async ({ desktop }) => {
@@ -24,7 +25,8 @@ test('checks, chooses and slides', async ({ desktop }) => {
   await expect(desktop.getByRole('checkbox', { name: 'Pinned' })).toBeChecked();
   await desktop.getByRole('combobox').click();
   await desktop.getByRole('menuitem', { name: 'Blue' }).click();
-  await expect(desktop.getByTestId('summary')).toHaveText('0 notes, blue, size 12');
+  // A click is done when the app has done it, so this does not wait.
+  expect(await desktop.getByTestId('summary').textContent()).toBe('0 notes, blue, size 12');
   await desktop.getByRole('slider').fill('20');
   await expect(desktop.getByTestId('summary')).toHaveText('0 notes, blue, size 20');
   await desktop.getByTestId('title').fill('Important');
@@ -61,6 +63,36 @@ test('starts over, tells what it wrote and has its picture taken', async ({ desk
   // the header of a PNG has its size: that of the window, and not of one that is never shown
   const [width, height] = [picture.readUInt32BE(16), picture.readUInt32BE(20)];
   expect(height / width).toBeCloseTo(512 / 420, 1);
+});
+
+test('films a part of a test, even while the app starts over', async ({ desktop }, info) => {
+  await desktop.startRecording();
+  await desktop.getByTestId('title').fill('Filmed');
+  await desktop.launch();
+  await desktop.getByTestId('title').fill('Filmed again');
+  const video = await desktop.stopRecording({ path: info.outputPath('part') });
+  expect(video).toBe(info.outputPath('part.webm'));
+  expect(fs.readFileSync(video, 'base64')).toMatch(/^GkXfo/);
+  await expect(desktop.stopRecording({ path: info.outputPath('part-2') })).rejects.toThrow('nothing is recorded');
+});
+
+test.describe('evidence', () => {
+  test.describe.configure({ mode: 'serial' });
+  test.use({ screenshot: 'on', video: 'on' });
+  let folder: string;
+
+  test('is left behind', async ({ desktop }, info) => {
+    folder = info.outputDir;
+    await desktop.getByTestId('title').fill('Evidence');
+    await desktop.stop();
+    await desktop.launch();
+    await expect(desktop.getByTestId('title')).toHaveValue('');
+  });
+
+  test('can be looked at', () => {
+    expect(fs.readFileSync(`${folder}/test-finished-1.png`, 'base64')).toMatch(/^iVBORw0KGgo/);
+    expect(fs.readFileSync(`${folder}/video.webm`, 'base64')).toMatch(/^GkXfo/);
+  });
 });
 
 test('notices a crash', async ({ desktop }) => {

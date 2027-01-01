@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
 const LIBRARIES = ['jquery', 'lodash', 'chai', 'sinon', 'bluebird', 'minimatch', 'buffer'];
-const PARTS = ['errors', 'events', 'core', 'page', 'elements', 'queries', 'assertions', 'control', 'matching', 'network', 'node', 'doubles', 'storage', 'actions', 'keyboard', 'tests', 'cypress', 'modules', 'origin', 'boot'];
+const PARTS = ['errors', 'events', 'core', 'page', 'elements', 'queries', 'accessible', 'assertions', 'control', 'matching', 'network', 'node', 'doubles', 'storage', 'actions', 'keyboard', 'tests', 'log', 'cypress', 'modules', 'origin', 'journal', 'component', 'boot'];
 
 const TAKE = `
 const taken = {};

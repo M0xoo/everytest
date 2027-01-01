@@ -60,6 +60,27 @@ for (const reporter of ['list', 'line', 'dot', 'github', 'json', 'junit']) {
   });
 }
 
+test('what the environment calls a secret is not in the files of a run or their names', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test, expect } from 'everytest';
+test.use({ trace: 'on' });
+test('signs in with ' + process.env.SHOP_TOKEN, () => {
+  console.log('it is ' + process.env.SHOP_TOKEN);
+  expect(process.env.SHOP_TOKEN).toBe('another');
+});`,
+  });
+  project.env.SHOP_TOKEN = SECRET;
+  const { said, exitCode } = await project.check();
+  expect(exitCode).toBe(1);
+  expect(said).toContain('signs in with •••');
+  expect(said).toContain('it is •••');
+  expect(said).not.toContain(SECRET);
+
+  const files = [...filesIn(project.at('.everytest')), ...filesIn(project.at('test-results'))];
+  expect(files.filter((path) => path.endsWith('.zip'))).toHaveLength(1);
+  expect(files.filter((path) => path.includes(SECRET) || read(path).includes(SECRET))).toEqual([]);
+});
+
 test('answers of the MCP server', async ({ project, terminal }) => {
   start(project);
   const call = (id: number, name: string, given: object) => ({ id, method: 'tools/call', params: { name, arguments: given } });

@@ -3,7 +3,7 @@ title: Write a storage
 description: Keep what a server of EveryTest knows in a place of your own, such as the database your company runs already.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A storage keeps the accounts, teams, projects, keys and runs of an [`everytest server`](/docs/server/), and its files, such as pictures. The one that comes with EveryTest writes all of it to an SQLite file. Yours can use any database that can change several entries together. A plugin can also be only for the [files](#only-the-files).
 
@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-storage.mjs file=check.json
 
 The first command writes one in JavaScript that uses a JSON file. The second one checks that it does all that a server needs, and names what is wrong. It writes only keys and files whose names begin with `everytest-plugin-check/`, and removes them at the end. Options come after the plugin, as `name=value`.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

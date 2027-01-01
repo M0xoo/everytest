@@ -5,7 +5,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::PoisonError,
+    sync::{Arc, PoisonError},
     time::{Duration, SystemTime},
 };
 
@@ -16,6 +16,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
+    task::AbortHandle,
     time::{Instant, sleep, timeout, timeout_at},
 };
 
@@ -24,7 +25,7 @@ use crate::{ahead, keys, permissions, screen, simctl};
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
 
-/// What would change the text that a test types, or make it wait.
+/// What would change the text that a test types, make it wait, or cover the page that it opens in Safari.
 const SETTINGS: &[(&str, &str, bool)] = &[
     ("com.apple.keyboard.preferences", "KeyboardAutocorrection", false),
     ("com.apple.keyboard.preferences", "KeyboardAutocapitalization", false),
@@ -35,6 +36,8 @@ const SETTINGS: &[(&str, &str, bool)] = &[
     ("com.apple.keyboard.preferences", "KeyboardPeriodShortcut", false),
     ("com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", true),
     ("com.apple.Accessibility", "ReduceMotionEnabled", true),
+    // For Safari alone: an app that is tested keeps its tips.
+    ("com.apple.mobilesafari", "com.apple.TipKit.HideAllTips", true),
 ];
 
 /// A swipe or a long text takes a while.
@@ -45,6 +48,16 @@ const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
 const TAKES_A_LINK: &str = "UIOpenURLAction";
 /// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
 const RECEIVED: &str = "Received action(s)";
+/// What WebKit logs when a page is asked for, and when it replaces the one before.
+const PAGE_STARTS: &str = "::didStartProvisionalLoadForFrame";
+const PAGE_COMES: &str = "::didCommitLoadForFrame";
+/// What it logs when a page is laid out, or will not be.
+const PAGE_IS_READY: &[&str] =
+    &["DidFirstLayoutForFrame", "::didFinishLoadForFrame", "::didFailLoadForFrame", "::processDidTerminate", "::close:"];
+/// How often the screen has to answer after that. The first frame comes a little later, and later on a slow Mac.
+const LOOKS_AT_A_PAGE: u32 = 2;
+/// How long the log is listened to after a link, for what becomes of its pages.
+const FOLLOWS_PAGES_FOR: Duration = Duration::from_secs(600);
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
@@ -74,6 +87,11 @@ pub struct Device {
     remark: std::sync::Mutex<Option<String>>,
     /// Where the switches were when it was last looked at.
     switches: std::sync::Mutex<Vec<Area>>,
+    /// The app that was in front then, and its elements that a web page shows.
+    on_a_page: std::sync::Mutex<(Option<u64>, screen::OnAPage)>,
+    pages: Arc<std::sync::Mutex<Pages>>,
+    /// Who reads the log for them.
+    reader: std::sync::Mutex<Option<AbortHandle>>,
     _lock: Option<Lock>,
 }
 
@@ -108,11 +126,54 @@ impl Way {
     }
 }
 
+/// What the log says about web pages, each with the process of its app. WebKit tells their elements before it lays them
+/// out, and loses every touch until the first frame after that is there.
+#[derive(Debug, Default, PartialEq)]
+struct Pages {
+    started: HashSet<(u64, u64)>,
+    waiting: HashSet<(u64, u64)>,
+    /// How many were laid out so far.
+    laid_out: u64,
+    /// How often the screen was looked at since the last one was.
+    looks: u32,
+}
+
+impl Pages {
+    /// Goes on with a line that the system logged.
+    fn follow(&mut self, line: &str) {
+        let Ok(line) = serde_json::from_str::<Value>(line) else { return };
+        let said = line["eventMessage"].as_str().unwrap_or_default();
+        let page = said.split_once("webPageID=").and_then(|(_, page)| page.split([',', ']']).next()?.parse().ok());
+        let (Some(app), Some(page)) = (line["processID"].as_u64(), page) else { return };
+        let page = (app, page);
+        if said.contains("isMainFrame=0") {
+            return;
+        }
+        if said.contains(PAGE_STARTS) {
+            self.started.insert(page);
+        } else if said.contains(PAGE_COMES) {
+            // A quick one is laid out before the log says that it came.
+            if self.started.remove(&page) {
+                self.waiting.insert(page);
+            }
+        } else if PAGE_IS_READY.iter().any(|ready| said.contains(ready)) {
+            // The end of the load before may come after the start of the next one.
+            if !said.contains("LoadForFrame") {
+                self.started.remove(&page);
+            }
+            self.waiting.remove(&page);
+            self.laid_out += 1;
+            self.looks = 0;
+        }
+    }
+}
+
 /// Listens to what the system logs about a link.
 pub struct Link<'a> {
     url: &'a str,
     pub way: Way,
-    _process: Child,
+    pages: Arc<std::sync::Mutex<Pages>>,
+    process: Child,
     said: Lines<BufReader<ChildStdout>>,
 }
 
@@ -125,6 +186,7 @@ impl Link<'_> {
             let line = line.map_err(PluginError::internal)?;
             let line = line.ok_or_else(|| PluginError::internal("the log of the simulator ended"))?;
             self.way.follow(&line, self.url);
+            self.pages.lock().unwrap_or_else(PoisonError::into_inner).follow(&line);
         }
         Ok(())
     }
@@ -274,6 +336,9 @@ impl Device {
             touched: std::sync::Mutex::default(),
             remark: std::sync::Mutex::default(),
             switches: std::sync::Mutex::default(),
+            on_a_page: std::sync::Mutex::default(),
+            pages: Arc::default(),
+            reader: std::sync::Mutex::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -284,6 +349,7 @@ impl Device {
     }
 
     pub async fn stop(&self) {
+        self.forget_pages();
         if let Some(mut helper) = self.helper.lock().await.take() {
             let _ = helper.process.kill().await;
         }
@@ -372,9 +438,15 @@ impl Device {
 
     /// Listens to what becomes of a link that is opened next, for at most `limit`.
     pub async fn follow<'a>(&self, url: &'a str, limit: Duration) -> Result<Link<'a>> {
-        let wanted = format!("eventMessage BEGINSWITH \"Opening URL (\" OR eventMessage CONTAINS \"{TAKES_A_LINK}\"");
+        self.forget_pages();
+        let of_pages = [PAGE_STARTS, PAGE_COMES].iter().chain(PAGE_IS_READY);
+        let of_pages = of_pages.map(|said| format!("eventMessage CONTAINS \"{said}\"")).collect::<Vec<_>>().join(" OR ");
+        let wanted = format!(
+            "eventMessage BEGINSWITH \"Opening URL (\" OR eventMessage CONTAINS \"{TAKES_A_LINK}\" \
+             OR (subsystem == \"com.apple.WebKit\" AND ({of_pages}))"
+        );
         // It ends by itself, too, as nothing else would end it if this process was killed.
-        let longest = format!("{}s", limit.as_secs() + 5);
+        let longest = format!("{}s", (limit + FOLLOWS_PAGES_FOR).as_secs());
         let stream = ["log", "stream", "--style", "ndjson", "--timeout", &longest, "--predicate", &wanted];
         let mut command = simctl::command(&["spawn", &self.udid]).await?;
         let mut process = command.args(stream).stderr(Stdio::null()).spawn().map_err(PluginError::internal)?;
@@ -384,7 +456,41 @@ impl Device {
         let first = timeout(limit, said.next_line()).await;
         let first = first.map_err(|_| PluginError::timeout("the log of the simulator did not open"))?;
         first.map_err(PluginError::internal)?.ok_or_else(|| PluginError::internal("the log of the simulator did not open"))?;
-        Ok(Link { url, way: Way::Unknown, _process: process, said })
+        Ok(Link { url, way: Way::Unknown, pages: self.pages.clone(), process, said })
+    }
+
+    /// Goes on listening to what becomes of the pages that were opened.
+    pub fn follow_pages(&self, link: Link<'_>) {
+        let Link { pages, process, mut said, .. } = link;
+        let reader = tokio::spawn(async move {
+            let _process = process;
+            while let Ok(Some(line)) = said.next_line().await {
+                pages.lock().unwrap_or_else(PoisonError::into_inner).follow(&line);
+            }
+            // What becomes of them now is not known.
+            *pages.lock().unwrap_or_else(PoisonError::into_inner) = Pages::default();
+        });
+        *self.reader.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader.abort_handle());
+    }
+
+    fn forget_pages(&self) {
+        if let Some(reader) = self.reader.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            reader.abort();
+        }
+        *self.pages.lock().unwrap_or_else(PoisonError::into_inner) = Pages::default();
+    }
+
+    /// Whether the finger is for a page that would not feel it yet.
+    fn is_too_early(&self, finger: &Finger) -> bool {
+        let on_a_page = self.on_a_page.lock().unwrap_or_else(PoisonError::into_inner);
+        let (app, elements) = &*on_a_page;
+        let is_for = |(index, area): &(usize, Area)| match finger.on {
+            Some(on) => on == *index,
+            None => finger.path.first().is_some_and(|(point, _)| area.has(*point)),
+        };
+        let pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_new = pages.laid_out > 0 && pages.looks < LOOKS_AT_A_PAGE;
+        (is_new || pages.waiting.iter().any(|(of, _)| Some(*of) == *app)) && elements.iter().any(is_for)
     }
 
     /// Deletes all that an app stored, by installing it anew.
@@ -542,7 +648,16 @@ async fn bundle_of(app: &Path) -> Result<String> {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        let screen = screen::screen(&self.see().await?);
+        let laid_out = self.pages.lock().unwrap_or_else(PoisonError::into_inner).laid_out;
+        let seen = self.see().await?;
+        {
+            let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+            if pages.laid_out == laid_out {
+                pages.looks = pages.looks.saturating_add(1);
+            }
+        }
+        let (screen, on_a_page) = screen::screen(&seen);
+        *self.on_a_page.lock().unwrap_or_else(PoisonError::into_inner) = (seen["pid"].as_u64(), on_a_page);
         let switches = screen.elements.iter().filter(|element| element.role == "switch").map(|element| element.area);
         *self.switches.lock().unwrap_or_else(PoisonError::into_inner) = switches.collect();
         Ok(screen)
@@ -553,6 +668,10 @@ impl Driver for Device {
     }
 
     async fn touch(&self, finger: &Finger) -> Result<bool> {
+        if self.is_too_early(finger) {
+            self.look().await?;
+            return Ok(false);
+        }
         self.touched();
         let asked = *self.asked_since.lock().await;
         if let Some(since) = asked {
@@ -706,6 +825,38 @@ mod tests {
         let step = |y: f64, at: u64| (Point { x: 5.0, y }, Duration::from_millis(at));
         let path = [step(400.0, 0), step(300.0, 10), step(200.0, 20), step(100.0, 30), step(100.0, 90)];
         assert_eq!(corners(&path).copied().collect::<Vec<_>>(), [path[0], path[3], path[4]]);
+    }
+
+    #[test]
+    fn follows_a_page_until_it_is_laid_out() {
+        let line = |app: u64, said: &str| json!({ "processID": app, "eventMessage": said }).to_string();
+        let of_page = |said: &str, is_main: u8| {
+            format!("0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::{said}: frameID=4, isMainFrame={is_main}")
+        };
+        let (start, commit) = (of_page("didStartProvisionalLoadForFrame", 1), of_page("didCommitLoadForFrame", 1));
+        let layout = "WebContent[9]: [webFrameID=4, webPageID=12] WebLocalFrameLoaderClient::dispatchDidReachLayoutMilestone: \
+                      dispatching DidFirstLayoutForFrame";
+        let waits = |log: &[String]| {
+            let mut pages = Pages::default();
+            log.iter().for_each(|line| pages.follow(line));
+            !pages.waiting.is_empty()
+        };
+        assert!(!waits(&["Filtering the log data".to_owned(), line(7, &start)]));
+        assert!(waits(&[line(7, &start), line(7, &commit)]));
+        assert!(!waits(&[line(7, &start), line(7, layout), line(7, &commit)]));
+        assert!(waits(&[line(7, &start), line(7, &of_page("didFinishLoadForFrame", 1)), line(7, &commit)]));
+        assert!(!waits(&[
+            line(7, &of_page("didStartProvisionalLoadForFrame", 0)),
+            line(7, &of_page("didCommitLoadForFrame", 0))
+        ]));
+        for ready in
+            [layout, &of_page("didFinishLoadForFrame", 1), "0x1 - [pageProxyID=11, webPageID=12, PID=9] WebPageProxy::close:"]
+        {
+            let other = ready.replace("webPageID=12", "webPageID=120");
+            let inner = of_page("didFinishLoadForFrame", 0);
+            assert!(waits(&[line(7, &start), line(7, &commit), line(8, ready), line(7, &other), line(7, &inner)]));
+            assert!(!waits(&[line(7, &start), line(7, &commit), line(7, ready)]));
+        }
     }
 
     #[test]

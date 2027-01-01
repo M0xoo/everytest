@@ -1,12 +1,15 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod agent;
 mod ci;
 mod fixture;
 mod format;
+mod machines;
 mod report;
 mod secrets;
 mod sign_in;
 mod storage;
+mod studio;
 
 use std::{
     env, fs,
@@ -20,6 +23,7 @@ use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
     connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
     from_json,
+    machines::{KIND as MACHINES, OFFER},
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -44,8 +48,20 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 9] =
-    [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, storage::KIND, storage::FILES, sign_in::KIND, ci::KIND];
+const KINDS: [&str; 12] = [
+    fixture::KIND,
+    format::KIND,
+    report::KIND,
+    secrets::KIND,
+    KIND,
+    storage::KIND,
+    storage::FILES,
+    sign_in::KIND,
+    ci::KIND,
+    studio::KIND,
+    agent::KIND,
+    MACHINES,
+];
 
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
@@ -59,6 +75,9 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         storage::FILES => include_str!("files.mjs"),
         sign_in::KIND => include_str!("sign_in.mjs"),
         ci::KIND => include_str!("ci.mjs"),
+        studio::KIND => include_str!("studio.mjs"),
+        agent::KIND => include_str!("agent.mjs"),
+        MACHINES => include_str!("machines.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
@@ -75,7 +94,8 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, example.replace("NAME", &name)));
     written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
     let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
-    let shown = shown.display();
+    // With `/` on Windows too: in the config, `\t` would be a tab.
+    let shown = shown.display().to_string().replace(std::path::MAIN_SEPARATOR, "/");
     if kind == fixture::KIND {
         println!(
             "  {shown} lets tests write and read the files of a folder. Change `actions` in it, and see whether it still works:\n"
@@ -135,6 +155,32 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} key=anything\n\n  Then name it in server.yml:\n");
         println!("    ci:\n      acme: {{ plugin: {shown}, key: {{ secret: CI_KEY }} }}");
+        return Ok(());
+    }
+    if kind == studio::KIND {
+        println!(
+            "  {shown} adds a page to Studio with the tickets of a JSON file, and a button that makes one for a failure. Change \
+             `pages`, `about` and `buttons` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} file=tickets.json\n\n  Then name it in the config:\n");
+        println!("    studio: [{{ plugin: '{shown}', file: 'tickets.json' }}],");
+        return Ok(());
+    }
+    if kind == agent::KIND {
+        println!(
+            "  {shown} is an agent: a command that reads its task from stdin. Change `work` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} run='your-agent'\n\n  Then have it repair a test that failed:\n");
+        println!("    everytest fix --agent {shown} --option run='your-agent'");
+        return Ok(());
+    }
+    if kind == MACHINES {
+        println!(
+            "  {shown} pretends that folders of this computer are machines. Change `start`, `stop`, `list` and `connect` in it, \
+             and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
+        println!("    machines: {{ plugin: {shown}, folder: machines }}");
         return Ok(());
     }
     if kind == report::KIND {
@@ -224,7 +270,7 @@ fn options_of(manifest: &Manifest) -> Checked {
 }
 
 /// Numbers, `true` and `false` are what they would be in a file, and everything else is a text.
-fn read_option(value: &str) -> Value {
+pub fn read_option(value: &str) -> Value {
     match serde_json::from_str(value) {
         Ok(read @ (Value::Number(_) | Value::Bool(_))) => read,
         _ => value.into(),
@@ -256,6 +302,14 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return sign_in::examine(&program, name, &Target { directory, options }).await;
     } else if is(ci::KIND) {
         return ci::examine(&program, name, &Target { directory, options }).await;
+    } else if is(studio::KIND) {
+        return studio::examine(&program, name, &Target { directory, options }, files).await;
+    } else if is(agent::KIND) {
+        return agent::examine(&program, name, &Target { directory, options }).await;
+    } else if is(MACHINES)
+        && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
+    {
+        return machines::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
@@ -265,8 +319,23 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
             KINDS[1..].join(", ")
         )));
     }
-    let names = options_of(manifest);
-    let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
+    let mut checks = Checks { are_fine: true };
+    checks.tell("says which options it has", options_of(manifest));
+    Ok(ways(plugin, &program, name, Target { directory, options }).await? && checks.are_fine)
+}
+
+/// Whether these options are those of a connection to one machine, for a plugin that can also give machines to a server.
+async fn is_one_machine(plugin: &Plugin, target: &Target) -> bool {
+    let Ok((session, _events)) = plugin.open(target).await else { return false };
+    let offer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(OFFER), &json!({}))).await;
+    plugin.tell(Method::Close, session);
+    matches!(offer, Ok(Err(error)) if error.code == ErrorCode::Unsupported)
+}
+
+/// The checks of a plugin that is a way to a machine.
+async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Result<bool> {
+    let options = target.options.clone();
+    let target = Arc::new(target);
     let opened = plugin.open(&*target).await;
     let (session, _events) =
         opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
@@ -287,7 +356,6 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         passed &= checked.is_ok();
         checked.is_ok()
     };
-    tell("says which options it has", names);
     tell("refuses an action it does not know", unknown_action(&way).await);
     tell("says what a program complained of, and how it ended", endings(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {

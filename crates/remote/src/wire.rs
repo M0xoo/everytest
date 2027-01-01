@@ -2,10 +2,12 @@
 
 use std::{io, path::PathBuf};
 
-use everytest_engine::Options;
+use everytest_engine::{Options, parts::Line};
 use everytest_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::tunnel::Piece;
 
 /// What the first line of an agent starts with, as shells may print before it.
 pub const GREETING: &str = "everytest-agent ";
@@ -21,6 +23,9 @@ const MOST: usize = 8 << 20;
 pub struct Hello {
     /// The names of the variables tests see there.
     pub variables: Vec<String>,
+    /// How many bytes are free there.
+    #[serde(default)]
+    pub room: Option<u64>,
 }
 
 /// Whose files are meant.
@@ -89,6 +94,10 @@ pub enum Order {
         bytes: usize,
         is_more: bool,
     },
+    /// Opens these ports there, on the machine alone. Answered with [`Answer::Open`].
+    Open(Vec<u16>),
+    /// Something of a connection to one of them.
+    App(Piece),
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
     Run {
         run: String,
@@ -97,6 +106,12 @@ pub enum Order {
         /// Who gets to know what happens in it, also when nobody here follows it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tells: Option<Tells>,
+    },
+    /// Adds to the list of what a run does, unless these lines came before. The first of them has the number `from`.
+    Tests {
+        run: String,
+        from: usize,
+        lines: Vec<Line>,
     },
     /// Tells about a run that was started.
     Follow {
@@ -141,6 +156,10 @@ pub enum Answer {
     Here(PathBuf),
     /// Another run uses the files.
     Waits {},
+    /// The ports are open, but `localhost` is something else for these, as its newer address was in use.
+    Open(Vec<u16>),
+    /// Something of a connection to one of them.
+    App(Piece),
     /// Which of the files are not there yet.
     Wants(Vec<usize>),
     /// The next [`everytest_engine::session::Reply`] of the run.
@@ -164,13 +183,19 @@ pub trait Frame: Serialize + DeserializeOwned {
 
 impl Frame for Order {
     fn bytes(&self) -> usize {
-        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+        match self {
+            Self::Content { bytes, .. } | Self::App(Piece::Said { bytes, .. }) => *bytes,
+            _ => 0,
+        }
     }
 }
 
 impl Frame for Answer {
     fn bytes(&self) -> usize {
-        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+        match self {
+            Self::Content { bytes, .. } | Self::App(Piece::Said { bytes, .. }) => *bytes,
+            _ => 0,
+        }
     }
 }
 

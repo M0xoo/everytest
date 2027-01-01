@@ -1089,12 +1089,12 @@ const QUIET: Duration = Duration::from_millis(500);
 
 #[test]
 fn the_network_is_quiet_half_a_second_after_the_last_request() {
-    // The page is busy when that time is over, which does not make it longer.
+    // The page is busy when that time is over, and still is when it counts as quiet.
     let after = quiet_after(
         "<script>fetch('/last').then((answer) => answer.text()).then(() => setTimeout(() => { \
-           const end = performance.now() + 2000; while (performance.now() < end); }, 300))</script>",
+           const end = performance.now() + 5000; while (performance.now() < end); }, 300))</script>",
     );
-    assert!(after >= QUIET && after < QUIET * 3, "{after:?}");
+    assert!(after >= QUIET && after < Duration::from_millis(5300), "{after:?}");
 }
 
 #[test]

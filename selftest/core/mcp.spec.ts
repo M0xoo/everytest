@@ -220,6 +220,7 @@ test('cancelling', async ({ client, project }) => {
 
 test('the docs', async ({ client }) => {
   expect((await client.call('read_docs', { page: 'terminal' })).text).toMatch(/terminal\.run[^]*- `submit` \(act\)/);
+  expect((await client.call('read_docs', { page: 'chromium' })).text).toMatch(/`page` sends them to the browser[^]*- `goto` \(act\)/);
   expect(await client.call('read_docs', { page: 'nothing' })).toMatchObject({
     text: expect.stringContaining('getting-started'),
     isError: true,
@@ -385,6 +386,7 @@ test('${name}', async ({ page }) => {
 });
 `])),
   });
+  const LATER = '<p>Wait</p><script>setTimeout(() => { document.body.innerHTML = "<button>Order</button>"; }, 9000)</script>';
   const ORDER = "await page.getByRole('button', { name: 'Order' }).click();";
 
   test('is told before its time is over, and the run goes on', async ({ client, project }) => {
@@ -405,8 +407,17 @@ test('${name}', async ({ page }) => {
   });
 
   test('may pass after all', async ({ client, project }) => {
-    write(project, 30_000, { later: ['<p>Wait</p><script>setTimeout(() => { document.body.innerHTML = "<button>Order</button>"; }, 9000)</script>', ORDER] });
+    write(project, 30_000, { later: [LATER, ORDER] });
     expect((await client.call('run_tests', { directory: 'stuck' })).text).toContain(HINT);
+    expect((await client.call('run_tests', { directory: 'stuck', go_on: true })).text).toContain('1 passed');
+  });
+
+  test('is told of a run in a sandbox too', async ({ client, project }) => {
+    project.write({ 'stuck/everytest.yml': 'sandbox:\n  env: { PLACE: sandbox }\n' });
+    write(project, 30_000, { later: [LATER, `if (process.env.PLACE !== 'sandbox') throw new Error('not in the sandbox');\n  ${ORDER}`] });
+    const { text } = await client.call('run_tests', { directory: 'stuck' });
+    expect(text).toMatch(/later\.spec\.ts:2 › later[^]*Order/);
+    expect(text).toContain(HINT);
     expect((await client.call('run_tests', { directory: 'stuck', go_on: true })).text).toContain('1 passed');
   });
 

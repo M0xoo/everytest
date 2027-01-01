@@ -64,7 +64,7 @@ export const readForTest = async ({ root }, { path, encoding, isGiven }) => {
     const buffer = await readFile(whole);
     if (isGiven && encoding === null) return inBytes(buffer);
     const text = buffer.toString(encoding ?? 'utf8');
-    return { value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
+    return { path: whole, value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
   } catch (error) {
     return error.code === 'ENOENT' ? { isMissing: true, path: whole } : { problem: error.message, path: whole };
   }
@@ -76,7 +76,7 @@ export const writeForTest = async ({ root }, { path, encoding, flag, text, bytes
     await mkdir(dirname(whole), { recursive: true });
     const what = bytes === undefined ? text : Buffer.from(bytes, 'base64');
     await (flag.startsWith('a') ? appendFile : writeFile)(whole, what, { encoding: encoding ?? undefined, flag });
-    return {};
+    return { path: whole };
   } catch (error) {
     return { problem: error.message, path: whole };
   }
@@ -153,6 +153,14 @@ export const whyNot = async (url, major) => {
   }
 };
 
+const readAsJson = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+};
+
 /** `jar` reads and keeps the cookies of the browser. */
 export const request = async (jar, userAgent, given) => {
   const started = Date.now();
@@ -193,6 +201,7 @@ export const request = async (jar, userAgent, given) => {
     const { location } = response.headers;
     const entry = { 'Request Headers': headers, 'Request URL': url.href, 'Request Body': typeof body === 'string' ? body : null, 'Response Headers': response.headers, 'Response Status': response.statusCode, 'Response Body': given.encoding === 'binary' ? null : text.toString() };
     all.push(entry);
+    if (/json/.test(given.body?.type)) entry['Response Body'] = readAsJson(entry['Response Body']);
     if (location && response.statusCode >= 300 && response.statusCode < 400 && given.followRedirect && turn < 20) {
       url = new URL(location, url);
       redirects.push(`${response.statusCode}: ${url.href}`);
@@ -201,7 +210,7 @@ export const request = async (jar, userAgent, given) => {
     }
     const status = response.statusCode;
     const result = {
-      allRequestResponses: all, headers: response.headers, status, statusText: STATUS_CODES[status] ?? response.statusMessage, isOkStatusCode: status >= 200 && status < 400, requestHeaders: headers, duration: Date.now() - started,
+      allRequestResponses: all, headers: response.headers, status, statusText: STATUS_CODES[status] ?? response.statusMessage, isOkStatusCode: status >= 200 && status < 400, requestHeaders: headers, ...(typeof body === 'string' && { requestBody: body }), duration: Date.now() - started,
       ...(redirects.length && { redirects }), ...(location && status >= 300 && status < 400 && { redirectedToUrl: new URL(location, url).href }),
     };
     if (given.encoding === null) return { ...result, bytes: text.toString('base64') };

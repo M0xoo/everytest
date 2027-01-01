@@ -85,7 +85,7 @@ It is a hint, not a verdict. The run goes on, and the step may pass. Your agent 
 - wait for the end, with `{ "go_on": true }`
 - mend the test or the app, and run it again. That stops the run, and so do `try_steps`, `failure` and `prove`
 
-There is no hint while the page changes, while a request is open, or while another test in the run gets on. Tests that run in Node, in a sandbox or on another machine have none, and neither do steps in a terminal or an app. Reports never mention it.
+There is no hint while the page changes, while a request is open, or while another test in the run gets on. Tests that run in Node have none, and neither do steps in a terminal or an app. Reports never mention it.
 
 ## Plugins that others wrote
 

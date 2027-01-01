@@ -69,6 +69,8 @@ const page = {
   /** Is told when the server sends the first visit of a test to another origin. */
   led: null,
   hasVisited: false,
+  /** Where the server sent a visit, for the log. */
+  redirects: [],
   /** Waits until the page has drawn once more, also when a test has stopped its clock. */
   nextFrame: () => new Promise((resolve) => requestAnimationFrame(resolve)),
 
@@ -123,6 +125,7 @@ const page = {
     win.prompt = () => null;
     win.addEventListener('beforeunload', (event) => {
       tell('window:before:unload', event);
+      pageInLog.leaves();
       // Nobody is there to answer the question whether to stay.
       event.stopImmediatePropagation();
       delete event.returnValue;
@@ -132,13 +135,17 @@ const page = {
       tell('window:unload', event);
       this.come();
     });
-    win.addEventListener('hashchange', () => this.moved(win));
-    win.addEventListener('popstate', () => this.moved(win));
+    win.addEventListener('hashchange', (event) => this.moved(win, 'hashchange', event));
+    win.addEventListener('popstate', (event) => {
+      // Another event tells of what is behind the `#`.
+      if (this.address?.split('#')[0] !== win.location.href.split('#')[0]) this.moved(win, 'popstate', event);
+    });
+    win.addEventListener('submit', (event) => pageInLog.sends(event));
     for (const name of ['pushState', 'replaceState']) {
       const own = win.history[name];
       win.history[name] = function (...given) {
         const result = own.apply(this, given);
-        page.moved(win);
+        page.moved(win, name, given);
         return result;
       };
     }
@@ -148,14 +155,15 @@ const page = {
     time.enter(win);
     tell('window:before:load', win);
     this.visiting?.onBeforeLoad?.call(state.context, win);
-    this.moved(win);
+    this.moved(win, 'page navigation event (before:load)');
   },
 
-  moved(win) {
+  moved(win, by, given) {
     if (this.address === win.location.href) return;
     this.address = win.location.href;
     if (!this.coming) journal.loaded(win);
     tell('url:changed', this.address);
+    pageInLog.moves(this.address, by, given);
   },
 
   /** Goes to where the application wanted to lead the whole tab. */
@@ -185,7 +193,8 @@ const page = {
     }
     if (isBridge) this.hasVisited = win !== null;
     if (win) {
-      this.moved(win);
+      this.moved(win, 'page navigation event (load)');
+      pageInLog.isThere();
       tell('window:load', win);
     }
     // What is visited while a page still tells that it is there takes its place in the history.
@@ -364,6 +373,8 @@ parent('visit', async function (url, options = {}) {
   const timeout = options.timeout ?? setting('pageLoadTimeout');
   const now = win?.location.href ?? 'about:blank';
   page.visiting = { onBeforeLoad: options.onBeforeLoad, timeout };
+  page.redirects = [];
+  let isLoaded = false;
   try {
     if (target.hash && now !== 'about:blank' && now.split('#')[0] === target.href.split('#')[0] && page.hasVisited) {
       win.location.hash = target.hash;
@@ -386,6 +397,7 @@ parent('visit', async function (url, options = {}) {
       else page.frame.src = target.href;
       await page.stable();
       if (isLed) return new Promise(() => {});
+      isLoaded = true;
       await checkLoaded(target.href, url, failOnStatusCode);
       if (!isAppHere()) {
         page.hasVisited = true;
@@ -398,6 +410,13 @@ parent('visit', async function (url, options = {}) {
     page.led = null;
   }
   page.hasVisited = true;
+  const { href } = page.window.location;
+  const wasLed = page.redirects.length > 0;
+  tellLater(this, {
+    address: target.href,
+    ...(isLoaded && { visit: { 'Resolved Url': href, ...(wasLed && { 'Original Url': target.href }), Redirects: page.redirects, 'Cookies Set': [] } }),
+    ...(wasLed && { words: `${url} -> ${page.redirects.join(' -> ')}` }),
+  });
   options.onLoad?.call(state.context, page.window);
   this.keeps = page.window;
   return page.window;
@@ -486,6 +505,7 @@ parent('viewport', async function (width, height) {
   if (typeof width !== 'number' || typeof height !== 'number' || Number.isNaN(width + height)) stop('`cy.viewport()` can only accept a string preset or a `width` and `height` as numbers.');
   if (width < 0 || height < 0) stop('`cy.viewport()` `width` and `height` must be at least 0px.');
   chosenSize = [width, height];
+  tellLater(this, { size: { Width: width, Height: height } });
   sizePage();
   tell('viewport:changed', { viewportWidth: width, viewportHeight: height });
   this.keeps = null;

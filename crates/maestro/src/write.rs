@@ -131,15 +131,20 @@ pub fn flow(documents: &[Node], name: &str, folder: &Path, free: &[String]) -> O
     let title = config.get("name").and_then(Node::text).unwrap_or(name);
     let tags = config.get("tags").map(Node::items).unwrap_or_default().iter().filter_map(Node::text);
     let tags: Vec<_> = tags.map(|tag| quoted(&format!("@{}", tag.trim_start_matches('@')))).collect();
+    let properties = config.get("properties").map(Node::entries).unwrap_or_default().iter();
+    let properties: Vec<_> = properties
+        .filter_map(|(name, value)| Some(format!("{{ type: {}, description: {} }}", quoted(name.text()?), quoted(value.text()?))))
+        .collect();
     writer.out.line(
         top,
         &format!(
             "export const declare = () => {{ const $platform = $platformFor({is_web}); $test.use($options($platform)); \
-             const $about = {{ tag: [{}] }}; \
+             const $about = {{ tag: [{}], annotation: [{}] }}; \
              if ($platform === \"ios\") $test({title}, $about, async ({{ ios }}) => run($begin(ios, $platform), $variables({file}))); \
              else if ($platform === \"web\") $test({title}, $about, async ({{ web }}) => run($begin(web, $platform), $variables({file}))); \
              else $test({title}, $about, async ({{ android }}) => run($begin(android, $platform), $variables({file}))); }};",
             tags.join(", "),
+            properties.join(", "),
             is_web = config.get("url").is_some() || app.text().is_some_and(|app| app.starts_with("http")),
             title = quoted(title),
             file = quoted(name),

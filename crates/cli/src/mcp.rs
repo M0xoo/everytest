@@ -98,6 +98,7 @@ const PAGES: &[(&str, &str)] = pages![
     "profile",
     "remote",
     "server",
+    "webhooks",
     "skill",
     "mcp",
     "extend",
@@ -268,6 +269,7 @@ struct ReadDocs {
     /// - profile
     /// - remote
     /// - server
+    /// - webhooks
     /// - skill
     /// - mcp
     /// - extend
@@ -501,7 +503,13 @@ impl Server {
             (None, Some(Ok(manifest))) => {
                 let Manifest { version, .. } = &manifest;
                 let head = format!("# {}, version {version}\n\nA plugin: {}.\n", asked.page, purpose(&asked.page, &manifest));
-                if manifest.kinds.is_empty() { format!("{head}\n{KINDS}{}", actions(&asked.page, &manifest)) } else { head }
+                match manifest.kinds.as_slice() {
+                    [] => format!("{head}\n{KINDS}{}", actions(&asked.page, &manifest)),
+                    kinds if kinds.iter().any(|kind| kind == BROWSER) => {
+                        format!("{head}\n{ASKED_BY_PAGE}{}", actions(&asked.page, &manifest))
+                    }
+                    _ => head,
+                }
             }
             (None, Some(Err(problem))) => return CallToolResult::error(vec![ContentBlock::text(problem)]),
             (None, None) => {
@@ -662,6 +670,11 @@ Each action is a method of the fixture. `act` does something and `read` answers 
 part, and the actions after it are about that. `expect` waits until something is so: `await expect(x).name(…)`, or `.not` before it.
 ";
 
+/// What [`actions`] are for a browser, for somebody who writes another one.
+const ASKED_BY_PAGE: &str = "\
+Tests do not call these actions: `page` sends them to the browser. Somebody who writes another browser has to answer them.
+";
+
 /// A test file with these steps.
 fn source(live: &Live, code: &str) -> String {
     if live.component {
@@ -731,6 +744,7 @@ async fn run(
     show: impl Fn(Output) + Send + Sync + 'static,
 ) -> Outcome<bool> {
     let directory = folder(directory)?;
+    options.hints = true;
     let sandbox = prepare(&directory, &mut options)?;
     if let Some(on) = on {
         let ending = match sandbox {
@@ -740,7 +754,7 @@ async fn run(
             }
             sandbox => {
                 let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
-                remote::check(&on, &on, &directory, options, given, None, &show).await?
+                remote::check(&on, remote::find(&on, &directory)?, &directory, options, given, None, &show).await?
             }
         };
         return Ok(ending == remote::Ending::Passed);
@@ -749,7 +763,6 @@ async fn run(
         let ending = sandbox.check(&directory, options, None, &show).await?;
         return Ok(ending == remote::Ending::Passed);
     }
-    options.hints = true;
     if env::var_os("CI").is_none() {
         match session::run(&directory, &options, &show).await {
             Ok(Some(outcome)) => return outcome,

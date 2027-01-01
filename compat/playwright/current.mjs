@@ -6,7 +6,7 @@ const steps = new AsyncLocalStorage();
 /** The real time; a test that is replayed sees the time of its first run. */
 export const now = Date.now;
 
-export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null };
+export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null, hookInfo: null, lastInfo: null };
 
 /** Milliseconds a call may take: its own limit, but never past the end of the test. */
 export function timeLeft(limit) {

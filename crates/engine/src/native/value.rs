@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     fmt::Write,
     ops::Deref,
@@ -250,6 +250,8 @@ pub struct ClassValue {
     pub scope: Rc<Scope>,
     pub statics: Rc<Object>,
     pub decorated: Decorated,
+    /// The same class in Node, if it extends one from there.
+    pub in_node: OnceCell<Rc<Remote>>,
 }
 
 type Body = dyn Fn(Rc<World>, Vec<Value>) -> Local<Flow<Value>>;

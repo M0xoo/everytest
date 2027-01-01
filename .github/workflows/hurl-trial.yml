@@ -6,30 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: 2-two-ms, ref: ef93476f1 }
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - run: |
-          git checkout -q ${{ matrix.ref }}; git log -1 --format='%H %s'
-          cargo build --release --locked -p everytest
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.name }}
-          path: target/release/everytest
-          retention-days: 14
   measure:
-    needs: build
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +22,10 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: builds
+          name: 2-two-ms
+          path: builds/2-two-ms
+          run-id: 53199601095
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: before
@@ -54,6 +34,7 @@ jobs:
       - run: |
           mv before/0-main builds/0-main; mv before/4-record builds/1-twenty-ms; mv before/5-record-ended builds/3-each-end; mv before/6-december builds/4-december
           chmod +x builds/*/everytest
+          ls builds/*
           lscpu | grep 'Model name'
           node bench/trial/ladder.mjs builds | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

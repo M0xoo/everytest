@@ -1,6 +1,6 @@
 // Command lines for `cypress run`, which mean the same to `everytest check`. They begin in the folder above.
 const ALL = ['--project', 'options', '--config-file', 'other.config.js'];
-const VARIABLES = 'both=line,word=a word,number=12,yes=true,no=false,empty=,address=http://localhost:4600/?a=1,list=[1,2],object={"a":1,"b":[2]}';
+const VARIABLES = 'both=said,word=a word,number=12,yes=true,no=false,empty=,address=http://localhost:4600/?a=1,list=[1,2],object={"a":1,"b":[2]}';
 
 export const lines = (version) => [
   [...ALL, '--headless', '--spec', 'options/cypress/e2e/a.cy.js', '--config', 'viewportWidth=800,viewportHeight=500,requestTimeout=1234', '--env', VARIABLES, ...(Number.parseInt(version, 10) >= 16 ? ['--expose', 'stage=test,level=3'] : [])],

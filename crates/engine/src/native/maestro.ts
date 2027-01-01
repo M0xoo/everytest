@@ -584,6 +584,8 @@ class Flow {
     const path = test.info().outputPath("before.png");
     do {
       await this.app.screenshot({ path });
+      // Two pictures can be quicker than what moves.
+      await pause(100);
       if ((await this.app.likeness({ path })) >= 99.995) break;
     } while (Date.now() < end);
     rmSync(path);

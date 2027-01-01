@@ -7,12 +7,13 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { name: 0-main, ref: 1de98dbee }
-          - { name: 1-git, ref: 8289ec658 }
-          - { name: 2-processors, ref: d6e07af07 }
-          - { name: 3-new-file, ref: 6ac63f772 }
+          - { name: 1-git, ref: 475171d4e }
+          - { name: 2-processors, ref: a8bd7eee2 }
+          - { name: 3-new-file, ref: 57a2c8057 }
           - { name: 4-record, ref: f4917ccb6 }
           - { name: 5-record-ended, ref: a3560bb96 }
           - { name: 6-december, ref: 540f1ad4 }
@@ -33,6 +34,7 @@ jobs:
           retention-days: 14
   measure:
     needs: build
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

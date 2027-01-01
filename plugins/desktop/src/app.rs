@@ -521,13 +521,14 @@ impl Driver for App {
                 let takes_text = matches!(&*known.role, "AXTextField" | "AXTextArea" | "AXComboBox");
                 let is_row = matches!(&*known.role, "AXRow" | "AXCell");
                 if takes_text {
-                    // That of a page may do something when it is clicked, such as open a calendar.
+                    // Some can be written to without ever having the focus.
+                    let has_focus = node.turn_on("AXFocused") && node.know().is_some_and(|known| known.is_focused);
+                    // That of a page may do something when it is clicked, such as open a calendar. Without the focus, it would
+                    // also choose all its text.
                     let is_of_page = nodes.iter().any(|node| is(node, "AXWebArea"));
                     if is_of_page && node.can("AXPress") && !node.perform("AXPress") {
                         mouse?.click(point, 1);
                     }
-                    // Some can be written to without ever having the focus.
-                    let has_focus = node.turn_on("AXFocused") && node.know().is_some_and(|known| known.is_focused);
                     return Ok((!has_focus).then(|| node.clone()));
                 }
                 if (node.can("AXPress") && node.perform("AXPress")) || (is_row && node.turn_on("AXSelected")) {

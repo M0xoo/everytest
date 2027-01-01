@@ -110,5 +110,5 @@ input::placeholder{color:var(--soft)}
  .intro .pic{order:-1}.printed{padding:18px;font-size:.8rem}
  .own .btn{justify-self:start}article h2{margin-top:46px}
 }
-@media(max-width:559px){.cards{grid-template-columns:minmax(0,1fr)}.card .pic,.card .printed{min-height:0}.card .pic img{height:150px}nav.top{gap:12px}.brand span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
-@media(max-width:380px){nav.top{gap:10px;font-size:1rem}.find,.theme{width:34px}}
+@media(max-width:559px){.cards{grid-template-columns:minmax(0,1fr)}.card .pic,.card .printed{min-height:0}.card .pic img{height:150px}nav.top{gap:0 12px}.brand span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+@media(max-width:380px){nav.top{gap:0 10px;font-size:1rem}.find,.theme{width:34px}}

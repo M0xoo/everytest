@@ -23,6 +23,9 @@ const MOST: usize = 8 << 20;
 pub struct Hello {
     /// The names of the variables tests see there.
     pub variables: Vec<String>,
+    /// How many bytes are free there.
+    #[serde(default)]
+    pub room: Option<u64>,
 }
 
 /// Whose files are meant.

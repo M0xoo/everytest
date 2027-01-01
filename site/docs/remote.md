@@ -33,6 +33,16 @@ Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
 EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
 
+See whether a machine is ready, before you run anything there:
+
+```sh
+everytest machine office
+```
+
+It says how fast each machine of the group answers, its system, its versions of EveryTest and Node, how much of its disk is free, and which runs go on there now. It sees only runs of the account you connect with. Like a first run, it sets up EveryTest there if this version is missing. It fails if one of the machines cannot be reached, so a script can ask it too.
+
+A run warns you as well when less than 1 GB is free there.
+
 ### A machine with another system
 
 From a Mac to a Linux machine, say, EveryTest needs its programs for that system. It downloads them once from the release of its own version, says so, and keeps them in `~/.cache/everytest/programs`.

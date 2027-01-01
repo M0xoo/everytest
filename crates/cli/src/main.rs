@@ -73,6 +73,12 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// See whether tests can run on another machine: how fast it answers, its versions, free disk and who uses it now
+    Machine {
+        /// What `--on` takes: a name in `machines.yml`, or an address such as `ssh://build-box`
+        #[arg(value_name = "NAME")]
+        on: String,
+    },
     /// Print what became of a run on the server that your team shares, and why, by the address of its page
     Show { address: String },
     /// Check everytest.yml and show what a run would do, without starting anything
@@ -532,6 +538,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
             Err(error) => Err(error),
         },
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
+        Command::Machine { on } => until_agreed(|| remote::look(&on, &directory)).await,
         Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory).await,
         Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),

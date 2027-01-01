@@ -29,6 +29,7 @@ use tokio::{
 
 use self::several::Part;
 use crate::{
+    about::too_little,
     agent::Act,
     files::{
         self, Draft, Pieces, entry, ignored, is_as_named, is_private, kind_here, kind_of, list, place, scripts_that_stay, stays,
@@ -853,6 +854,9 @@ impl<'s> Run<'s> {
             listing.entries.extend(self.last_runs());
         }
         let name = self.machine_name().to_owned();
+        if let Some(why) = self.link()?.hello.room.and_then(too_little) {
+            tell(show, format!("  ! {name}: {why}"));
+        }
         let root = self.root.clone();
         let entries = listing.entries;
         self.sent = entries.iter().map(|entry| (entry.path.clone(), entry.hash.clone())).collect();
@@ -1366,7 +1370,7 @@ impl<'s> Run<'s> {
 }
 
 /// Asks for the commands of all machines at once: another one may answer the next time, and in CI nobody can be asked.
-fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
+pub fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
     if env::var_os("CI").is_some() {
         return Ok(());
     }
@@ -1403,7 +1407,7 @@ fn names_word(text: &str, word: &str) -> bool {
 }
 
 /// Finds out how to start programs on a machine, once the user agreed to what that runs here.
-async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
+pub async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
     let folder = file.and_then(Path::parent).map(Path::to_owned).unwrap_or_else(|| env::current_dir().unwrap_or_default());
     match &machine.connection {
         Connection::Here(variables) => Ok(Way::Here(variables.clone())),

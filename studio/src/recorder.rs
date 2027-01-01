@@ -630,7 +630,7 @@ pub fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn view(state: &State, paint: Paint, recording: &Recording, wide: f32, high: f32, lights: f32) -> El {
+pub fn view(state: &State, paint: Paint, recording: &Recording, (wide, high): (f32, f32), ends: (f32, f32)) -> El {
     let beside = if recording.hides_code { 0.0 } else { CODE.min(wide * 0.4) };
     let stage_wide = wide - beside;
     let mut body = row().w_full().h(high - TOP).shrink();
@@ -650,7 +650,7 @@ pub fn view(state: &State, paint: Paint, recording: &Recording, wide: f32, high:
     if beside > 0.0 {
         body = body.child(lines(paint, recording, beside, high - TOP));
     }
-    let mut all = col().size(wide, high).child(bar(paint, recording, lights)).child(body);
+    let mut all = col().size(wide, high).child(bar(paint, recording, ends)).child(body);
     if let Some(problem) = &recording.problem {
         all = all.child(
             row()
@@ -723,7 +723,7 @@ fn terminal(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
     ))
 }
 
-fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
+fn bar(paint: Paint, recording: &Recording, (lights, right): (f32, f32)) -> El {
     let (name, example) =
         if recording.in_terminal { ("The command to run", "npm start") } else { ("The address of the page", "localhost:3000") };
     let mut kinds = row().gap(2.0).ml(8.0).shrink();
@@ -743,7 +743,7 @@ fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
         .w_full()
         .shrink()
         .pl(16.0f32.max(lights))
-        .pr(10.0)
+        .pr(right)
         .gap(8.0)
         .center_y()
         .window_drag()

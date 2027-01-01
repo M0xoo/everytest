@@ -240,6 +240,7 @@ fn main() {
         .color_scheme(ColorScheme::System)
         .titlebar(Titlebar::new(view::TOP).traffic_lights(16.0, 15.0))
         .settle_ready(Duration::from_secs(20), State::has_pictures);
+    let app = if cfg!(target_os = "macos") { app } else { app.centered() };
     let (handle, window) = (app.handle(), app.handle());
     let given = env::args().nth(1).filter(|given| !given.starts_with('-')).map(PathBuf::from);
     app.init(move || {

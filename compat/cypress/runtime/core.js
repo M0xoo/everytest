@@ -485,12 +485,12 @@ const runList = async (list, outer) => {
           else await runAction(command, list, at);
         });
       } catch (error) {
-        logAssertions(command);
+        endInLog(command, error);
         log?.failed(error);
         throw error;
       }
       log?.passed();
-      logAssertions(command);
+      endInLog(command);
       command.isDone = true;
       tell('command:end', command);
       const late = command.nested;

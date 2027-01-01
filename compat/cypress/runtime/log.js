@@ -94,9 +94,11 @@ const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}
   else endAssertion(said);
 };
 const endAssertion = ({ holds, ...said }) => logged({ ...said, state: holds ? 'passed' : 'failed', ended: true });
-const logAssertions = (command) => {
+/** Ends what was said and logged while a command ran. */
+const endInLog = (command, error) => {
   command.said?.forEach(endAssertion);
   command.said = null;
+  for (const log of command.logs ?? []) if (log.get('state') === 'pending') error ? log.error(error) : log.end();
 };
 
 const logDone = (name, message = '') => isLogHeard() && logged({ name, message, type: 'parent', instrument: 'command', event: false, state: 'passed', ended: true });
@@ -132,6 +134,15 @@ const logDouble = (double, kind) => {
   return double;
 };
 
+/** How many elements a command was about, and whether they are seen. */
+const seenBy = ({ name, args, chain, definition, subject }) => {
+  if (name === 'wrap') [subject] = args;
+  else if (name === 'invoke' || name === 'its') [subject] = chainOf(chain).length > 1 ? [subjectOf(chainOf(chain).slice(0, -1))] : [];
+  else if (!definition.isQuery || String(args[0]).startsWith('@')) return {};
+  else if (subject === null && name !== 'focused') return { numElements: 0 };
+  return isJQuery(subject) ? { numElements: subject.length, visible: isSeen(subject) } : {};
+};
+
 /** Tells who listens that a command begins, and answers how to tell its end. */
 const logCommand = (command, next) => {
   if (!isLogHeard()) return null;
@@ -140,14 +151,12 @@ const logCommand = (command, next) => {
     const alias = next?.name === 'as' && next.chain === command.chain ? next.args[0] : null;
     logged({ name: 'route', instrument: 'route', ...(alias && { alias, aliasType: 'primitive' }) });
   }
-  const close = (error) => command.logs?.forEach((log) => log.get('state') === 'pending' && (error ? log.error(error) : log.end()));
-  if (args.some((one) => isOptions(one) && one.log === false) || isAssertion(command)) return { passed: close, failed: close };
+  if (args.some((one) => isOptions(one) && one.log === false) || isAssertion(command)) return null;
   if (!(definition.isOwn || definition.isOverwritten) || UNSAID.includes(name)) {
     const before = failures;
     return {
-      passed: close,
+      passed() {},
       failed(error) {
-        close(error);
         // Nobody has said yet what failed.
         if (failures === before) logged({ name, message: inLog(args), type: command.isFirst ? 'parent' : 'child', instrument: 'command', event: false, state: 'failed', ended: true, error, err: error });
       },
@@ -157,7 +166,7 @@ const logCommand = (command, next) => {
   const about = {
     name, message: messageFor(command), type: typeFor(command), instrument: 'command', event: false, hidden: false, chainerId: command.chain, url: page.window?.location.href ?? '',
     timeout: command.extra.timeout ?? setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'), wallClockStartedAt: begun.toJSON(), createdAtTimestamp: begun.getTime(),
-    renderProps: () => ({}), consoleProps: () => ({ name, type: 'command', props: {} }),
+    testId: state.test?.id, testCurrentRetry: state.test?._currentRetry ?? 0, updatedAtTimestamp: begun.getTime(), renderProps: () => ({}), consoleProps: () => ({ name, type: 'command', props: {} }),
   };
   const before = about.type === 'child' && !definition.isQuery && !command.isFirst ? subjectOf(chainOf(command.chain)) : null;
   const elements = isElements(before) ? $(before).toArray() : [];
@@ -166,16 +175,13 @@ const logCommand = (command, next) => {
   if (name === 'within') groups.push(logs[0]);
   return {
     passed() {
-      const given = command.subject;
-      const seen = definition.isQuery && isJQuery(given) ? { numElements: given.length, visible: isSeen(given) } : {};
+      const seen = seenBy(command);
       for (const log of logs) log.set({ ...seen, state: 'passed', ended: true });
       endGroup(logs[0]);
-      close();
     },
     failed(error) {
       for (const log of logs) log.error(error);
       endGroup(logs[0]);
-      close(error);
     },
   };
 };

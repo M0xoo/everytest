@@ -23,6 +23,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `have.attr`, `have.prop`, `have.css` and `have.data` change the subject to the value if only a name is given. `have.property` does
   always.
 - What a `should` callback returns is ignored, and commands in it are refused.
+- After `should('not.exist')` the subject is `null` at once. What is asserted behind it in the same chain fails with "never found it".
 
 ## Finding (`queries.cy.js`)
 
@@ -159,6 +160,17 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.
+
+## What plugins hear (`log.cy.js`)
+
+Nothing is made for the log unless somebody listens to `log:added` or `log:changed`.
+
+- Each command is an entry, without those with `{ log: false }` and without `as`, `each`, `fixture`, `spread` and `then`. A `then` that throws is one.
+- An assertion is an entry of its own, with what it is about between `**`. Of those that are tried again only the last try is told. It is a `child` behind a command and a `parent` in a callback of `then`.
+- In `Cypress.log()` the name and the message that are not given are those of the command that runs. The entry ends with that command.
+- `click`, `dblclick` and `rightclick` with `multiple` are one entry for each element.
+- A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.
+- Not told by EveryTest: requests of the page (`request` with `event: true`), `page load`, `new url` and `form sub`, and what is inside `session`.
 
 ## Windows, and a window (`options/`)
 

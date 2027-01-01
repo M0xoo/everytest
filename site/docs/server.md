@@ -422,8 +422,8 @@ The credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_
 You make both yourself, and nobody else needs to reach them:
 
 - The table has the partition key `group` and the sort key `name`, both of them strings. Turn on its time to live for `expires`.
-- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing. Let another one delete what begins with `pack/` after 7 days: these are the files of projects. If the bucket keeps old versions, what was removed stays in them until a rule deletes those too.
-- The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
+- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing. Let another one delete what begins with `pack/` after 7 days: these are the files of projects. If the bucket keeps old versions, let it delete those of `pack/` after a day.
+- The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` and `s3:ListBucketVersions` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it, and `s3:DeleteObjectVersion` for `pack/*`, so that the files of a project leave no old versions.
 
 ## Versions
 

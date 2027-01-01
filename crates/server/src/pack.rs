@@ -114,7 +114,7 @@ impl Accounts {
             Some(kept.pack.name)
         };
         if let Some(old) = old {
-            self.store.drop(files(&key.account, Some(&key.project), &format!("{old}/"))).await?;
+            self.store.erase(files(&key.account, Some(&key.project), &format!("{old}/"))).await?;
         }
         self.still_keeps(key).await
     }
@@ -142,7 +142,7 @@ impl Accounts {
         for (name, pack) in packs.into_iter().filter(|(name, _)| project.is_none_or(|project| project == name)) {
             self.store.write(vec![crate::store::removed(entry_key(account, &name), pack.version)]).await?;
         }
-        self.store.drop(files(account, project, "")).await
+        self.store.erase(files(account, project, "")).await
     }
 }
 

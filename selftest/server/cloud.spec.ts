@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { ask as s3 } from './aws';
 import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -159,7 +160,12 @@ test('a project that keeps no files has none on the server, and its tests run', 
   };
   writeTexts(shop);
   await reads(shop, key);
+  const [, bucket] = /bucket: ([^,]+)/.exec(readFileSync(join(cloud.folder, 'server.yml'), 'utf8')) ?? [];
+  const versions = async () => ((await s3('s3', 'GET', `/${bucket}?prefix=pack%2F&versions=`)).match(/<Key>/g) ?? []).length;
+  if (bucket) expect(await versions()).toBeGreaterThan(0);
   await keeps(false);
+  // Not even an old version is left.
+  if (bucket) expect(await versions()).toBe(0);
   expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
   // Neither what was there before nor what came since.
   await keeps(true);

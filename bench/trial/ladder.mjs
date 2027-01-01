@@ -37,7 +37,7 @@ for (let round = 0; round <= ROUNDS; round++) {
     await fetch('http://127.0.0.1:4311/forget');
     writeFileSync(log, '');
     const began = performance.now();
-    const run = spawnSync('/usr/bin/time', ['-f', '%U %S %w %M', '-o', '/tmp/time', program, ...args], { cwd, env, stdio: 'ignore' });
+    const run = spawnSync('/usr/bin/time', ['-f', '%U %S %w %M', '-o', '/tmp/time', program, ...args], { cwd, env: tool.endsWith('no-git') ? { ...env, PATH: effects } : env, stdio: 'ignore' });
     const wall = performance.now() - began;
     if (run.status) { isBad = true; console.log(`${tool} failed in ${j}`); continue; }
     const [user, system, waits, memory] = readFileSync('/tmp/time', 'utf8').trim().split(' ').map(Number);

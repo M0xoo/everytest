@@ -35,7 +35,7 @@ mod web_server;
 mod worker;
 mod zip;
 
-use std::fmt::Write;
+use std::{fmt::Write, sync::LazyLock, thread::available_parallelism};
 
 use everytest_protocol::mask::Mask;
 
@@ -58,6 +58,12 @@ pub const VERSION: &str = match option_env!("EVERYTEST_RELEASE") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
+
+/// How many processors there are for us. To find out takes Linux ten files each time.
+fn processors() -> usize {
+    static COUNT: LazyLock<usize> = LazyLock::new(|| available_parallelism().map_or(1, usize::from));
+    *COUNT
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

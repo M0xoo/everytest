@@ -7,7 +7,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
-    thread::available_parallelism,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -24,6 +23,7 @@ use crate::{
     pages,
     parts::{self, Given},
     plugins::{Need, Plugins},
+    processors,
     report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
     runtime,
     schedule::{Group, Left, Queue, Schedule},
@@ -1212,7 +1212,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
 }
 
 pub fn worker_count(asked: Option<&str>) -> Result<usize> {
-    let processors = available_parallelism().map_or(1, usize::from);
+    let processors = processors();
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
         Some(share) => share.parse::<usize>().map(|share| processors * share / 100),

@@ -53,7 +53,7 @@ describe('a part of an app', () => {
 
 describe('what Next.js gives', () => {
   it('words of the config and of .env', () => {
-    note('words', [process.env.OF_THE_CONFIG, process.env.NEXT_PUBLIC_OPEN, process.env.NEXT_PUBLIC_KIND, process.env.KEPT_BACK, process.env.NODE_ENV]);
+    note('words', [process.env.OF_THE_CONFIG, process.env.PHASE, process.env.NEXT_PUBLIC_OPEN, process.env.NEXT_PUBLIC_KIND, process.env.KEPT_BACK, process.env.NODE_ENV]);
     note('built', __BUILT__);
     note('react', version);
   });
@@ -61,6 +61,9 @@ describe('what Next.js gives', () => {
     note('red', red);
     cy.mount(<Image src={red} alt="red" />);
     html('html');
+    cy.wait(200);
+    cy.get('img').then(($one) => note('width', ($one[0] as HTMLImageElement).naturalWidth));
+    cy.request({ url: red.src, failOnStatusCode: false }).then(({ status }) => note('status', status));
   });
   it('a picture of the public folder', () => {
     cy.mount(<Image src="/red.svg" alt="red" width={20} height={10} unoptimized />);

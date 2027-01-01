@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { majorOf } from './components.mjs';
 
 /** They reload a page, write for the server, or look for the pages of an app. */
-const NOT_OURS = ['BuildManifestPlugin', 'ClientReferenceManifestPlugin', 'CopyFilePlugin', 'EvalSourceMapDevToolPlugin', 'HotModuleReplacementPlugin', 'MemoryWithGcCachePlugin', 'NextFontManifestPlugin', 'NextJsRequireCacheHotReloader', 'ProfilingPlugin', 'ReactFreshWebpackPlugin', 'ReactLoadablePlugin'];
+const NOT_OURS = ['BuildManifestPlugin', 'ClientReferenceManifestPlugin', 'CopyFilePlugin', 'EvalSourceMapDevToolPlugin', 'HotModuleReplacementPlugin', 'MemoryWithGcCachePlugin', 'NextFontManifestPlugin', 'NextJsRequireCacheHotReloader', 'ReactFreshWebpackPlugin', 'ReactLoadablePlugin'];
 
 /** The rules without what refreshes a page, and with styles for the whole page wherever they are imported. */
 const rulesOf = (rules) =>
@@ -23,15 +23,16 @@ const rulesOf = (rules) =>
 export const nextConfigOf = async (root, { webpackConfig }) => {
   const major = majorOf(root, 'next');
   if (!major) throw new Error(`the component tests of ${root} are of Next.js, and it is not installed there`);
-  if (major < 15) throw new Error(`component tests with Next.js ${major} are not supported, only with 15 and newer`);
+  if (major < 14) throw new Error(`component tests with Next.js ${major} are not supported, only with 14 and newer`);
   if (webpackConfig) throw new Error('component tests of Next.js with a `webpackConfig` of their own are not supported yet, only with the one in next.config');
   process.env.NODE_ENV ??= 'development';
   const load = createRequire(join(root, 'package.json'));
-  const { COMPILER_NAMES, PHASE_DEVELOPMENT_SERVER } = load('next/dist/shared/lib/constants');
+  const { COMPILER_NAMES } = load('next/dist/shared/lib/constants');
   const { default: loadConfig } = load('next/dist/server/config');
   const { default: make, loadProjectInfo } = load('next/dist/build/webpack-config');
   const { findPagesDir } = load('next/dist/lib/find-pages-dir');
-  const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, root);
+  // With Cypress it is no phase of Next.js, so `.env.development` is not read.
+  const config = await loadConfig('development', root);
   await load('next/dist/build/swc').loadBindings();
   const own = await make(root, {
     ...(await loadProjectInfo({ dir: root, config, dev: true })),
@@ -56,6 +57,6 @@ export const nextConfigOf = async (root, { webpackConfig }) => {
       plugins: own.plugins.filter((plugin) => !NOT_OURS.includes(plugin?.constructor.name)),
     },
     path: ['js', 'mjs', 'ts', 'mts'].map((end) => join(root, `next.config.${end}`)).find(existsSync),
-    webpack: load('next/dist/shared/lib/get-webpack-bundler').default(),
+    webpack: load('next/dist/compiled/webpack/webpack').webpack,
   };
 };

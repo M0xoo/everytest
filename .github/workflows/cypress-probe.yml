@@ -50,13 +50,15 @@ jobs:
           process.env.FACTS = `${out}.facts`; process.env.EFFECTS = `${out}.effects`;
           begin(process.env.EFFECTS);
           const close = await serve([4600, 4601]);
-          const result = await createRequire(import.meta.url)('cypress').run({ project: 'next', testingType: 'component', browser: process.env.BROWSER });
+          const cypress = createRequire(import.meta.url)('cypress');
+          const results = [];
+          for (const configFile of ['cypress.config.ts', 'given.config.ts']) results.push(await cypress.run({ project: 'next', configFile, testingType: 'component', browser: process.env.BROWSER }));
           close();
-          const tests = (result.runs ?? []).flatMap(({ spec, error, tests }) => [...(error ? [[spec.name, 'broken', error]] : []), ...tests.map((one) => [`${spec.name} ${one.title.join(' ')}`, one.state, one.displayError, one.duration])]);
+          const tests = results.flatMap(({ runs }) => runs ?? []).flatMap(({ spec, error, tests }) => [...(error ? [[spec.name, 'broken', error]] : []), ...tests.map((one) => [`${spec.name} ${one.title.join(' ')}`, one.state, one.displayError, one.duration])]);
           const seen = existsSync(process.env.FACTS) ? readFileSync(process.env.FACTS, 'utf8').trim().split('\n').map((one) => JSON.parse(one)) : [];
-          writeFileSync(out, JSON.stringify({ message: result.message, tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
+          writeFileSync(out, JSON.stringify({ message: results.map(({ message }) => message), tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
           X
-          for n in 1 2; do xvfb-run -a node probe-next.mjs "$RUNNER_TEMP/probe-$n.json" 2>&1 | tee "$RUNNER_TEMP/probe-$n.txt" | tail -60; done
+          for n in 1; do xvfb-run -a node probe-next.mjs "$RUNNER_TEMP/probe-$n.json" 2>&1 | tee "$RUNNER_TEMP/probe-$n.txt" | tail -60; done
           git status --short next; ls -A next
         env:
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}

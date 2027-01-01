@@ -22,7 +22,7 @@ use everytest_protocol::{
     machines::Wants,
 };
 use everytest_remote::{Telling, Tells};
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
     fs,
@@ -468,7 +468,9 @@ impl Sending {
         let refusal =
             serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
         let refusal = format!("{address}: {refusal}{hint}");
-        Err(if status.is_client_error() { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
+        // 429: AWS Lambda has no place for the server at this moment.
+        let is_refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+        Err(if is_refused { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
     }
 }
 

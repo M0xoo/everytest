@@ -14,6 +14,7 @@ use everytest_protocol::event::{Event, Shown};
 use rune::{TextEdit, Tx};
 
 use crate::{
+    history::History,
     model::Look,
     past::{self, End, Past},
     runner::News,
@@ -27,6 +28,7 @@ pub enum Page {
     #[default]
     Runs,
     Fixes,
+    Tests,
 }
 
 /// What a list to choose from is about.
@@ -62,6 +64,7 @@ pub struct Team {
     pub only: Only,
     pub problem: Option<Problem>,
     pub story: Option<Story>,
+    pub history: History,
     /// Which question the newest is, as answers to others are too late.
     asked: u64,
     is_asking: bool,
@@ -355,6 +358,7 @@ impl State {
         self.team.only = Only::default();
         self.team.fixes = Fixes::default();
         self.team.branches.clear();
+        self.team.history = History::default();
         self.forget_team();
     }
 
@@ -413,10 +417,12 @@ impl State {
         if self.team.story.is_none() {
             self.choose_first();
         }
+        self.ask_history();
     }
 
     pub fn choose_first(&mut self) {
         let first = match self.team.page {
+            Page::Tests => return,
             Page::Runs => self
                 .team
                 .found()
@@ -434,6 +440,7 @@ impl State {
     pub fn step_through_team(&mut self, is_down: bool) {
         let story = self.team.story.as_ref();
         let (all, at): (Vec<_>, _) = match self.team.page {
+            Page::Tests => return self.step_through_tests(is_down),
             Page::Runs => {
                 // As they are shown: those that go on come first.
                 let (going_on, over): (Vec<_>, Vec<_>) = self.team.found().partition(|run| run.state.goes_on());
@@ -602,6 +609,9 @@ impl State {
 
     /// Opens the run that is told about, at its failure.
     pub fn open_team_run(&mut self) {
+        if self.team.page == Page::Tests {
+            return self.open_last_of_test();
+        }
         let (Some(place), Some(story)) = (self.team.here(), &self.team.story) else { return };
         let Some(past) = self.team.told().map(Run::past) else { return };
         let test = story.failure().map(|failure| failure.test.clone());

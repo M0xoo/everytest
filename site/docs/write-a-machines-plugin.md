@@ -48,7 +48,7 @@ Then `open` has the folder of `server.yml`, or with `plugin check` the one you a
 
 Without `machine` among the options, the session is the place that has the machines. It gets a `call` with one of these five:
 
-| `action` | `params` | `result` |
+| Action | It gets in `params` | It answers in `result` |
 |---|---|---|
 | `offer` | None | What a machine has if nobody wishes something else, and the most it can cost: `processors`, `memory` in GB, `start` in dollars for each start, `minute` in dollars for each minute, and `least`, the seconds that are paid for at least. Can also have `problems`, a list of texts: what keeps machines from starting right now, for the log and for `everytest server check` |
 | `start` | `owner`, `name`, `seconds`, `wants` | `{ "is_on": true }` once the machine can be used, and until then `{ "is_on": false }`, if you can with `why`, a text that says what it waits for |

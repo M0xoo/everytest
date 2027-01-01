@@ -47,6 +47,7 @@ const Commands = {
     define(name, {
       ...old,
       isOwn: false,
+      isOverwritten: true,
       run(...given) {
         const command = state.running.at(-1);
         const original = (...args) => {

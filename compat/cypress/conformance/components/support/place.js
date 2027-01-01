@@ -4,7 +4,7 @@ export const place = () => {
     const { testingType, spec } = Cypress;
     note('spec', { name: spec.name, relative: spec.relative, type: spec.specType });
     note('testing type', testingType);
-    note('windows', { isTop: window === window.top, isParentTop: window.parent === window.top, name: window.name.replace(/'.*'/, "'…'"), isCypressShared: window.Cypress === window.parent.Cypress });
+    note('windows', { isTop: window === window.top, isParentTop: window.parent === window.top, isCypressShared: window.Cypress === window.parent.Cypress });
     note('page', [location.pathname, location.search, document.title, document.compatMode]);
     note('body', document.body.innerHTML.replace(/<script[\s\S]*?<\/script>/g, '<script>').replace(/\s+/g, ' '));
     note('settings', Object.fromEntries(['viewportWidth', 'viewportHeight', 'testIsolation', 'specPattern', 'supportFile', 'indexHtmlFile', 'baseUrl'].map((name) => [name, Cypress.config(name) ?? null]).map(([name, value]) => [name, typeof value === 'string' ? value.replace(/^.*\/components\//, '') : value])));
@@ -65,4 +65,5 @@ export const place = () => {
   // `cy.reload` loads the file with the tests again, which begins anew, without an end.
 
   it('may switch off what keeps tests apart', { testIsolation: false }, () => note('went on', Cypress.config('testIsolation')));
+  it('runs behind that', () => {});
 };

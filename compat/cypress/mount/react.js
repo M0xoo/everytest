@@ -25,7 +25,7 @@ const show = (element, options, key) =>
     shown ??= createRoot(getContainerEl());
     shown.render(createElement(options.strict ? StrictMode : Fragment, { key }, element));
     if (options.log !== false) Cypress.log({ name: 'mount', message: [`<${nameOf(element?.type)} ... />`] });
-    return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key) }));
+    return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key), ...(Number.parseInt(Cypress.version, 10) < 14 && { unmount }) }));
   });
 
 export const mount = (element, options = {}) => {
@@ -33,7 +33,6 @@ export const mount = (element, options = {}) => {
   return show(element, options, `everytest-${count++}`);
 };
 
-/** What Cypress 13 has besides. */
 export const unmount = () => cy.then({ log: false }, clear);
 export const makeMountFn = (_kind, element, options) => mount(element, options);
 export const createMount = (defaults) => (element, options) => mount(element, { ...defaults, ...options });

@@ -57,6 +57,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "cookies.mjs",
     "module.mjs",
     "mount/react-13.js",
+    "mount/react-14.js",
     "mount/react.js",
     "node.mjs",
     "places.mjs",

@@ -4,6 +4,7 @@ import { createRequire, SourceMap } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+import { settledText } from './browser.mjs';
 
 const BASE = '/__cypress/src/';
 const PAGE = '/__cypress/iframes/index.html';
@@ -37,7 +38,7 @@ const mountFor = (name, { root, major }) => {
   if (MISSING.includes(name)) throw new Error(`component tests with \`${name}\` are not supported yet`);
   if (name !== 'cypress/react' && name !== 'cypress/react18') return null;
   if ((majorOf(root, 'react-dom') ?? 18) < 18) throw new Error('component tests with React 17 and older are not supported yet');
-  return inSlashes(join(MOUNTS, major < 14 ? 'react-13.js' : 'react.js'));
+  return inSlashes(join(MOUNTS, major < 14 ? 'react-13.js' : 'react-14.js'));
 };
 
 /** The folder with the packages that the project uses, which may be around it. */
@@ -64,6 +65,12 @@ const ours = (project, files, vite) => {
       if (mount) return mount;
       if (from && inSlashes(from).startsWith(inSlashes(MOUNTS)) && !/^[./]/.test(name)) return this.resolve(name, join(root, 'index.html'), { ...options, skipSelf: true });
       return null;
+    },
+    /** The page is in a frame here, and takes itself for the outermost one. */
+    transform(code, id) {
+      if (config.modifyObstructiveCode === false || id.includes('/node_modules/') || !/\b(top|parent)\b/.test(code)) return null;
+      const settled = settledText(code);
+      return settled === code ? null : { code: settled, map: null };
     },
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {

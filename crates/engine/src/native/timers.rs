@@ -11,7 +11,7 @@ use tokio::{
 
 use super::{
     World,
-    interpret::call_and_wait,
+    interpret::call_on_and_wait,
     value::{Flow, Host, Local, Stop, Value},
 };
 
@@ -56,6 +56,7 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
         let delay = Duration::try_from_secs_f64(delay / 1000.0).unwrap_or_default();
         let delay = if repeats { delay.max(Duration::from_millis(1)) } else { delay };
         let running = Rc::clone(&timer);
+        let this = (name != "nextTick").then(|| Value::Host(Rc::clone(&timer) as _));
         let began = Instant::now();
         super::steps::spawn(async move {
             loop {
@@ -70,7 +71,7 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
                 if !repeats && has_delay {
                     super::steps::note(&world, phase::SLEEP, began);
                 }
-                if let Err(stop) = call_and_wait(&world, &body, arguments.clone()).await {
+                if let Err(stop) = call_on_and_wait(&world, &body, this.clone(), arguments.clone()).await {
                     world.blame(stop);
                 }
                 if running.is_over.get() {

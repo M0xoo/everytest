@@ -13,7 +13,7 @@ use std::{
     task::Poll,
 };
 
-use everytest_language::Name;
+use everytest_language::{Function, Name};
 use serde_json::{Map, Value as Json, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -25,7 +25,7 @@ use super::{
     World,
     bigint::Big,
     builtins, date,
-    interpret::{call_and_wait, start},
+    interpret::{call_on_and_wait, start},
     journal::perform,
     steps::record,
     value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
@@ -342,7 +342,8 @@ impl Helper {
                 json!({ "$": "object", "entries": entries.collect::<Flow<Vec<_>>>()? })
             }
             Value::Function(function) => {
-                json!({ "$": "callback", "id": self.callback(value), "is_async": function.function.is_async })
+                let Function { is_async, has_this, .. } = *function.function;
+                json!({ "$": "callback", "id": self.callback(value), "is_async": is_async, "has_this": has_this })
             }
             Value::Host(_) => {
                 if let Some(remote) = value.as_host::<Remote>() {
@@ -469,8 +470,12 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
             world.blame(stop);
         }
         if let Some(call) = message["reply"].as_u64() {
+            let stands_still = message["stands_still"] == true;
             if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
                 let _ = waiting.send(message);
+            }
+            if !stands_still {
+                continue;
             }
             // Node stands still after an answer. This runs once the test waits for something, unless that is Node again.
             let asked = helper.next.get();
@@ -490,7 +495,8 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
                     let function = index.and_then(|index| helper.callbacks.borrow().get(index).cloned()).unwrap_or_default();
                     let arguments = callback["args"].as_array().into_iter().flatten();
                     let arguments = arguments.map(|argument| helper.unpack(argument)).collect::<Flow<Vec<_>>>()?;
-                    let value = call_and_wait(&world, &function, arguments).await?;
+                    let this = callback.get("this").map(|this| helper.unpack(this)).transpose()?;
+                    let value = call_on_and_wait(&world, &function, this, arguments).await?;
                     helper.pack(&value).map(|packed| (value, packed))
                 };
                 let mut outcome = pin!(tokio::task::unconstrained(outcome));

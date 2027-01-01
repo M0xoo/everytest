@@ -81,17 +81,21 @@ fn begin(
 
 /// Calls a function and waits for all of it.
 pub async fn call_and_wait(world: &Rc<World>, callee: &Value, arguments: Vec<Value>) -> Flow<Value> {
+    call_on_and_wait(world, callee, None, arguments).await
+}
+
+pub async fn call_on_and_wait(world: &Rc<World>, callee: &Value, this: Option<Value>, arguments: Vec<Value>) -> Flow<Value> {
     if let Value::Function(closure) = callee
         && !closure.function.is_generator
     {
         // Nothing overlaps with it, so there is no need for a promise.
         return finish(
             world,
-            run_function(world, &closure.function, &closure.scope, None, closure.class.as_ref(), arguments).await?,
+            run_function(world, &closure.function, &closure.scope, this, closure.class.as_ref(), arguments).await?,
         )
         .await;
     }
-    finish(world, call(world, callee, None, arguments).await?).await
+    finish(world, call(world, callee, this, arguments).await?).await
 }
 
 /// Waits for a value, wherever it is to come from.

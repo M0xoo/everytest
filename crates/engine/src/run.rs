@@ -448,6 +448,18 @@ impl Engine {
         self.run(options, reader).await
     }
 
+    /// Whether a run with these options is for a single test, apart from what that one depends on.
+    pub async fn has_one_goal(&mut self, mut options: Options) -> Result<bool> {
+        options.list = true;
+        options.ground.settle(Vec::new(), &mut options.env)?;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(&options));
+        let opened = open(&mut self.crew, &options).await;
+        self.abandon().await;
+        let Opened { config, tests, .. } = opened?;
+        Ok(only_goal(&tests, &config.projects).is_some())
+    }
+
     /// The files and folders the last run left for whoever asked for it.
     pub fn leaves(&self) -> &[PathBuf] {
         self.crew.run.as_ref().map_or(&[], |run| &run.leaves)

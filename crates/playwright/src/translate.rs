@@ -651,8 +651,11 @@ impl Translator<'_> {
         let body = function.body.as_ref()?;
         let before = self.begin_function();
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
-        let (parameters, rest, mut start) = self.parameters(&function.params);
-        start.extend(self.inner_block(&body.statements));
+        let (parameters, rest, assignments) = self.parameters(&function.params);
+        let mut start = self.inner_block(&body.statements);
+        // There is no `this` before `super()`, which may also set the same fields.
+        let after = start.iter().position(is_super_call).map_or(0, |at| at + 1);
+        start.splice(after..after, assignments);
         self.declare_variables(&patterns(&parameters, rest.as_ref()), &mut start);
         self.end_function(before, &mut start);
         Some(Function {
@@ -1448,6 +1451,11 @@ fn turn_of(block: &mut Block) -> Option<&mut Block> {
 /// The label of a single turn of a loop that has a label.
 fn next_turn(label: &str) -> Name {
     format!("next turn of {label}").into()
+}
+
+fn is_super_call(statement: &Stmt) -> bool {
+    matches!(&statement.kind, StmtKind::Expr(Expr { kind: ExprKind::Call { callee, .. }, .. })
+        if matches!(&callee.kind, ExprKind::Name(name) if &**name == "super"))
 }
 
 fn member(at: Position, object: Expr, name: &str) -> Expr {

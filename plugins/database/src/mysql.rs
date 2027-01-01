@@ -42,6 +42,20 @@ const SETTINGS: [&str; 9] = [
     "--loose-mysqlx=0",
 ];
 
+/// The entry point of MySQL's image starts a server only to set the password, and stops it again, which takes seconds. It is left
+/// to images that bring more to set up, and to MariaDB.
+const IN_CONTAINER: &str = r#"
+if command -v mariadbd || [ -n "$MYSQL_DATABASE$MYSQL_USER$(ls /docker-entrypoint-initdb.d)" ]; then
+  exec docker-entrypoint.sh "$@"
+fi
+cat >/tmp/first.sql <<END
+ALTER USER 'root'@'localhost' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
+CREATE USER 'root'@'%' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
+GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION;
+END
+mysqld --user=mysql --initialize-insecure && exec mysqld --user=mysql --init-file=/tmp/first.sql "$@"
+"#;
+
 /// Gets a port, the server, what sets up its data (which MySQL does itself) and a folder that is removed at the end.
 const INSTALLED: &str = r#"
 port=$1 server=$2 install=$3 data=$4
@@ -259,7 +273,8 @@ impl Host for Mysql {
         } else if matches!(wanted, "mysql" | "mariadb") {
             Some(start_installed(wanted, &environment)?)
         } else {
-            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql", &environment, &SETTINGS)?)
+            let server = [&["/bin/sh", "-c", IN_CONTAINER, "sh"], &SETTINGS[..]].concat();
+            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql", &environment, &server)?)
         };
         let address = match &server {
             Some(server) => read_address(&format!("mysql://root:{password}@127.0.0.1:{}/", server.port))?,

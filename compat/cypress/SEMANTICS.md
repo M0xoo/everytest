@@ -161,7 +161,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.
 
-## What plugins hear (`log.cy.js`)
+## What plugins hear (`log.cy.js`, `log-details.cy.js`)
 
 Nothing is made for the log unless somebody listens to `log:added` or `log:changed`.
 
@@ -171,7 +171,10 @@ Nothing is made for the log unless somebody listens to `log:added` or `log:chang
 - In `Cypress.log()` the name and the message that are not given are those of the command that runs. The entry ends with that command.
 - `click`, `dblclick` and `rightclick` with `multiple` are one entry for each element.
 - A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.
-- Not told by EveryTest: requests of the page (`request` with `event: true`), `page load`, `new url` and `form sub`, and what is inside `session`.
+- What the page does by itself is told too: `page load`, `new url`, `form sub`, and `request` for each `fetch` and `XMLHttpRequest`, with `event: true`. A request that a route takes has the route's alias.
+- `cy.session` is an entry with what it does inside: create, restore, recreate and validate, each a group.
+- `consoleProps` is a function in the entry, and its result in what `log:added` hands over: `{ name, type, props }`, with `error`, `groups` and `table` where there is something to say.
+- An intercepted `fetch` has the `resourceType` `fetch`, also where a route asks for it.
 
 ## What a reporter hears (`options/reporter.js`)
 

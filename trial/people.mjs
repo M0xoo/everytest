@@ -59,6 +59,27 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
       continue;
     }
     const json = JSON.parse(readFileSync(report, 'utf8'));
+    if (tool === 'everytest' && round === Number(rounds)) {
+      console.log(spawnSync(tools.everytest[0], ['profile'], { cwd: folder, env: testEnv, encoding: 'utf8' }).stdout);
+      const last = join(folder, '.everytest/last-run.json');
+      for (const test of existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')).tests : []) {
+        if (!test.steps?.length) continue;
+        const sums = new Map();
+        let end = 0;
+        let between = 0;
+        for (const { title, start, duration } of test.steps) {
+          const name = title.replace(/\d+/g, '#').slice(0, 90);
+          const [times, sum] = sums.get(name) ?? [0, 0];
+          sums.set(name, [times + 1, sum + duration]);
+          between += Math.max(0, start - end);
+          end = Math.max(end, start + duration);
+        }
+        console.log(`STEPS ${test.title}: ${Math.round(test.duration)} ms, between steps ${Math.round(between)} ms`);
+        for (const [name, [times, sum]] of [...sums].sort((a, b) => b[1][1] - a[1][1]).slice(0, 15)) console.log(`  ${Math.round(sum)} ms in ${times} x ${name}`);
+        const gaps = test.steps.map(({ title, start, duration, location }, at, every) => [Math.round((every[at + 1]?.start ?? test.duration) - start - duration), title.slice(0, 70), location?.line]);
+        for (const [gap, title, line] of gaps.sort((a, b) => b[0] - a[0]).slice(0, 10)) console.log(`  ${gap} ms after line ${line} ${title}`);
+      }
+    }
     const counts = {};
     let sum = 0;
     for (const { spec, name: title } of all(json)) for (const test of spec.tests) {

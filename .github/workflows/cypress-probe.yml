@@ -1,0 +1,41 @@
+name: Cypress probe
+on:
+  push:
+    branches: [cypress-probe-reporters]
+permissions:
+  contents: read
+concurrency:
+  group: cypress-probe-reporters
+  cancel-in-progress: true
+jobs:
+  cypress:
+    name: ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [16.7.0, 15.21.2, 13.17.0]
+    defaults:
+      run:
+        working-directory: compat/cypress/conformance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          npm pkg set dependencies.cypress=${{ matrix.version }}
+          npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
+          npx cypress install
+      - run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/queue.cy.js'
+        env:
+          BROWSER: ${{ startsWith(matrix.version, '13') && 'electron' || 'chrome' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cypress-${{ matrix.version }}
+          path: ${{ runner.temp }}/cypress-*
+          retention-days: 5

@@ -1,5 +1,5 @@
 // Fixtures: values tests ask for by name, set up on demand and torn down in reverse.
-import { current, strictApi } from './current.mjs';
+import { current, strictApi, within } from './current.mjs';
 import { devices } from './devices.mjs';
 import { Browser } from './page.mjs';
 import { APIRequestContext, REQUEST_OPTIONS, request } from './request.mjs';
@@ -198,7 +198,7 @@ export class FixturePool {
     // A fixture that asks for its own name gets the one it replaces.
     for (const name of item.needs) needs[name] = await this.#get(name === item.name ? item.previous : this.#lookup(name, table), table, info);
 
-    const live = { sources };
+    const live = { sources, name: item.name, timeout: item.timeout };
     const released = new Promise((resolve) => (live.release = resolve));
     const setUp = () => new Promise((ready, failed) => {
       const use = (value) => {
@@ -227,9 +227,11 @@ export class FixturePool {
   /** Tears everything down, newest first, and answers what went wrong. */
   async tearDown() {
     const errors = [];
-    for (const live of this.#order.reverse()) {
-      live.release();
-      await live.finished.catch((error) => errors.push(error));
+    const general = (this.scope === 'test' ? current.test?.limit : current.project?.timeout) ?? 0;
+    for (const { name, timeout = general, release, finished } of this.#order.reverse()) {
+      release();
+      const exceeded = (time) => `Fixture "${name}" timeout of ${time}ms exceeded during teardown`;
+      await within(timeout, exceeded, () => finished).catch((error) => errors.push(error));
     }
     this.#order = [];
     this.#live.clear();

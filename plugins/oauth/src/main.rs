@@ -122,7 +122,7 @@ fn read(options: Map<String, Value>) -> Result<Service> {
     let service: Service = serde_json::from_value(all.into()).map_err(|error| PluginError::invalid(format!("oauth: {error}")))?;
     for url in [&service.authorize_url, &service.token_url, &service.person_url] {
         let is_here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if url.scheme() != "https" && !is_here {
+        if url.scheme() != "https" && !(url.scheme() == "http" && is_here) {
             return Err(PluginError::invalid(format!("oauth: {url} has to begin with https://")));
         }
     }
@@ -293,6 +293,8 @@ mod tests {
     #[test]
     fn refuses_what_would_send_a_secret_in_the_open() {
         let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "http://git.acme.com/t" });
+        assert!(read(options(own)).err().unwrap().message.contains("https://"));
+        let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "ftp://localhost/t" });
         assert!(read(options(own)).err().unwrap().message.contains("https://"));
         let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret": "B" })));
         assert!(odd.err().unwrap().message.contains("gitea"));

@@ -58,11 +58,35 @@ export class Connection {
     this.#socket.write(`${JSON.stringify(message)}\n`);
   }
 
+  /** Ends it once all that was sent is out. */
+  end() {
+    return new Promise((done) => this.#socket.end(done));
+  }
+
+  /** Whether something sent has not left yet. On Windows, Node keeps it back until its loop turns, which code that never waits prevents. */
+  get isBehind() {
+    return this.#socket.writableLength > 0;
+  }
+
+  /** Waits until everything sent has left. */
+  caughtUp() {
+    return new Promise((done) => this.#socket.write('', done));
+  }
+
   request(plugin, method, { session, action, params } = {}) {
+    return this.#ask((id) => ({ call: { id, plugin, method, session, action, params } }));
+  }
+
+  /** Waits for somebody at the terminal. The answer is whether the test goes on by itself. */
+  pause(file, line) {
+    return this.#ask((id) => ({ pause: { id, file, line } }));
+  }
+
+  #ask(message) {
     const id = this.#next++;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject });
-      this.send({ call: { id, plugin, method, session, action, params } });
+      this.send(message(id));
     });
   }
 

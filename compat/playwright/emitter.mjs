@@ -43,7 +43,7 @@ export const Emitter = (Base) =>
     _emit(event, value) {
       const list = this.#listeners.get(event) ?? [];
       if (list.some(({ once }) => once)) this.#listeners.set(event, list.filter(({ once }) => !once));
-      for (const { listener } of list) listener(value);
+      for (const { listener } of list) listener.call(this._api ?? this, value);
       return list.length > 0;
     }
 

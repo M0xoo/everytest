@@ -10,6 +10,7 @@ repository = "https://github.com/M0xoo/everytest"
 
 [workspace.dependencies]
 everytest-app-sdk = { path = "crates/app-sdk" }
+everytest-chromium = { path = "plugins/chromium" }
 everytest-cypress = { path = "crates/cypress" }
 everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }
@@ -23,6 +24,8 @@ everytest-remote = { path = "crates/remote" }
 everytest-sandbox = { path = "crates/sandbox" }
 everytest-server = { path = "crates/server" }
 everytest-web = { path = "crates/web" }
+everytest-webdriver = { path = "crates/webdriver" }
+everytest-webm = { path = "crates/webm" }
 base64 = "0.23"
 amqprs = { version = "2.1", features = ["tls"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
@@ -31,8 +34,10 @@ bytes = "1"
 core-foundation = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
+foldhash = "0.2"
 getrandom = "0.4"
 gif = "0.14"
+hmac = "0.13"
 http-body-util = "0.1"
 httpdate = "1"
 hyper = "1"
@@ -66,20 +71,26 @@ tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }
 tokio-stream = "0.1"
+tokio-tungstenite = { version = "0.29", default-features = false }
+unicode-normalization = "0.1"
 unicode-width = "0.2"
 url = "2"
+vp8-encoder = "0.1.3"
 wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+webpki-root-certs = "1"
 windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media",
     "Win32_Security",
+    "Win32_Security_AppLocker",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
@@ -92,8 +103,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core = "0.62"
 x11rb = { version = "0.13", features = ["xtest"] }
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 

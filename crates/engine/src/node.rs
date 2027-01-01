@@ -9,6 +9,12 @@ pub fn program(named: Option<&str>) -> String {
     named.filter(|name| !name.is_empty()).unwrap_or("node").to_owned()
 }
 
+/// The version of the Node that would be used, if it starts.
+pub fn version(named: Option<&str>) -> Option<String> {
+    let said = Command::new(program(named)).arg("--version").output().ok().filter(|said| said.status.success())?;
+    Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
+}
+
 /// Why a Node did not start.
 pub fn complaint(program: &str) -> String {
     const WANTED: &str = "this needs Node.js 22.15 or newer";

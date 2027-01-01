@@ -9,12 +9,10 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD as BASE64};
 use everytest_protocol::mask::HIDDEN;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::{
-    Event,
-    zip::{self, Archive},
-};
+use crate::zip::{self, Archive};
 
 /// Shorter values are part of too many other words.
 const SHORTEST: usize = 4;
@@ -72,13 +70,13 @@ impl Secrets {
         text
     }
 
-    /// The same event without them, wherever in it they are.
-    pub fn hide_event(&self, event: Box<Event>) -> Box<Event> {
+    /// The same without them, wherever in it they are.
+    pub fn hide_all<T: Serialize + DeserializeOwned>(&self, said: T) -> T {
         if self.written.is_empty() {
-            return event;
+            return said;
         }
-        let Ok(mut value) = serde_json::to_value(&event) else { return event };
-        if self.hide_value(&mut value) { serde_json::from_value(value).unwrap_or(event) } else { event }
+        let Ok(mut value) = serde_json::to_value(&said) else { return said };
+        if self.hide_value(&mut value) { serde_json::from_value(value).unwrap_or(said) } else { said }
     }
 
     /// Whether there was one.
@@ -244,8 +242,9 @@ mod tests {
     #[test]
     fn hides_them_in_events() {
         let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
-        let event = secrets.hide_event(Box::new(Event::Printed { text: "is token-4711".to_owned(), is_error: true, test: None }));
-        assert!(matches!(*event, Event::Printed { text, is_error: true, .. } if text == "is •••"));
+        let event =
+            secrets.hide_all(Box::new(crate::Event::Printed { text: "is token-4711".to_owned(), is_error: true, test: None }));
+        assert!(matches!(*event, crate::Event::Printed { text, is_error: true, .. } if text == "is •••"));
     }
 
     #[test]

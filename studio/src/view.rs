@@ -4,18 +4,19 @@ use jiff::ZonedDateTime;
 use rune::{Cx, El, ScrollSpec, col, el, row, text, text_input};
 
 use crate::{
+    board,
     model::{Status, Test, short},
     panel,
     past::{End, Past},
-    stage,
+    recorder, stage,
     state::{Goal, Opened, Panel, State},
     timeline,
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
     words,
 };
 
-const SIDE: f32 = 236.0;
-const EDGE: f32 = 8.0;
+pub const SIDE: f32 = 236.0;
+pub const EDGE: f32 = 8.0;
 pub const TOP: f32 = 44.0;
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -23,8 +24,28 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let lights = cx.titlebar_inset();
     let whole = row().w_full().h_full().fill(paint.window);
-    if state.root.is_none() {
+    if state.team.is_shown {
+        return board::view(state, paint, whole, (width, height), lights);
+    }
+    if state.root.is_none() && state.opened.is_none() {
         return whole.child(welcome(state, paint));
+    }
+    if let Some(recording) = &state.recording {
+        let (wide, high) = (width - 2.0 * EDGE, height - 2.0 * EDGE);
+        return whole
+            .child(
+                col()
+                    .key("main")
+                    .size(wide, high)
+                    .shrink()
+                    .ml(EDGE)
+                    .mt(EDGE)
+                    .radius(10.0)
+                    .fill(paint.panel)
+                    .child(recorder::view(state, paint, recording, wide, high, lights))
+                    .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden()),
+            )
+            .on_paste(|state: &mut State, text, _| state.recorder(|recording| recording.paste(text)));
     }
     let side = if state.hides_side { 0.0 } else { SIDE };
     let left = if state.hides_side { EDGE } else { 0.0 };
@@ -62,10 +83,15 @@ fn welcome(state: &State, paint: Paint) -> El {
             text("Open the folder of a project to see its tests, run them and watch what they do.")
                 .font(BODY)
                 .color(paint.soft)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(el().h(10.0))
-        .child(row().child(button(paint, "open", "Open a folder", Some(Icon::Folder), "⌘O", true, State::ask_for_folder)));
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(paint, "open", "Open a folder", Some(Icon::Folder), "⌘O", true, State::ask_for_folder))
+                .child(button(paint, "team", "Runs of the team", Some(Icon::List), "", false, |state, _| state.show_team())),
+        );
     if !state.recent.is_empty() {
         inside = inside.child(el().h(14.0)).child(label("Opened before", SMALL, paint.faint));
     }
@@ -96,6 +122,26 @@ fn welcome(state: &State, paint: Paint) -> El {
         );
     }
     col().w_full().h_full().window_drag().center().child(inside)
+}
+
+/// Whose runs the window is about.
+pub fn switch(paint: Paint, is_team: bool) -> El {
+    let part = |key: &str, name: &str, is_on: bool, on: fn(&mut State)| {
+        let part = press(key, name, move |state, _| on(state)).checked(is_on).grow(1.0).h(24.0).center().radius(5.0);
+        let part = if is_on { part.fill(paint.raised).border(1.0, paint.line) } else { part };
+        part.child(label(name, BODY, if is_on { paint.ink } else { paint.soft }).a11y_hidden())
+    };
+    row()
+        .key("whose")
+        .h(28.0)
+        .mx(8.0)
+        .mb(6.0)
+        .padding(2.0)
+        .shrink()
+        .radius(7.0)
+        .fill(paint.up)
+        .child(part("mine", "Mine", !is_team, State::show_mine))
+        .child(part("team", "Team", is_team, State::show_team))
 }
 
 fn runs_on(test: &Test) -> Icon {
@@ -225,7 +271,9 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         .h(height)
         .shrink()
         .child(top)
+        .child(switch(paint, false))
         .child(find)
+        .child(recorder::entry(paint))
         .child(el().h(4.0).shrink())
         .child(list)
         .child(footer(state, paint))
@@ -342,7 +390,7 @@ fn runs(state: &State, paint: Paint, height: f32) -> El {
         .border(1.0, paint.line)
         .shadow(8.0, 28.0, paint.shade)
         .scroll(ScrollSpec::default());
-    let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap());
+    let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap_anywhere());
     let today = ZonedDateTime::now().date();
     let mut day = String::new();
     match state.runs.as_deref() {
@@ -429,17 +477,19 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
                 press("open-file", format!("Open {name} in your editor"), move |_, tx| {
                     let _ = tx.open_path(&file);
                 })
-                .help("Open it in your editor")
+                .help(format!("Open {name} in your editor"))
                 .shrink()
+                .min_w((name.chars().count() as f32 * 7.0).min(120.0))
                 .radius(4.0)
                 .hover_fill(paint.up)
                 .child(label(name, BODY, paint.soft).a11y_hidden()),
             )
-            .child(label("/", BODY, paint.faint).shrink())
+            .child(label("/", BODY, paint.faint))
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);
-    if let Some(Opened { past, .. }) = &state.opened {
+    if let Some(Opened { past, is_of_team, .. }) = &state.opened {
+        let back = if *is_of_team { "Back to the team" } else { "Back to now" };
         let day = past.day(ZonedDateTime::now().date());
         let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
         let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
@@ -449,18 +499,20 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
         return bar
             .child(inside)
             .child(
-                press("now", "Back to now", |state, _| state.back_to_now())
+                press("now", back, |state, _| state.leave_run())
                     .h(26.0)
                     .px(10.0)
                     .shrink()
                     .center()
                     .radius(6.0)
                     .hover_fill(paint.up)
-                    .child(label("Back to now", BODY, paint.soft).a11y_hidden()),
+                    .child(label(back, BODY, paint.soft).a11y_hidden()),
             )
             .child(el().w(6.0).shrink())
             .child(if state.can_run_again() {
                 button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+            } else if *is_of_team {
+                el()
             } else {
                 label("Not in the project any more", BODY, paint.faint).shrink()
             });
@@ -586,7 +638,7 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
             .max_h(high - 64.0)
             .gap(10.0)
             .child(label(title, STRONG, paint.ink))
-            .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap().selectable(true))
+            .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap_anywhere().selectable(true))
             .child(if is_past {
                 el()
             } else {

@@ -252,6 +252,9 @@ impl Comparison<'_> {
 
     fn check(&mut self, (old_step, old): (&Step, &Check), (step, new): (&Step, &Check)) {
         let line = step.line;
+        let written = old;
+        let same = waiting(old, new);
+        let old = same.as_ref().unwrap_or(old);
         for (within, said) in [
             (Within::Swallowed, "its failure is now swallowed"),
             (Within::Condition, "it is now checked only sometimes"),
@@ -264,8 +267,8 @@ impl Comparison<'_> {
             }
         }
         // One that compares a value is over at once.
-        let waits = !OF_VALUES.contains(&new.matcher.as_str()) || new.subject.contains("=>");
-        if step.is_loose && !old_step.is_loose && waits {
+        let waits = |check: &Check| !OF_VALUES.contains(&check.matcher.as_str()) || check.subject.contains("=>");
+        if step.is_loose && waits(new) && !(old_step.is_loose && waits(written)) {
             self.find(Weight::Refused, line, format!("nothing waits for {} any more, so its failure can go unheard", show(new)));
         }
         let was = || format!("{} was {}", show(new), show(old));
@@ -592,9 +595,10 @@ fn resolved(unit: &Unit, outside: &HashMap<String, String>) -> Unit {
     let mut unit = unit.clone();
     for step in &mut unit.steps {
         if let Kind::Check(check) = &mut step.kind {
-            let end = check.subject.find('.').unwrap_or(check.subject.len());
-            if let Some(locator) = own.get(&check.subject[..end]).or_else(|| outside.get(&check.subject[..end])) {
-                check.subject = format!("{locator}{}", &check.subject[end..]);
+            let start = if check.subject.starts_with("await ") { "await ".len() } else { 0 };
+            let end = check.subject.find('.').unwrap_or(check.subject.len()).max(start);
+            if let Some(locator) = own.get(&check.subject[start..end]).or_else(|| outside.get(&check.subject[start..end])) {
+                check.subject.replace_range(start..end, &locator.clone());
             }
         }
     }
@@ -636,7 +640,38 @@ fn align<T>(old: &[T], new: &[T], likeness: impl Fn(&T, &T) -> u32) -> Vec<(Opti
     pairs
 }
 
+/// `old` as the check that waits, if it compared what it read once and `new` waits at the same place:
+/// `expect(await a.textContent()).toBe(b)` as `expect(a).toHaveText(b)`.
+fn waiting(old: &Check, new: &Check) -> Option<Check> {
+    if OF_VALUES.contains(&new.matcher.as_str()) {
+        return None;
+    }
+    let read = old.subject.strip_prefix("await ")?;
+    let is_part = match old.matcher.as_str() {
+        "toBe" | "toEqual" | "toStrictEqual" => false,
+        "toContain" => true,
+        _ => return None,
+    };
+    let (subject, matcher) = [
+        (".textContent()", "toHaveText"),
+        (".innerText()", "toHaveText"),
+        (".inputValue()", "toHaveValue"),
+        (".count()", "toHaveCount"),
+    ]
+    .into_iter()
+    .find_map(|(reads, matcher)| Some((read.strip_suffix(reads)?, matcher)))
+    .filter(|(subject, _)| *subject == new.subject)?;
+    let matcher = match (is_part, matcher) {
+        (false, matcher) => matcher,
+        (true, "toHaveText") => "toContainText",
+        _ => return None,
+    };
+    Some(Check { subject: subject.to_owned(), matcher: matcher.to_owned(), ..old.clone() })
+}
+
 fn likeness(old: &Check, new: &Check) -> u32 {
+    let same = waiting(old, new);
+    let old = same.as_ref().unwrap_or(old);
     let same = [old.matcher == new.matcher, old.subject == new.subject, old.expected == new.expected, old.is_not == new.is_not];
     match same {
         [true, true, true, true] => 20,

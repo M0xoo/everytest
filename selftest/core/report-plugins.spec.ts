@@ -1,6 +1,6 @@
 // A report can be a program of a team. It hears what happens, and cannot change it.
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { delimiter } from 'node:path';
 import { everytest, expect, Project, test } from '../project';
 
@@ -64,6 +64,49 @@ test('second', async () => {
   expect(said).toContain('2 passed');
   expect(exitCode).toBe(0);
 });
+
+test('a report hears of a command of a Cypress test before the next one', async ({ project }) => {
+  await set(project, [
+    ["import { mkdirSync, writeFileSync }", 'import { appendFileSync, mkdirSync, writeFileSync }'],
+    ['  ended: (run, result) =>', "  step_began: (run, { title }) => void appendFileSync('heard.txt', `${title}\\n`),\n  ended: (run, result) =>"],
+  ]);
+  project.write({
+    'package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
+    'everytest.config.ts': '',
+    'cypress.config.js': 'module.exports = { e2e: { supportFile: false } };',
+    'cypress/e2e/a.cy.js': `it('waits for the report', () => {
+  cy.wrap('first');
+  cy.readFile('heard.txt').should('contain', 'cy.wrap("first")');
+  cy.readFile('heard.txt').should('not.contain', 'never');
+});
+`,
+  });
+  // One from the command line has to be installed.
+  project.program('bin/everytest-ours', `exec node '${project.at('tools/ours.mjs')}'`);
+  project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
+  const { said, exitCode } = await project.check('--config=cypress.config.js', '--reporter=list,ours');
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect(project.read('heard.txt').match(/^cy\.wrap/gm)).toHaveLength(1);
+});
+
+for (const [when, reporter] of [
+  ['it is made', "function () { throw new Error('no room'); }"],
+  ['a test has passed', "function (runner) { runner.on('pass', () => { throw new Error('no room'); }); }"],
+  ['all is over', "function (runner) { runner.on('end', () => { throw new Error('no room'); }); }"],
+]) {
+  test(`a Cypress reporter that breaks when ${when} fails the run`, async ({ project }) => {
+    project.write({
+      'package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
+      'cypress.config.js': "module.exports = { reporter: './ours.js', e2e: { supportFile: false } };",
+      'ours.js': `module.exports = ${reporter};`,
+      'cypress/e2e/a.cy.js': "it('one', () => {}); it('two', () => {});",
+    });
+    const { said, exitCode } = await project.check('--config=cypress.config.js');
+    expect(said).toContain('The reporter ./ours.js failed: Error: no room');
+    expect(exitCode).toBe(1);
+  });
+}
 
 test('a report that lies changes nothing', async ({ project }) => {
   // It says of everything that it passed, in every way there is.
@@ -172,8 +215,8 @@ for (const session of [true, false]) {
 
 test('an installed report goes by its name, and one of Playwright is left alone', async ({ project }) => {
   await set(project);
-  project.write({ 'bin/everytest-ours': `#!/bin/sh\nexec node '${project.at('tools/ours.mjs')}'\n`, 'everytest.config.ts': 'export default {};\n' });
-  chmodSync(project.at('bin/everytest-ours'), 0o755);
+  project.program('bin/everytest-ours', `exec node '${project.at('tools/ours.mjs')}'`);
+  project.write({ 'everytest.config.ts': 'export default {};\n' });
   project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
   expect((await project.check('--reporter=dot,ours')).exitCode).toBe(1);
   expect(project.read('results.md')).toContain('- passed: good');

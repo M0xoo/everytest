@@ -1,0 +1,17 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- pressKey: Home
+- assertNotVisible: "Accessibility"
+- launchApp:
+    stopApp: false
+- assertVisible: "Accessibility"
+- stopApp
+- assertNotVisible: "Accessibility"
+- launchApp: com.apple.Preferences
+- killApp
+- launchApp:
+    label: "Back to the settings"
+- extendedWaitUntil:
+    visible: "Accessibility"
+    timeout: 10000

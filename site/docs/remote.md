@@ -3,7 +3,7 @@ title: Another machine
 description: Run tests on a machine you have, with the output, results and reports of a local run.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 Name the machine in `machines.yml`, next to your project:
 
@@ -32,6 +32,16 @@ Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 - The packages of your project, if it has any. `node_modules` is not sent, as packages of one system may not run on another. The first run says in which folder to install them, such as `~/everytest/3f2a…/shop`. Install them again when the lock file has changed: EveryTest does not do it, and tests would run with the old ones.
 
 EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
+
+See whether a machine is ready, before you run anything there:
+
+```sh
+everytest machine office
+```
+
+It says how fast each machine of the group answers, its system, its versions of EveryTest and Node, how much of its disk is free, and which runs go on there now. It sees only runs of the account you connect with. Like a first run, it sets up EveryTest there if this version is missing. It fails if one of the machines cannot be reached, so a script can ask it too.
+
+A run warns you as well when less than 1 GB is free there.
 
 ### A machine with another system
 
@@ -91,7 +101,7 @@ It works in the folder, and on the computer, where you started the run.
 
 ## Fix and carry on
 
-A test that fails waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
+Run a single test, and if it fails it waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
 
 ## Several runs at once
 
@@ -106,6 +116,37 @@ office:
   machines:
     linux: [{ ssh: build-box }, { ssh: old-box }]
 ```
+
+With `--machines`, the tests are shared between as many of them as you say, the first that answer:
+
+```sh
+everytest check --on office --machines 2
+```
+
+There is one output, one report and one result, as from one machine. A machine that is done early takes over tests from the others, so you do not cut the tests into parts yourself. Tests that run in order in one worker stay together. Projects that others depend on, the global setup and `webServer` run on every machine, as each has an app and data of its own.
+
+A single test runs on one machine, the first that answers. If it fails it waits there, and the next run [carries on from it](#fix-and-carry-on). In CI, where no test waits, it starts on all of them.
+
+If a machine is lost and does not come back within 30 seconds, the others run all its tests again, as the files that those left are lost with it. The output says how many. Such a test may have done something twice, for example in a database that all machines use.
+
+What tests write comes back from every machine. A file that several of them changed in different ways, such as the log of your app, comes from the first one, and the output names it for the others.
+
+## Leave the app on your computer
+
+If only your computer can run the app, or you want to test it as it runs there, leave it where it is:
+
+```sh
+everytest check --on office --app-here
+```
+
+What [`webServer`](/docs/api/) starts then runs on your computer. Tests on the machine use the same address as always, such as `http://localhost:3000`: EveryTest opens that port there and passes on what goes through it, over the connection it has anyway. An app that runs already is used if its `webServer` has `reuseExistingServer: true`.
+
+- **Each `webServer` needs a `url` or `port` on `localhost`.** Only these ports of your computer can be reached from there, by everyone who uses that machine, and only while the run lasts.
+- **Pages load more slowly**, as everything they fetch comes from your computer.
+- **Your computer has to stay awake.** When the connection breaks, the run goes on, but tests that need the app in that time can fail.
+- **A failed test does not wait** to be carried on, as the app ends with the run.
+
+It does not go with `--machines`, or with an app, services or `machine` in `everytest.yml` yet.
 
 ## Other ways to connect
 

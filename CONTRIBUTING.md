@@ -45,6 +45,7 @@ Then run what can break from your change:
 | `crates/language` | What tests are translated into |
 | `crates/playwright` | The translation of Playwright's TypeScript |
 | `crates/maestro` | The translation of Maestro's flows |
+| `crates/webdriver` | The server that answers Appium's clients |
 | `crates/protocol` | What the engine and a plugin say to each other |
 | `crates/server` | The server that a team shares, and what the command says to it |
 | `crates/plugin-sdk` | Makes a plugin in Rust easy to write |
@@ -53,6 +54,7 @@ Then run what can break from your change:
 | `plugins` | The browser, the terminal, Android, iOS, desktop apps, databases, Redis, MongoDB, RabbitMQ, Kafka, e-mail and object storage |
 | `compat/playwright` | `@playwright/test` for the files that run in Node |
 | `compat/playwright/conformance` | The suites that compare EveryTest with Playwright |
+| `compat/appium` | Tests that compare EveryTest with Appium |
 | `compat/maestro` | Flows that compare EveryTest with Maestro |
 | `selftest` | EveryTest, tested with EveryTest |
 | `examples` | A small project for each kind of test |

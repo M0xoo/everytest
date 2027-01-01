@@ -1,7 +1,7 @@
 // The config can put any program in the place of a name, also of a plugin that comes with EveryTest.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { everytest, expect, Project, test } from '../project';
@@ -129,7 +129,7 @@ for (const [what, from, to, said] of [
   ['has no list of options', /options: \[.*\],/, '', 'says which options it has: `hello` has no `options`'],
   ['has an action without words', "'The text of a file'", "''", '`read` has no `description`'],
   ['is met whatever the test says', "throw failure('timeout'", "return failure('timeout'", '`toHaveFile` is met, and with `not` as well'],
-  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 2 s later'],
+  ['never gives up a check', 'Date.now() >= end', 'false', '`toHaveFile` got 300 ms and had not answered 5 s later'],
   ['answers what it does not know', "throw failure('unsupported', `unsupported action ${action}`)", 'return 1', '"fly" was answered as if there were such an action'],
   ['stays when nobody needs it', 'answer(request);\n}', 'answer(request);\n}\nsetInterval(() => {}, 1000);', 'it still runs after 10 s'],
 ] as const) {
@@ -151,6 +151,106 @@ for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0'
   });
 }
 
+test('a new browser passes its checks, and answers what ours would', async ({ project }) => {
+  const BROWSER = './tools/notes.mjs';
+  await project.run([everytest, 'plugin', 'new', 'browser', BROWSER]);
+  const checked = await project.run([everytest, 'plugin', 'check', BROWSER]);
+  expect(checked.said).not.toContain('✗');
+  expect(checked.exitCode).toBe(0);
+
+  project.write({
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('works', async ({ page }) => {
+  await page.goto('data:text/html,<button onclick="this.textContent = 1">0</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByRole('button')).toHaveText('1');
+});
+test('stays away', async ({ page }) => {
+  await page.goto('https://production.example.com/');
+});
+`,
+    'everytest.config.ts': config('chromium'),
+  });
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('1 failed, 1 passed');
+  expect(said).toContain('tests stay away from production');
+  expect(exitCode).toBe(1);
+});
+
+/** A browser that leaves the work to ours, and changes what goes past. */
+const browser = (change: string) => `import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+const ours = spawn(${JSON.stringify(join(dirname(everytest), 'everytest-chromium'))}, { stdio: ['pipe', 'pipe', 'inherit'] });
+const asked = new Map();
+const give = (message) => ours.stdin.write(JSON.stringify(message) + '\\n');
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+const is = (message, action) => message.action === action;
+const change = { ask() {}, answer() {}, ...${change} };
+createInterface(process.stdin).on('line', (line) => {
+  const message = JSON.parse(line);
+  asked.set(message.id, message);
+  if (change.ask(message) !== false) give(message);
+}).on('close', () => ours.stdin.end());
+createInterface(ours.stdout).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.id !== undefined) change.answer(message, asked.get(message.id));
+  send(message);
+});
+ours.on('exit', () => process.exit());
+`;
+
+test('our own chromium passes the checks for a browser, also through another program', async ({ project }) => {
+  project.write({ 'tools/browser.mjs': browser('{}') });
+  for (const name of ['chromium', './tools/browser.mjs']) {
+    const checked = await project.run([everytest, 'plugin', 'check', name]);
+    expect(checked.said).not.toContain('✗');
+    expect(checked.stdout.match(/✓/g)).toHaveLength(14);
+    expect(checked.exitCode).toBe(0);
+  }
+});
+
+for (const [what, change, said] of [
+  ['clicks through what lies over a button', "{ ask(m) { if (is(m, 'click')) m.params.force = true; } }", 'does not click what is covered'],
+  ['agrees to every check', "{ answer(m, a) { if (is(a, 'expect')) { delete m.error; m.result = null; } } }", 'fails a check that does not hold, when its time is over: `expect` was answered as if it had worked'],
+  ['has no time to wait', "{ ask(m) { if (is(m, 'expect')) m.params.timeout = 1; } }", 'waits for what comes later'],
+  ['takes the first of two buttons', "{ answer(m, a) { if (is(a, 'click') && m.error?.code === 'invalid') { delete m.error; m.result = null; } } }", 'does not choose between two that fit'],
+  ['has one session for all tests', "{ answer(m, a) { if (a.method === 'open') this.first = m.result; }, ask(m) { if (m.method !== 'close' && (m.method !== 'open' || !this.first)) return true; send({ id: m.id, result: m.method === 'open' ? this.first : null }); return false; } }", 'a second session found what the first one stored'],
+  ['takes no pictures', "{ answer(m, a) { if (is(a, 'screenshot')) m.result = 'none'; } }", '`screenshot` has to answer'],
+  ['never answers what it cannot do', "{ ask(m) { return !is(m, 'fly'); } }", '`fly` was not answered 5 s after its time was over'],
+]) {
+  test(`plugin check finds a browser that ${what}`, async ({ project }) => {
+    project.write({ 'tools/browser.mjs': browser(change) });
+    const checked = await project.run([everytest, 'plugin', 'check', './tools/browser.mjs']);
+    expect(checked.stdout.split('\n').filter((line) => line.includes('✗')).join('\n')).toContain(said);
+    expect(checked.exitCode).toBe(1);
+  });
+}
+
+for (const [action, step, where] of [
+  ['hold_requests', "await page.route('**/*', (route) => route.fulfill({ body: 'mock' }));", 'page.route'],
+  ['watch', "page.on('console', () => {});", 'page.goto'],
+  ['watch', "await page.waitForEvent('dialog', { timeout: 300 }).catch(() => {});", 'page.goto'],
+]) {
+  test(`a browser that refuses \`${action}\` fails the test that needs it: ${step}`, async ({ project }) => {
+    const program = browser(`{ ask(m) { if (!is(m, '${action}')) return true; send({ id: m.id, error: { code: 'unsupported', message: 'not here' } }); return false; } }`);
+    const sha256 = createHash('sha256').update(program).digest('hex');
+    project.env.CI = '1';
+    const body = (steps: string) => `async ({ page }) => { ${steps} await page.goto('about:blank'); }`;
+    project.write({
+      'tools/browser.mjs': program,
+      'everytest.lock': JSON.stringify({ programs: { './tools/browser.mjs': { sha256 } } }),
+      // For a trace EveryTest watches by itself, and no test needs that.
+      'everytest.config.ts': "export default { plugins: { chromium: './tools/browser.mjs' }, use: { trace: 'on' } };\n",
+      'a.spec.ts': `import { test } from '@playwright/test';\ntest('needs it', ${body(step)});\ntest('does not', ${body('')});\n`,
+    });
+    const { said, exitCode } = await project.check();
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toMatch(new RegExp(`${where}[^\\n]*: the browser answered \`${action}\`, which the test needs, with: not here`));
+    expect(exitCode).toBe(1);
+  });
+}
+
 /** What a plugin of ours answers to `hello` and to `open` with an option it does not have, which it refuses before it needs a device. */
 async function asked(name: string) {
   const plugin = spawn(join(dirname(everytest), `everytest-${name}`), { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -166,8 +266,9 @@ async function asked(name: string) {
 }
 
 // The rest of `plugin check` needs a device, a window or a server for most of them.
-for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
+for (const name of ['android', 'chromium', 'database', 'desktop', 'ios', 'kafka', 'mail', 'mongodb', 'rabbitmq', 'redis', 's3', 'terminal']) {
   test(`our own ${name} lists every option it takes`, async ({ project }) => {
+    test.skip(process.platform === 'win32' && name === 'ios', 'it is not built for Windows');
     const { hello, refusal } = await asked(name);
     const taken = [...refusal.split('expected')[1].matchAll(/`(\w+)`/g)].map(([, option]) => option);
     expect(taken.length).toBeGreaterThan(0);
@@ -177,6 +278,25 @@ for (const name of ['android', 'database', 'desktop', 'ios', 'kafka', 'mail', 'm
     expect(checked.exitCode).toBe(1);
   });
 }
+
+test('plugin check waits for a plugin that has one device for all tests, and is slow to give it back', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    while (sessions.size) await sleep(10);');
+  // the first of the two sessions that are asked for at once
+  project.edit('tools/notes.mjs', 'close: ({ session }) =>', 'close: async ({ session }) => (session === 4 && await sleep(11_000),');
+  project.edit('tools/notes.mjs', 'void sessions.delete(session),', 'void sessions.delete(session)),');
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toMatch(/✓ keeps two tests apart \(one after the other, `close` took 1\d\.\d s, and every test waits for that\)/);
+  expect(checked.exitCode).toBe(0);
+});
+
+test('plugin check waits for a plugin whose device takes long to start', async ({ project }) => {
+  await set(project);
+  project.edit('tools/notes.mjs', '  open({ id, params }) {', '  async open({ id, params }) {\n    if (id === 2) await sleep(11_000);');
+  const checked = await project.run([everytest, 'plugin', 'check', NOTES]);
+  expect(checked.stdout).toMatch(/✓ opens and closes \(`close` took \d+\.\d s\)/);
+  expect(checked.exitCode).toBe(0);
+});
 
 test('plugin check says which checks it could not see waiting', async ({ project }) => {
   await set(project);
@@ -189,8 +309,8 @@ test('plugin check says which checks it could not see waiting', async ({ project
 
 test('the one from the path is found by its name', async ({ project }) => {
   await set(project);
-  project.write({ 'bin/everytest-notes': `#!/usr/bin/env node\n${project.read('tools/notes.mjs')}`, 'everytest.config.ts': 'export default {};\n' });
-  chmodSync(project.at('bin/everytest-notes'), 0o755);
+  project.program('bin/everytest-notes', `exec node '${project.at('tools/notes.mjs')}'`);
+  project.write({ 'everytest.config.ts': 'export default {};\n' });
   project.env.PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
   expect((await project.check()).exitCode).toBe(0);
 });

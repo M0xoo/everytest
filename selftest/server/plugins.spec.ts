@@ -1,10 +1,11 @@
 // Whoever runs a server can put a program of their own in the place of ours, and is told what is wrong with it.
 import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as ask } from 'node:http';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { freePort } from '../project';
+import { place } from './aws';
 import { ended, expect, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -26,7 +27,8 @@ const test = base.extend<{ run: (...given: string[]) => Promise<{ said: string; 
 });
 
 test('new plugins pass their checks', async ({ run }) => {
-  for (const [kind, ...options] of [['storage', 'file=check.json'], ['files', 'folder=check'], ['sign-in', ...PAGE], ['ci', `key=${KEY}`]]) {
+  test.setTimeout(120_000);
+  for (const [kind, ...options] of [['storage', 'file=check.json'], ['files', 'folder=check'], ['sign-in', ...PAGE], ['ci', `key=${KEY}`], ['machines', 'folder=machines']]) {
     expect((await run('plugin', 'new', kind, `${kind}.mjs`)).exitCode).toBe(0);
     const { said, exitCode } = await run('plugin', 'check', `./${kind}.mjs`, ...options);
     expect(said).toContain('✓ says which options it has');
@@ -44,6 +46,28 @@ test('ours pass the same checks', async ({ run }) => {
   }
 });
 
+test('so does aws, with a table and a bucket', async ({ shape, terminal, folder }) => {
+  test.skip(shape !== 'aws', 'needs servers that talk like DynamoDB and S3');
+  const { name, env } = await place();
+  // AWS has one name for all its services, and here each has an address of its own.
+  const both = createServer((asked, answer) => {
+    const { hostname, port } = new URL(asked.headers['x-amz-target'] ? process.env.SELFTEST_DYNAMODB! : process.env.SELFTEST_S3!);
+    const passed = ask({ hostname, port, method: asked.method, path: asked.url, headers: asked.headers }, got => {
+      answer.writeHead(got.statusCode!, got.headers);
+      got.pipe(answer);
+    });
+    asked.pipe(passed);
+  });
+  await new Promise<void>(resolve => both.listen(0, '127.0.0.1', resolve));
+  const endpoint = `endpoint=http://127.0.0.1:${(both.address() as AddressInfo).port}`;
+  const { stdout, stderr, exitCode } = await terminal.exec([everytest, 'plugin', 'check', 'aws', `table=${name}`, `bucket=${name}`, endpoint], { cwd: folder, env });
+  both.closeAllConnections();
+  both.close();
+  expect(stdout + stderr).toContain('✓ says which options it has');
+  expect(stdout + stderr).not.toContain('✗');
+  expect(exitCode).toBe(0);
+});
+
 const FAULTS: [kind: string, what: string, from: string, to: string, says: string][] = [
   ['ci', 'believes what nobody signed', 'given.length !== expected.length || !timingSafeEqual(given, expected)', 'false', '✗ refuses a token that nobody signed'],
   ['storage', 'does a part of the changes', 'some(({ key, version }) => versionOf(key) !== (version ?? null))) return false;', 'every(() => false)) return false;', '✗ does all changes or none'],
@@ -55,15 +79,24 @@ const FAULTS: [kind: string, what: string, from: string, to: string, says: strin
   ['files', 'forgets them when it ends', "options.folder ?? 'files'", 'String(process.pid)', '✗ still knows it'],
   ['sign-in', 'believes whoever comes back', "if (!id || !name || !proof) throw failure('invalid', 'the page did not say who you are');", "if (!proof) return { id: '7', name: 'ada' };", 'it signed in "ada", with no proof of who that is'],
   ['sign-in', 'has no page', 'url: url.href', "url: ''", '✗ says where the browser has to go'],
+  ['machines', 'starts one for a wish that nobody can meet', 'if (wish) throw', 'if (false) throw', '✗ refuses a wish that it cannot meet'],
+  ['machines', 'tells a server of the machines of others', '(place, { owner }) => (existsSync(join(place, owner)) ? readdirSync(join(place, owner)) : []).filter(name => isOn(place, owner, name))', 'place => readdirSync(place).flatMap(owner => readdirSync(join(place, owner)).filter(name => isOn(place, owner, name)))', '✗ keeps the machines of two servers apart'],
+  ['machines', 'forgets that one ends by itself', '> Date.now()', '> 0', '✗ ends a machine whose time is over, though nobody asks'],
+  ['machines', 'complains of one that is gone', 'return {};', 'throw failure(\'invalid\', \'there is none\');', '✗ stops a machine, and says nothing of one that is gone'],
+  ['machines', 'runs a program for a machine that is gone', 'throw failure(\'closed\', `${machine} is not on`)', 'void 0', '✗ has no way to a machine that is gone'],
+  ['machines', 'has no way to its machines', 'kinds: [\'machines\', \'connection\']', 'kinds: [\'machines\']', '✗ has a way to its machines'],
+  ['machines', 'sends the key of a machine where all can read it', 'if (place && action === \'offer\') return offer();', 'if (place && action === \'offer\') return offer(); if (place && action === \'reach\') return { url: \'http://machines.acme.com\' };', '✗ has a way to its machines: the `url`'],
+  ['machines', 'says how to get to a machine that is gone', 'if (place && action === \'offer\') return offer();', 'if (place && action === \'offer\') return offer(); if (place && action === \'reach\') return { url: \'https://machines.acme.com\' };', '✗ has no way to a machine that is gone'],
 ];
 
 for (const [kind, what, from, to, says] of FAULTS) {
   test(`plugin check finds a ${kind} that ${what}`, async ({ run, folder }) => {
+    test.setTimeout(120_000);
     await run('plugin', 'new', kind, 'ours.mjs');
     const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');
     expect(code).toContain(from);
     writeFileSync(join(folder, 'ours.mjs'), code.replace(from, () => to));
-    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ storage: ['file=check.json'], files: ['folder=check'], 'sign-in': PAGE, ci: [`key=${KEY}`] }[kind]!);
+    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ storage: ['file=check.json'], files: ['folder=check'], 'sign-in': PAGE, ci: [`key=${KEY}`], machines: ['folder=machines'] }[kind]!);
     expect(said).toContain(says);
     expect(exitCode).toBe(1);
   });

@@ -29,7 +29,7 @@ use crate::{
     Event,
     output::Console,
     secrets::without_passwords,
-    worker::{Location, Step},
+    worker::{Location, Step, is_unanswered},
 };
 
 tokio::task_local! {
@@ -45,6 +45,8 @@ pub struct Timeline {
     phases: RefCell<Vec<Phase>>,
     /// The number of the step they are parts of, or 0.
     call: u64,
+    /// Whether that is a call, or a part of one.
+    is_in_call: bool,
 }
 
 struct Entry {
@@ -60,8 +62,8 @@ struct Entry {
 }
 
 impl Timeline {
-    fn new(began: Instant, call: u64) -> Rc<Self> {
-        Rc::new(Self { began, entries: RefCell::default(), phases: RefCell::default(), call })
+    fn new(began: Instant, call: u64, is_in_call: bool) -> Rc<Self> {
+        Rc::new(Self { began, entries: RefCell::default(), phases: RefCell::default(), call, is_in_call })
     }
 
     pub fn phases(&self) -> Vec<Phase> {
@@ -160,7 +162,7 @@ impl Drop for Pauses {
 
 /// Does `work` at the same time as what a test does, whose time does not go on it.
 pub async fn aside<T>(work: impl Future<Output = T>) -> T {
-    STEPS.scope(Timeline::new(Instant::now(), 0), work).await
+    STEPS.scope(Timeline::new(Instant::now(), 0, false), work).await
 }
 
 /// Notes what a time that is over went on.
@@ -224,7 +226,7 @@ impl Typing {
 
     /// Hides `title`, which has the text in it. The step may never end, and a report still says it.
     fn hide(&self, title: &str) {
-        self.console.mask().hide(title, &self.title);
+        self.console.mask().hide(title, &self.title, Some(&self.text));
     }
 
     /// Settles that once the step has ended. Where the text was to go stays unknown when that failed.
@@ -235,6 +237,11 @@ impl Typing {
         if let Some(is_secret) = self.is_secret.get() {
             self.console.mask().know(title, is_secret);
         }
+    }
+
+    /// Whether everybody may see `title`, which the plugin may have said before the step failed.
+    fn is_plain(&self, title: &str) -> bool {
+        self.is_secret.get() != Some(true) && !self.console.mask().hides(title)
     }
 
     /// Takes in what the plugin said about where `text`, all of it or a part, went.
@@ -272,8 +279,13 @@ pub async fn record_typing<T>(
         typing.settle(&title, outcome.is_ok());
         return outcome;
     };
-    let call = world.tracers.next_call();
     let place = world.calling.borrow().clone();
+    let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
+    let is_call = kind == "call";
+    if is_call && !above.is_in_call && !test.goes_on.get() {
+        pause(world, &test, place.as_ref()).await;
+    }
+    let call = world.tracers.next_call();
     let entry = Rc::new(Entry {
         title: without_passwords(&title()).into_owned(),
         kind,
@@ -282,9 +294,8 @@ pub async fn record_typing<T>(
         duration: Cell::default(),
         error: RefCell::default(),
         is_kept: Cell::default(),
-        steps: Timeline::new(test.started, call),
+        steps: Timeline::new(test.started, call, above.is_in_call || is_call),
     });
-    let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
     if let Some(typing) = typing {
         typing.hide(&entry.title);
@@ -312,10 +323,10 @@ pub async fn record_typing<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
-    let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
     if let Some(typing) = typing {
         typing.settle(&entry.title, outcome.is_ok());
     }
+    let is_plain = typing.is_some_and(|typing| typing.is_plain(&entry.title));
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,
@@ -327,8 +338,24 @@ pub async fn record_typing<T>(
     if is_followed && entry.steps.entries.borrow().is_empty() && is_live() {
         spend(world, phase::EVIDENCE, None, glance::take(world, &test)).await;
     }
-    spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err())).await;
+    let note = is_unanswered(&entry.steps.phases()).then_some(phase::UNANSWERED);
+    spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err(), note)).await;
     outcome
+}
+
+/// Waits until somebody at the terminal says to go on, if they want to go step by step.
+async fn pause(world: &World, test: &RunningTest, place: Option<&Place>) {
+    if let Some(place) = place.filter(|_| world.console.is_debugged()) {
+        test.goes_on.set(world.console.pause(&place.file, place.position.line).await);
+    }
+}
+
+/// `page.pause()`, which stops a test that goes on by itself too.
+pub async fn stop_here(world: &World) {
+    let place = world.calling.borrow().clone();
+    if let Some(test) = world.test() {
+        pause(world, &test, place.as_ref()).await;
+    }
 }
 
 /// Milliseconds with one digit after the point.
@@ -366,9 +393,57 @@ impl Drop for Turn<'_> {
             None => self.test.apart.set(self.test.apart.get() + spent),
         }
         self.test.slot.replace(before);
-        self.test.changed.notify_waiters();
+        self.test.has_changed();
     }
 }
+
+/// The limit of something that is not a test.
+pub struct Limit {
+    began: Instant,
+    time: Cell<Duration>,
+    exceeded: Box<dyn Fn(Duration) -> String>,
+}
+
+/// Does `work` for as long as `time`, which `test.setTimeout()` can change meanwhile. Zero is no limit.
+pub async fn within<T>(
+    world: &World,
+    time: Duration,
+    exceeded: impl Fn(Duration) -> String + 'static,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    const FOR_EVER: Duration = Duration::from_secs(24 * 60 * 60);
+    let limit = Rc::new(Limit { began: Instant::now(), time: Cell::new(time), exceeded: Box::new(exceeded) });
+    let before = world.limit.replace(Some(Rc::clone(&limit)));
+    limit.set(world, time);
+    let mut work = pin!(work);
+    let outcome = loop {
+        let time = limit.time.get();
+        let until = limit.began + if time.is_zero() { FOR_EVER } else { time };
+        tokio::select! {
+            biased;
+            outcome = &mut work => break outcome,
+            () = sleep_until(until) => {
+                if limit.time.get() == time && !time.is_zero() {
+                    break Err(Stop::error(format!("{}.", (limit.exceeded)(time))));
+                }
+            }
+        }
+    };
+    *world.limit.borrow_mut() = before;
+    world.line.doing("Cleaning up".to_owned(), None);
+    outcome
+}
+
+impl Limit {
+    pub fn set(&self, world: &World, time: Duration) {
+        self.time.set(time);
+        let left = (!time.is_zero()).then(|| time.saturating_sub(self.began.elapsed()));
+        world.line.doing(left.map(|_| (self.exceeded)(time)).unwrap_or_default(), left);
+    }
+}
+
+/// Hears which limit holds from now on, and what is left of it. `None` is no limit.
+type Told = Box<dyn Fn(String, Option<Duration>)>;
 
 pub struct RunningTest {
     /// What Playwright calls it.
@@ -376,7 +451,15 @@ pub struct RunningTest {
     pub info: Value,
     pub timeline: Rc<Timeline>,
     pub started: Instant,
+    /// When its clock began: with the test, and once more for what cleans up.
+    began: Cell<Instant>,
     limit: Cell<Duration>,
+    /// Whether nothing has a limit, as somebody goes through it step by step.
+    is_debugged: bool,
+    /// Whether they let it go on by itself.
+    goes_on: Cell<bool>,
+    is_cleaning_up: Cell<bool>,
+    told: Told,
     slot: RefCell<Option<Slot>>,
     /// What the fixtures with time of their own took.
     apart: Cell<Duration>,
@@ -402,14 +485,19 @@ pub struct RunningTest {
 }
 
 impl RunningTest {
-    pub fn new(info: Value, limit: Duration) -> Rc<Self> {
+    pub fn new(info: Value, limit: Duration, is_debugged: bool, told: impl Fn(String, Option<Duration>) + 'static) -> Rc<Self> {
         let started = Instant::now();
-        Rc::new(Self {
+        let running = Rc::new(Self {
             id: info.field("testId").to_text().to_string(),
             info,
-            timeline: Timeline::new(started, 0),
+            timeline: Timeline::new(started, 0, false),
             started,
+            began: Cell::new(started),
             limit: Cell::new(limit),
+            is_debugged,
+            goes_on: Cell::default(),
+            is_cleaning_up: Cell::default(),
+            told: Box::new(told),
             slot: RefCell::default(),
             apart: Cell::default(),
             changed: Notify::new(),
@@ -425,7 +513,16 @@ impl RunningTest {
             last_call: RefCell::default(),
             artifacts: Artifacts::default(),
             glanced: Cell::default(),
-        })
+        });
+        running.has_changed();
+        running
+    }
+
+    /// The clock is another one now, or something else had the word.
+    pub fn has_changed(&self) {
+        let left = self.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        (self.told)(left.map(|_| self.exceeded()).unwrap_or_default(), left);
+        self.changed.notify_waiters();
     }
 
     /// Changes what `test.info()` says.
@@ -459,21 +556,25 @@ impl RunningTest {
             self.limit.set(limit);
             self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
         }
-        self.changed.notify_waiters();
+        self.has_changed();
     }
 
-    /// Gives what cleans up its own time. The test still says how long it had itself.
+    /// Gives what cleans up its own time, whatever came before. The test still says how long it had itself.
     pub fn allow_clean_up(&self, time: Duration) {
-        self.limit.set(self.started.elapsed().saturating_sub(self.apart.get()) + time);
-        self.changed.notify_waiters();
+        self.is_cleaning_up.set(true);
+        self.began.set(Instant::now());
+        self.apart.take();
+        self.limit.set(time);
+        self.given_up.take();
+        self.has_changed();
     }
 
     fn deadline(&self) -> Option<Instant> {
         let (began, limit) = match &*self.slot.borrow() {
             Some(slot) => (slot.began, slot.limit),
-            None => (self.started + self.apart.get(), self.limit.get()),
+            None => (self.began.get() + self.apart.get(), self.limit.get()),
         };
-        (!limit.is_zero()).then(|| began + limit)
+        (!limit.is_zero() && !self.is_debugged).then(|| began + limit)
     }
 
     /// Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit.
@@ -481,7 +582,7 @@ impl RunningTest {
         let began = Instant::now();
         let before = self.slot.replace(Some(Slot { name, began, limit }));
         let _turn = Turn { test: self, began, before };
-        self.changed.notify_waiters();
+        self.has_changed();
         work.await
     }
 
@@ -514,15 +615,19 @@ impl RunningTest {
 
     fn time_is_up(&self) -> Stop {
         let mut out_of_time = self.out_of_time.borrow_mut();
-        let stop = out_of_time.get_or_insert_with(|| {
-            if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
-                return Stop::error(format!("Fixture \"{name}\" timeout of {}ms exceeded during setup.", limit.as_millis()));
-            }
-            let limit = self.limit.get().as_millis();
-            let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
-            Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()))
-        });
-        stop.clone()
+        out_of_time.get_or_insert_with(|| Stop::error(format!("{}.", self.exceeded()))).clone()
+    }
+
+    fn exceeded(&self) -> String {
+        if let Some(Slot { name, limit, .. }) = &*self.slot.borrow() {
+            return format!("Fixture \"{name}\" timeout of {}ms exceeded during setup", limit.as_millis());
+        }
+        let during = match &*self.setting_up.borrow() {
+            Some(name) => format!(" while setting up \"{name}\""),
+            None if self.is_cleaning_up.get() => " while cleaning up".to_owned(),
+            None => String::new(),
+        };
+        format!("Test timeout of {}ms exceeded{during}", self.limit.get().as_millis())
     }
 
     /// Does `work`, and notices when the test's time ends while it waits. One that is late without having waited is not
@@ -571,7 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn fixtures_with_time_of_their_own_take_none_of_the_test() {
-        let test = RunningTest::new(Value::default(), LIMIT);
+        let test = RunningTest::new(Value::default(), LIMIT, false, |_, _| {});
         let inner = test.apart("inner".into(), Duration::ZERO, sleep(LIMIT * 3));
         let outer = async {
             inner.await;
@@ -585,7 +690,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fixture_ends_at_its_own_limit_and_the_test_at_the_rest_of_its() {
-        let test = RunningTest::new(Value::default(), LIMIT * 2);
+        let test = RunningTest::new(Value::default(), LIMIT * 2, false, |_, _| {});
         let stop = tokio::select! {
             stop = test.over() => stop,
             () = test.apart("slow".into(), LIMIT, std::future::pending()) => unreachable!(),

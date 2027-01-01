@@ -140,7 +140,7 @@ impl Frame {
         }
         let page = &self.page;
         let first = argument(arguments, 0);
-        let shown = first.to_text();
+        let shown = first.label();
         let rest = || arguments.iter().skip(1).cloned().collect::<Vec<_>>();
         let given = options(arguments.get(1));
         let limit = given.get("timeout").and_then(Value::as_number).or(page.navigation_timeout.get());
@@ -385,7 +385,7 @@ impl Host for FrameLocator {
             }
             Ok(match &*method {
                 "frameLocator" => {
-                    let shown = first.to_text();
+                    let shown = first.label();
                     let title = format!("{}.frameLocator('{shown}')", owner.title);
                     let parts = inside(selector::parse(&shown, &world.selectors)?)?;
                     Value::Host(Rc::new(Self { owner: Locator { page: Rc::clone(&owner.page), parts, title } }))

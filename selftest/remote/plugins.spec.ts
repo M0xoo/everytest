@@ -125,9 +125,10 @@ test.describe('the checks find a plugin that', () => {
       'code',
       'says what a program complained of, and how it ended',
     ],
+    // Only a lone byte: with more held back, the other checks wait for as long as the system cuts the stream into small pieces.
     'waits for more before it sends': [
       `child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));`,
-      `let kept = Buffer.alloc(0); child.stdout.on('data', bytes => { kept = Buffer.concat([kept, bytes]); if (kept.length < 200 && !kept.includes(10)) return; tell('data', { data: kept.toString('base64') }); kept = Buffer.alloc(0); });`,
+      `let kept = Buffer.alloc(0); child.stdout.on('data', bytes => { kept = Buffer.concat([kept, bytes]); if (kept.length < 2) return; tell('data', { data: kept.toString('base64') }); kept = Buffer.alloc(0); });`,
       'passes on a single byte at once',
     ],
   };

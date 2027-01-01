@@ -11,6 +11,7 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{PluginError, Result, from_json, to_json};
 use everytest_web::params::{Call, LoadState};
+use everytest_webm::{Part, file};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::Instant;
@@ -20,7 +21,6 @@ use crate::{
     page::Page,
     prepare,
     tab::ACKNOWLEDGE,
-    webm,
 };
 
 const ENCODE: &str = include_str!("encode.js");
@@ -118,9 +118,9 @@ impl Film {
         drop(cdp.send(None, "Target.disposeBrowserContext", desk.context.of(json!({}))));
         let parts = encoded?.into_iter().map(|Encoded { at, key, data }| {
             let data = BASE64_STANDARD.decode(data).map_err(PluginError::internal)?;
-            Ok(webm::Part { at: at / 1000, is_key: key, data })
+            Ok(Part { at: at / 1000, is_key: key, data })
         });
-        let video = webm::file(self.width, self.height, &parts.collect::<Result<Vec<_>>>()?, end / 1000);
+        let video = file(self.width, self.height, &parts.collect::<Result<Vec<_>>>()?, end / 1000);
         let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(path, video));
         return saved.map(|()| begin).map_err(|error| PluginError::internal(format!("cannot write {}: {error}", path.display())));
 
@@ -156,8 +156,21 @@ impl Page {
 
     /// Has the browser send pictures of the page to `film`.
     pub async fn film(&self, film: &Arc<Film>) -> Result<()> {
-        *self.tab.film.lock().unwrap() = Some(Arc::clone(film));
+        let is_sending = self.tab.film.lock().unwrap().replace(Arc::clone(film)).is_some() || self.tab.is_pictured();
+        if is_sending {
+            self.send("Page.stopScreencast", json!({})).await?;
+        }
         let asked = json!({ "format": "jpeg", "quality": 90, "maxWidth": film.width, "maxHeight": film.height });
         self.send("Page.startScreencast", asked).await.map(drop)
+    }
+
+    /// Has the browser send no more pictures than a trace wants.
+    pub async fn end_film(&self) -> Result<()> {
+        *self.tab.film.lock().unwrap() = None;
+        self.send("Page.stopScreencast", json!({})).await?;
+        if self.tab.is_pictured() {
+            self.send_pictures().await?;
+        }
+        Ok(())
     }
 }

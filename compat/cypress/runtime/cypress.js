@@ -47,6 +47,7 @@ const Commands = {
     define(name, {
       ...old,
       isOwn: false,
+      isOverwritten: true,
       run(...given) {
         const command = state.running.at(-1);
         const original = (...args) => {
@@ -80,34 +81,12 @@ const Commands = {
     define(name, {
       ...old,
       isOwn: false,
+      isOverwritten: true,
       run(...args) {
         return fn.call(this, old.run, ...args);
       },
     });
   },
-};
-
-/** An entry of the log, as plugins fill it. Nobody sees it here. */
-const logged = (options = {}) => {
-  const values = { state: 'pending', ...options };
-  const log = {
-    get: (name) => (name ? values[name] : values),
-    set(name, value) {
-      Object.assign(values, typeof name === 'object' ? name : { [name]: value });
-      tell('log:changed', values, log);
-      return log;
-    },
-    snapshot: () => log,
-    error: (error) => log.set({ state: 'failed', error }),
-    end: () => log.set('state', 'passed'),
-    finish: () => log.end(),
-    endGroup: () => log,
-    merge: () => log,
-    toJSON: () => values,
-    attributes: values,
-  };
-  tell('log:added', values, log);
-  return log;
 };
 
 const COMPARED = ['name', 'family', 'channel', 'version', 'majorVersion', 'isHeaded', 'isHeadless'];
@@ -211,8 +190,8 @@ const Cypress = {
   Commands,
   Command,
   Chainer,
-  Log: { create: () => logged },
-  log: logged,
+  Log: { create: () => logForPlugin },
+  log: logForPlugin,
   isCy: (value) => value === cy || value instanceof Chainer,
   isBrowser,
   isChainer: (value) => value instanceof Chainer,
@@ -362,9 +341,7 @@ Object.assign(cy, {
 });
 
 // Known by name, and not yet done: they say so instead of passing.
-for (const name of major < 16 ? ['mount'] : ['mount', 'getByRole', 'getByLabelText', 'getByText', 'getByPlaceholderText', 'getByTestId', 'getByAltText', 'getByTitle', 'getByDisplayValue']) {
-  define(name, { subject: 'optional', isMissing: true, run: () => missing(`\`cy.${name}()\``) });
-}
+define('mount', { subject: 'optional', isMissing: true, run: () => missing('`cy.mount()`') });
 if (major >= 15) define('prompt', { subject: 'optional', isMissing: true, run: () => stop('EveryTest cannot do `cy.prompt()` yet. In Cypress an AI model turns its steps into commands, which takes a Cypress Cloud account. Put the commands that it generated into the test instead.', { isMissing: true }) });
 if (major >= 15) parent('env', async function (names) {
   if (!Array.isArray(names) || names.some((name) => typeof name !== 'string')) stop('`cy.env()` must be passed an array of strings.');

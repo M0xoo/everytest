@@ -274,8 +274,7 @@
       found.push(element);
       return true;
     };
-    if (root instanceof Document) visit(root.documentElement);
-    else if (root instanceof Element) visit(root);
+    if (root instanceof Element) visit(root);
     else for (const child of childrenOf(root)) visit(child);
     return found.sort(documentOrder);
   }
@@ -398,6 +397,20 @@
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
+  /** Whether something hidden is read right now because an element refers to it: then all in it counts. */
+  let isReadHidden = false;
+
+  /** What an element that another refers to adds to the name of that one. */
+  function referredPart(element, owner, naming) {
+    const before = isReadHidden;
+    isReadHidden = hiddenFromAccessibility(element);
+    try {
+      return partOf(element, owner, naming);
+    } finally {
+      isReadHidden = before;
+    }
+  }
+
   /** What an element adds to the name of `owner`, as a `label` or its `content`; `naming` collects those that add something. */
   function partOf(element, owner, naming, nested = 'label') {
     const text = nameOf(element, nested, owner, naming);
@@ -414,8 +427,8 @@
     pseudo('::before');
     for (const node of [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]) {
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
-      else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
-        const block = !getComputedStyle(node).display.startsWith('inline');
+      else if (node.nodeType === Node.ELEMENT_NODE && !(isReadHidden ? SILENT.has(node.nodeName) : hiddenFromAccessibility(node))) {
+        const block = getComputedStyle(node).display !== 'inline' || node.nodeName === 'BR';
         const text = partOf(node, owner, naming, nested);
         parts.push(block ? ` ${text} ` : text);
       }
@@ -426,11 +439,12 @@
 
   /**
    * The accessible name, by the parts of the accname algorithm that pages rely on.
-   * `owner` is the element a label is read for: what it holds is not part of its own name.
+   * `owner` is the element a `<label>` is read for: what it holds is not part of its own name.
+   * With `aria-labelledby` it is: there is no owner then.
    */
   function descriptionOf(element) {
     const described = referenced(element, 'aria-describedby');
-    if (described.length) return normalize(described.map((part) => nameOf(part, 'label', element)).join(' '));
+    if (described.length) return normalize(described.map((part) => referredPart(part, null)).join(' '));
     const description = normalize(element.getAttribute('aria-description'));
     return description || (normalize(element.title) === nameOf(element) ? '' : normalize(element.title));
   }
@@ -474,7 +488,7 @@
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : referredPart(label, null, naming))).join(' '));
     }
     const value = nested ? valueInName(element, owner, naming) : undefined;
     if (value !== undefined) return value;
@@ -486,7 +500,7 @@
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
-    if (element.labels?.length) return normalize([...element.labels].map((item) => partOf(item, element, naming)).join(' '));
+    if (element.labels?.length) return normalize([...element.labels].map((item) => referredPart(item, element, naming)).join(' '));
     if (tag === 'INPUT' && element.type === 'file') return 'Choose File';
     if (tag === 'IMG' || tag === 'AREA' || (tag === 'INPUT' && element.type === 'image')) return normalize(element.alt || element.title);
     const caption = { FIELDSET: 'legend', TABLE: 'caption', FIGURE: 'figcaption', SVG: 'title' }[tag];
@@ -521,11 +535,17 @@
   }
 
   const DISABLEABLE = new Set(['BUTTON', 'SELECT', 'INPUT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
+  const ARIA_DISABLEABLE = new Set([
+    'application', 'button', 'checkbox', 'columnheader', 'combobox', 'composite', 'grid', 'gridcell', 'group', 'input', 'link', 'listbox', 'menu', 'menubar',
+    'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'scrollbar', 'searchbox', 'select', 'separator',
+    'slider', 'spinbutton', 'switch', 'tab', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
+  ]);
   function isDisabled(element) {
-    if (DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    if (element.nodeName !== 'FIELDSET' && DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    if (!ARIA_DISABLEABLE.has(roleOf(element))) return false;
     for (let node = element; node; node = parentOf(node)) {
-      const value = node.getAttribute('aria-disabled');
-      if (value) return value === 'true';
+      const value = node.getAttribute('aria-disabled')?.toLowerCase();
+      if (value === 'true' || value === 'false') return value === 'true';
     }
     return false;
   }
@@ -540,8 +560,11 @@
     return element.getAttribute('aria-checked') === 'true';
   }
 
-  /** What takes the input meant for an element: the field of the label around it, unless it takes input itself. */
+  const takesText = (element) => element.isContentEditable || element.matches('input, textarea, select');
+
+  /** What takes the input meant for an element: the button around it or the field of its label, unless it takes input itself. */
   function controlOf(element) {
+    if (!takesText(element)) element = element.closest('button, [role=button], [role=checkbox], [role=radio]') ?? element;
     if (element.isContentEditable || element.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]')) return element;
     return element.closest('label')?.control ?? element;
   }
@@ -793,15 +816,31 @@
     });
   }
 
-  /** Calls `then` when the page is about to be drawn, after what its scripts do for that. */
-  function beforeDrawing(then) {
+  const OUT_OF_SIGHT = 100;
+  const SLOW = self === top ? Infinity : 1000;
+
+  /** Calls `then` when the page is about to be drawn, after what its scripts do for that, or without the time of it at `limit`. */
+  function beforeDrawing(then, limit = self === top ? 1000 : OUT_OF_SIGHT) {
     let isOver = false;
-    const once = () => {
-      if (!isOver) then();
+    const once = (now) => {
+      if (!isOver) then(now);
       isOver = true;
     };
     requestAnimationFrame(once);
-    setTimeout(once, self === top ? 1000 : 100); // a frame of another site is not drawn while it is out of sight
+    if (limit < Infinity) setTimeout(once, limit);
+  }
+
+  /**
+   * Calls `then` with where `element` is in one picture and the next, until it answers that it has seen enough. A page that is slow
+   * to draw moves nothing meanwhile, so only pictures count. A frame has none while it is out of sight, so there time counts too.
+   */
+  function inPictures(element, then) {
+    const next = (before, limit) =>
+      beforeDrawing((now) => {
+        const place = placeOf(element);
+        if (!then(place, before)) next(place, now === undefined ? limit : SLOW);
+      }, limit);
+    next(undefined, self === top ? SLOW : OUT_OF_SIGHT);
   }
 
   /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
@@ -847,10 +886,14 @@
   /** Changes of these leave an element where it is. */
   const STILL = /^(opacity|boxShadow|textShadow|fill|stroke|(background|outline).*|.*Color|color)$/;
 
+  function leavesInPlace(animation) {
+    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...(animation.effect?.getKeyframes() ?? []));
+    return Object.keys(changed).every((property) => STILL.test(property));
+  }
+
   function moves(animation) {
     if (animation.playState !== 'running' || !Number.isFinite(animation.effect?.getComputedTiming().endTime)) return false;
-    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...animation.effect.getKeyframes());
-    return Object.keys(changed).some((property) => !STILL.test(property));
+    return !leavesInPlace(animation);
   }
 
   /** Where an element that an animation runs on was last. */
@@ -880,31 +923,82 @@
   /** The elements being looked at, with where they stood still. */
   const looks = new WeakMap();
 
+  /** Whether the page changed since the last picture, and how often of its own accord: what a script moves does for each one. */
+  let isCalm = true;
+  let stirs = 0;
+  /** How many pictures without a change are still to come. */
+  let left = 0;
+  function change() {
+    if (isAnswering) return watch(1);
+    stirs++;
+    // A timer may leave a picture out.
+    watch(2);
+  }
+  function watch(pictures) {
+    left = Math.max(left, pictures);
+    if (!isCalm) return;
+    isCalm = false;
+    const look = (before) =>
+      whenDrawn(() => {
+        if (stirs !== before) return look(stirs);
+        if (--left > 0) return look(stirs);
+        isCalm = true;
+        for (const wake of waiting) wake();
+      });
+    look(stirs);
+  }
+
+  /** What changes in the same turn as an input is the answer to it. */
+  let isAnswering = false;
+  const turn = new MessageChannel();
+  turn.port1.onmessage = () => (isAnswering = false);
+  function answer({ type }) {
+    if (!isAnswering) {
+      turn.port2.postMessage(null);
+      // A picture may come before the message. This is asked for before the page's own.
+      requestAnimationFrame(() => (isAnswering = false));
+    }
+    isAnswering = true;
+    // A timer that a click starts may first move something after the next picture.
+    if (type !== 'pointermove') watch(PRESS_EVENTS.includes(type) ? 2 : 1);
+  }
+  const INPUT_EVENTS = ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'keydown', 'keypress', 'keyup', 'input', 'change', 'focusin', 'focusout'];
+  for (const name of INPUT_EVENTS) addEventListener(name, answer, true);
+  for (const name of WAKE_EVENTS) if (!INPUT_EVENTS.includes(name)) addEventListener(name, change, true);
+  new MutationObserver(change).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+
+  /** Whether nothing on the page can be moving. Changes in a shadow root are not told, and animations change nothing. */
+  function isAtRest() {
+    if (!isCalm || document.getAnimations().some((animation) => animation.playState === 'running' && !leavesInPlace(animation))) return false;
+    return ![...document.querySelectorAll('*')].some((element) => element.shadowRoot);
+  }
+
   /**
-   * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
-   * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   * Whether nothing moves an element: scripts and neighbors do too, not only animations. If the page keeps changing, it has to be
+   * in the same place in two pictures, one after the other: what has just begun to move is still where it was in the first. What
+   * waits looks again once it is known.
    */
   function stoodStill(element) {
+    if (isAtRest()) return true;
     const known = looks.get(element);
     hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
     if (known) return known.place === placeOf(element);
     const look = {};
     looks.set(element, look);
-    const compare = (before) =>
-      beforeDrawing(() => {
-        const place = placeOf(element);
-        if (place === before) {
-          look.place = place;
-          for (const wake of waiting) wake();
-          setTimeout(() => looks.delete(element));
-        } else if (before === undefined || waiting.size > 0) {
-          look.hasMoved = before !== undefined;
-          compare(place);
-        } else {
-          looks.delete(element);
-        }
-      });
-    compare();
+    inPictures(element, (place, before) => {
+      if (place === before) {
+        look.place = place;
+        for (const wake of waiting) wake();
+        setTimeout(() => looks.delete(element));
+        return true;
+      }
+      if (before === undefined || waiting.size > 0) {
+        look.hasMoved = before !== undefined;
+        return false;
+      }
+      looks.delete(element);
+      return true;
+    });
     return false;
   }
 
@@ -924,6 +1018,7 @@
   }
 
   function accepts(element, hit) {
+    if (!takesText(element)) element = element.closest('button, [role=button], a, [role=link]') ?? element;
     for (let node = hit; node; node = parentOf(node)) if (node === element) return true;
     return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
@@ -947,6 +1042,8 @@
     return holder;
   }
 
+  const isOutside = ({ x, y }) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+
   function reachablePoint(element, position) {
     const drawn = drawnOf(element);
     const center = () => {
@@ -958,7 +1055,7 @@
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
-    const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
+    const outside = isOutside(point);
     if (!outside && accepts(element, hitTest(point))) return point;
     // What covers it may stay where it is on the screen, so each place on the screen is tried, as Playwright does.
     for (const place of [...(outside ? ['center'] : []), 'end', 'center', 'start', 'center']) {
@@ -975,17 +1072,30 @@
     return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
   }
 
+  /** Since when a forced action finds its element outside of the window. A menu that opens may be there for a moment, until its place is known. */
+  const strayed = new WeakMap();
+  const STRAYS_FOR = 1000;
+
   function aimAt({ target, position, force, enabled }, isFirstLook) {
     const element = one(target);
     if (!element) return 'no element matches';
     if (force) {
       if (!isVisible(element)) throw new Invalid(`${describe(element)} is not visible`);
-      return { element, point: reachablePoint(element, position) };
+      const point = reachablePoint(element, position);
+      if (!isOutside(point)) {
+        strayed.delete(element);
+        return { element, point };
+      }
+      if (!strayed.has(element)) strayed.set(element, performance.now());
+      const said = `${describe(element)} is outside of the window`;
+      if (performance.now() - strayed.get(element) < STRAYS_FOR) return said;
+      strayed.delete(element);
+      throw new Invalid(said);
     }
     hindrance = ['visible'];
     if (!isVisible(element)) return `${describe(element)} is not visible`;
     hindrance = ['enabled'];
-    if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
+    if (enabled && isDisabled(controlOf(element))) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const isStill = stoodStill(element);
@@ -1029,8 +1139,7 @@
       here = place();
       hit = hitTest(here);
     }
-    const inPicture = () => new Promise((resolve) => beforeDrawing(() => resolve(placeOf(owner))));
-    const places = inPicture().then(async (first) => [first, await inPicture()]);
+    const places = new Promise((resolve) => inPictures(owner, (place, before) => before !== undefined && (resolve([before, place]), true)));
     if (isForeign) await settleFor(owner);
     const [first, second] = await places;
     if (first !== second || second !== placeOf(owner)) return { Err: `${describe(owner)} is still moving` };
@@ -1140,13 +1249,13 @@
   const CHECKS = {
     toBeAttached: (elements, { options = {} }) => ({ pass: elements.length > 0 !== (options.inverted ?? false), received: elements.length ? 'attached' : 'detached' }),
     toBeChecked: state((e) => isChecked(controlOf(e)), 'checked', 'unchecked'),
-    toBeDisabled: state(isDisabled, 'disabled', 'enabled'),
-    toBeEditable: state(isEditable, 'editable', 'readonly'),
+    toBeDisabled: state((e) => isDisabled(controlOf(e)), 'disabled', 'enabled'),
+    toBeEditable: state((e) => isEditable(controlOf(e)), 'editable', 'readonly'),
     toBeEmpty: onOne((element) => {
       const text = 'value' in element && element.nodeName !== 'LI' ? element.value : normalize(element.textContent);
       return { pass: !text, received: text };
     }),
-    toBeEnabled: state((e) => !isDisabled(e), 'enabled', 'disabled'),
+    toBeEnabled: state((e) => !isDisabled(controlOf(e)), 'enabled', 'disabled'),
     toBeFocused: state((e) => e.getRootNode().activeElement === e, 'focused', 'inactive'),
     toBeHidden: absent(state((e) => !isVisible(e), 'hidden', 'visible')),
     toBeInViewport: onOne((element, { options = {} }) => {
@@ -1667,6 +1776,8 @@
 
   const FUNCTIONS = {
     aim: async (wanted, timeout) => {
+      // What the test ran itself may begin to move something with the next picture.
+      if (wanted.after_script) change();
       const end = performance.now() + timeout;
       let attempts = 0;
       let isFirstLook = true;
@@ -1845,6 +1956,14 @@
         return { value: [true, element.type === 'password'] };
       }, timeout, true),
 
+    /** Whether that field is for a password; `null` if there is no field yet. */
+    hides_text: (target) => {
+      const found = query(target);
+      const element = found.length === 1 ? controlOf(found[0]) : null;
+      const isField = element?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element?.nodeName);
+      return { ok: isField ? element.type === 'password' : null };
+    },
+
     /** Whether typing goes where a password goes; `null` if that is up to a frame. */
     types_secret: () => {
       let element = document.activeElement;
@@ -1929,7 +2048,7 @@
     read: ({ target, property, name, ...options }, timeout) => {
       const READ = {
         aria: (e) => lookAt(e, options), text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
-        attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: isDisabled, enabled: (e) => !isDisabled(e), editable: isEditable,
+        attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: (e) => isDisabled(controlOf(e)), enabled: (e) => !isDisabled(controlOf(e)), editable: (e) => isEditable(controlOf(e)),
         box: (e) => {
           const { x, y, width, height } = e.getBoundingClientRect();
           return width || height ? { x, y, width, height } : null;

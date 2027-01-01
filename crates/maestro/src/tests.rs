@@ -79,3 +79,20 @@ fn says_what_is_wrong_and_where() {
     assert_eq!(problem("appId: a\n---\n- runFlow:\n    env: { A: b }\n").0.line, 3);
     assert_eq!(problem("appId: a\n---\n- back\n- tapOn: ${a b}\n").0.line, 4);
 }
+
+#[test]
+fn knows_flows_for_the_web() {
+    let is_web = |config: &str| written(&format!("{config}\n---\n- back\n")).contains("$platformFor(true)");
+    assert!(is_web("url: https://example.com"));
+    assert!(is_web("appId: http://127.0.0.1:7357/page.html"));
+    assert!(!is_web("appId: org.app"));
+}
+
+#[test]
+fn finds_missing_media() {
+    assert_eq!(
+        problem("appId: a\n---\n- addMedia:\n    - nowhere.png\n"),
+        (Position { line: 4, column: 7 }, "there is no file nowhere.png".into())
+    );
+    assert_eq!(problem("appId: a\n---\n- addMedia\n").1, "addMedia needs a list of files");
+}

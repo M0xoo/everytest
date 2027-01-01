@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, paths::canonical};
 
 /// What earlier runs left behind, which no copy needs.
 const LEFT_BEHIND: &[&str] = &[".everytest", "test-results", "playwright-report", "blob-report"];
@@ -42,7 +42,7 @@ impl Copy {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("everytest-proof-{}-{}", id(), COUNT.fetch_add(1, Ordering::Relaxed));
         let failed = |source| Error::Io { context: "cannot make a folder for a copy of the project".into(), source };
-        let copy = Self { root: std::env::temp_dir().canonicalize().map_err(failed)?.join(name) };
+        let copy = Self { root: canonical(&std::env::temp_dir()).map_err(failed)?.join(name) };
         fs::create_dir(&copy.root).map_err(failed)?;
         Ok(copy)
     }
@@ -67,6 +67,35 @@ impl Copy {
         copy.link_ignored(top).map(|()| copy)
     }
 
+    /// The same as [`Copy::of`], as a repository of its own with one commit. What is linked is not in it.
+    pub fn repository(top: &Path) -> Result<Self> {
+        let copy = Self::of(top)?;
+        let git = |arguments: &[&str]| git(&copy.root, arguments);
+        git(&["init", "--quiet"])?;
+        let settings = [
+            ("user.name", "everytest"),
+            ("user.email", "everytest@localhost"),
+            ("commit.gpgSign", "false"),
+            ("core.autocrlf", "false"),
+            ("core.fsmonitor", "false"),
+            ("core.hooksPath", ".git/none"),
+        ];
+        for (name, value) in settings {
+            git(&["config", name, value])?;
+        }
+        let ignored = git_names(top, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?;
+        let ignored = ignored.iter().map(|name| format!("/{}\n", escaped(name.trim_end_matches('/'))));
+        let left_behind = LEFT_BEHIND.iter().map(|name| format!("{name}\n"));
+        copy.put(".git/info/exclude", Some(ignored.chain(left_behind).collect::<String>().as_bytes()))?;
+        let names = git_names(top, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+        let there = names.iter().filter(|name| copy.root.join(name).symlink_metadata().is_ok());
+        copy.put(".git/names", Some(there.map(|name| format!("{name}\0")).collect::<String>().as_bytes()))?;
+        // Also what Git knows though it ignores it.
+        git(&["--literal-pathspecs", "add", "--force", "--pathspec-from-file=.git/names", "--pathspec-file-nul"])?;
+        git(&["commit", "--quiet", "--allow-empty", "--message", "before the repair"])?;
+        Ok(copy)
+    }
+
     /// Copies the repository as it was in `commit`, with links to what Git ignores now.
     pub fn at(top: &Path, commit: &str) -> Result<Self> {
         let copy = Self::empty()?;
@@ -75,6 +104,8 @@ impl Copy {
             .arg("-C")
             .arg(top)
             .args(["archive", "--format=tar", commit])
+            // On Windows it would hang at its start with an input that we are reading ourselves, as over MCP.
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .map_err(failed)?;
@@ -119,6 +150,12 @@ impl Drop for Copy {
         // Links in it are removed, and not what they lead to.
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// A name as `.gitignore` takes it.
+fn escaped(name: &str) -> String {
+    let is_special = |letter: char| matches!(letter, '\\' | '*' | '?' | '[' | ' ');
+    name.chars().flat_map(|letter| is_special(letter).then_some('\\').into_iter().chain([letter])).collect()
 }
 
 fn make_folder(file: &Path) -> io::Result<()> {

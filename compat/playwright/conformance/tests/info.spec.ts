@@ -57,7 +57,11 @@ test.describe('once it is over', () => {
   test.describe.configure({ mode: 'serial' });
   let seen: unknown[] = [];
   test.afterEach(({}, info) => { seen = [info.status, info.expectedStatus, info.errors.length, info.error?.message.includes('toBe'), info.duration > 0]; });
-  test('expected to fail', () => { test.fail(true, 'for now'); expect(1).toBe(2); });
+  test('expected to fail', async () => {
+    test.fail(true, 'for now');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(1).toBe(2);
+  });
   test('says what came of it', () => expect(seen).toEqual(['failed', 'failed', 1, true, true]));
 });
 
@@ -93,4 +97,14 @@ test('keeps time', async () => {
   });
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(calls).toEqual(['soon', 'a+b', 'tick 1', 'tick 2', 'tick 3']);
+});
+
+test('does what is next before a timer, however late it is', async () => {
+  const calls: string[] = [];
+  setTimeout(() => calls.push('timer'), 1);
+  const until = Date.now() + 5;
+  while (Date.now() < until);
+  setImmediate(() => calls.push('next'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(calls).toEqual(['next', 'timer']);
 });

@@ -20,7 +20,7 @@ mod platform {
         io,
         os::fd::{AsRawFd, OwnedFd, RawFd},
         path::Path,
-        sync::Arc,
+        sync::{Arc, Mutex},
     };
 
     use tokio::{
@@ -33,6 +33,9 @@ mod platform {
     use crate::cdp::Cdp;
 
     pub struct Process(Child);
+
+    /// Taken by whoever starts a process. On macOS a pipe is inherited for a moment, and a start waits until nobody has its own.
+    static STARTING: Mutex<()> = Mutex::new(());
 
     impl Process {
         pub fn id(&self) -> Option<u32> {
@@ -56,12 +59,16 @@ mod platform {
 
     /// Starts a program that is reached in another way, and gives what it says to its stderr.
     pub fn spawn(command: &mut Command) -> io::Result<(Process, Option<ChildStderr>)> {
-        let mut child = command.spawn()?;
+        let mut child = {
+            let _turn = STARTING.lock().unwrap();
+            command.spawn()?
+        };
         let errors = child.stderr.take();
         Ok((Process(child), errors))
     }
 
     pub fn start(mut command: Command) -> io::Result<(Arc<Cdp>, Process)> {
+        let turn = STARTING.lock().unwrap();
         let (browser_reads, we_write) = io::pipe()?;
         let (we_read, browser_writes) = io::pipe()?;
         let (reads, writes) = (browser_reads.as_raw_fd(), browser_writes.as_raw_fd());
@@ -71,6 +78,7 @@ mod platform {
             command.pre_exec(move || install_pipes(reads, writes));
         }
         let process = command.spawn()?;
+        drop(turn);
 
         let mut sender = pipe::Sender::from_owned_fd(OwnedFd::from(we_write))?;
         let receiver = pipe::Receiver::from_owned_fd(OwnedFd::from(we_read))?;
@@ -109,6 +117,29 @@ mod platform {
             check(libc::dup2(writes, 4))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::{process::Command, task::JoinSet, time::timeout};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn starts_browsers_at_the_same_moment() {
+        for _ in 0..60 {
+            let mut starting = JoinSet::new();
+            for _ in 0..50 {
+                starting.spawn_blocking(|| {
+                    let mut command = Command::new("sleep");
+                    command.arg("30").kill_on_drop(true);
+                    super::start(command).unwrap().1
+                });
+            }
+            // One that keeps the pipes of another would hold up its start for as long as it runs.
+            timeout(Duration::from_secs(10), starting.join_all()).await.expect("a start waits for another browser to end");
+        }
     }
 }
 

@@ -346,3 +346,60 @@ describe('an assertion behind commands in a callback', () => {
     cy.then(() => note('times', seen.length));
   });
 });
+
+describe('what comes behind nothing', () => {
+  const shown = (name) => (value) => note(name, value && value.jquery ? ['jQuery', value.length] : [typeof value, value]);
+  beforeEach(() => show('<p id="a">A</p>'));
+  it('that should not be', () => {
+    cy.get('.b').should('not.exist').then(shown('get'));
+    cy.get('#a').find('.b').should('not.exist').then(shown('find'));
+    cy.contains('B').should('not.exist').then(shown('contains'));
+    cy.get('#a').children().should('not.exist').then(shown('children'));
+    cy.get('.b').should('not.exist').should('not.exist').then(shown('again'));
+    cy.focused().should('not.exist').then(shown('focused'));
+  });
+  it('that should not be seen either', () => {
+    failsWith('never found it');
+    cy.get('.b', { timeout: 100 }).should('not.exist').and('not.be.visible');
+  });
+  it('that should not be, with more behind it', () => {
+    cy.get('.b').should('not.exist').and(shown('a function')).then(shown('behind it'));
+  });
+  it('that should not be and has a length', () => {
+    failsWith('never found it');
+    cy.get('.b', { timeout: 100 }).should('not.exist').and('have.length', 0);
+  });
+  it('that has no length', () => {
+    cy.get('.b').should('have.length', 0).then(shown('length'));
+    cy.get('.b').should('have.length', 0).and('not.exist').then(shown('length, then not there'));
+    cy.get('.b').should(() => {}).then(shown('a function'));
+  });
+  it('that goes away', () => {
+    cy.get('#a').then(($a) => setTimeout(() => $a.remove(), 100));
+    cy.get('#a').should('not.exist').then(shown('gone'));
+  });
+  it('that an action left', () => {
+    cy.get('#a').invoke('remove').should('not.exist').then(shown('removed'));
+  });
+  it('that is no element', () => {
+    cy.wrap(null).should('not.exist').then(shown('null'));
+    cy.wrap({ a: 1 }).its('b').should('not.exist').then(shown('its'));
+  });
+  it('with a name', () => {
+    cy.get('.b').should('not.exist').as('b');
+    cy.get('@b').should('not.exist').then(shown('alias'));
+  });
+  it('that an event goes to', () => {
+    failsWith('requires');
+    cy.wrap('text').trigger('click', { timeout: 100 });
+  });
+});
+
+describe('a cookie that comes late', () => {
+  it('is waited for, or not', () => {
+    show('<p>x</p>');
+    cy.on('fail', (error) => { note('failure', error.message); return false; });
+    cy.window().then((win) => { setTimeout(() => { win.document.cookie = 'late=1'; }, 400); });
+    cy.getCookie('late').should('exist').then(() => note('there', true));
+  });
+});

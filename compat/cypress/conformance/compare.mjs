@@ -1,22 +1,29 @@
 // Runs this suite with Cypress and with EveryTest, and prints every test that ends or sees something differently.
-// usage: node compare.mjs <everytest binary>   (with Cypress installed here)
+// usage: node compare.mjs <everytest binary>   (with Cypress installed here; PART as in parts.mjs)
 // What is different and has a reason is in known.json: for all versions, or by version, or only sometimes.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { PROJECTS as COMPONENTS } from './components.mjs';
+import { lines } from './options/lines.mjs';
+import { FILES, HAS_COMPONENTS, HAS_TESTS, isCompared } from './parts.mjs';
 import { serve } from './server.mjs';
-import { begin, seenIn } from './witness.mjs';
+import { begin, forget, seenIn } from './witness.mjs';
 
 const directory = import.meta.dirname;
+const IS_WINDOWS = process.platform === 'win32';
 const [binary] = process.argv.slice(2);
 if (!binary) throw new Error('usage: node compare.mjs <everytest binary>');
 const output = process.env.OUTPUT ?? tmpdir();
 const cache = join(output, 'cache');
+const PROJECTS = HAS_COMPONENTS ? COMPONENTS : [];
+const NOTHING = { tests: new Map(), seen: [], effects: {}, told: [] };
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
 // Cypress says "pending" for a test that is marked, and "skipped" for one that a failed hook left out.
 const STATES = { expected: 'passed', unexpected: 'failed', flaky: 'passed', skipped: 'left out', pending: 'left out' };
+const atTry = (state, tries) => (tries > 1 ? `${state} at try ${tries}` : state);
 /** What is said in the first paragraph, without colours, times and the place in the code. */
 const said = (error) =>
   error
@@ -37,15 +44,29 @@ function cypress(tries = 3) {
     rmSync(path);
     return cypress(tries - 1);
   }
-  const ends = Object.entries(tests).map(([name, { state, error }]) => [name, { state: STATES[state] ?? state, error: said(error) }]);
+  const ends = Object.entries(tests).map(([name, { state, attempts, error }]) => [name, { state: atTry(STATES[state] ?? state, attempts.length), error: said(error) }]);
   return { version, tests: new Map(ends), seen, effects };
 }
 
-const FILES = globSync('cypress/e2e/*.cy.*', { cwd: directory }).sort();
 /** Runs all files at once. When that does not come to an end, each file on its own, so that one does not hide the others. */
 async function everytest() {
-  const all = await check('everytest', [], 300);
-  if (all) return all;
+  const all = FILES.length ? await check('everytest', FILES, 300) : NOTHING;
+  const local = HAS_TESTS ? await check('files', [], 90, join(directory, 'files')) : NOTHING;
+  if (!local) unfinished.push('the project without a server');
+  const others = [local];
+  forget();
+  for (const [index, words] of HAS_TESTS ? lines(theirs.version).entries() : []) {
+    const line = `line ${index + 1}, `;
+    const one = await check(`line-${index + 1}`, words, 60);
+    if (!one) unfinished.push(`line ${index + 1} of the options`);
+    else others.push({ ...named(line, one), told: [] });
+  }
+  for (const { name, folder, config } of PROJECTS) {
+    const one = await check(name, asComponents(config), 90, join(directory, folder));
+    if (!one) unfinished.push(`the component tests with ${name}`);
+    else others.push(named(`${name}: `, one));
+  }
+  if (all) return others.reduce(joined, all);
   console.log('EveryTest did not finish: now each file on its own');
   unfinished.push('all files at once');
   const whole = { tests: new Map(), seen: [], effects: {}, told: [] };
@@ -60,21 +81,24 @@ async function everytest() {
     whole.told.push(...one.told);
     Object.assign(whole.effects, one.effects);
   }
-  return whole;
+  return others.reduce(joined, whole);
 }
+const asComponents = (config) => ['--component', '--config-file', config];
+const named = (prefix, one) => ({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${prefix}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${prefix}${entry.title}` })) });
+const joined = (all, more) => (more ? { ...all, effects: { ...more.effects, ...all.effects }, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);
 const unfinished = [];
 
-async function check(name, files, seconds) {
+async function check(name, files, seconds, project = directory) {
   const facts = join(output, `${name}.facts`);
   const report = join(output, `${name}.json`);
   process.env.EFFECTS = join(output, `${name}.effects`);
   begin(process.env.EFFECTS);
-  const told = join(directory, '.everytest/last-run.json');
+  const told = join(project, '.everytest/last-run.json');
   for (const path of [facts, report, told]) rmSync(path, { force: true });
   const close = await serve([4600, 4601]);
   const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
-  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env, detached: true });
+  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: project, env, detached: !IS_WINDOWS });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
   let isLate = false;
   let end;
@@ -82,7 +106,7 @@ async function check(name, files, seconds) {
     isLate = true;
     // It still tells what it knows, and then goes with the browsers that it began.
     child.kill('SIGINT');
-    end = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 10000);
+    end = setTimeout(() => (IS_WINDOWS ? spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']) : process.kill(-child.pid, 'SIGKILL')), 10000);
   }, seconds * 1000);
   await new Promise((resolve) => child.on('exit', resolve));
   clearTimeout(timer);
@@ -102,11 +126,11 @@ async function check(name, files, seconds) {
     for (const { title, tests: found } of suite.specs ?? []) {
       const [{ status, results }] = found;
       const error = results.at(-1)?.errors?.[0]?.message;
-      tests.set([...titles, title].join(' › '), { state: STATES[status], error: said(error) });
+      tests.set([...titles, title].join(' › '), { state: atTry(STATES[status], results.length), error: said(error) });
     }
     for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
   };
-  for (const suite of suites) visit(suite, [suite.title.split('/').at(-1)]);
+  for (const suite of suites) visit(suite, [suite.title.split(/[/\\]/).at(-1)]);
   const lines = existsSync(facts) ? readFileSync(facts, 'utf8').trim().split('\n') : [];
   return { tests, seen: lines.filter(Boolean).map((line) => JSON.parse(line)), effects: seenIn(process.env.EFFECTS), told: existsSync(told) ? read(told).tests : [] };
 }
@@ -115,7 +139,7 @@ async function check(name, files, seconds) {
 function plant() {
   const [core] = globSync('everytest/runtime-*/cypress/runtime/core.js', { cwd: cache }).map((path) => join(cache, path));
   const source = readFileSync(core, 'utf8');
-  const runs = 'let result = definition.run.apply(';
+  const runs = 'const start = () => definition.run.apply(';
   if (source.split(runs).length !== 2) throw new Error('the place where commands run is not known any more');
   const planted = `
 const turns = new Map();
@@ -128,7 +152,7 @@ const isIdle = (name) => {
 `;
   const asks = 'const ask = definition.run.apply(command, command.args);';
   if (source.split(asks).length !== 2) throw new Error('the place where queries begin is not known any more');
-  writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
+  writeFileSync(core, planted + source.replace(runs, 'const start = () => isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
   // A double that is idle exists, but takes nothing's place.
   const doubles = core.replace(/core\.js$/, 'doubles.js');
   let text = readFileSync(doubles, 'utf8');
@@ -148,7 +172,7 @@ const PAGES = ['cypress/e2e/queries.cy.js', 'cypress/e2e/queue.cy.js'];
 const [opens] = globSync('everytest/runtime-*/cypress/browser.mjs', { cwd: cache }).map((path) => join(cache, path));
 const opening = readFileSync(opens, 'utf8');
 const unopened = [];
-for (const [what, turn] of [['read', 1], ['run', 2]]) {
+for (const [what, turn] of HAS_TESTS ? [['read', 1], ['run', 2]] : []) {
   const count = join(output, `opened-${what}`);
   writeFileSync(count, '');
   const asks = "await this.send('Browser.getVersion')";
@@ -164,21 +188,26 @@ for (const [what, turn] of [['read', 1], ['run', 2]]) {
 writeFileSync(opens, opening);
 
 plant();
-const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
+const idle = (HAS_TESTS && (await check('planted', ['cypress/e2e/effects.cy.js'], 180))) || { tests: new Map(), seen: [], effects: {} };
+for (const { name, folder, config, effects: file } of PROJECTS.filter(({ effects }) => effects)) {
+  const one = await check(`planted-${name}`, [...asComponents(config), file], 60, join(directory, folder));
+  for (const [test, end] of one?.tests ?? []) idle.tests.set(`${name}: ${test}`, end);
+  Object.assign(idle.effects, one?.effects);
+}
 
 /** What differs from run to run in Cypress itself, and its links to its own pages, which EveryTest leaves out. */
 const settled = (value) =>
   JSON.stringify(value)
     .replace(/after \d+ms/g, 'after …ms')
     .replace(/(\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
-    .replaceAll(directory, '')
+    .replaceAll(JSON.stringify(directory).slice(1, -1), '')
     .replace(/ at [\w.<> ]+ \(http[^)]*\)/g, ' at …')
     .replace(/(\\"date\\": \\")[^"\\]+/g, '$1…')
     .replace(/"(expiry|duration|timeStamp|startedAt|endedAt)":[\d.]+/g, '"$1":0');
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
 
 const major = theirs.version.split('.')[0];
-const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([, why]) => why));
+const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([name, why]) => why && isCompared(name, COMPONENTS)));
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);
@@ -202,7 +231,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
-const names = new Map([...theirs.tests.keys()].map((name) => [name.split(' › ').slice(1).join(' '), name]));
+const names = new Map([...theirs.tests.keys()].map((name) => [`${/^(line \d+, |[\w-]+: )/.exec(name)?.[0] ?? ''}${name.split(' › ').slice(1).join(' ')}`, name]));
 for (const [key, facts] of theirSight) {
   const name = names.get(key.replace(/ #\d+$/, '')) ?? key;
   const others = mySight.get(key);
@@ -218,11 +247,16 @@ for (const key of mySight.keys()) if (!theirSight.has(key)) differ(key, 'only Ev
 
 
 // Whether both ended the same says little about a command that changes something: the application has to have seen the same.
-const EFFECTS = 'effects.cy.js › ';
+const EFFECTS = /^(?:([\w-]+): )?effects\.cy\.jsx? › (.+) › (.+)$/;
+/** The command that a test is about, with its framework. */
+const aboutOf = (name) => {
+  const [, framework, command, title] = EFFECTS.exec(name) ?? [];
+  return command && { command: [framework, command].filter(Boolean).join('-'), title };
+};
 const proven = new Map();
 for (const name of theirs.tests.keys()) {
-  if (!name.startsWith(EFFECTS)) continue;
-  const [command, title] = name.slice(EFFECTS.length).split(' › ');
+  if (!aboutOf(name)) continue;
+  const { command, title } = aboutOf(name);
   const [cypress, everytest, without] = [theirs, mine, idle].map(({ effects }) => JSON.stringify(effects[`${command}-${title}`]));
   if (cypress === undefined) differ(name, 'the application saw nothing of it in Cypress');
   else if (cypress !== everytest) differ(name, `has another effect\n      ${apart(cypress, everytest)}`);
@@ -258,7 +292,7 @@ for (const { title, steps = [], errors = [], page, duration } of mine.told) {
   if (isStep(steps, 'aB{enter}')) untold.push(`${title}: a step shows what was typed`);
 }
 console.log(`${timelines} tests of a command show it among their steps, ${mine.told.filter(({ page }) => page).length} failed tests show their page`);
-if (!timelines) untold.push('no test has steps');
+if (!timelines && (HAS_TESTS || HAS_COMPONENTS)) untold.push('no test has steps');
 untold.push(...unopened);
 for (const text of untold) console.log(text);
 
@@ -275,7 +309,7 @@ const same = [...theirs.tests.keys()].filter((name) => !differs.has(name)).lengt
 const judged = [...theirs.tests].filter(([name, { state }]) => mine.tests.get(name)?.state === state).length;
 console.log(`Cypress ${theirs.version}: ${total} tests, ${judged} end the same, ${same} also say and see the same (${wordings} fail with other words)`);
 const byEffect = [...proven.values()].filter(Boolean).length;
-const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !Object.values(watched).flat().includes(name) && !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
+const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !Object.values(watched).flat().includes(name) && !proven.get(aboutOf(name)?.command) && mine.tests.get(name)?.state === state).length;
 console.log(`proven by effect: ${byEffect} of ${proven.size} commands that change something`);
 for (const [file, names] of Object.entries(watched)) console.log(`${WATCHED[file]}: ${names.filter((name) => !differs.has(name)).length} of ${names.length} tests end the same with the same effect`);
 console.log(`same verdict only: ${verdictOnly} tests`);

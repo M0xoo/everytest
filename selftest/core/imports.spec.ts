@@ -20,3 +20,20 @@ test('has them', ({ playwright }) => {
   const { exitCode, said } = await project.check();
   expect(exitCode, said).toBe(0);
 });
+
+test('a helper that knows the types of everytest gets the page, also when it needs Node', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': 'export default {};',
+    'helper.ts': `import { gzipSync } from 'node:zlib';
+import type { Page } from 'everytest';
+export const packed = async (page: Page) => gzipSync(await page.title())[0];`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+import { packed } from './helper';
+test('packs its title', async ({ page }) => {
+  await page.setContent('<title>Shop</title>');
+  expect(await packed(page)).toBe(31);
+});`,
+  });
+  const { exitCode, said } = await project.check();
+  expect(exitCode, said).toBe(0);
+});

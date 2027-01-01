@@ -44,6 +44,13 @@ As in Playwright, the page opens by itself when a test fails and you are at the 
 | `title` | `PLAYWRIGHT_HTML_TITLE` | A title for the page |
 | `attachmentsBaseURL` | `PLAYWRIGHT_HTML_ATTACHMENTS_BASE_URL` | Where the page looks for pictures, videos and other files, if you upload `data` elsewhere. Ends with `/` |
 
+To look at the page of the last run again, or at one in another folder:
+
+```sh
+everytest show-report
+everytest show-report downloads/playwright-report
+```
+
 ## In a config
 
 ```ts everytest.config.ts

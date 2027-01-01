@@ -14,7 +14,7 @@ use std::{
 use everytest_engine::{Error, Result as Opening};
 use everytest_protocol::{
     ErrorCode, PluginError,
-    machines::{KIND, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
+    machines::{Find, KIND, LIST, List, OFFER, Offer, REACH, Reach, START, STOP, Start, Started, Stop, Stopped, Wants},
     storage::Change,
 };
 use futures_util::future::join_all;
@@ -23,21 +23,24 @@ use tokio::time::sleep;
 
 use crate::{
     accounts::{Accounts, now},
-    api::{Bounds, Role, Share, State, Use},
+    api::{Bounds, Happened, Role, Share, State, Use},
     config::Chosen,
     http::Refused,
     limits::{Going, Left, Month, Part, Spent, Used, lasts, left, length, millionths, minutes, most, seconds},
+    news::Details,
     runs::{Kept, Known, SILENCE, clock},
     secret::random,
     shells::Shells,
     store::{Found, Opened, Store, changed, new, removed},
-    teams::milliseconds,
+    teams::{Account, account_key, milliseconds},
 };
 
 /// The group of the entries of the runs that wait.
 const WAITING: &str = "waiting";
 /// What the store has the name under that this server has where the machines are.
-const OWNER: &str = "owner";
+const OWNER: &str = "server/owner";
+/// How long after the last time a clock outside, which anybody can be, has it look for those machines again, in milliseconds.
+const LOOKS: u64 = 10_000;
 /// How often a server that is its own clock does the step.
 const PAUSE: Duration = Duration::from_secs(1);
 /// After how many times it also looks for machines that no run has.
@@ -48,7 +51,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const TRIES: usize = 20;
 /// How long whoever starts or ends a machine has for it, in milliseconds. After that they stopped in the middle.
 const BUSY: u64 = 60_000;
-/// How long it is waited before a machine that is not on yet is asked for again, in milliseconds.
+/// How long it is waited before somebody asks again whether a machine is on, in milliseconds. Its run waits for it.
+const SOON: u64 = 100;
+/// The same for one that did not start, or that waits for something.
 const AGAIN: u64 = 2_000;
 /// How often a machine may not start.
 const FAILS: u32 = 3;
@@ -76,14 +81,22 @@ impl Machines {
         Ok(Self { opened, offer, owner, shells: Shells::default() })
     }
 
-    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<bool, PluginError> {
+    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<Started, PluginError> {
         let start = Start { owner: self.owner.clone(), name, seconds: going.seconds, wants };
-        Ok(self.opened.ask::<Started>(START, &start).await?.is_on)
+        self.opened.ask(START, &start).await
     }
 
     async fn stop(&self, name: String) -> Result<Option<u64>, PluginError> {
         let Stopped { cost } = self.opened.ask(STOP, &Stop { owner: self.owner.clone(), name }).await?;
         Ok(cost.map(millionths))
+    }
+
+    /// How others get to a machine alone, if they can.
+    pub async fn reach(&self, name: String) -> Result<Option<Reach>, PluginError> {
+        match self.opened.ask(REACH, &Find { owner: self.owner.clone(), name }).await {
+            Err(error) if error.code == ErrorCode::Unsupported => Ok(None),
+            answer => answer.map(Some),
+        }
     }
 }
 
@@ -150,6 +163,15 @@ impl Accounts {
             round = (round + 1) % ROUNDS;
             sleep(PAUSE).await;
         }
+    }
+
+    /// What a clock outside does, however often it calls.
+    pub async fn tick_from_outside(&self) -> Result<(), PluginError> {
+        let (key, now) = ("server/looked".to_owned(), clock());
+        let looked = self.store.read::<u64>(key.clone()).await?;
+        let is_due = looked.as_ref().is_none_or(|looked| looked.value + LOOKS <= now);
+        let change = Change { version: looked.map(|looked| looked.version), ..new(key, &now, None) };
+        self.tick(is_due && self.store.write(vec![change]).await?).await
     }
 
     /// What a clock does. `is_whole` also looks for machines that no run has.
@@ -235,15 +257,15 @@ impl Accounts {
         Ok(!is_needed || clock() >= going.deadline())
     }
 
-    /// Whether this machine can be used by now.
-    pub async fn is_on(&self, name: &str) -> Result<bool, PluginError> {
+    /// How it is with this machine, unless it is over.
+    pub async fn going(&self, name: &str) -> Result<Option<Going>, PluginError> {
         let this = Month::at(now());
         for month in [this.before(), this] {
-            if let Some(going) = self.spent(month).await?.1.going.get(name) {
-                return Ok(going.is_on);
+            if let Some(going) = self.spent(month).await?.1.going.remove(name) {
+                return Ok(Some(going));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Starts machines that are written down already. One that does not start costs its run no minutes.
@@ -252,13 +274,20 @@ impl Accounts {
             let wants = self.known(&going.run).await?.map(|known| known.run.value.wants).unwrap_or_default();
             let mut why = None;
             match machines.start(name.clone(), &going, wants).await {
-                Ok(is_on) => (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + AGAIN }),
+                Ok(Started { is_on, why }) => {
+                    // One that says what it waits for can take long.
+                    let pause = if why.is_some() { AGAIN } else { SOON };
+                    (going.is_on, going.why, going.busy) = (is_on, why, if is_on { 0 } else { clock() + pause });
+                }
                 Err(error) => {
                     eprintln!("  ! machines: {name} does not start: {error}");
                     going.failed += 1;
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
-                        why = Some((format!("there is no such machine: {error}"), Some(0)));
+                        why = Some((
+                            format!("there is no such machine. The plugin {} says: {error}", machines.opened.title),
+                            Some(0),
+                        ));
                     } else if going.failed >= FAILS {
                         why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
                     }
@@ -350,7 +379,9 @@ impl Accounts {
             let news = spent.news(self.limits.budget, false);
             spent.told = news.unwrap_or(spent.told);
             let (used_version, mut used) = self.used(going.used.clone()).await?;
-            used.end(name, took, known.is_some());
+            // Without its run it still counts for its project and its key. Only a team that is gone leaves no names.
+            let has_names = known.is_some() || self.store.read::<Account>(account_key(&going.account)).await?.is_some();
+            used.end(name, took, has_names);
             let mut changes = vec![
                 put(spent_key(month), version, &spent, month.forgotten()),
                 put(going.used.clone(), used_version, &used, month.forgotten()),
@@ -359,6 +390,9 @@ impl Accounts {
                 run.machines.retain(|machine| machine != name);
                 if run.state == State::Running {
                     run.lost(going, why, self.limits.longest);
+                    if run.state != State::Running {
+                        changes.extend(self.news(&going.account, &run, &[Happened::Stopped], &Details::default()).await?);
+                    }
                 }
                 changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             }
@@ -420,7 +454,7 @@ impl Accounts {
                     its = going;
                 }
                 Answer::Wait { why, is_for_all } => {
-                    blocked.insert(account, why.clone());
+                    blocked.insert(account.clone(), why.clone());
                     full = full.or_else(|| is_for_all.then(|| why.clone()));
                     if run.why.replace(why.clone()) == Some(why) {
                         continue;
@@ -434,6 +468,9 @@ impl Accounts {
                         changes.push(put(spent_key(month), spent_version, &spent, month.forgotten()));
                     }
                 }
+            }
+            if run.state == State::Refused {
+                changes.extend(self.news(&account, &run, &[Happened::Stopped], &Details::default()).await?);
             }
             changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             if run.state != State::Waiting {
@@ -550,11 +587,13 @@ impl Accounts {
             used.held.insert(name.clone(), part);
             let going = Going {
                 run: run.id.clone(),
+                account: account.to_owned(),
                 used: key.clone(),
                 since: clock(),
                 seconds: each,
                 most: cost,
                 is_on: false,
+                why: None,
                 failed: 0,
                 busy: clock() + BUSY,
             };

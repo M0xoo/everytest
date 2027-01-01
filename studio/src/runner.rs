@@ -2,10 +2,13 @@
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        mpsc::{Sender, channel},
+    },
     thread,
 };
 
@@ -62,9 +65,47 @@ fn engine(root: &Path) -> Option<PathBuf> {
     let name = format!("everytest{}", env::consts::EXE_SUFFIX);
     let of_project = root.ancestors().map(|folder| folder.join("node_modules/.bin"));
     let next_to_me = env::current_exe().ok().and_then(|me| Some(me.parent()?.to_owned()));
-    let home = env::home_dir().map(|home| home.join(".cargo/bin"));
+    let home = env::home_dir();
+    let home = [".everytest/bin", ".cargo/bin"].into_iter().filter_map(|folder| Some(home.as_ref()?.join(folder)));
     let folders = of_project.chain(next_to_me).chain(env::split_paths(path())).chain(home);
     folders.map(|folder| folder.join(&name)).find(|file| fs::metadata(file).is_ok_and(|file| file.is_file()))
+}
+
+fn command(root: &Path) -> Option<Command> {
+    let mut command = Command::new(engine(root)?);
+    command.current_dir(root).env("PATH", path());
+    Some(command)
+}
+
+/// Starts a command of the engine that answers lines: `pages` for the plugins of a project that have pages, and `recorder`.
+/// What is sent here goes to it, and it ends when this is gone.
+/// `tell` hears each line of the answers on another thread, and nothing at the end.
+pub fn talk(root: &Path, with: &'static str, tell: impl Fn(Option<String>) + Send + 'static) -> Sender<String> {
+    let (wishes, to_send) = channel::<String>();
+    let root = root.to_owned();
+    thread::spawn(move || {
+        let started = command(&root).and_then(|mut command| {
+            command.arg(with).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            command.spawn().ok()
+        });
+        if let Some(mut child) = started {
+            let (into, out) = (child.stdin.take(), child.stdout.take());
+            thread::spawn(move || {
+                let Some(mut into) = into else { return };
+                while let Ok(wish) = to_send.recv() {
+                    if writeln!(into, "{wish}").and_then(|()| into.flush()).is_err() {
+                        break;
+                    }
+                }
+            });
+            for line in out.into_iter().flat_map(|out| BufReader::new(out).lines().map_while(Result::ok)) {
+                tell(Some(line));
+            }
+            let _ = child.wait();
+        }
+        tell(None);
+    });
+    wishes
 }
 
 /// Starts the engine. `tell` hears what happens on another thread, `Over` last.
@@ -81,9 +122,8 @@ pub fn start(root: &Path, arguments: &[String], tell: impl Fn(News) + Send + 'st
 }
 
 fn go(root: &Path, arguments: &[String], process: &Mutex<Process>, tell: &impl Fn(News)) -> Result<(bool, String), String> {
-    let engine = engine(root).ok_or("Studio needs the everytest command, and it is not installed.")?;
-    let mut command = Command::new(engine);
-    command.arg("check").arg("--watch").args(arguments).current_dir(root).env("PATH", path());
+    let mut command = command(root).ok_or("Studio needs the everytest command, and it is not installed.")?;
+    command.arg("check").arg("--watch").args(arguments);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| format!("everytest does not start: {error}"))?;
     let (out, err) = (child.stdout.take(), child.stderr.take());

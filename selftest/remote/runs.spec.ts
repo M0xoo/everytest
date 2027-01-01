@@ -79,7 +79,7 @@ test('reads', () => {
 });
 `,
   });
-  const { stdout, stderr, exitCode } = await office.run(AFAR, { SHOP_TOKEN: 'abc' });
+  const { stdout, stderr, exitCode } = await office.run(AFAR, { SHOP_TOKEN: 'x-y-z' });
   expect(exitCode).toBe(1);
   expect(await office.there('ls -a; ls tls 2>/dev/null || true')).not.toMatch(/^(\.env|local\.json|server\.key)$/m);
   // Nor can others who use the machine read what did go there.
@@ -87,7 +87,7 @@ test('reads', () => {
   expect(stderr).toMatch(/local\.json stays on this computer, as Git ignores it\. If tests need it, copy it to .*shop on box/);
   expect(stderr).toMatch(/Not sent, as they look like secrets and are not in Git: tls\/server\.key\. If tests need one, copy it to .*shop on box/);
   expect(stderr).toContain('the project reads it: SHOP_TOKEN');
-  expect(stdout + stderr).not.toContain('abc');
+  expect(stdout + stderr).not.toContain('x-y-z');
 });
 
 test('brings back what tests change, unless it was changed here too', async ({ office }) => {

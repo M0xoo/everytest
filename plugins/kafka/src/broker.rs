@@ -18,8 +18,7 @@ use tokio::{
 
 use crate::client::{Client, Failure};
 
-/// The broker is killed at the end, as nobody needs its data any more.
-const IN_CONTAINER: &[&str] = &["/bin/sh", "-c", r#"/etc/kafka/docker/run >&2 & trap "kill -KILL $!; exit" INT TERM; wait $!"#];
+const IN_CONTAINER: &[&str] = &["/bin/sh", "-c", "exec /etc/kafka/docker/run >&2"];
 
 const ENVIRONMENT: &[(&str, &str)] = &[
     ("KAFKA_NODE_ID", "1"),
@@ -228,8 +227,9 @@ impl Space {
         for Partition { number, leader, next } in partitions {
             let end = self.client.end(name, *number).await?;
             while *next < end {
-                let records = self.client.fetch(leader, name, *number, *next, Duration::ZERO).await?;
-                *next = records.last().map_or(*next, |last| last.offset) + 1;
+                // A broker may answer with nothing although there is more.
+                let (records, after) = self.client.fetch(leader, name, *number, *next, PAUSE).await?;
+                *next = after;
                 // The end of a transaction has a place too, but is no message.
                 seen.extend(records.into_iter().filter(|record| !record.control).map(|record| read(name, &record)));
             }
@@ -263,4 +263,113 @@ fn read(topic: &str, record: &Record) -> Seen {
     let key = record.key.as_ref().map(|key| String::from_utf8_lossy(key).into_owned());
     let to = key.as_ref().map_or_else(|| topic.to_owned(), |key| format!("{topic} {key}"));
     Seen { key, message: Message::new(to, record.value.as_deref().unwrap_or_default()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use kafka_protocol::{
+        messages::{
+            ApiKey, BrokerId, FetchRequest, FetchResponse, ListOffsetsResponse, MetadataResponse, RequestHeader, ResponseHeader,
+            TopicName,
+            fetch_response::{FetchableTopicResponse, PartitionData},
+            list_offsets_response::{ListOffsetsPartitionResponse, ListOffsetsTopicResponse},
+            metadata_response::{MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic},
+        },
+        protocol::{Decodable, Encodable, HeaderVersion, StrBytes},
+        records::{Compression, RecordBatchEncoder, RecordEncodeOptions, TimestampType},
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    const TOPIC: &str = "orders";
+
+    /// A broker with one message, which it gives only to the second one who asks.
+    async fn hesitant() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut fetches = 0;
+            while let Ok(length) = stream.read_i32().await {
+                let mut asked = vec![0; length as usize];
+                stream.read_exact(&mut asked).await.unwrap();
+                let key = ApiKey::try_from(i16::from_be_bytes([asked[0], asked[1]])).unwrap();
+                let version = i16::from_be_bytes([asked[2], asked[3]]);
+                let mut asked = bytes::Bytes::from(asked);
+                let header = RequestHeader::decode(&mut asked, FetchRequest::header_version(version)).unwrap();
+                let mut answer = bytes::BytesMut::new();
+                ResponseHeader::default().with_correlation_id(header.correlation_id).encode(&mut answer, 0).unwrap();
+                match key {
+                    ApiKey::Metadata => known(port).encode(&mut answer, version).unwrap(),
+                    ApiKey::ListOffsets => end().encode(&mut answer, version).unwrap(),
+                    ApiKey::Fetch => {
+                        fetches += 1;
+                        messages(fetches > 1).encode(&mut answer, version).unwrap();
+                    }
+                    other => panic!("{other:?}"),
+                }
+                stream.write_i32(answer.len() as i32).await.unwrap();
+                stream.write_all(&answer).await.unwrap();
+            }
+        });
+        format!("127.0.0.1:{port}")
+    }
+
+    fn topic() -> TopicName {
+        StrBytes::from_static_str(TOPIC).into()
+    }
+
+    fn known(port: u16) -> MetadataResponse {
+        let broker = MetadataResponseBroker::default()
+            .with_node_id(BrokerId(1))
+            .with_host(StrBytes::from_static_str("127.0.0.1"))
+            .with_port(port.into());
+        let partition = MetadataResponsePartition::default().with_leader_id(BrokerId(1));
+        let topic = MetadataResponseTopic::default().with_name(Some(topic())).with_partitions(vec![partition]);
+        MetadataResponse::default().with_brokers(vec![broker]).with_topics(vec![topic])
+    }
+
+    fn end() -> ListOffsetsResponse {
+        let partition = ListOffsetsPartitionResponse::default().with_offset(1);
+        ListOffsetsResponse::default()
+            .with_topics(vec![ListOffsetsTopicResponse::default().with_name(topic()).with_partitions(vec![partition])])
+    }
+
+    fn messages(are_there: bool) -> FetchResponse {
+        let record = Record {
+            transactional: false,
+            control: false,
+            delete_horizon: false,
+            partition_leader_epoch: 0,
+            producer_id: -1,
+            producer_epoch: -1,
+            timestamp_type: TimestampType::Creation,
+            offset: 0,
+            sequence: -1,
+            timestamp: 0,
+            key: None,
+            value: Some("a lamp".into()),
+            headers: Default::default(),
+        };
+        let mut records = bytes::BytesMut::new();
+        if are_there {
+            let options = RecordEncodeOptions { version: 2, compression: Compression::None };
+            RecordBatchEncoder::encode(&mut records, [&record], &options).unwrap();
+        }
+        let partition = PartitionData::default().with_records(Some(records.freeze()));
+        FetchResponse::default()
+            .with_responses(vec![FetchableTopicResponse::default().with_topic(topic()).with_partitions(vec![partition])])
+    }
+
+    #[tokio::test]
+    async fn no_message_is_skipped_when_the_broker_first_answers_with_nothing() {
+        let address = hesitant().await;
+        let client = Arc::new(Client::new(&address));
+        let space = Space { address, client, topics: AsyncMutex::default(), began: HashMap::new(), from: Mutex::default() };
+        assert_eq!(space.read(TOPIC).await.unwrap().len(), 1);
+    }
 }

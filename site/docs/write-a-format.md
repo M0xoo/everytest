@@ -3,7 +3,7 @@ title: Write a format
 description: Run test files in a format of your own. A plugin writes each as TypeScript, and failures show the lines of the original.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A format is a plugin that takes test files EveryTest does not know, such as tables, sentences or flows of another tool, and writes each as a test in TypeScript. From there on they are tests like all others: they run at once, fail with the same details, and show in every report. Failures name the line of your file, not of what was made from it.
 

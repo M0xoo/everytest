@@ -11,7 +11,7 @@ use std::{
 use everytest_language::Name;
 use everytest_protocol::phase;
 use indexmap::IndexMap;
-use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+use tokio::{sync::oneshot, task::JoinHandle};
 
 use super::{
     World, artifacts,
@@ -23,10 +23,7 @@ use super::{
     settings, steps,
     value::{Fields, Flow, Local, Stop, Value},
 };
-use crate::{
-    plugins::{self, Need},
-    worker::BROWSER,
-};
+use crate::{plugins::Need, worker::BROWSER};
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
@@ -101,7 +98,7 @@ pub struct Definition {
     scope: Scope,
     is_auto: bool,
     is_option: bool,
-    /// How long it may take to set up, if that is not the test's time. Zero is no limit.
+    /// How long it may take to set up, and to tear down, if that is not the test's time. Zero is no limit.
     timeout: Option<Duration>,
     needs: Vec<Name>,
 }
@@ -372,7 +369,7 @@ impl Pool {
 
     /// The fixtures called `names`, as the object a test function gets.
     pub async fn values(self: &Rc<Self>, world: &Rc<World>, names: &[Name], table: &Table, info: &Value) -> Flow<Value> {
-        let mut values = Fields::new();
+        let mut values = Fields::default();
         for name in names {
             let definition = &find(table, name)?;
             values.insert(Arc::clone(name), self.get(world, definition, table, info).await?);
@@ -430,7 +427,7 @@ impl Pool {
                 return Err(Stop::error(format!("the \"{}\" fixture belongs to a test and cannot be used here", item.name)));
             }
 
-            let mut needs = Fields::new();
+            let mut needs = Fields::default();
             for name in &item.needs {
                 // A fixture that asks for its own name gets the one it replaces.
                 let needed = match &item.previous {
@@ -506,22 +503,26 @@ impl Pool {
             let ended = match live.ending {
                 Ending::Function { release, finished } => {
                     let _ = release.send(());
-                    // A test has a limit of its own for this.
-                    let limit = world.project.borrow().as_ref().map(|project| project.timeout);
-                    let shown = of_fixture(&live.definition.name);
-                    match limit.filter(|limit| self.life == Life::Worker && !limit.is_zero()) {
-                        None => steps::spend(world, phase::CODE, Some(&shown), finished).await.unwrap_or(Ok(())),
-                        Some(limit) => timeout(limit, finished).await.map_or_else(
-                            |_| {
-                                let name = &live.definition.name;
-                                Err(Stop::error(format!("the \"{name}\" fixture was not done after {}ms", limit.as_millis())))
-                            },
-                            |ended| ended.unwrap_or(Ok(())),
-                        ),
-                    }
+                    let test = world.test().filter(|_| self.life == Life::Test);
+                    let general = || test.map_or_else(|| world.general_limit(), |test| test.limit());
+                    let time = live.definition.timeout.unwrap_or_else(general);
+                    let name = Name::clone(&live.definition.name);
+                    let shown = of_fixture(&name);
+                    let exceeded = move |time: Duration| {
+                        format!("Fixture \"{name}\" timeout of {}ms exceeded during teardown", time.as_millis())
+                    };
+                    let ended = async { finished.await.unwrap_or(Ok(())) };
+                    let ended = steps::spend(world, phase::CODE, Some(&shown), ended);
+                    steps::within(world, time, exceeded, ended).await
                 }
-                Ending::Context(context) => artifacts::close(world, &context).await,
-                Ending::Connection(connection) => connection.close(world).await,
+                Ending::Context(context) => {
+                    world.line.doing("Closing the pages".to_owned(), None);
+                    artifacts::close(world, &context).await
+                }
+                Ending::Connection(connection) => {
+                    world.line.doing("Closing what the test used".to_owned(), None);
+                    connection.close(world).await
+                }
                 Ending::None => Ok(()),
             };
             errors.extend(ended.err());
@@ -582,10 +583,7 @@ fn of_fixture(name: &str) -> String {
 }
 
 fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {
-    known(table, name).ok_or_else(|| match plugins::not_here_yet(name) {
-        Some(why) => Stop::error(why),
-        None => Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")),
-    })
+    known(table, name).ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")))
 }
 
 thread_local! {

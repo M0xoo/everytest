@@ -3,7 +3,7 @@ title: Write a report
 description: A report of your own hears what happens in a run while it goes on, and can send it anywhere.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A report is a plugin that hears what happens in a run: which tests there are, when each begins and ends, and how the run went. It can write a file, post to a chat, or fill a dashboard. It only listens: nothing it says changes whether a test passed.
 
@@ -73,11 +73,11 @@ You only get those that are among your `actions`. Tests never wait for you. A re
 | `found` | The tests are known | `tests`, each with `id`, `project`, `file`, `line`, `titles` from the outside in, `plugins`, and `round` for the repeats of `--repeat-each` |
 | `began` | A test begins, or is tried again | `test` (its id), `attempt` (0 for the first), `at` in milliseconds since the run began, `worker` |
 | `step_began` | A step begins | `test`, `step` (its number), `parent`, `title`, `kind`, `start`, `file`, `line` |
-| `step_ended` | A step is over | `test`, `step`, `duration`, `error` |
+| `step_ended` | A step is over | `test`, `step`, `duration`, `error` (a text, or `null` if all went well) |
 | `request` | A page got an answer, or never will | `test`, `method`, `url`, `status`, `error`, `start`, `duration` |
-| `seen` | A test failed | `test`, `view` with `name` (`page` or that of a plugin), `title`, `url` and `lines`: what was on the screen, as text. If the test looked for something that was not there, `missing` is true and `similar` has what comes close |
-| `ended` | A try of a test is over | `test`, `attempt`, `status`, `is_failure`, `is_aside`, `tries_again`, `duration`, `errors` with `message`, `file`, `line` and `snippet`, `page_errors`, `annotations` with `type` and `description`, `attachments` |
-| `printed` | Something is printed | `text`, `is_error`, and `test` if a test did |
+| `seen` | A test failed | `test`, `view` with `name` (`page` or that of a plugin), `title`, `url` and `lines`: what was on the screen, as text. If the test looked for something that was not there, `missing` is true and `similar` has the elements that come close, as texts, best first |
+| `ended` | A try of a test is over | `test`, `attempt`, `status`, `is_failure`, `is_aside`, `tries_again`, `duration`, `errors` with `message`, `file`, `line` and `snippet`, `page_errors` (texts), `annotations` with `type` and `description`, `attachments` |
+| `printed` | Something is printed, by a test, the config or another report | `text`, `is_error`, and `test` if a test did |
 | `finished` | Last | `passed`, `duration`, `problem` if the tests could not run |
 
 - `status` is `passed`, `failed`, `timedOut`, `skipped`, or `interrupted` if the time of the whole run was up. A test marked with `test.fail()` has the status `failed` when all is well, so go by `is_failure`.
@@ -85,7 +85,7 @@ You only get those that are among your `actions`. Tests never wait for you. A re
 - A test that fails and is tried again has an `ended` for each try. `tries_again` is true for all but the last. Other tests can come in between.
 - What is not known is `null`, such as the `file` and `line` of some errors. `project` is an empty text if the config names none.
 - A test in `found` without any `ended` did not run.
-- `attachments` are the pictures, videos, traces and other files of a test. Each has `name`, `content_type`, and either `path` or `body`, which is in base64. `start` says when a video begins, in milliseconds since the test did. Copy a file when you hear of it, as a later test may remove it. Passwords in pictures and in files are not replaced.
+- `attachments` are the pictures, videos, traces and other files of a test. Each has `name`, `content_type`, and either `path`, from the project as with all files here, or `body`, which is in base64. `start` says when a video begins, in milliseconds since the test did. Copy a file when you hear of it, as a later test may remove it. Passwords in pictures and in files are not replaced.
 - A step without `step_ended` was still going when the test ended. Tests that run in Node tell their steps all at once, right before `ended`, and do not tell their `annotations` and `attachments` yet.
 - All durations are in milliseconds. Files are relative to the project.
 - What a test types into password fields, and environment variables with names such as `API_TOKEN`, are replaced by `•••` before you get them.

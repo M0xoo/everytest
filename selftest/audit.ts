@@ -25,23 +25,31 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
   const up = function* (element: Element | null) {
     for (; element; element = element.parentElement) yield element;
   };
+  /** What an element has from those around it. In a list of a thousand rows most have it from the same ones. */
+  const inherited = <T>(own: (element: Element, around: () => T) => T, none: T) => {
+    const known = new Map<Element, T>();
+    const of = (element: Element | null): T => {
+      if (!element) return none;
+      if (!known.has(element)) known.set(element, own(element, () => of(element.parentElement)));
+      return known.get(element)!;
+    };
+    return Object.assign(of, { forget: () => known.clear() });
+  };
   const isRoot = (element: Element) => element === document.body || element === document.documentElement;
   const isClipped = (way: string) => way === 'hidden' || way === 'clip';
   const isScrolled = (way: string) => way === 'auto' || way === 'scroll';
 
   /** Kept for screen readers, or shown only when it has the focus. */
-  const isSpoken = (element: Element) => {
-    for (const one of up(element)) {
-      const { width, height } = rect(one);
-      const { position, clipPath, overflowX } = style(one);
-      if (position === 'absolute' || position === 'fixed') {
-        if ((width <= 1 || height <= 1) && overflowX !== 'visible') return true;
-        if (/inset\((50|100)%|circle\(0/.test(clipPath)) return true;
-        if (one.matches('a[href^="#"]') && (rect(one).bottom <= 0 || rect(one).right <= 0)) return true;
-      }
+  const isSpoken = inherited<boolean>((one, around) => {
+    const { width, height, bottom, right } = rect(one);
+    const { position, clipPath, overflowX } = style(one);
+    if (position === 'absolute' || position === 'fixed') {
+      if ((width <= 1 || height <= 1) && overflowX !== 'visible') return true;
+      if (/inset\((50|100)%|circle\(0/.test(clipPath)) return true;
+      if (one.matches('a[href^="#"]') && (bottom <= 0 || right <= 0)) return true;
     }
-    return false;
-  };
+    return around();
+  }, false);
   const isSeen = (element: Element) => element.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) && !isSpoken(element);
 
   const color = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })!;
@@ -65,23 +73,20 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
     const [a, b] = [light(one), light(other)];
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
+  const { colorScheme } = style(document.documentElement);
+  const isDark = colorScheme.includes('dark') && (!colorScheme.includes('light') || matchMedia('(prefers-color-scheme: dark)').matches);
   /** The colours that can lie behind an element: more than one with a gradient, none with a picture. */
-  const behind = (element: Element): number[][] => {
-    const layers: number[][][] = [];
-    for (const one of up(element)) {
-      const { backgroundColor, backgroundImage } = style(one);
-      if (/url\(/.test(backgroundImage)) return [];
-      const stops = (backgroundImage.match(/(?:rgba?|color|oklch|oklab|lab|lch|hsla?)\([^()]*\)/g) ?? []).map(rgba).filter(stop => stop[3] > 0.05);
-      if (stops.length) layers.push(stops);
-      const own = rgba(backgroundColor);
-      if (own[3] > 0) layers.push([own]);
-      if (own[3] === 1) break;
-    }
-    const { colorScheme } = style(document.documentElement);
-    const isDark = colorScheme.includes('dark') && (!colorScheme.includes('light') || matchMedia('(prefers-color-scheme: dark)').matches);
-    const paper = isDark ? [18, 18, 18, 1] : [255, 255, 255, 1];
-    return layers.reduceRight((under, layer) => layer.flatMap(top => under.map(one => over(top, one))), [paper]);
-  };
+  const behind = inherited<number[][]>((one, around) => {
+    const { backgroundColor, backgroundImage } = style(one);
+    if (/url\(/.test(backgroundImage)) return [];
+    const own = rgba(backgroundColor);
+    const under = own[3] === 1 ? [own] : own[3] > 0 ? around().map(below => over(own, below)) : around();
+    const stops = (backgroundImage.match(/(?:rgba?|color|oklch|oklab|lab|lch|hsla?)\([^()]*\)/g) ?? []).map(rgba).filter(stop => stop[3] > 0.05);
+    return stops.length ? stops.flatMap(top => under.map(below => over(top, below))) : under;
+  }, [isDark ? [18, 18, 18, 1] : [255, 255, 255, 1]]);
+  const opacity = inherited<number>((one, around) => Number(style(one).opacity) * around(), 1);
+  const blockOf = inherited<Element | null>((one, around) => (style(one).display === 'inline' ? around() : one), null);
+  const isInScroller = inherited<boolean>((one, around) => !isRoot(one) && isScrolled(style(one).overflowX) || around(), false);
 
   /** Something with an edge that people see: a card, a panel, a cell, a button. */
   const isBox = (element: Element) => {
@@ -123,15 +128,23 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
       if (!size) continue;
       // Word by word, as the space at the end of a line may hang over. Words beside each other are one box again.
       const boxes: Box[] = [];
-      for (const { 0: word, index } of node.textContent!.matchAll(/\S+/g)) {
-        range.setStart(node, index);
-        range.setEnd(node, index + word.length);
-        const parts = [...range.getClientRects()].filter(({ width, height }) => width > 0.5 && height > 1);
+      const words = [...node.textContent!.matchAll(/\S+/g)];
+      range.setStart(node, words[0].index);
+      range.setEnd(node, words.at(-1)!.index + words.at(-1)![0].length);
+      const line = range.getClientRects();
+      const isLine = line.length === 1;
+      for (const { 0: word, index } of isLine ? [words[0]] : words) {
+        if (!isLine) {
+          range.setStart(node, index);
+          range.setEnd(node, index + word.length);
+        }
+        const parts = [...(isLine ? line : range.getClientRects())].filter(({ width, height }) => width > 0.5 && height > 1);
         const isOne = /^[\p{P}\p{S}]?[\p{L}\p{N}]{2,20}[\p{P}\p{S}]?$/u.test(word) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(word);
-        // A word that is wider than a phone has to break.
-        const block = [...up(element)].find(one => style(one).display !== 'inline')!;
-        const isFull = rect(block).width > wide * 0.8 && parts.reduce((sum, part) => sum + part.width, 0) > rect(block).width - size;
-        if (isOne && !isFull && !element.closest('pre') && hyphens !== 'auto' && parts.length > 1 && parts.at(-1)!.top > parts[0].top + size / 2) {
+        // A word that is wider than a phone has to break, and a line may end between a sign and its word.
+        const block = blockOf(element)!;
+        const isFull = rect(block).width > wide * 0.7 && parts.reduce((sum, part) => sum + part.width, 0) > rect(block).width - size;
+        const isApart = /^[\p{P}\p{S}]/u.test(word) && parts.length === 2 && parts[0].width < size * 0.7;
+        if (isOne && !isFull && !isApart && !element.closest('pre') && hyphens !== 'auto' && parts.length > 1 && parts.at(-1)!.top > parts[0].top + size / 2) {
           fault('word broken', element, word, `goes on in the next line, in a place that is ${px(rect(element).width)} wide`);
         }
         for (const { left, right, top, bottom } of parts) {
@@ -175,6 +188,7 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
 
   // Cut off: unless the whole is said elsewhere, or comes with the focus. Those that are left are pointed at by `audit`.
   let marks = 0;
+  if (isFirst) for (const one of document.querySelectorAll('[data-audit]')) one.removeAttribute('data-audit');
   for (const { element, text, by, past } of cut) {
     const says = [...up(element)].flatMap(one => [one.getAttribute('title'), one.getAttribute('aria-label'), one.getAttribute('data-tip'), ...(one.getAttribute('aria-describedby') ?? '').split(' ').map(id => document.getElementById(id)?.textContent)]);
     // Half a number is another number.
@@ -183,13 +197,29 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
     if (!isNumber && rect(by).width > parseFloat(style(element).fontSize) && (says.some(said => plain(said).includes(text)) || [...whole].some(said => said.includes(text)))) continue;
     // A picture of a program, not the program.
     if (element.closest('[aria-hidden=true], [inert]') && !element.closest('a, button')) continue;
-    fault('cut off', element, text, `loses ${px(past)} at ${isRoot(by) ? 'the edge of the window' : kind(by)}, and nothing says the rest`, String(marks));
-    if (isFirst) element.dataset.audit = String(marks++);
+    if (isFirst) element.dataset.audit ??= String(marks++);
+    fault('cut off', element, text, `loses ${px(past)} at ${isRoot(by) ? 'the edge of the window' : kind(by)}, and nothing says the rest`, element.dataset.audit);
+  }
+
+  // What a field shows before anybody types, and the choice of a list, cannot be scrolled. What is wider than a phone fits in none.
+  const pen = document.createElement('canvas').getContext('2d')!;
+  for (const field of all.filter(one => one.matches('input:placeholder-shown, select:not([multiple], [size])')) as (HTMLInputElement | HTMLSelectElement)[]) {
+    const isList = field instanceof HTMLSelectElement;
+    const text = plain(isList ? field.selectedOptions[0]?.text : field.placeholder);
+    const { font, fontSize, paddingLeft, paddingRight, appearance } = style(field);
+    pen.font = font;
+    const arrow = isList && appearance !== 'none' ? 16 : 0;
+    const { width } = pen.measureText(text);
+    const past = width - (field.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - arrow);
+    if (past > parseFloat(fontSize) * 0.3 && width < wide * 0.7 && !field.title.includes(text)) fault('cut off', field, text, `loses ${px(past)} in its field, and nothing says the rest`);
   }
 
   // Sticks out: text of its own block, and of the card that holds it. Pictures and controls of the card.
   for (const { element, text, size, drawn: line } of lines) {
     let isBlock = true;
+    // A line is higher than its letters, by how much is up to the font.
+    pen.font = style(element).font;
+    const letters = pen.measureText(text);
     for (const one of up(element)) {
       if (isRoot(one) || style(one).display === 'contents') break;
       const { overflowX, overflowY, position, display, transform } = style(one);
@@ -198,12 +228,12 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
       const at = rect(one);
       const holds = isBox(one);
       const past = Math.max(line.right - at.right, at.left - line.left);
-      const below = Math.max(line.bottom - at.bottom, at.top - line.top) - size * 0.3;
+      const below = Math.max(line.bottom - letters.fontBoundingBoxDescent - at.bottom, at.top - line.top - letters.fontBoundingBoxAscent + letters.actualBoundingBoxAscent);
       if ((isBlock || holds) && past > Math.max(2, size * 0.12)) {
         fault('sticks out', element, text, `goes ${px(past)} past the side of ${kind(one)}, which is ${px(at.width)} wide`);
         break;
       }
-      if (holds && below > 2) {
+      if (holds && below > 1) {
         fault('sticks out', element, text, `goes ${px(below)} past the ${line.bottom > at.bottom ? 'bottom' : 'top'} of ${kind(one)}, which is ${px(at.height)} high`);
         break;
       }
@@ -241,6 +271,13 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
       const down = Math.min(one.bottom, other.bottom) - other.top;
       if (across < 3 || down < 2 || one.element === other.element && one.text === other.text) continue;
       if (layer(one.element) !== layer(other.element)) continue;
+      // What is scrolled away in a list lies under nothing.
+      const [x, y] = [Math.max(one.left, other.left) + across / 2, other.top + down / 2];
+      const isAway = [[one, other], [other, one]].some(([line, rival]) => [...up(line.element)].some(pane => {
+        const at = rect(pane);
+        return !isRoot(pane) && isScrolled(style(pane).overflowY) && !pane.contains(rival.element) && (x < at.left || x > at.right || y < at.top || y > at.bottom);
+      }));
+      if (isAway) continue;
       fault('on top of each other', one.element, one.text, `and ${where(other.element)} “${short(other.text)}” share ${px(across)} × ${px(down)}`);
     }
   }
@@ -260,8 +297,7 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
     if (!text && !hint && !field?.value || element.matches(':disabled, :disabled *, [aria-disabled=true], [aria-disabled=true] *, option') || !/[\p{L}\p{N}\p{S}]/u.test(text || hint || field!.value) || /^\p{Emoji_Presentation}+$/u.test(text)) continue;
     const { fontSize, fontWeight, webkitTextFillColor } = style(element);
     const top = rgba(hint ? getComputedStyle(element, '::placeholder').color : webkitTextFillColor);
-    const faded = [...up(element)].reduce((all, one) => all * Number(style(one).opacity), 1);
-    const worst = Math.min(...behind(element).map(under => contrast(over([...top.slice(0, 3), top[3] * faded], under), under)));
+    const worst = Math.min(...behind(element).map(under => contrast(over([...top.slice(0, 3), top[3] * opacity(element)], under), under)));
     const isLarge = parseFloat(fontSize) >= 24 || parseFloat(fontSize) >= 18.66 && Number(fontWeight) >= 700;
     const least = isLarge || !/[\p{L}\p{N}]/u.test(text || hint || field!.value) ? 3 : 4.5;
     if (worst < least - 0.01) fault('too little contrast', element, text || hint || field!.value, `has ${worst.toFixed(2)}, and needs ${least}`);
@@ -299,7 +335,7 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
   const before = [scrollX, scrollY];
   for (const element of controls) {
     const { left, right, width } = rect(element);
-    const scrolls = [...up(element.parentElement)].some(one => !isRoot(one) && isScrolled(style(one).overflowX));
+    const scrolls = isInScroller(element.parentElement);
     if (!scrolls && (left < -2 || right > wide + 2)) {
       fault('outside the window', element, name(element), `${px(width)} wide, from ${px(left)} to ${px(right)} in a window of ${px(wide)}`);
       continue;
@@ -368,6 +404,8 @@ function look(isFirst: boolean): { said: string; key: string; cut?: string }[] {
     const stack = document.elementsFromPoint(own.left + own.width / 2, own.top + own.height / 2);
     // It can lie on something that it is not in.
     const below = stack.slice(stack.indexOf(ring) + 1).find(one => !ring.contains(one)) ?? ring.parentElement ?? ring;
+    // The focus may have changed them.
+    behind.forget();
     const best = now.outlineStyle === 'auto' ? 21 : Math.max(0, ...behind(below).map(under => contrast(over(rgba(now.outlineColor), under), under)));
     if (best < 3) fault('focus is not seen', element, name(element), `its outline has a contrast of ${best.toFixed(2)}, and needs 3`);
     const reach = parseFloat(now.outlineOffset) + 1;

@@ -1,13 +1,18 @@
 // From an empty folder to a server that its owner is signed in to, with nothing but the command.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createProxy } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { createServer as createSafeServer } from 'node:tls';
 import { freePort } from '../project';
 import { ended, everytest, expect, started, test as base } from './team';
 
 interface Own {
   folder: string;
   address: string;
+  /** What its commands find in their environment. */
+  env: Record<string, string>;
   run(...given: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   /** Sets the server up and starts it, and answers the link of its owner. */
   begin(): Promise<string>;
@@ -20,12 +25,13 @@ const test = base.extend<{ own: Own }>({
     const folder = info.outputPath('own');
     mkdirSync(folder, { recursive: true });
     const address = `http://localhost:${await freePort()}`;
-    const env = { HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), USER: 'grace', EVERYTEST_SERVER: address };
+    const env: Record<string, string> = { HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), USER: 'grace', EVERYTEST_SERVER: address };
     const run = (...given: string[]) => terminal.exec([everytest, ...given], { cwd: folder, env });
     const servers: Awaited<ReturnType<typeof started>>[] = [];
     await use({
       folder,
       address,
+      env,
       run,
       async begin() {
         const { stdout, stderr, exitCode } = await run('server', 'setup', '--address', address);
@@ -40,6 +46,24 @@ const test = base.extend<{ own: Own }>({
 
 // It has a server of its own, so the other shape has nothing to add.
 test.skip(({ shape }) => shape === 'calls', 'has a server of its own');
+
+test('the proxy of a company is not asked for a server on this computer', async ({ own }) => {
+  const link = await own.begin();
+  const asked: string[] = [];
+  const proxy = createProxy((request, response) => {
+    asked.push(`${request.method} ${request.url}`);
+    response.writeHead(502).end();
+  });
+  await new Promise<void>(done => proxy.listen(0, '127.0.0.1', done));
+  const { port } = proxy.address() as { port: number };
+  Object.assign(own.env, { HTTP_PROXY: `http://127.0.0.1:${port}`, http_proxy: `http://127.0.0.1:${port}`, NO_PROXY: '', no_proxy: '' });
+  const signedIn = await own.run('login', '--link', link);
+  const checked = await own.run('server', 'check');
+  proxy.close();
+  expect(asked).toEqual([]);
+  expect(signedIn.exitCode, signedIn.stderr).toBe(0);
+  expect(checked.stdout).toContain(own.address);
+});
 
 test('two commands make a server, and the command signs its owner in', async ({ own, request }) => {
   const link = await own.begin();
@@ -91,7 +115,7 @@ test('a new link ends the one before, and signs in the same owner', async ({ own
 test('a link is over after 15 minutes', async ({ own, request, terminal }) => {
   const secret = (await own.begin()).split('/').pop();
   const later = `const { DatabaseSync } = require('node:sqlite');
-    const store = new DatabaseSync(process.argv[1]);
+    const store = new DatabaseSync(process.argv[1], { timeout: 5000 });
     const { expires } = store.prepare("SELECT expires FROM entries WHERE key = 'owner/link'").get();
     console.log(expires - Math.floor(Date.now() / 1000));
     store.prepare("UPDATE entries SET expires = expires - 900 WHERE key = 'owner/link'").run();`;
@@ -160,4 +184,22 @@ test('says how to sign in while only the owner can', async ({ own }) => {
   const { stderr, exitCode } = await own.run('login');
   expect(exitCode).toBe(1);
   expect(stderr).toContain('everytest server link');
+});
+
+test('a run says that the certificate of its server is what is wrong', async ({ terminal }, info) => {
+  const folder = info.outputPath('run');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'a.spec.ts'), "import { test } from 'everytest';\ntest('a', () => {});\n");
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=nobody', '-keyout', join(folder, 'key.pem'), '-out', join(folder, 'cert.pem')], { stdio: 'pipe' });
+  const server = createSafeServer({ key: readFileSync(join(folder, 'key.pem')), cert: readFileSync(join(folder, 'cert.pem')) }, way => way.destroy());
+  const port = await freePort();
+  await new Promise<void>(ready => server.listen(port, '127.0.0.1', ready));
+  try {
+    const env = { HOME: folder, EVERYTEST_SERVER: `https://127.0.0.1:${port}`, EVERYTEST_KEY: 'anything' };
+    const { stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: folder, env });
+    expect(stderr).toMatch(/cannot reach https:\/\/127\.0\.0\.1:\d+: .*certificate/i);
+    expect(exitCode).toBe(1);
+  } finally {
+    server.close();
+  }
 });

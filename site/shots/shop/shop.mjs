@@ -34,7 +34,7 @@ if (process.argv[2] === 'cart') {
   process.stdin.once('data', () => { console.log('\nOrder placed\nOrder 1042, on Thursday'); process.exit(); });
 } else {
   createServer((request, response) => {
-    if (request.method === 'POST') return setTimeout(() => response.writeHead(201, { 'content-type': 'application/json' }).end('{"order":1042}'), 120);
+    if (request.method === 'POST') return setTimeout(() => response.writeHead(201, { 'content-type': 'application/json' }).end('{"order":1042}'), Number(process.env.ANSWER ?? 120));
     const found = PAGES[request.url];
     response.writeHead(found ? 200 : 404, { 'content-type': 'text/html' }).end(found);
   }).listen(3000, '127.0.0.1');

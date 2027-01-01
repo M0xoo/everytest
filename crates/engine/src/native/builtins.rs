@@ -1,14 +1,14 @@
 //! What JavaScript itself brings along: methods of texts and lists, and global names.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering,
-    collections::VecDeque,
+    collections::HashMap,
     ops::Range,
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use everytest_language::{Name, SYMBOL};
@@ -23,7 +23,7 @@ use super::{
     journal::{Kind, draw},
     promises,
     proxies::Proxy,
-    value::{Fields, Flow, Host, List, Local, Native, Promise, Regex, Stop, Thrown, Value},
+    value::{Fields, Flow, Host, List, Local, Native, Promise, Regex, Stop, Thrown, Value, is_space, miss},
     web::{Address, Bytes, Query},
 };
 
@@ -50,7 +50,9 @@ pub const METHODS: &[&str] = &[
     "charCodeAt",
     "clear",
     "clz32",
+    "compare",
     "concat",
+    "cos",
     "delete",
     "endsWith",
     "entries",
@@ -58,12 +60,14 @@ pub const METHODS: &[&str] = &[
     "error",
     "every",
     "exec",
+    "exp",
     "fill",
     "filter",
     "finally",
     "find",
     "findIndex",
     "findLast",
+    "findLastIndex",
     "flat",
     "flatMap",
     "floor",
@@ -98,6 +102,7 @@ pub const METHODS: &[&str] = &[
     "isArray",
     "isBuffer",
     "isFinite",
+    "hypot",
     "isInteger",
     "isNaN",
     "join",
@@ -142,6 +147,7 @@ pub const METHODS: &[&str] = &[
     "resolve",
     "reverse",
     "round",
+    "search",
     "set",
     "setDate",
     "setFullYear",
@@ -159,6 +165,8 @@ pub const METHODS: &[&str] = &[
     "setUTCMonth",
     "setUTCSeconds",
     "shift",
+    "sign",
+    "sin",
     "slice",
     "some",
     "sort",
@@ -169,8 +177,12 @@ pub const METHODS: &[&str] = &[
     "stringify",
     "subarray",
     "substring",
+    "tan",
     "test",
     "then",
+    "time",
+    "timeEnd",
+    "timeLog",
     "toArray",
     "toDateString",
     "toFixed",
@@ -199,6 +211,21 @@ pub const METHODS: &[&str] = &[
 ];
 
 pub fn regex(source: Name, flags: Name) -> Flow<Value> {
+    let mut names =
+        source.split("(?<").skip(1).filter(|rest| !rest.starts_with(['=', '!'])).filter_map(|rest| rest.split('>').next());
+    let mut seen = Vec::new();
+    if names.any(|name| {
+        seen.contains(&name) || {
+            seen.push(name);
+            false
+        }
+    }) {
+        return Err(Stop::gap("a regular expression with two groups of one name"));
+    }
+    // Some take these for the start and the end of the text, which JavaScript does not know.
+    if flags.contains(['u', 'v']) && ["\\A", "\\Z", "\\z"].iter().any(|bound| source.contains(bound)) {
+        return Err(Stop::gap("such a regular expression"));
+    }
     let compiled = Regex::new(Arc::clone(&source), Arc::clone(&flags));
     let compiled = compiled
         .map_err(|error| Stop::named("SyntaxError", format!("Invalid regular expression: /{source}/{flags}: {error}")))?;
@@ -217,8 +244,10 @@ pub fn index(key: &Value) -> Option<usize> {
 }
 
 pub fn to_number(value: &Value) -> f64 {
-    let big = || value.as_host::<Big>().map(|big| big.as_number());
-    date::time_of(value).or_else(big).unwrap_or_else(|| value.to_number())
+    if value.type_name() == "bigint" {
+        miss("a BigInt instead of a number");
+    }
+    date::time_of(value).unwrap_or_else(|| value.to_number())
 }
 
 /// What a `Set` or a `Map` holds.
@@ -232,25 +261,47 @@ pub fn to_text(value: &Value) -> String {
 
 /// What a loop over `value` or a spread of it goes through.
 pub fn iterate(value: &Value) -> Flow<Vec<Value>> {
+    if let Some(items) = live(value) {
+        return Ok(items.collect());
+    }
     match value {
-        Value::List(list) => Ok(list.borrow().clone()),
         Value::Text(text) => Ok(text.chars().map(|character| character.to_string().into()).collect()),
-        other if let Some(collection) = other.as_host::<Collection>() => Ok(collection.items()),
         other if let Some(query) = other.as_host::<Query>() => Ok(query.items()),
         other if let Some(bytes) = other.as_host::<Bytes>() => Ok(bytes.numbers()),
-        other if let Some(rest) = other.as_host::<Cursor>() => Ok(rest.0.take().into()),
+        Value::Object(object) if object.has(ITERATOR) => Err(Stop::gap("going through an object of the project here")),
         other if let Some(generator) = other.as_host::<Generator>() => generator.rest(),
         other if super::bridge::holds_remote(other) => Err(Stop::gap("going through something that lives in Node")),
         other => Err(Stop::type_error(format!("{} is not iterable", other.show()))),
     }
 }
 
+pub type Items = Box<dyn Iterator<Item = Value>>;
+
+/// Goes through what may change on the way, as a loop does.
+pub fn live(value: &Value) -> Option<Items> {
+    if let Value::List(list) = value {
+        let list = Rc::clone(list);
+        return Some(Box::new((0..).map_while(move |at| list.borrow().get(at).cloned())));
+    }
+    if let Some(cursor) = value.as_host::<Cursor>() {
+        return Some(Box::new(std::iter::from_fn(move || cursor.0.borrow_mut().next())));
+    }
+    let collection = value.as_host::<Collection>().filter(|collection| !collection.is_weak)?;
+    let is_map = collection.is_map;
+    Some(Box::new(Walk::over(collection).map(move |(key, value)| if is_map { Value::list([key, value]) } else { key })))
+}
+
 /// What goes through things one by one, such as `map.keys()`.
-pub struct Cursor(RefCell<VecDeque<Value>>);
+pub struct Cursor(RefCell<std::iter::Fuse<Items>>);
 
 impl Cursor {
-    pub fn over(items: impl IntoIterator<Item = Value>) -> Value {
-        Value::Host(Rc::new(Self(RefCell::new(items.into_iter().collect()))))
+    pub fn over(items: impl IntoIterator<Item = Value, IntoIter: 'static>) -> Value {
+        let items: Items = Box::new(items.into_iter());
+        Value::Host(Rc::new(Self(RefCell::new(items.fuse()))))
+    }
+
+    fn rest(&self) -> Vec<Value> {
+        self.0.borrow_mut().by_ref().collect()
     }
 }
 
@@ -262,11 +313,11 @@ impl Host for Cursor {
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             if *method == *"next" {
-                let next = self.0.borrow_mut().pop_front();
+                let next = self.0.borrow_mut().next();
                 let fields = [("done", next.is_none().into()), ("value", next.unwrap_or_default())];
                 return Ok(Value::object(fields.into_iter().map(|(name, value)| (Name::from(name), value)).collect()));
             }
-            let rest = Value::list(Vec::from(self.0.take()));
+            let rest = Value::list(self.rest());
             match &*method {
                 "toArray" => Ok(rest),
                 "every" | "find" | "forEach" | "reduce" | "some" => call_method(&world, &rest, &method, arguments).await,
@@ -284,18 +335,33 @@ impl Host for Cursor {
 pub fn member(object: &Value, name: &str) -> Flow<Value> {
     Ok(match (object, name) {
         (Value::Text(text), "length") => text.encode_utf16().count().into(),
-        (Value::Text(text), _) => match index(&name.into()) {
-            Some(at) => text.chars().nth(at).map_or(Value::Undefined, |character| character.to_string().into()),
-            None => Value::Undefined,
-        },
+        (Value::Text(text), _) if let Some(at) = index(&name.into()) => {
+            if at < units(text) {
+                cut(text, at, at + 1)?
+            } else {
+                Value::Undefined
+            }
+        }
+        (Value::Regex(regex), "lastIndex") => regex.last.get().into(),
+        (Value::Regex(regex), "global") => regex.is_global().into(),
+        (Value::Regex(regex), "ignoreCase") => regex.flags.contains('i').into(),
+        (Value::Regex(regex), "multiline") => regex.flags.contains('m').into(),
+        (Value::Regex(regex), "sticky") => regex.flags.contains('y').into(),
+        (Value::Regex(regex), "unicode") => regex.flags.contains('u').into(),
+        (Value::Regex(regex), "dotAll") => regex.flags.contains('s').into(),
         (Value::List(list), "length") => list.borrow().len().into(),
-        (Value::List(list), _) => list.members.borrow().get(name).cloned().unwrap_or_default(),
+        (Value::List(list), _) if let Some(at) = index(&name.into()) => list.borrow().get(at).cloned().unwrap_or_default(),
+        (Value::List(list), name) if list.members.borrow().contains_key(name) => list.members.borrow()[name].clone(),
         (Value::Regex(regex), "source") => Value::Text(Arc::clone(&regex.source)),
         (Value::Regex(regex), "flags") => Value::Text(Arc::clone(&regex.flags)),
         (Value::Error(error), "message") => error.message.as_str().into(),
         (Value::Error(error), "name") => Value::Text(Arc::clone(&error.name)),
         (Value::Error(error), name) if error.members.borrow().contains_key(name) => error.members.borrow()[name].clone(),
         (Value::Error(_), "stack") => object.to_text().into(),
+        // JavaScript names it after the variable or the field it is given to.
+        (Value::Class(class), "name") if class.class.name.is_empty() => {
+            return Err(Stop::gap("the name of a class without one"));
+        }
         (Value::Class(class), "name") => Value::Text(Arc::clone(&class.class.name)),
         (Value::Class(class), _) => {
             let mut class = Some(class);
@@ -305,10 +371,18 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
                 }
                 class = here.parent.as_ref();
             }
+            if matches!(name, "apply" | "bind" | "call" | "length" | "prototype") || super::interpret::is_of_objects(name) {
+                return Err(Stop::gap(format_args!("reading {name} of a class")));
+            }
             Value::Undefined
         }
-        (Value::Function(closure), "name") => closure.function.name.clone().map_or_else(|| "".into(), Value::Text),
-        (Value::Native(native), _) => native.members.get(name).cloned().unwrap_or_default(),
+        (Value::Host(host), _) if let Some(value) = host.get(name) => value,
+        (Value::Function(closure), "name") if let Some(name) = &closure.function.name => Value::Text(Arc::clone(name)),
+        (Value::Native(native), name) if native.members.contains_key(name) => native.members[name].clone(),
+        // Names of its own that a test gives to one of these are kept above, and all else is not there in JavaScript.
+        (_, name) if is_of_javascript(object, name) => {
+            return Err(Stop::gap(format_args!("reading {name} of a {}", object.type_name())));
+        }
         _ => Value::Undefined,
     })
 }
@@ -316,6 +390,127 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
 pub fn argument(arguments: &[Value], at: usize) -> Value {
     arguments.get(at).cloned().unwrap_or_default()
 }
+
+/// Whether JavaScript itself may have the member `name` in such a value.
+fn is_of_javascript(object: &Value, name: &str) -> bool {
+    let known = match object {
+        Value::Native(_) => return true,
+        Value::Undefined | Value::Null | Value::Bool(_) => &[][..],
+        Value::Number(_) => OF_NUMBERS,
+        Value::Text(_) => OF_TEXTS,
+        Value::List(_) => OF_LISTS,
+        Value::Regex(_) => OF_PATTERNS,
+        Value::Function(_) => OF_FUNCTIONS,
+        _ => METHODS,
+    };
+    known.contains(&name) || name == "stack" || name.starts_with(SYMBOL) || super::interpret::is_of_objects(name)
+}
+
+const OF_NUMBERS: &[&str] = &["toExponential", "toFixed", "toPrecision"];
+const OF_TEXTS: &[&str] = &[
+    "anchor",
+    "at",
+    "big",
+    "blink",
+    "bold",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "concat",
+    "endsWith",
+    "fixed",
+    "fontcolor",
+    "fontsize",
+    "includes",
+    "indexOf",
+    "isWellFormed",
+    "italics",
+    "lastIndexOf",
+    "link",
+    "localeCompare",
+    "match",
+    "matchAll",
+    "normalize",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "search",
+    "slice",
+    "small",
+    "split",
+    "startsWith",
+    "strike",
+    "sub",
+    "substr",
+    "substring",
+    "sup",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "toLowerCase",
+    "toUpperCase",
+    "toWellFormed",
+    "trim",
+    "trimEnd",
+    "trimLeft",
+    "trimRight",
+    "trimStart",
+];
+const OF_LISTS: &[&str] = &[
+    "at",
+    "concat",
+    "copyWithin",
+    "entries",
+    "every",
+    "fill",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "includes",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "map",
+    "pop",
+    "push",
+    "reduce",
+    "reduceRight",
+    "reverse",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "unshift",
+    "values",
+    "with",
+];
+const OF_PATTERNS: &[&str] = &[
+    "compile",
+    "dotAll",
+    "exec",
+    "flags",
+    "global",
+    "hasIndices",
+    "ignoreCase",
+    "multiline",
+    "source",
+    "sticky",
+    "test",
+    "unicode",
+    "unicodeSets",
+];
+const OF_FUNCTIONS: &[&str] = &["apply", "arguments", "bind", "call", "caller", "length", "name", "prototype"];
 
 /// A position counted from the start, or from the end if it is negative.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
@@ -326,6 +521,111 @@ pub fn position(value: &Value, length: usize, missing: usize) -> usize {
     let number = to_number(value).trunc();
     let from_start = if number < 0.0 { number + length as f64 } else { number };
     if from_start.is_nan() { 0 } else { from_start.clamp(0.0, length as f64) as usize }
+}
+
+/// How many items `lastIndexOf` looks at when it starts at `value`.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
+fn count_up_to(value: &Value, length: usize) -> usize {
+    let at = to_number(value).trunc();
+    let at = if at.is_nan() { 0.0 } else { at };
+    let from_start = if at < 0.0 { at + length as f64 } else { at };
+    (from_start + 1.0).clamp(0.0, length as f64) as usize
+}
+
+/// `value` as a whole number, which may be infinite.
+fn whole(value: &Value) -> f64 {
+    let number = to_number(value).trunc();
+    if number.is_nan() { 0.0 } else { number }
+}
+
+/// `text` from one place to another, which count UTF-16 as in JavaScript.
+fn cut(text: &str, from: usize, to: usize) -> Flow<Value> {
+    if text.is_ascii() {
+        return Ok(text[from.min(text.len())..to.clamp(from.min(text.len()), text.len())].into());
+    }
+    let mut at = 0;
+    let mut bounds = [None; 2];
+    for (byte, character) in text.char_indices().chain([(text.len(), '\0')]) {
+        for (bound, place) in bounds.iter_mut().zip([from, to]) {
+            if at == place || byte == text.len() && at < place {
+                *bound = Some(byte);
+            }
+        }
+        at += character.len_utf16();
+    }
+    let [Some(from), Some(to)] = bounds else { return Err(Stop::gap("half of a character")) };
+    Ok(text[from..to.max(from)].into())
+}
+
+/// How long `text` is in JavaScript.
+fn units(text: &str) -> usize {
+    if text.is_ascii() { text.len() } else { text.encode_utf16().count() }
+}
+
+/// Looks for `part` with a method of texts that is told where to start, or where to end. Places count UTF-16, as in JavaScript.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
+fn look_from(text: &str, name: &str, part: &str, place: &Value) -> Value {
+    let (units, part): (Vec<u16>, Vec<u16>) = (text.encode_utf16().collect(), part.encode_utf16().collect());
+    let number = to_number(place);
+    let at = match name {
+        "endsWith" if matches!(place, Value::Undefined) => units.len(),
+        "lastIndexOf" if number.is_nan() => units.len(),
+        _ => number.clamp(0.0, units.len() as f64) as usize,
+    };
+    let is_at = |from: &usize| units[*from..].starts_with(&part);
+    let found = match name {
+        "startsWith" => return is_at(&at).into(),
+        "endsWith" => return units[..at].ends_with(&part).into(),
+        "lastIndexOf" => (0..=at).rev().find(is_at),
+        _ => (at..=units.len()).find(is_at),
+    };
+    if name == "includes" { found.is_some().into() } else { found.map_or(Value::Number(-1.0), Value::from) }
+}
+
+/// `text.split(regex)`
+fn split_by(text: &str, regex: &Regex) -> Flow<Vec<Value>> {
+    let part = |range: Option<Range<usize>>| range.and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from);
+    if regex.is_split(text, 0) {
+        return Err(Stop::gap("a regular expression without the flag \"u\" for this text"));
+    }
+    let find = |from: usize| regex.compiled().find_from(text, from).next();
+    if text.is_empty() {
+        return Ok(if find(0).is_some() { Vec::new() } else { vec![text.into()] });
+    }
+    let (mut parts, mut from, mut look) = (Vec::new(), 0, 0);
+    while look < text.len()
+        && let Some(found) = find(look)
+        && found.start() < text.len()
+    {
+        if found.end() == from {
+            let next = text[look..].chars().next().map_or(1, char::len_utf8);
+            if next == 4 && !regex.flags.contains(['u', 'v']) {
+                return Err(Stop::gap("half of a character"));
+            }
+            look += next;
+            continue;
+        }
+        parts.push(text[from..found.start()].into());
+        parts.extend((1..=found.captures.len()).map(|group| part(found.group(group))));
+        from = found.end();
+        look = from;
+    }
+    parts.push(text[from..].into());
+    Ok(parts)
+}
+
+/// Which text comes first where people read English, for what every keyboard has.
+fn in_order(a: &str, b: &str) -> Option<Ordering> {
+    const SIGNS: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789";
+    let rank = |character: char| match character {
+        ' ' => Some(0),
+        'a'..='z' | 'A'..='Z' => Some(100 + u32::from(character.to_ascii_lowercase())),
+        _ => SIGNS.find(character).and_then(|at| u32::try_from(at + 1).ok()),
+    };
+    let ranks = |text: &str| text.chars().map(rank).collect::<Option<Vec<_>>>();
+    // Small letters come first.
+    let case = |text: &str| text.chars().map(|character| character.is_ascii_uppercase()).collect::<Vec<_>>();
+    Some(ranks(a)?.cmp(&ranks(b)?).then_with(|| case(a).cmp(&case(b))))
 }
 
 /// A number with commas, as English writes it.
@@ -366,48 +666,125 @@ fn grouped(number: f64, arguments: &[Value]) -> Flow<String> {
     Ok(out)
 }
 
-/// A number in another base, with up to 52 digits after the point.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "digits are small")]
-fn in_radix(number: f64, radix: usize) -> String {
-    if radix == 10 || !(2..=36).contains(&radix) || !number.is_finite() {
+/// A number in another base, with as many digits after the point as tell it from its neighbours.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "digits are small")]
+fn in_radix(number: f64, radix: u32) -> String {
+    if radix == 10 || !number.is_finite() {
         return super::value::number_to_text(number);
     }
-    let digit = |value: f64| char::from_digit(value as u32, radix as u32).unwrap_or('0');
-    let (mut whole, mut part) = (number.abs().trunc(), number.abs().fract());
-    let mut digits = Vec::new();
-    while whole >= 1.0 || digits.is_empty() {
-        digits.push(digit(whole % radix as f64));
-        whole = (whole / radix as f64).trunc();
+    let base = f64::from(radix);
+    let digit = |value: u32| char::from_digit(value, radix).unwrap_or('0');
+    let value = number.abs();
+    let (mut whole, mut part) = (value.trunc(), value.fract());
+    let mut near = (0.5 * (value.next_up() - value)).max(f64::from_bits(1));
+    let mut after: Vec<u32> = Vec::new();
+    while part >= near {
+        part *= base;
+        near *= base;
+        let next = part as u32;
+        after.push(next);
+        part -= f64::from(next);
+        if (part > 0.5 || part == 0.5 && next % 2 == 1) && part + near > 1.0 {
+            // It is nearer to the next one.
+            while after.pop_if(|last| *last + 1 == radix).is_some() {}
+            match after.last_mut() {
+                Some(last) => *last += 1,
+                None => whole += 1.0,
+            }
+            break;
+        }
     }
-    let mut out: String = (number < 0.0).then_some('-').into_iter().chain(digits.into_iter().rev()).collect();
-    if part > 0.0 {
-        out.push('.');
-        for _ in 0..52 {
-            part *= radix as f64;
-            out.push(digit(part.trunc()));
-            part = part.fract();
-            if part == 0.0 {
+    let mut before = Vec::new();
+    while whole >= 9_007_199_254_740_992.0 {
+        whole /= base;
+        before.push('0');
+    }
+    loop {
+        let rest = whole % base;
+        before.push(digit(rest as u32));
+        whole = (whole - rest) / base;
+        if whole <= 0.0 {
+            break;
+        }
+    }
+    let sign = (number < 0.0).then_some('-');
+    let point = (!after.is_empty()).then_some('.');
+    sign.into_iter().chain(before.into_iter().rev()).chain(point).chain(after.into_iter().map(digit)).collect()
+}
+
+/// `number.toFixed(places)`, where a half goes up.
+fn fixed(number: f64, places: &Value) -> Flow<String> {
+    let places = whole(places);
+    if !(0.0..=100.0).contains(&places) {
+        return Err(Stop::named("RangeError", "toFixed() digits argument must be between 0 and 100"));
+    }
+    if number.abs() >= 1e21 || number.is_nan() {
+        return Ok(super::value::number_to_text(number));
+    }
+    let places = position(&places.into(), 100, 0);
+    // No number has more digits than these.
+    let all = format!("{:.1100}", number.abs());
+    let (kept, rest) = all.split_at(all.find('.').unwrap_or(all.len()) + 1 + places);
+    let mut digits: Vec<u8> = kept.bytes().collect();
+    if rest.as_bytes()[0] >= b'5' {
+        let mut at = digits.len();
+        loop {
+            if at == 0 {
+                digits.insert(0, b'1');
                 break;
+            }
+            at -= 1;
+            match digits[at] {
+                b'.' => {}
+                b'9' => digits[at] = b'0',
+                _ => {
+                    digits[at] += 1;
+                    break;
+                }
             }
         }
     }
-    out
+    let text = String::from_utf8_lossy(&digits);
+    Ok(format!("{}{}", if number < 0.0 { "-" } else { "" }, text.trim_end_matches('.')))
 }
 
 /// `structuredClone(value)`
+fn copy(arguments: &[Value]) -> Flow<Value> {
+    let value = argument(arguments, 0);
+    if is_circular(&value, &mut Vec::new()) {
+        return Err(Stop::gap("copying what holds itself"));
+    }
+    deep_copy(&value)
+}
+
+/// Whether `value` holds itself, or what it is in, which `inside` has.
+fn is_circular(value: &Value, inside: &mut Vec<*const ()>) -> bool {
+    let (at, parts): (*const (), Vec<Value>) = match value {
+        Value::List(list) => (Rc::as_ptr(list).cast(), list.borrow().clone()),
+        Value::Object(object) => (Rc::as_ptr(object).cast(), object.fields.borrow().values().cloned().collect()),
+        _ => return false,
+    };
+    if inside.contains(&at) || inside.len() > 500 {
+        return true;
+    }
+    inside.push(at);
+    let is_it = parts.iter().any(|part| is_circular(part, inside));
+    inside.pop();
+    is_it
+}
+
 fn deep_copy(value: &Value) -> Flow<Value> {
     Ok(match value {
         Value::List(list) => Value::list(list.borrow().iter().map(deep_copy).collect::<Flow<Vec<_>>>()?),
         Value::Object(object) => {
-            let fields = object.fields.borrow();
-            let fields = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
-            Value::object(fields.map(|(name, value)| Ok((Arc::clone(name), deep_copy(value)?))).collect::<Flow<Fields>>()?)
+            let fields = object.shown().into_iter();
+            Value::object(fields.map(|(name, value)| Ok((name, deep_copy(&value)?))).collect::<Flow<Fields>>()?)
         }
         other if let Some(collection) = other.as_host::<Collection>() => {
             let entries = collection.entries.borrow();
-            let entries = entries.iter().map(|(key, value)| Ok((deep_copy(key)?, deep_copy(value)?)));
-            let entries = RefCell::new(entries.collect::<Flow<Vec<_>>>()?);
-            Value::Host(Rc::new(Collection { is_map: collection.is_map, is_weak: false, entries }))
+            let entries = entries.iter().flatten().map(|(key, value)| Ok((deep_copy(key)?, deep_copy(value)?)));
+            let entries = entries.collect::<Flow<Vec<_>>>()?;
+            Value::Host(Rc::new(Collection { is_map: collection.is_map, ..Collection::map(entries) }))
         }
         other if other.as_host::<date::Date>().is_some() => date::construct(std::slice::from_ref(other)),
         other if other.is_function() || matches!(other, Value::Class(_) | Value::Promise(_)) => {
@@ -429,18 +806,21 @@ pub async fn call_method(world: &Rc<World>, object: &Value, name: &str, argument
         Value::List(list) => list_method(world, object, list, name, &arguments).await?,
         Value::Promise(promise) => return promise_method(world, promise, name, arguments).await,
         Value::Regex(regex) => match name {
-            "test" => Some(regex.matches(&to_text(&argument(&arguments, 0))).into()),
-            "exec" => Some(first_match(regex, &to_text(&argument(&arguments, 0)))),
+            "test" => Some((!first_match(regex, &to_text(&argument(&arguments, 0)))?.is_nothing()).into()),
+            "exec" => Some(first_match(regex, &to_text(&argument(&arguments, 0)))?),
             _ => None,
         },
         Value::Number(number) => match name {
-            "toFixed" => Some(format!("{number:.*}", index(&argument(&arguments, 0)).unwrap_or(0)).into()),
-            "toString" if arguments.is_empty() => Some(object.to_text().into()),
-            "toString" => Some(in_radix(*number, index(&argument(&arguments, 0)).unwrap_or(10)).into()),
+            "toFixed" => Some(fixed(*number, &argument(&arguments, 0))?.into()),
+            "toString" if matches!(argument(&arguments, 0), Value::Undefined) => Some(object.to_text().into()),
+            "toString" => match u32::try_from(position(&arguments[0], 37, 10)) {
+                Ok(radix @ 2..=36) => Some(in_radix(*number, radix).into()),
+                _ => return Err(Stop::named("RangeError", "toString() radix must be between 2 and 36")),
+            },
             "toLocaleString" => Some(grouped(*number, &arguments)?.into()),
             _ => None,
         },
-        Value::Object(fields) if name == "hasOwnProperty" => {
+        Value::Object(fields) if name == "hasOwnProperty" && !fields.has_accessors() => {
             Some(fields.fields.borrow().contains_key(&*to_text(&argument(&arguments, 0))).into())
         }
         _ => None,
@@ -453,8 +833,22 @@ pub async fn call_method(world: &Rc<World>, object: &Value, name: &str, argument
     }
 }
 
-fn first_match(regex: &Regex, text: &str) -> Value {
-    regex.compiled().find(text).map_or(Value::Null, |found| matched(&found, text))
+/// What `regex` finds in `text`, from `lastIndex` on if it has a flag for that.
+fn first_match(regex: &Regex, text: &str) -> Flow<Value> {
+    let is_sticky = regex.flags.contains('y');
+    let goes_on = is_sticky || regex.is_global();
+    let from = if goes_on { byte_at(text, regex.last.get())? } else { Some(0) };
+    let found = from.and_then(|from| {
+        let found = regex.compiled().find_from(text, from).next()?;
+        (!is_sticky || found.start() == from).then_some(found)
+    });
+    if goes_on {
+        regex.last.set(found.as_ref().map_or(0, |found| units(&text[..found.end()])));
+    }
+    if regex.flags.contains('d') && found.is_some() {
+        return Err(Stop::gap("the flag \"d\""));
+    }
+    Ok(found.map_or(Value::Null, |found| matched(&found, text)))
 }
 
 /// The parts of a match, with where it is and the parts that have a name.
@@ -483,80 +877,145 @@ pub fn texts(texts: &[Name], raw: &[Name]) -> Value {
     with_members(list(texts), [("raw", list(raw))])
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "checked to be in the text"
+)]
 async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Value]) -> Flow<Option<Value>> {
+    /// What a text can have at most, as in Node.
+    const MOST: f64 = 536_870_888.0;
     let first = argument(arguments, 0);
-    let slice =
-        |from: usize, to: usize| -> Value { text.chars().skip(from).take(to.saturating_sub(from)).collect::<String>().into() };
-    let length = || text.chars().count();
+    let too_long = || Stop::named("RangeError", "Invalid string length");
+    let length = units(text);
+    let inside = |at: f64| (0.0..length as f64).contains(&at).then_some(at as usize);
     let place =
         |found: Option<usize>| -> Value { found.map_or(Value::Number(-1.0), |at| text[..at].encode_utf16().count().into()) };
     Ok(Some(match name {
+        "includes" | "startsWith" | "endsWith" if matches!(first, Value::Regex(_)) => {
+            let message = format!("First argument to String.prototype.{name} must not be a regular expression");
+            return Err(Stop::type_error(message));
+        }
+        "includes" | "startsWith" | "endsWith" | "indexOf" | "lastIndexOf" if arguments.len() > 1 => {
+            look_from(text, name, &to_text(&first), &arguments[1])
+        }
         "includes" => text.contains(&to_text(&first)).into(),
         "startsWith" => text.starts_with(&to_text(&first)).into(),
         "endsWith" => text.ends_with(&to_text(&first)).into(),
         "indexOf" => place(text.find(&to_text(&first))),
         "lastIndexOf" => place(text.rfind(&to_text(&first))),
+        "toLocaleLowerCase" | "toLocaleUpperCase" if !matches!(first, Value::Undefined) => {
+            return Err(Stop::gap(format_args!("{name}() with a language")));
+        }
         "toLowerCase" | "toLocaleLowerCase" => text.to_lowercase().into(),
         "toUpperCase" | "toLocaleUpperCase" => text.to_uppercase().into(),
-        "trim" => text.trim().into(),
-        "trimStart" => text.trim_start().into(),
-        "trimEnd" => text.trim_end().into(),
-        "repeat" => text.repeat(index(&first).unwrap_or(0)).into(),
+        "trim" => text.trim_matches(is_space).into(),
+        "trimStart" => text.trim_start_matches(is_space).into(),
+        "trimEnd" => text.trim_end_matches(is_space).into(),
+        "repeat" => {
+            let times = whole(&first);
+            if !(0.0..f64::INFINITY).contains(&times) {
+                return Err(Stop::named("RangeError", format!("Invalid count value: {}", to_text(&first))));
+            }
+            if times * length as f64 > MOST {
+                return Err(too_long());
+            }
+            if text.is_empty() { "".into() } else { text.repeat(times as usize).into() }
+        }
         "concat" => arguments.iter().fold(text.to_owned(), |whole, more| whole + &to_text(more)).into(),
         "at" => {
-            let characters: Vec<char> = text.chars().collect();
-            let at = position(&first, characters.len(), 0);
-            characters.get(at).map_or(Value::Undefined, |character| character.to_string().into())
+            let at = whole(&first);
+            match inside(if at < 0.0 { at + length as f64 } else { at }) {
+                Some(at) => cut(text, at, at + 1)?,
+                None => Value::Undefined,
+            }
         }
-        "charAt" => text.chars().nth(index(&first).unwrap_or(0)).map(String::from).unwrap_or_default().into(),
-        "charCodeAt" => text.encode_utf16().nth(index(&first).unwrap_or(0)).map_or(f64::NAN, f64::from).into(),
-        "slice" => slice(position(&first, length(), 0), position(&argument(arguments, 1), length(), length())),
+        "charAt" => match inside(whole(&first)) {
+            Some(at) => cut(text, at, at + 1)?,
+            None => "".into(),
+        },
+        "charCodeAt" => inside(whole(&first)).and_then(|at| text.encode_utf16().nth(at)).map_or(f64::NAN, f64::from).into(),
+        "slice" => cut(text, position(&first, length, 0), position(&argument(arguments, 1), length, length))?,
         "substring" => {
-            let bound = |value: Value, missing| position(&to_number(&value).max(0.0).into(), length(), missing);
-            let from = if matches!(first, Value::Undefined) { 0 } else { bound(first, 0) };
-            let to = if arguments.len() > 1 { bound(argument(arguments, 1), length()) } else { length() };
-            slice(from.min(to), from.max(to))
+            let bound = |value: Value, missing: usize| match value {
+                Value::Undefined => missing,
+                other => whole(&other).clamp(0.0, length as f64) as usize,
+            };
+            let (from, to) = (bound(first, 0), bound(argument(arguments, 1), length));
+            cut(text, from.min(to), from.max(to))?
         }
         "padStart" | "padEnd" => {
-            let missing = index(&first).unwrap_or(0).saturating_sub(length());
-            let filler = if arguments.len() > 1 { to_text(&argument(arguments, 1)) } else { " ".to_owned() };
-            let padding: String = filler.chars().cycle().take(missing).collect();
+            let missing = whole(&first) - length as f64;
+            let filler = match argument(arguments, 1) {
+                Value::Undefined => " ".to_owned(),
+                other => to_text(&other),
+            };
+            if missing <= 0.0 || filler.is_empty() {
+                return Ok(Some(text.into()));
+            }
+            if missing + length as f64 > MOST {
+                return Err(too_long());
+            }
+            let missing = missing as usize;
+            let padding = to_text(&cut(&filler.repeat(missing.div_ceil(units(&filler))), 0, missing)?);
             if name == "padStart" { padding + text } else { text.to_owned() + &padding }.into()
         }
         "split" => {
+            let limit = match argument(arguments, 1) {
+                Value::Undefined => u32::MAX,
+                other => bits(&other).cast_unsigned(),
+            };
             let parts: Vec<Value> = match &first {
                 Value::Undefined => vec![text.into()],
-                Value::Regex(regex) => {
-                    let mut parts = Vec::new();
-                    let mut from = 0;
-                    for found in regex.compiled().find_iter(text) {
-                        parts.push(text[from..found.start()].into());
-                        from = found.end();
+                Value::Regex(regex) => split_by(text, regex)?,
+                other if to_text(other).is_empty() => {
+                    if text.chars().any(|character| character.len_utf16() > 1) {
+                        return Err(Stop::gap("half of a character"));
                     }
-                    parts.push(text[from..].into());
-                    parts
+                    text.chars().map(|character| character.to_string().into()).collect()
                 }
-                other if to_text(other).is_empty() => text.chars().map(|character| character.to_string().into()).collect(),
                 other => text.split(&to_text(other)).map(Value::from).collect(),
             };
-            Value::list(parts.into_iter().take(index(&argument(arguments, 1)).unwrap_or(usize::MAX)))
+            Value::list(parts.into_iter().take(limit as usize))
         }
         "match" => {
             let Value::Regex(regex) = &first else { return Err(Stop::gap("match() without a regular expression")) };
             if !regex.is_global() {
-                first_match(regex, text)
+                first_match(regex, text)?
             } else {
+                regex.last.set(0);
+                only_loose(regex, text)?;
                 let all: Vec<Value> = regex.compiled().find_iter(text).map(|found| found.as_str(text).into()).collect();
                 if all.is_empty() { Value::Null } else { Value::list(all) }
             }
         }
         "matchAll" => {
             let Value::Regex(regex) = &first else { return Err(Stop::gap("matchAll() without a regular expression")) };
-            Cursor::over(regex.compiled().find_iter(text).map(|found| matched(&found, text)))
+            if !regex.is_global() {
+                return Err(Stop::type_error("String.prototype.matchAll called with a non-global RegExp argument"));
+            }
+            only_loose(regex, text)?;
+            let from = byte_at(text, regex.last.get())?;
+            let found =
+                from.map(|from| regex.compiled().find_from(text, from).map(|found| matched(&found, text)).collect::<Vec<_>>());
+            Cursor::over(found.unwrap_or_default())
+        }
+        "search" => {
+            let Value::Regex(regex) = &first else { return Err(Stop::gap("search() without a regular expression")) };
+            only_loose(regex, text)?;
+            regex.compiled().find(text).map_or(Value::Number(-1.0), |found| units(&text[..found.start()]).into())
+        }
+        "replaceAll" if matches!(&first, Value::Regex(regex) if !regex.is_global()) => {
+            return Err(Stop::type_error("replaceAll must be called with a global RegExp"));
         }
         "replace" | "replaceAll" => replace(world, text, &first, &argument(arguments, 1), name == "replaceAll").await?.into(),
         "localeCompare" => {
-            order(text.to_lowercase().cmp(&to_text(&first).to_lowercase()).then_with(|| text.cmp(&to_text(&first))))
+            let is_plain = arguments.iter().skip(1).all(|more| matches!(more, Value::Undefined));
+            match in_order(text, &to_text(&first)).filter(|_| is_plain) {
+                Some(ordering) => order(ordering),
+                None => return Err(Stop::gap("localeCompare() of these texts, or with a language or options")),
+            }
         }
         _ => return Ok(None),
     }))
@@ -566,53 +1025,170 @@ fn order(ordering: Ordering) -> Value {
     f64::from(ordering as i8).into()
 }
 
+/// The byte where the place `at` is in `text`, if it is that long.
+fn byte_at(text: &str, at: usize) -> Flow<Option<usize>> {
+    if at > units(text) { Ok(None) } else { cut(text, 0, at).map(|before| Some(to_text(&before).len())) }
+}
+
+/// What is not done as JavaScript does it: with the flag `y` every match starts where the last one ended.
+fn only_loose(regex: &Regex, text: &str) -> Flow<()> {
+    if regex.flags.contains('y') {
+        return Err(Stop::gap("the flag \"y\" here"));
+    }
+    if regex.is_split(text, 0) { Err(Stop::gap("a regular expression without the flag \"u\" for this text")) } else { Ok(()) }
+}
+
 async fn replace(world: &Rc<World>, text: &str, what: &Value, with: &Value, all: bool) -> Flow<String> {
-    // What was found: its whole range, and the texts of its groups.
-    type Found = (std::ops::Range<usize>, Vec<Value>);
+    // What was found: its whole range, the texts of its groups, and those that have a name.
+    type Found = (Range<usize>, Vec<Value>, Value);
     let found: Vec<Found> = if let Value::Regex(regex) = what {
+        only_loose(regex, text)?;
+        if regex.is_global() {
+            regex.last.set(0);
+        }
         let every = regex.compiled().find_iter(text).map(|found| {
-            let groups = 1..=found.captures.len();
-            let groups =
-                groups.map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from));
-            (found.range(), groups.collect())
+            let Value::List(parts) = matched(&found, text) else { unreachable!("a match is a list") };
+            let groups = parts.borrow()[1..].to_vec();
+            let named = parts.members.borrow().get("groups").cloned().unwrap_or_default();
+            (found.range(), groups, named)
         });
         every.take(if regex.is_global() { usize::MAX } else { 1 }).collect()
     } else {
         let what = to_text(what);
+        if all && what.is_empty() && !text.is_ascii() {
+            return Err(Stop::gap("half of a character"));
+        }
         text.match_indices(&what)
             .take(if all { usize::MAX } else { 1 })
-            .map(|(at, _)| (at..at + what.len(), Vec::new()))
+            .map(|(at, _)| (at..at + what.len(), Vec::new(), Value::Undefined))
             .collect()
     };
+    let pattern = if with.is_function() { String::new() } else { to_text(with) };
     let mut out = String::new();
     let mut from = 0;
-    for (range, groups) in found {
+    for (range, groups, named) in found {
         out.push_str(&text[from..range.start]);
         from = range.end;
-        let whole = &text[range];
         if with.is_function() {
-            let mut arguments = vec![whole.into()];
+            let mut arguments = vec![text[range.clone()].into()];
             arguments.extend(groups);
-            out.push_str(&to_text(&call_and_wait(world, with, arguments).await?));
-        } else {
-            let mut new = to_text(with).replace("$&", whole);
-            for (index, group) in groups.iter().enumerate() {
-                let group = if group.is_nothing() { String::new() } else { group.to_text() };
-                new = new.replace(&format!("${}", index + 1), &group);
+            arguments.extend([units(&text[..range.start]).into(), text.into()]);
+            if !named.is_nothing() {
+                arguments.push(named);
             }
-            out.push_str(&new);
+            out.push_str(&super::bridge::text(world, &call_and_wait(world, with, arguments).await?).await?);
+        } else {
+            fill_in(&mut out, &pattern, text, &range, &groups, &named);
         }
     }
     out.push_str(&text[from..]);
     Ok(out)
 }
 
+/// Writes what `pattern` says, with `$1` and the like filled in.
+fn fill_in(out: &mut String, pattern: &str, text: &str, range: &Range<usize>, groups: &[Value], named: &Value) {
+    let mut rest = pattern;
+    let mut put = |group: &Value| {
+        if !group.is_nothing() {
+            out.push_str(&group.to_text());
+        }
+    };
+    while let Some(at) = rest.find('$') {
+        put(&rest[..at].into());
+        let after = &rest[at + 1..];
+        let digits = after.bytes().take(2).take_while(u8::is_ascii_digit).count();
+        let group = (1..=digits).rev().find_map(|length| {
+            let number: usize = after[..length].parse().ok()?;
+            groups.get(number.checked_sub(1)?).map(|group| (group, length))
+        });
+        let length = match after.chars().next() {
+            Some('$') => {
+                put(&"$".into());
+                1
+            }
+            Some('&') => {
+                put(&text[range.clone()].into());
+                1
+            }
+            Some('`') => {
+                put(&text[..range.start].into());
+                1
+            }
+            Some('\'') => {
+                put(&text[range.end..].into());
+                1
+            }
+            Some('<') if !named.is_nothing() && after.contains('>') => {
+                let end = after.find('>').unwrap_or_default();
+                put(&named.field(&after[1..end]));
+                end + 1
+            }
+            _ if let Some((group, length)) = group => {
+                put(group);
+                length
+            }
+            _ => {
+                put(&"$".into());
+                0
+            }
+        };
+        rest = &after[length..];
+    }
+    put(&rest.into());
+}
+
+/// Whether it is a function, or something that lives elsewhere and says so itself.
+fn may_be_called(value: &Value) -> bool {
+    value.type_name() == "function" || matches!(value, Value::Host(_)) && value.type_name() == "object"
+}
+
 async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &str, arguments: &[Value]) -> Flow<Option<Value>> {
     let first = argument(arguments, 0);
     let length = list.borrow().len();
     let given = list.borrow().clone();
-    let ask =
-        async |index: usize, item: &Value| call(world, &first, None, vec![item.clone(), index.into(), object.clone()]).await;
+    if matches!(
+        name,
+        "every"
+            | "filter"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "flatMap"
+            | "forEach"
+            | "map"
+            | "reduce"
+            | "some"
+    ) && !may_be_called(&first)
+    {
+        return Err(Stop::type_error(format!("{} is not a function", first.show())));
+    }
+    const GO_THROUGH_GAPS: &[&str] = &[
+        "at",
+        "entries",
+        "fill",
+        "find",
+        "findIndex",
+        "findLast",
+        "findLastIndex",
+        "includes",
+        "join",
+        "keys",
+        "pop",
+        "push",
+        "shift",
+        "toString",
+        "values",
+    ];
+    if list.has_gaps.get() && !GO_THROUGH_GAPS.contains(&name) {
+        return Err(Stop::gap(format_args!("{name}() of a list with empty places")));
+    }
+    let this = arguments.get(1);
+    let ask = async |index: usize, item: &Value| {
+        call(world, &first, this.cloned(), vec![item.clone(), index.into(), object.clone()]).await
+    };
+    // Functions may change the list on the way, and then get what is there now.
+    let now = |index: usize| list.borrow().get(index).cloned();
     Ok(Some(match name {
         "push" => {
             list.borrow_mut().extend_from_slice(arguments);
@@ -632,7 +1208,11 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
         }
         "splice" => {
             let from = position(&first, length, 0);
-            let count = if arguments.len() > 1 { index(&argument(arguments, 1)).unwrap_or(0) } else { length };
+            let count = match arguments {
+                [] => 0,
+                [_] => length,
+                [_, count, ..] => position(&whole(count).max(0.0).into(), length, 0),
+            };
             let to = from.saturating_add(count).min(length);
             Value::list(list.borrow_mut().splice(from..to, arguments.iter().skip(2).cloned()).collect::<Vec<_>>())
         }
@@ -640,52 +1220,88 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
             let (from, to) = (position(&first, length, 0), position(&argument(arguments, 1), length, length));
             Value::list(given.into_iter().take(to).skip(from))
         }
-        "at" => given.get(position(&first, length, 0)).cloned().unwrap_or_default(),
+        "at" => {
+            let at = whole(&first);
+            let at = if at < 0.0 { at + given.len() as f64 } else { at };
+            index(&at.into()).and_then(|at| given.get(at)).cloned().unwrap_or_default()
+        }
         "concat" => {
             let mut all = given;
             for more in arguments {
+                if matches!(more, Value::List(more) if more.has_gaps.get()) {
+                    return Err(Stop::gap("concat() of a list with empty places"));
+                }
                 if let Value::List(more) = more { all.extend(more.borrow().iter().cloned()) } else { all.push(more.clone()) }
             }
             Value::list(all)
         }
         "join" => {
-            let separator = if arguments.is_empty() { ",".to_owned() } else { to_text(&first) };
+            let separator = if matches!(first, Value::Undefined) { ",".to_owned() } else { to_text(&first) };
             let texts = given.iter().map(|item| if item.is_nothing() { String::new() } else { item.to_text() });
             texts.collect::<Vec<_>>().join(&separator).into()
         }
-        "includes" => given.iter().any(|item| item.is_identical(&first) || item.is_same(&first)).into(),
-        "indexOf" => given.iter().position(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from),
-        "lastIndexOf" => given.iter().rposition(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from),
+        "includes" => {
+            let from = position(&argument(arguments, 1), length, 0);
+            given[from..].iter().any(|item| item.is_identical(&first) || item.is_same(&first)).into()
+        }
+        "indexOf" => {
+            let from = position(&argument(arguments, 1), length, 0);
+            let found = given[from..].iter().position(|item| item.is_same(&first));
+            found.map_or(Value::Number(-1.0), |at| (from + at).into())
+        }
+        "lastIndexOf" => {
+            let count = arguments.get(1).map_or(length, |last| count_up_to(last, length));
+            given[..count].iter().rposition(|item| item.is_same(&first)).map_or(Value::Number(-1.0), Value::from)
+        }
         "reverse" => {
             list.borrow_mut().reverse();
             object.clone()
         }
         "fill" => {
-            list.borrow_mut().fill(first);
+            let (from, to) = (position(&argument(arguments, 1), length, 0), position(&argument(arguments, 2), length, length));
+            if (from, to) == (0, length) {
+                list.has_gaps.set(false);
+            }
+            list.borrow_mut()[from.min(to)..to].fill(first);
             object.clone()
         }
-        "keys" => Cursor::over((0..length).map(Value::from)),
-        "values" => Cursor::over(given),
-        "entries" => Cursor::over(given.into_iter().enumerate().map(|(index, item)| Value::list([index.into(), item]))),
-        "flat" => Value::list(flatten(&given, index(&first).unwrap_or(1))),
+        "keys" => Cursor::over(live(object).into_iter().flatten().enumerate().map(|(index, _)| index.into())),
+        "values" => Cursor::over(live(object).into_iter().flatten()),
+        "entries" => {
+            let items = live(object).into_iter().flatten().enumerate();
+            Cursor::over(items.map(|(index, item)| Value::list([index.into(), item])))
+        }
+        "flat" => {
+            const DEEPEST: usize = 1000;
+            let depth = if matches!(first, Value::Undefined) { 1 } else { position(&whole(&first).max(0.0).into(), DEEPEST, 1) };
+            Value::list(flatten(&given, depth))
+        }
         "forEach" => {
-            for (index, item) in given.iter().enumerate() {
-                ask(index, item).await?;
+            for index in 0..length {
+                if let Some(item) = now(index) {
+                    ask(index, &item).await?;
+                }
             }
             Value::Undefined
         }
         "map" | "flatMap" => {
             let mut mapped = Vec::with_capacity(length);
-            for (index, item) in given.iter().enumerate() {
-                mapped.push(ask(index, item).await?);
+            for index in 0..length {
+                match now(index) {
+                    Some(item) => mapped.push(ask(index, &item).await?),
+                    None if name == "map" => return Err(Stop::gap("map() of a list that gets shorter")),
+                    None => {}
+                }
             }
             Value::list(if name == "map" { mapped } else { flatten(&mapped, 1) })
         }
         "filter" => {
             let mut kept = Vec::new();
-            for (index, item) in given.iter().enumerate() {
-                if ask(index, item).await?.is_true() {
-                    kept.push(item.clone());
+            for index in 0..length {
+                if let Some(item) = now(index)
+                    && ask(index, &item).await?.is_true()
+                {
+                    kept.push(item);
                 }
             }
             Value::list(kept)
@@ -693,9 +1309,13 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
         "find" | "findIndex" | "some" | "every" => {
             let wanted = name != "every";
             let mut found = None;
-            for (index, item) in given.iter().enumerate() {
-                if ask(index, item).await?.is_true() == wanted {
-                    found = Some((index, item.clone()));
+            for index in 0..length {
+                let item = match now(index) {
+                    None if matches!(name, "some" | "every") => continue,
+                    item => item.unwrap_or_default(),
+                };
+                if ask(index, &item).await?.is_true() == wanted {
+                    found = Some((index, item));
                     break;
                 }
             }
@@ -706,16 +1326,17 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
                 _ => found.is_none().into(),
             }
         }
-        "findLast" => {
-            for (index, item) in given.iter().enumerate().rev() {
-                if ask(index, item).await?.is_true() {
-                    return Ok(Some(item.clone()));
+        "findLast" | "findLastIndex" => {
+            for index in (0..length).rev() {
+                let item = now(index).unwrap_or_default();
+                if ask(index, &item).await?.is_true() {
+                    return Ok(Some(if name == "findLast" { item } else { index.into() }));
                 }
             }
-            Value::Undefined
+            if name == "findLast" { Value::Undefined } else { Value::Number(-1.0) }
         }
         "reduce" => {
-            let mut items = given.into_iter().enumerate();
+            let mut items = (0..length).filter_map(|index| now(index).map(|item| (index, item)));
             let mut result = match arguments.get(1) {
                 Some(initial) => initial.clone(),
                 None => match items.next() {
@@ -749,7 +1370,12 @@ fn flatten(items: &[Value], depth: usize) -> Vec<Value> {
 
 /// Sorts by inserting, since the order may have to be asked from the test.
 async fn sort(world: &Rc<World>, items: Vec<Value>, compare: &Value) -> Flow<Vec<Value>> {
-    let mut sorted: Vec<Value> = Vec::with_capacity(items.len());
+    if !compare.is_function() && !matches!(compare, Value::Undefined) {
+        return Err(Stop::type_error("The comparison function must be either a function or undefined"));
+    }
+    // What is undefined comes last, and nobody is asked about it.
+    let (items, nothing): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| !matches!(item, Value::Undefined));
+    let mut sorted: Vec<Value> = Vec::with_capacity(items.len() + nothing.len());
     for item in items {
         let (mut low, mut high) = (0, sorted.len());
         while low < high {
@@ -763,6 +1389,7 @@ async fn sort(world: &Rc<World>, items: Vec<Value>, compare: &Value) -> Flow<Vec
         }
         sorted.insert(low, item);
     }
+    sorted.extend(nothing);
     Ok(sorted)
 }
 
@@ -773,7 +1400,7 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
     }
     let begun = Rc::clone(&world);
     let work = async move {
-        let outcome = super::interpret::wait(Value::Promise(promise)).await;
+        let outcome = super::interpret::finish(&world, Value::Promise(promise)).await;
         let handler = |at: usize| arguments.get(at).filter(|handler| handler.is_function());
         match (&*name, outcome) {
             ("finally", outcome) => {
@@ -817,28 +1444,79 @@ pub struct Collection {
     is_map: bool,
     /// Whether it holds its keys only for as long as something else does, which nobody can see.
     is_weak: bool,
-    entries: RefCell<Vec<(Value, Value)>>,
+    /// Those taken out leave a gap while somebody goes through them.
+    entries: RefCell<Vec<Option<(Value, Value)>>>,
+    walks: Cell<usize>,
+}
+
+/// Goes through a collection that may change on the way.
+struct Walk(Rc<Collection>, usize);
+
+impl Walk {
+    fn over(collection: Rc<Collection>) -> Self {
+        collection.walks.set(collection.walks.get() + 1);
+        Self(collection, 0)
+    }
+}
+
+impl Iterator for Walk {
+    type Item = (Value, Value);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let entries = self.0.entries.borrow();
+        let (at, entry) = entries.iter().enumerate().skip(self.1).find_map(|(at, entry)| Some((at, entry.clone()?)))?;
+        self.1 = at + 1;
+        Some(entry)
+    }
+}
+
+impl Drop for Walk {
+    fn drop(&mut self) {
+        self.0.walks.set(self.0.walks.get() - 1);
+        self.0.tidy();
+    }
 }
 
 impl Collection {
+    fn tidy(&self) {
+        if self.walks.get() == 0 {
+            self.entries.borrow_mut().retain(Option::is_some);
+        }
+    }
+
     /// A `Map`.
     pub fn map(entries: Vec<(Value, Value)>) -> Self {
-        Self { is_map: true, is_weak: false, entries: entries.into() }
+        let entries = entries.into_iter().map(Some).collect();
+        Self { is_map: true, is_weak: false, entries: RefCell::new(entries), walks: Cell::default() }
     }
 
     fn items(&self) -> Vec<Value> {
         let entries = self.entries.borrow();
-        let entries =
-            entries.iter().map(|(key, value)| if self.is_map { Value::list([key.clone(), value.clone()]) } else { key.clone() });
-        entries.collect()
+        let entries = entries.iter().flatten();
+        entries.map(|(key, value)| if self.is_map { Value::list([key.clone(), value.clone()]) } else { key.clone() }).collect()
     }
 
-    fn put(&self, key: Value, value: Value) {
-        let mut entries = self.entries.borrow_mut();
-        match entries.iter_mut().find(|(known, _)| known.is_identical(&key)) {
-            Some(entry) => entry.1 = value,
-            None => entries.push((key, value)),
+    /// There is one zero.
+    fn key(&self, key: Value) -> Flow<Value> {
+        let is_shared = key.as_host::<Symbol>().is_some_and(|symbol| symbol.is_shared());
+        let is_held = matches!(key.type_name(), "object" | "function" | "symbol") && !is_shared && !matches!(key, Value::Null);
+        if self.is_weak && !is_held {
+            return Err(Stop::type_error(format!(
+                "Invalid value used in {}",
+                if self.is_map { "weak map key" } else { "weak set" }
+            )));
         }
+        Ok(if matches!(key, Value::Number(0.0)) { 0.0.into() } else { key })
+    }
+
+    fn put(&self, key: Value, value: Value) -> Flow<()> {
+        let key = self.key(key)?;
+        let mut entries = self.entries.borrow_mut();
+        match entries.iter_mut().flatten().find(|(known, _)| known.is_identical(&key)) {
+            Some(entry) => entry.1 = value,
+            None => entries.push(Some((key, value))),
+        }
+        Ok(())
     }
 }
 
@@ -852,35 +1530,54 @@ impl Host for Collection {
         }
     }
     fn get(&self, name: &str) -> Option<Value> {
-        (name == "size").then(|| self.entries.borrow().len().into())
+        (name == "size" && !self.is_weak).then(|| self.entries.borrow().iter().flatten().count().into())
     }
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
-            let key = argument(&arguments, 0);
-            let found = self.entries.borrow().iter().position(|(known, _)| known.is_identical(&key));
+            let key = match argument(&arguments, 0) {
+                Value::Number(0.0) => 0.0.into(),
+                other => other,
+            };
+            let is_it = |entry: &Option<(Value, Value)>| entry.as_ref().is_some_and(|(known, _)| known.is_identical(&key));
+            let found = self.entries.borrow().iter().position(is_it);
+            let walk = || Walk::over(Rc::clone(&self));
             Ok(match (&*method, self.is_map) {
                 ("has", _) => found.is_some().into(),
-                ("get", true) => found.map_or(Value::Undefined, |at| self.entries.borrow()[at].1.clone()),
+                ("get", true) => {
+                    found.and_then(|at| self.entries.borrow()[at].clone()).map_or(Value::Undefined, |(_, value)| value)
+                }
                 ("add", false) => {
-                    self.put(key.clone(), key);
+                    self.put(key.clone(), key)?;
                     Value::Host(self)
                 }
                 ("set", true) => {
-                    self.put(key, argument(&arguments, 1));
+                    self.put(key, argument(&arguments, 1))?;
                     Value::Host(self)
                 }
-                ("delete", _) => found.map(|at| self.entries.borrow_mut().remove(at)).is_some().into(),
+                ("delete", _) => {
+                    if let Some(at) = found {
+                        self.entries.borrow_mut()[at] = None;
+                        self.tidy();
+                    }
+                    found.is_some().into()
+                }
+                ("clear" | "entries" | "forEach" | "keys" | "values", _) if self.is_weak => return Err(Stop::missing(&method)),
                 ("clear", _) => {
-                    self.entries.borrow_mut().clear();
+                    self.entries.borrow_mut().fill(None);
+                    self.tidy();
                     Value::Undefined
                 }
-                ("keys", _) => Cursor::over(self.entries.borrow().iter().map(|(key, _)| key.clone())),
-                ("values", _) => Cursor::over(self.entries.borrow().iter().map(|(_, value)| value.clone())),
-                ("entries", true) => Cursor::over(self.items()),
+                ("keys", _) => Cursor::over(walk().map(|(key, _)| key)),
+                ("values", _) => Cursor::over(walk().map(|(_, value)| value)),
+                ("entries", _) => Cursor::over(walk().map(|(key, value)| Value::list([key, value]))),
                 ("forEach", _) => {
-                    let entries = self.entries.borrow().clone();
-                    for (key, value) in entries {
-                        call(&world, &argument(&arguments, 0), None, vec![value, key]).await?;
+                    let work = argument(&arguments, 0);
+                    if !may_be_called(&work) {
+                        return Err(Stop::type_error(format!("{} is not a function", work.show())));
+                    }
+                    let this = Value::Host(Rc::clone(&self) as Rc<dyn Host>);
+                    for (key, value) in walk() {
+                        call(&world, &work, arguments.get(1).cloned(), vec![value, key, this.clone()]).await?;
                     }
                     Value::Undefined
                 }
@@ -905,7 +1602,11 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
         name if ERRORS.contains(&name) => {
             let message = if first.is_nothing() { String::new() } else { first.to_text() };
             let error = error(class, &message);
-            if let (Value::Error(error), Value::Object(options)) = (&error, argument(&arguments, 1))
+            let options = argument(&arguments, 1);
+            if matches!(options, Value::Host(_)) {
+                return Err(Stop::gap("an error with such options"));
+            }
+            if let (Value::Error(error), Value::Object(options)) = (&error, options)
                 && let Some(cause) = options.fields.borrow().get("cause")
             {
                 error.members.borrow_mut().insert("cause".into(), cause.clone());
@@ -913,17 +1614,31 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             error
         }
         "Array" => array(&arguments)?,
-        "Date" => date::construct(&arguments),
+        "Date" => {
+            arguments.iter().try_for_each(|value| only_local(value, "the number"))?;
+            date::construct(&arguments)
+        }
         "Set" | "Map" | "WeakSet" | "WeakMap" => {
-            let collection =
-                Collection { is_map: class.ends_with("Map"), is_weak: class.starts_with("Weak"), entries: RefCell::default() };
+            let collection = Collection {
+                is_map: class.ends_with("Map"),
+                is_weak: class.starts_with("Weak"),
+                entries: RefCell::default(),
+                walks: Cell::default(),
+            };
             if !first.is_nothing() {
-                for item in iterate(&first)? {
-                    if collection.is_map {
-                        let mut pair = iterate(&item)?.into_iter();
-                        collection.put(pair.next().unwrap_or_default(), pair.next().unwrap_or_default());
-                    } else {
-                        collection.put(item.clone(), item);
+                let mut steps = Steps::over(world, first).await?;
+                while let Some(item) = steps.next(world).await? {
+                    let put = match &item {
+                        _ if !collection.is_map => collection.put(item.clone(), item),
+                        Value::List(pair) => {
+                            let pair = pair.borrow();
+                            collection.put(argument(&pair, 0), argument(&pair, 1))
+                        }
+                        Value::Object(_) | Value::Host(_) => Err(Stop::gap("an entry that is no list")),
+                        _ => Err(Stop::type_error(format!("Iterator value {} is not an entry object", item.show()))),
+                    };
+                    if put.is_err() {
+                        return steps.close_after(world, put).await.map(|()| Value::Undefined);
                     }
                 }
             }
@@ -932,10 +1647,15 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
         "URL" => Address::value(Address::parse(&first, &argument(&arguments, 1))?),
         "URLSearchParams" => Query::value(Query::read(&first)?),
         "RegExp" => match first {
-            Value::Regex(other) => regex(Arc::clone(&other.source), Arc::clone(&other.flags))?,
+            Value::Regex(other) => {
+                let flags = argument(&arguments, 1);
+                let flags = if let Value::Undefined = flags { Arc::clone(&other.flags) } else { flags.to_text().into() };
+                regex(Arc::clone(&other.source), flags)?
+            }
             other => {
                 let flags = argument(&arguments, 1);
-                regex(other.to_text().into(), if flags.is_nothing() { "".into() } else { flags.to_text().into() })?
+                let written = |value: &Value| if let Value::Undefined = value { "".into() } else { value.to_text().into() };
+                regex(written(&other), written(&flags))?
             }
         },
         "Proxy" => Proxy::value(first, argument(&arguments, 1)),
@@ -944,12 +1664,20 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
     })
 }
 
+/// How long a list can be here.
+pub const MOST_ITEMS: usize = 10_000_000;
+
 /// `Array(3)` has three places, and `Array(1, 2)` these two items.
 fn array(arguments: &[Value]) -> Flow<Value> {
-    const MOST: usize = 10_000_000;
     let [Value::Number(length)] = arguments else { return Ok(Value::list(arguments.iter().cloned())) };
     match index(&Value::from(*length)) {
-        Some(length) if length <= MOST => Ok(Value::list(vec![Value::Undefined; length])),
+        Some(length) if length <= MOST_ITEMS => {
+            let list = Value::list(vec![Value::Undefined; length]);
+            if let Value::List(list) = &list {
+                list.has_gaps.set(length > 0);
+            }
+            Ok(list)
+        }
         _ if length.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(length) => {
             Err(Stop::gap(format_args!("an array of {length} items")))
         }
@@ -977,44 +1705,154 @@ fn namespace(name: &'static str, call: Option<Value>, members: Vec<(&'static str
     Value::Native(Rc::new(Native { name, body: Box::new(body), members }))
 }
 
+/// `Math.hypot(…)`, rounded as in Node.
+fn hypotenuse(sides: &[f64]) -> f64 {
+    if sides.iter().any(|side| side.is_infinite()) {
+        return f64::INFINITY;
+    }
+    if sides.iter().any(|side| side.is_nan()) {
+        return f64::NAN;
+    }
+    let longest = sides.iter().fold(0.0, |longest: f64, side| longest.max(side.abs()));
+    if longest == 0.0 {
+        return 0.0;
+    }
+    let (mut sum, mut lost) = (0.0, 0.0);
+    for side in sides {
+        let part = side.abs() / longest;
+        let summand = part * part - lost;
+        let preliminary = sum + summand;
+        lost = preliminary - sum - summand;
+        sum = preliminary;
+    }
+    sum.sqrt() * longest
+}
+
+/// `base ** exponent`, which is not a number where other languages say 1.
+pub fn power(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() { f64::NAN } else { base.powf(exponent) }
+}
+
+/// A function that takes numbers, or what stands for one.
+fn counting(name: &'static str, compute: impl Fn(&[Value]) -> f64 + 'static) -> (&'static str, Value) {
+    let body = move |arguments: &[Value]| {
+        arguments.iter().try_for_each(|value| only_local(value, "the number"))?;
+        Ok(compute(arguments).into())
+    };
+    (name, Value::pure(name, body))
+}
+
+/// `isNaN` and `isFinite`.
+fn asking(name: &'static str, is_so: fn(f64) -> bool) -> (&'static str, Value) {
+    let body = move |arguments: &[Value]| {
+        let value = argument(arguments, 0);
+        only_local(&value, "the number")?;
+        Ok(is_so(to_number(&value)).into())
+    };
+    (name, Value::pure(name, body))
+}
+
 fn math(name: &'static str, compute: fn(f64) -> f64) -> (&'static str, Value) {
-    (name, Value::pure(name, move |arguments| Ok(compute(to_number(&argument(arguments, 0))).into())))
+    counting(name, move |arguments| compute(to_number(&argument(arguments, 0))))
 }
 
 fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'static str, Value) {
-    (name, Value::pure(name, move |arguments| Ok(arguments.iter().map(to_number).fold(start, pick).into())))
+    // -0 is less than 0.
+    let of_zeros = move |a: f64, b: f64| if (pick(1.0, -1.0) > 0.0) == a.is_sign_negative() { b } else { a };
+    let pick = move |a: f64, b: f64| match (a, b) {
+        _ if a.is_nan() || b.is_nan() => f64::NAN,
+        (0.0, 0.0) => of_zeros(a, b),
+        _ => pick(a, b),
+    };
+    counting(name, move |arguments| arguments.iter().map(to_number).fold(start, pick))
 }
 
 fn fields_of(value: &Value) -> Flow<Vec<(Value, Value)>> {
     Ok(match value {
-        Value::Object(object) => {
-            let fields = object.fields.borrow();
-            let named = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
-            named.map(|(name, value)| (Value::Text(Arc::clone(name)), value.clone())).collect()
+        Value::Object(object) if object.has_accessors() => return Err(Stop::gap("the fields of an object with accessors")),
+        Value::Object(object) => object.shown().into_iter().map(|(name, value)| (Value::Text(name), value)).collect(),
+        Value::Bool(_) | Value::Number(_) => Vec::new(),
+        Value::Text(text) if text.is_ascii() => {
+            text.chars().enumerate().map(|(index, character)| (index.to_string().into(), character.to_string().into())).collect()
         }
+        Value::List(list) if list.has_gaps.get() => return Err(Stop::gap("the fields of a list with empty places")),
         Value::List(list) => {
             list.borrow().iter().enumerate().map(|(index, item)| (index.to_string().into(), item.clone())).collect()
         }
         other if other.is_nothing() => return Err(Stop::type_error("Cannot convert undefined or null to object")),
         other => {
-            only_local(other, "the fields")?;
-            Vec::new()
+            return Err(Stop::gap(format_args!("the fields of a {}", other.type_name())));
         }
     })
 }
 
 /// Rounds halves up, as `Math.round` does.
 fn round(value: f64) -> f64 {
-    (value + 0.5).floor()
+    // What is added must not be rounded itself, and what is below zero keeps its sign.
+    let floor = value.floor();
+    if value - floor >= 0.5 { floor + 1.0 } else { floor }.copysign(value)
 }
 
 fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
-        let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
-        tell(&world, shown.collect::<Vec<_>>().join(" ") + "\n", is_error);
+        tell(&world, in_a_line(&arguments) + "\n", is_error);
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
+}
+
+fn in_a_line(values: &[Value]) -> String {
+    let shown = values.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+/// `console.time` and what belongs to it.
+fn stopwatches() -> [(&'static str, Value); 3] {
+    let running: Rc<RefCell<HashMap<String, Instant>>> = Rc::default();
+    ["time", "timeLog", "timeEnd"].map(|name| {
+        let running = Rc::clone(&running);
+        let body = move |world: Rc<World>, arguments: Vec<Value>| {
+            let label = match argument(&arguments, 0) {
+                Value::Undefined => "default".to_owned(),
+                label => to_text(&label).to_string(),
+            };
+            let mut running = running.borrow_mut();
+            let began = running.get(&label).copied();
+            let warn = |said| tell(&world, format!("(node:{}) Warning: {said} for console.{name}()\n", std::process::id()), true);
+            match (name, began) {
+                ("time", None) => drop(running.insert(label, Instant::now())),
+                ("time", Some(_)) => warn(format!("Label '{label}' already exists")),
+                (_, None) => warn(format!("No such label '{label}'")),
+                (_, Some(began)) => {
+                    let mut line = format!("{label}: {}", duration(began.elapsed()));
+                    if name == "timeEnd" {
+                        running.remove(&label);
+                    } else if let Some(more @ [_, ..]) = arguments.get(1..) {
+                        line = format!("{line} {}", in_a_line(more));
+                    }
+                    tell(&world, line + "\n", false);
+                }
+            }
+            std::future::ready(Ok(Value::Undefined))
+        };
+        (name, Value::native(name, body))
+    })
+}
+
+/// A duration as Node's console writes it.
+fn duration(duration: Duration) -> String {
+    let seconds = duration.as_secs_f64();
+    let (hours, minutes) = (duration.as_secs() / 3600, duration.as_secs() / 60 % 60);
+    let rest = seconds - (hours * 3600 + minutes * 60) as f64;
+    match (hours, minutes) {
+        (0, 0) if seconds < 1.0 => {
+            let shown = format!("{:.3}", seconds * 1000.0);
+            format!("{}ms", shown.trim_end_matches('0').trim_end_matches('.'))
+        }
+        (0, 0) => format!("{seconds:.3}s"),
+        (0, _) => format!("{minutes}:{rest:06.3} (m:ss.mmm)"),
+        _ => format!("{hours}:{minutes:02}:{rest:06.3} (h:mm:ss.mmm)"),
+    }
 }
 
 /// `process.stdout.write` and its like.
@@ -1033,15 +1871,34 @@ fn tell(world: &World, text: String, is_error: bool) {
 }
 
 /// Calls `change` with every part of a value, those further in first if `inner_first`, and answers what it makes of them.
-fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_first: bool) -> Local<Flow<Value>> {
+fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_first: bool, depth: usize) -> Local<Flow<Value>> {
     Box::pin(async move {
+        if depth > 500 {
+            return Err(Stop::gap("JSON this deep"));
+        }
+        if let Value::Function(closure) = &change
+            && inner_first
+            && closure.function.parameters.len() > 2
+        {
+            return Err(Stop::gap("the source text of JSON"));
+        }
         let itself = match &holder {
             Value::List(items) => key.parse::<usize>().ok().and_then(|at| items.borrow().get(at).cloned()).unwrap_or_default(),
             other => other.field(&key),
         };
+        let says_its_json = match &itself {
+            Value::Object(object) => object.has("toJSON"),
+            Value::List(list) => list.members.borrow().contains_key("toJSON"),
+            Value::Host(_) => itself.type_name() == "object",
+            _ => false,
+        };
+        if says_its_json && !inner_first {
+            return Err(Stop::gap("changing the parts of a value with toJSON()"));
+        }
         let own = |value| call(&world, &change, Some(holder.clone()), vec![Value::Text(Arc::clone(&key)), value]);
         let mut value = if inner_first { itself } else { own(itself).await? };
-        let part = |value: &Value, key: Name| changed(Rc::clone(&world), change.clone(), value.clone(), key, inner_first);
+        let part =
+            |value: &Value, key: Name| changed(Rc::clone(&world), change.clone(), value.clone(), key, inner_first, depth + 1);
         match &value {
             Value::List(items) => {
                 let count = items.borrow().len();
@@ -1052,9 +1909,11 @@ fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_firs
                 value = Value::list(made);
             }
             Value::Object(object) => {
-                let names: Vec<_> = object.fields.borrow().keys().cloned().collect();
-                let mut made = Fields::new();
-                for name in names {
+                if object.has_accessors() || object.has("toJSON") {
+                    return Err(Stop::gap("the JSON of an object with accessors or toJSON()"));
+                }
+                let mut made = Fields::default();
+                for (name, _) in object.shown() {
                     let kept = part(&value, Arc::clone(&name)).await?;
                     if !matches!(kept, Value::Undefined) {
                         made.insert(name, kept);
@@ -1062,6 +1921,7 @@ fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_firs
                 }
                 value = Value::object(made);
             }
+            Value::Host(_) => return Err(Stop::gap("changing the parts of such a value")),
             _ => {}
         }
         if inner_first { own(value).await } else { Ok(value) }
@@ -1074,26 +1934,90 @@ fn only_fields(value: &Value, names: &[Value]) -> Value {
         Value::List(items) => Value::list(items.borrow().iter().map(|item| only_fields(item, names)).collect::<Vec<_>>()),
         Value::Object(object) => {
             let fields = object.fields.borrow();
-            let kept = names.iter().map(|name| Name::from(name.to_text()));
-            Value::object(kept.filter_map(|name| Some((Arc::clone(&name), only_fields(fields.get(&name)?, names)))).collect())
+            let mut kept: Vec<Name> = Vec::new();
+            for name in names.iter().filter(|name| matches!(name, Value::Text(_) | Value::Number(_))) {
+                let name = Name::from(name.to_text());
+                if !kept.contains(&name) {
+                    kept.push(name);
+                }
+            }
+            Value::object(
+                kept.into_iter().filter_map(|name| Some((Arc::clone(&name), only_fields(fields.get(&name)?, names)))).collect(),
+            )
         }
         other => other.clone(),
     }
 }
 
+/// Says why `value` has no JSON, or none that is written here. `inside` has what it is in.
+fn check_for_json(value: &Value, inside: &mut Vec<*const ()>) -> Flow<()> {
+    let at: *const () = match value {
+        Value::List(list) => Rc::as_ptr(list).cast(),
+        Value::Object(object) => Rc::as_ptr(object).cast(),
+        Value::Regex(_) => return Err(Stop::gap("the JSON of a regular expression")),
+        Value::Error(error) if !error.members.borrow().is_empty() || error.object.is_some() => {
+            return Err(Stop::gap("the JSON of an error with members"));
+        }
+        other if other.as_host::<Proxy>().is_some() => return Err(Stop::gap("the JSON of a Proxy")),
+        other if other.type_name() == "bigint" => return Err(Stop::type_error("Do not know how to serialize a BigInt")),
+        _ => return Ok(()),
+    };
+    if inside.contains(&at) {
+        return Err(Stop::type_error("Converting circular structure to JSON"));
+    }
+    if inside.len() > 500 {
+        return Err(Stop::gap("JSON this deep"));
+    }
+    inside.push(at);
+    match value {
+        Value::List(list) if list.members.borrow().contains_key("toJSON") => {
+            return Err(Stop::gap("the JSON of a list with toJSON()"));
+        }
+        Value::List(list) => list.borrow().iter().try_for_each(|item| check_for_json(item, inside))?,
+        Value::Object(object) if object.has_accessors() => return Err(Stop::gap("the JSON of an object with accessors")),
+        Value::Object(object) if object.has("toJSON") => return Err(Stop::gap("the JSON of an object with toJSON()")),
+        Value::Object(object) => object.shown().iter().try_for_each(|(_, field)| check_for_json(field, inside))?,
+        _ => {}
+    }
+    inside.pop();
+    Ok(())
+}
+
 /// `value` as text, with `indent` before each line for every level it is at, unless that is empty.
-fn stringify(value: &Value, indent: &str) -> Value {
-    let Some(json) = value.to_json() else { return Value::Undefined };
-    if indent.is_empty() {
-        return json.to_string().into();
-    }
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
-    let mut out = Vec::new();
-    let mut writer = serde_json::Serializer::with_formatter(&mut out, formatter);
-    if serde::Serialize::serialize(&json, &mut writer).is_err() {
-        return Value::Undefined;
-    }
-    String::from_utf8_lossy(&out).into_owned().into()
+fn stringify(value: &Value, indent: &str, outer: &str) -> Option<String> {
+    let inner = format!("{outer}{indent}");
+    let around = |[open, close]: [char; 2], parts: Vec<String>| {
+        if parts.is_empty() || indent.is_empty() {
+            format!("{open}{}{close}", parts.join(","))
+        } else {
+            format!("{open}\n{inner}{}\n{outer}{close}", parts.join(&format!(",\n{inner}")))
+        }
+    };
+    Some(match value {
+        Value::Number(number) if !number.is_finite() => "null".to_owned(),
+        Value::Number(number) => super::value::number_to_text(*number),
+        Value::List(list) => {
+            let items = list.borrow();
+            let items = items.iter().map(|item| stringify(item, indent, &inner).unwrap_or_else(|| "null".to_owned()));
+            around(['[', ']'], items.collect())
+        }
+        Value::Object(object) => {
+            let colon = if indent.is_empty() { ":" } else { ": " };
+            let fields = object.shown();
+            let fields = fields.iter().filter_map(|(name, field)| {
+                let name = serde_json::Value::from(&**name);
+                Some(format!("{name}{colon}{}", stringify(field, indent, &inner)?))
+            });
+            around(['{', '}'], fields.collect())
+        }
+        Value::Host(_) => match value.to_json()? {
+            json @ (serde_json::Value::Array(_) | serde_json::Value::Object(_)) => {
+                stringify(&Value::from_json(&json), indent, outer)?
+            }
+            json => json.to_string(),
+        },
+        other => other.to_json()?.to_string(),
+    })
 }
 
 /// A number as the 32 bits that `&` and its like work on.
@@ -1146,26 +2070,41 @@ fn encode(text: &str) -> String {
 
 /// The longest start of `text` that is a number.
 fn leading_number(text: &str, allowed: &str) -> f64 {
-    let text = text.trim_start();
+    let text = text.trim_start_matches(is_space);
+    let (sign, digits) = text.strip_prefix('-').map_or((1.0, text.strip_prefix('+').unwrap_or(text)), |digits| (-1.0, digits));
+    if digits.starts_with("Infinity") {
+        return sign * f64::INFINITY;
+    }
     let end = text.find(|character: char| !character.is_ascii_digit() && !allowed.contains(character)).unwrap_or(text.len());
     (0..=end).rev().find_map(|end| text.get(..end)?.parse().ok()).unwrap_or(f64::NAN)
 }
 
+/// The largest number up to which every whole number has its own.
+const MOST_EXACT: f64 = 9_007_199_254_740_991.0;
+
 fn whole_number(text: &str, base: &Value) -> f64 {
-    let text = text.trim_start();
+    let text = text.trim_start_matches(is_space);
     let (sign, digits) = match text.strip_prefix('-') {
         Some(rest) => (-1.0, rest),
         None => (1.0, text.strip_prefix('+').unwrap_or(text)),
     };
     let hexadecimal = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X"));
-    let (base, digits) = match (base.as_number().unwrap_or_default(), hexadecimal) {
-        (0.0 | 16.0, Some(digits)) => (16, digits),
-        (0.0, None) => (10, digits),
-        (base, _) if (2.0..=36.0).contains(&base) => (base as u32, digits),
+    let (base, digits) = match (bits(base), hexadecimal) {
+        (0 | 16, Some(digits)) => (16, digits),
+        (0, None) => (10, digits),
+        (base @ 2..=36, _) => (base.unsigned_abs(), digits),
         _ => return f64::NAN,
     };
-    let known = digits.chars().map_while(|digit| digit.to_digit(base)).map(f64::from);
-    known.reduce(|number, digit| number * f64::from(base) + digit).map_or(f64::NAN, |number| sign * number)
+    let known = &digits[..digits.find(|digit: char| !digit.is_digit(base)).unwrap_or(digits.len())];
+    if base == 10 {
+        return known.parse().map_or(f64::NAN, |number: f64| sign * number);
+    }
+    let digits = known.chars().filter_map(|digit| digit.to_digit(base)).map(f64::from);
+    let number = digits.reduce(|number, digit| number * f64::from(base) + digit).map_or(f64::NAN, |number| sign * number);
+    if number.abs() > MOST_EXACT {
+        miss("parseInt() of a number this large");
+    }
+    number
 }
 
 fn decoder(name: &'static str, keep: &'static str) -> Value {
@@ -1214,8 +2153,11 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         (
             "fromEntries",
             Value::pure("fromEntries", |arguments| {
-                let mut fields = Fields::new();
+                let mut fields = Fields::default();
                 for pair in iterate(&argument(arguments, 0))? {
+                    if let Value::Text(_) = pair {
+                        return Err(Stop::type_error(format!("Iterator value {} is not an entry object", pair.show())));
+                    }
                     let mut pair = iterate(&pair)?.into_iter();
                     fields.insert(pair.next().unwrap_or_default().to_text().into(), pair.next().unwrap_or_default());
                 }
@@ -1226,7 +2168,13 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             "assign",
             Value::pure("assign", |arguments| {
                 let target = argument(arguments, 0);
-                if let Value::Object(object) = &target {
+                if target.is_nothing() {
+                    return Err(Stop::type_error("Cannot convert undefined or null to object"));
+                }
+                let Value::Object(object) = &target else {
+                    return Err(Stop::gap(format_args!("Object.assign() to a {}", target.type_name())));
+                };
+                {
                     for more in arguments.iter().skip(1).filter(|more| !more.is_nothing()) {
                         let more = fields_of(more)?.into_iter().map(|(name, value)| (Name::from(name.to_text()), value));
                         object.fields.borrow_mut().extend(more);
@@ -1237,21 +2185,47 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ),
     ];
     let list = vec![
-        ("isArray", Value::pure("isArray", |arguments| Ok(matches!(argument(arguments, 0), Value::List(_)).into()))),
+        (
+            "isArray",
+            Value::pure("isArray", |arguments| match argument(arguments, 0) {
+                Value::Host(host) if host.type_name() == "object" => {
+                    only_local(&Value::Host(Rc::clone(&host)), "Array.isArray()")?;
+                    if host.kind() == "Proxy" { Err(Stop::gap("Array.isArray() of a Proxy")) } else { Ok(false.into()) }
+                }
+                other => Ok(matches!(other, Value::List(_)).into()),
+            }),
+        ),
         (
             "from",
             Value::native("from", |world, arguments| async move {
                 let given = argument(&arguments, 0);
-                let items = match &given {
-                    Value::Object(object) if object.fields.borrow().contains_key("length") => {
-                        vec![Value::Undefined; index(&given.field("length")).unwrap_or(0)]
+                let mut steps = match &given {
+                    Value::Object(object) if object.has("length") && !object.has(ITERATOR) => {
+                        let length = index(&given.field("length")).filter(|length| *length <= MOST_ITEMS);
+                        let length = length.ok_or_else(|| Stop::gap("a list of such a length"))?;
+                        if object.fields.borrow().len() > 1 || object.has_accessors() {
+                            return Err(Stop::gap("Array.from() of an object with items"));
+                        }
+                        Steps::Known(Box::new(std::iter::repeat_n(Value::Undefined, length)))
                     }
-                    _ => Steps::over(&world, given).await?.all(&world).await?,
+                    Value::Object(object) if !object.has(ITERATOR) => return Ok(Value::list([])),
+                    Value::Bool(_) | Value::Number(_) => return Ok(Value::list([])),
+                    _ => Steps::over(&world, given).await?,
                 };
-                let Some(change) = arguments.get(1) else { return Ok(Value::list(items)) };
-                let mut changed = Vec::with_capacity(items.len());
-                for (index, item) in items.into_iter().enumerate() {
-                    changed.push(call(&world, change, None, vec![item, index.into()]).await?);
+                let change = argument(&arguments, 1);
+                if matches!(change, Value::Undefined) {
+                    return Ok(Value::list(steps.all(&world).await?));
+                }
+                if !may_be_called(&change) {
+                    return Err(Stop::type_error(format!("{} is not a function", change.show())));
+                }
+                let mut changed = Vec::new();
+                while let Some(item) = steps.next(&world).await? {
+                    let made = call(&world, &change, arguments.get(2).cloned(), vec![item, changed.len().into()]).await;
+                    if made.is_err() {
+                        return steps.close_after(&world, made).await;
+                    }
+                    changed.extend(made);
                 }
                 Ok(Value::list(changed))
             }),
@@ -1263,53 +2237,68 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             Value::native("stringify", |world, arguments| async move {
                 let value = argument(&arguments, 0);
                 only_local(&value, "the JSON")?;
-                let value = match argument(&arguments, 1) {
+                let change = argument(&arguments, 1);
+                if matches!(change, Value::Host(_)) {
+                    return Err(Stop::gap("such a second argument of JSON.stringify()"));
+                }
+                if !change.is_function() {
+                    check_for_json(&value, &mut Vec::new())?;
+                }
+                let value = match change {
                     Value::List(names) => only_fields(&value, &names.borrow()),
                     change if change.is_function() => {
                         let holder = Value::object([("".into(), value)].into_iter().collect());
-                        changed(world, change, holder, "".into(), false).await?
+                        changed(world, change, holder, "".into(), false, 0).await?
                     }
                     _ => value,
                 };
                 let indent = match argument(&arguments, 2) {
                     Value::Text(text) => text.chars().take(10).collect(),
-                    count => " ".repeat(index(&count).unwrap_or(0).min(10)),
+                    count @ Value::Number(_) => " ".repeat(position(&whole(&count).max(0.0).into(), 10, 0)),
+                    _ => String::new(),
                 };
-                Ok(stringify(&value, &indent))
+                check_for_json(&value, &mut Vec::new())?;
+                Ok(stringify(&value, &indent, "").map_or(Value::Undefined, Value::from))
             }),
         ),
         (
             "parse",
             Value::native("parse", |world, arguments| async move {
                 let text = to_text(&argument(&arguments, 0));
-                let parsed =
-                    serde_json::from_str(&text).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-                let value = Value::from_json(&parsed);
+                let value = Value::read(text.as_bytes()).map_err(|error| {
+                    let message = error.to_string();
+                    if ["recursion", "surrogate", "escape", "out of range"].iter().any(|why| message.contains(why)) {
+                        return Stop::gap(format_args!("this JSON ({message})"));
+                    }
+                    Stop::named("SyntaxError", format!("invalid JSON: {message}"))
+                })?;
                 let change = argument(&arguments, 1);
                 if !change.is_function() {
                     return Ok(value);
                 }
                 let holder = Value::object([("".into(), value)].into_iter().collect());
-                changed(world, change, holder, "".into(), true).await
+                changed(world, change, holder, "".into(), true, 0).await
             }),
         ),
     ];
     let numbers = vec![
         math("abs", f64::abs),
         math("ceil", f64::ceil),
-        ("clz32", Value::pure("clz32", |arguments| Ok(f64::from(bits(&argument(arguments, 0)).leading_zeros()).into()))),
+        counting("clz32", |arguments| bits(&argument(arguments, 0)).leading_zeros().into()),
+        math("cos", f64::cos),
+        math("exp", f64::exp),
         math("floor", f64::floor),
+        math("log", f64::ln),
         math("round", round),
+        math("sign", |number| if number == 0.0 || number.is_nan() { number } else { number.signum() }),
+        math("sin", f64::sin),
         math("sqrt", f64::sqrt),
+        math("tan", f64::tan),
         math("trunc", f64::trunc),
+        counting("hypot", |arguments| hypotenuse(&arguments.iter().map(to_number).collect::<Vec<_>>())),
         extreme("max", f64::NEG_INFINITY, f64::max),
         extreme("min", f64::INFINITY, f64::min),
-        (
-            "pow",
-            Value::pure("pow", |arguments| {
-                Ok(to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1))).into())
-            }),
-        ),
+        counting("pow", |arguments| power(to_number(&argument(arguments, 0)), to_number(&argument(arguments, 1)))),
         ("random", Value::native("random", |world, _| std::future::ready(Ok(world.random().into())))),
         ("PI", std::f64::consts::PI.into()),
     ];
@@ -1321,18 +2310,17 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             "isFinite",
             Value::pure("isFinite", |arguments| Ok(argument(arguments, 0).as_number().is_some_and(f64::is_finite).into())),
         ),
-        ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0.into()),
+        ("MAX_SAFE_INTEGER", MOST_EXACT.into()),
     ];
     let error = |name: &'static str| {
         let make = Value::native(name, move |world, arguments| async move { construct(&world, name, arguments).await });
         (name, namespace(name, Some(make), Vec::new()))
     };
-    let float = Value::pure("parseFloat", |arguments| Ok(leading_number(&to_text(&argument(arguments, 0)), "+-.eE").into()));
-    let whole =
-        Value::pure("parseInt", |arguments| Ok(whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)).into()));
+    let float = counting("parseFloat", |arguments| leading_number(&to_text(&argument(arguments, 0)), "+-.eE"));
+    let whole = counting("parseInt", |arguments| whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)));
     let time = vec![
         ("now", Value::pure("now", |_| Ok(now().into()))),
-        ("UTC", Value::pure("UTC", |arguments| Ok(date::utc(arguments).into()))),
+        counting("UTC", date::utc),
         ("parse", Value::pure("parse", |arguments| Ok(date::parse(&argument(arguments, 0).to_text()).into()))),
     ];
     let (symbol, symbols) = Symbol::global();
@@ -1344,14 +2332,27 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("Math", namespace("Math", None, numbers)),
         (
             "Number",
-            namespace("Number", Some(Value::pure("Number", |arguments| Ok(to_number(&argument(arguments, 0)).into()))), number),
+            namespace(
+                "Number",
+                Some(Value::native("Number", |world, arguments| async move {
+                    let Some(value) = arguments.first() else { return Ok(0.0.into()) };
+                    let big = value.as_host::<Big>().map(|big| big.as_number());
+                    Ok(match big {
+                        Some(number) => number,
+                        None => super::bridge::number(&world, value).await?,
+                    }
+                    .into())
+                })),
+                number,
+            ),
         ),
         (
             "String",
             namespace(
                 "String",
                 Some(Value::native("String", |world, arguments| async move {
-                    Ok(super::bridge::text(&world, &argument(&arguments, 0)).await?.into())
+                    let Some(value) = arguments.first() else { return Ok("".into()) };
+                    Ok(super::bridge::text(&world, value).await?.into())
                 })),
                 Vec::new(),
             ),
@@ -1364,12 +2365,17 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             namespace(
                 "console",
                 None,
-                vec![print("log", false), print("info", false), print("warn", true), print("error", true)],
+                [print("log", false), print("info", false), print("warn", true), print("error", true)]
+                    .into_iter()
+                    .chain(stopwatches())
+                    .collect(),
             ),
         ),
         ("navigator", Value::object(navigator().into_iter().map(|(name, value)| (Name::from(name), value)).collect())),
-        ("parseFloat", float),
-        ("parseInt", whole),
+        asking("isFinite", f64::is_finite),
+        asking("isNaN", f64::is_nan),
+        float,
+        whole,
         ("decodeURIComponent", decoder("decodeURIComponent", "")),
         ("decodeURI", decoder("decodeURI", ";/?:@&=+$,#")),
         (
@@ -1391,7 +2397,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         empty("URLSearchParams"),
         empty("Set"),
         empty("Map"),
-        ("structuredClone", Value::pure("structuredClone", |arguments| deep_copy(&argument(arguments, 0)))),
+        ("structuredClone", Value::pure("structuredClone", copy)),
         empty("WeakSet"),
         empty("WeakMap"),
         empty("Proxy"),
@@ -1411,6 +2417,22 @@ mod tests {
 
     #[test]
     fn writes_times_like_javascript() {}
+
+    #[test]
+    fn writes_durations_like_node() {
+        for (milliseconds, written) in [
+            (0.0, "0ms"),
+            (0.133, "0.133ms"),
+            (100.0, "100ms"),
+            (999.9996, "1000ms"),
+            (1234.5, "1.234s"),
+            (60_000.0, "1:00.000 (m:ss.mmm)"),
+            (62_345.6, "1:02.346 (m:ss.mmm)"),
+            (3_723_004.2, "1:02:03.004 (h:mm:ss.mmm)"),
+        ] {
+            assert_eq!(duration(Duration::from_secs_f64(milliseconds / 1000.0)), written);
+        }
+    }
 
     #[test]
     fn reads_numbers_at_the_start_of_a_text() {

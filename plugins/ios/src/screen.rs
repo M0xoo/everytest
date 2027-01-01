@@ -34,10 +34,15 @@ mod traits {
     pub const HEADER: u64 = 1 << 16;
 }
 
-pub fn screen(told: &Value) -> Screen {
+/// Which elements of a screen are on a web page, with the part of each that is in sight.
+pub type OnAPage = Vec<(usize, Area)>;
+
+pub fn screen(told: &Value) -> (Screen, OnAPage) {
     let mut screen = Screen { changes: told["changes"].as_u64().unwrap_or_default(), ..Screen::default() };
     let root = &told["root"];
     root["label"].as_str().unwrap_or_default().trim().clone_into(&mut screen.title);
+    // What is further down in a list lies beyond it.
+    screen.size = Some(area(root)).filter(|area| !area.is_empty()).map(|area| Point { x: area.right, y: area.bottom });
     // The keyboard is the only thing that is in front of the app and not a part of it.
     if let Some(keyboard) = keyboard(root) {
         screen.windows.push(keyboard);
@@ -45,8 +50,9 @@ pub fn screen(told: &Value) -> Screen {
     }
     screen.windows.push(area(root));
     let window = screen.windows.len() - 1;
-    add(root, window, None, area(root), &mut screen.elements);
-    screen
+    let mut on_a_page = OnAPage::new();
+    add(root, window, None, area(root), &mut screen.elements, &mut on_a_page);
+    (screen, on_a_page)
 }
 
 /// The middle of each button of a question on the screen, in the order they come. The system's own have no title.
@@ -148,7 +154,7 @@ fn role(kind: u64, traits: u64) -> &'static str {
     }
 }
 
-fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements: &mut Vec<Element>) {
+fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements: &mut Vec<Element>, on_a_page: &mut OnAPage) {
     let kind = told["type"].as_u64().unwrap_or_default();
     let traits = told["traits"].as_u64().unwrap_or_default();
     if is_for_keyboard(told) || matches!(kind, kind::STATUS_BAR | kind::SCROLL_BAR) || is_scroll_bar(told, kind, traits) {
@@ -182,6 +188,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements
         placeholder,
         id: text("id"),
         area: if seen.is_empty() { area } else { seen },
+        whole: (seen != area).then_some(area),
         is_visible: !seen.is_empty(),
         is_enabled: traits & traits::DISABLED == 0,
         is_checked: matches!(kind, kind::SWITCH | kind::TOGGLE).then_some(value == "1"),
@@ -190,10 +197,14 @@ fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements
         is_editable,
         is_secret: kind == kind::SECURE_TEXT_FIELD,
         is_scrollable,
+        ..Element::default()
     });
+    if kind == kind::WEB_VIEW || parent.is_some_and(|parent| on_a_page.iter().any(|(index, _)| *index == parent)) {
+        on_a_page.push((index, seen));
+    }
     let shown = if is_scrollable || kind == kind::WINDOW { seen } else { shown };
     for child in children(told).filter(|child| knob != Some(*child)) {
-        add(child, window, Some(index), shown, elements);
+        add(child, window, Some(index), shown, elements, on_a_page);
     }
 }
 
@@ -209,18 +220,24 @@ mod tests {
             json!({ "type": 9, "traits": 1, "label": label, "box": [0, top, 100, top + 40],
                 "children": [{ "type": 48, "traits": 0x40, "label": label, "box": [10, top, 90, top + 40] }] })
         };
-        let list =
-            json!({ "type": 32, "traits": 0, "box": [0, 0, 100, 200], "children": [row(20, "General"), row(300, "Privacy")] });
+        let list = json!({ "type": 32, "traits": 0, "box": [0, 0, 100, 200], "children": [row(20, "General"), row(180, "Camera"), row(300, "Privacy")] });
         let field = json!({ "type": 49, "traits": 0, "label": "Name", "hint": "Your name", "value": "Your name", "box": [0, 0, 100, 20] });
         let keyboard = json!({ "type": 4, "box": [0, 0, 100, 200], "children":
             [{ "type": 19, "box": [0, 150, 100, 200], "children": [{ "type": 20, "label": "q" }] }] });
+        let page = json!({ "type": 58, "traits": 0, "box": [0, 120, 100, 200], "children": [row(130, "To the basket")] });
         let told = json!({ "changes": 3, "root": { "type": 2, "traits": 0, "label": "Settings", "box": [0, 0, 100, 200],
-            "children": [list, field, keyboard] } });
-        let screen = screen(&told);
+            "children": [list, field, page, keyboard] } });
+        let (screen, on_a_page) = screen(&told);
+        let of_page = |(index, _): &(usize, Area)| screen.elements[*index].label.clone();
+        assert_eq!(on_a_page.iter().map(of_page).collect::<Vec<_>>(), ["", "To the basket", "To the basket"]);
         let by_text = |text: &str| screen.elements.iter().find(|element| element.text == text).unwrap();
         assert_eq!(by_text("General").role, "text");
         assert!(by_text("General").is_visible);
         assert!(!by_text("Privacy").is_visible);
+        assert_eq!(by_text("General").whole, None);
+        assert_eq!(by_text("Camera").area.bottom, 200.0);
+        assert_eq!(by_text("Camera").whole.unwrap().bottom, 220.0);
+        assert_eq!(screen.whole(), Some(Area { left: 0.0, top: 0.0, right: 100.0, bottom: 200.0 }));
         assert!(screen.elements.iter().any(|element| element.role == "textbox" && element.text.is_empty()));
         assert_eq!(screen.windows.len(), 2);
         assert_eq!(screen.keyboard, Some(0));

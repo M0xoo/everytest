@@ -16,7 +16,7 @@ use super::{
     browser::{Page, params},
     builtins,
     handles::JsHandle,
-    interpret::call_and_wait,
+    interpret::{call_and_wait, call_on_and_wait},
     journal::perform,
     steps::{RunningTest, record, spawn, spend},
     value::{Flow, Host, Local, Stop, Value},
@@ -57,8 +57,8 @@ impl Blame {
 
 #[derive(Clone)]
 enum Purpose {
-    /// `on` and `once`.
-    Tell { function: Value, is_once: bool, blame: Blame },
+    /// `on` and `once`, with what `function` is called on.
+    Tell { function: Value, this: Option<Weak<dyn Host>>, is_once: bool, blame: Blame },
     /// `waitForEvent`: the first event that `accepts` takes is sent on.
     Await { accepts: Accepts, found: mpsc::UnboundedSender<Flow<Value>> },
 }
@@ -117,7 +117,7 @@ impl Listeners {
 
     /// Has `function` told, like `on` does.
     pub fn tell(&self, world: &World, event: &str, function: Value) {
-        self.add(event, Purpose::Tell { function, is_once: false, blame: Blame::now(world) });
+        self.add(event, Purpose::Tell { function, this: None, is_once: false, blame: Blame::now(world) });
     }
 
     fn remove(&self, event: &str, function: &Value) {
@@ -147,8 +147,9 @@ impl Listeners {
             let (world, value) = (Rc::clone(world), value.clone());
             begin(async move {
                 match purpose {
-                    Purpose::Tell { function, blame, .. } => {
-                        blame.take(call_and_wait(&world, &function, vec![value]).await.map(drop));
+                    Purpose::Tell { function, this, blame, .. } => {
+                        let this = this.and_then(|this| this.upgrade()).map(Value::Host);
+                        blame.take(call_on_and_wait(&world, &function, this, vec![value]).await.map(drop));
                     }
                     Purpose::Await { accepts, found } => {
                         let answer = match accepts(world, value.clone()).await {
@@ -180,6 +181,8 @@ pub trait Emitter: Host + Sized {
     fn listeners(&self) -> &Listeners;
     /// Has the events told from now on. What the test does next waits until they are.
     fn expect(self: &Rc<Self>, world: &Rc<World>, event: &str) -> Flow<()>;
+    /// Notes that the test asks for this event itself, so that it fails if the browser cannot tell of it.
+    fn need(&self, _event: &str) {}
     fn patience(&self) -> Option<f64>;
 }
 
@@ -193,6 +196,7 @@ pub async fn wait_for<E: Emitter>(
     limit: Option<f64>,
     what: &str,
 ) -> Flow<Value> {
+    emitter.need(event);
     emitter.expect(world, event)?;
     let title = format!("{}.{title}", emitter.kind());
     let next = async {
@@ -228,12 +232,15 @@ pub async fn call<E: Emitter>(emitter: &Rc<E>, world: &Rc<World>, method: &str, 
     };
     Some(match method {
         "on" | "addListener" | "once" | "prependListener" => {
+            emitter.need(event);
             if let Err(stop) = emitter.expect(world, event) {
                 return Some(Err(stop));
             }
             // Whatever a listener remembers would be missing when the test goes on without its first steps.
             world.cannot_repeat();
-            let purpose = Purpose::Tell { function: second, is_once: method == "once", blame: Blame::now(world) };
+            let called_on = Rc::downgrade(emitter) as Weak<dyn Host>;
+            let (is_once, blame) = (method == "once", Blame::now(world));
+            let purpose = Purpose::Tell { function: second, this: Some(called_on), is_once, blame };
             emitter.listeners().add(event, purpose);
             if method == "prependListener" {
                 emitter.listeners().list.borrow_mut().rotate_right(1);
@@ -435,9 +442,19 @@ impl Host for FileChooser {
         "fileChooser"
     }
 
+    fn takes_time(&self, method: &str) -> bool {
+        method == "setFiles"
+    }
+
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             Ok(match &*method {
+                "element" => {
+                    let page = self.page.upgrade().ok_or_else(|| Stop::error("fileChooser.element(): the page is closed"))?;
+                    let place = json!({ "node": self.sent["backendNodeId"], "frame": self.sent["frameId"] });
+                    let element = page.tell_plugin(&world, "node_element", place).await?;
+                    Value::Host(JsHandle::read(&world, &page, element.as_ref())?)
+                }
                 "isMultiple" => (self.sent["mode"] == "selectMultiple").into(),
                 "page" => page_value(&self.page),
                 "setFiles" => {

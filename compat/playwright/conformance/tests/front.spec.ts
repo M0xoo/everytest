@@ -23,3 +23,21 @@ test('brings a page to the front', async ({ page, context, request }) => {
   await other.bringToFront();
   await expect.poll(listed, { timeout: 5_000 }).toEqual(['second', 'first']);
 });
+
+test('clicks in a tab in the background', async ({ page, context }) => {
+  await page.goto('/form');
+  const other = await context.newPage();
+  await other.goto('/form');
+  await other.bringToFront();
+  await page.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 });
+  await expect(page.locator('#done')).toHaveText('Hello ?');
+});
+
+test('clicks in a window that is made small', async ({ page, context }) => {
+  await page.goto('/form');
+  const cdp = await context.newCDPSession(page);
+  const { windowId } = await cdp.send('Browser.getWindowForTarget');
+  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+  await page.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 });
+  await expect(page.locator('#done')).toHaveText('Hello ?');
+});

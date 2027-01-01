@@ -32,6 +32,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: The npm package, without the programs
+        run: |
+          npm ci --prefix npm --ignore-scripts
+          node npm/build.mjs
+          npm test --prefix npm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -40,7 +45,7 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
-      - name: Test with a disk that gets full
+      - name: Test with a disk that gets full, and a network that changes
         run: |
           truncate -s 3G "$RUNNER_TEMP/small.img"
           mkfs.ext4 -q "$RUNNER_TEMP/small.img"
@@ -92,10 +97,12 @@ jobs:
               EVERYTEST_RUNTIME=node node cases.mjs "$EVERYTEST"
               npm install --prefix "$RUNNER_TEMP/old" --no-audit --no-fund node@20
               node old-node.mjs "$EVERYTEST" "$RUNNER_TEMP/old/node_modules/node/bin/node"
+          # the tests of JavaScript itself, which mean in Rust what they mean in Node,
           # what programs that show a run get to know, no password in anything that is written, and one spec per feature, which Rust runs without any help from Node
           - name: verdicts with Node, watch, features, examples
             run: |
               EVERYTEST_RUNTIME=node xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$EVERYTEST"
+              node ../../test262/compare.mjs "$EVERYTEST"
               node watch.mjs "$EVERYTEST"
               EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
               node mask.mjs "$EVERYTEST"
@@ -126,12 +133,17 @@ jobs:
   cypress:
     if: ${{ !github.event.pull_request.draft }}
     needs: build
-    name: cypress (${{ matrix.version }})
+    name: cypress (${{ matrix.version }}, ${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        version: [16.7.0, 15.21.2, 13.17.0]
+        part: [tests, getby, components]
+        exclude:
+          - { version: 15.21.2, part: getby }
+          - { version: 13.17.0, part: getby }
         include:
           - { version: 16.7.0, browser: chrome }
           - { version: 15.21.2, browser: chrome }
@@ -152,36 +164,83 @@ jobs:
         working-directory: .
       - run: |
           npm pkg set dependencies.cypress=${{ matrix.version }}
+          # Cypress 16 takes only Vite 8, the older ones do not know it
+          ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
+          ${{ !startsWith(matrix.version, '13') }} || node older.mjs
       - if: matrix.browser != 'chrome'
         run: |
           curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
           unzip -q chrome.zip
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         working-directory: ${{ runner.temp }}
-      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+      - run: xvfb-run -a node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         env:
+          PART: ${{ matrix.part }}
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           OUTPUT: ${{ runner.temp }}
+      - if: matrix.part == 'components'
+        run: node carry.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        env:
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: cypress-${{ matrix.version }}
+          name: cypress-${{ matrix.version }}-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/cypress.json
             ${{ runner.temp }}/everytest.*
+            ${{ runner.temp }}/line-*.txt
             ${{ runner.temp }}/planted.*
             ${{ runner.temp }}/unopened-*
             ${{ runner.temp }}/differences.json
           retention-days: 5
+  # the build that judges the others in the self-tests
+  judge:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: known
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - if: steps.known.outputs.cache-hit != 'true'
+        run: node selftest/run.mjs --judge
+      # Only that of main is there for all, and at once, as a run of main may be stopped by the next.
+      - if: steps.known.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - run: tar -czf judge.tar.gz target/selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: judge
+          path: judge.tar.gz
+          retention-days: 1
   # EveryTest, tested with EveryTest: a build that is known to work judges this one
   selftest:
     if: ${{ !github.event.pull_request.draft }}
-    needs: build
+    needs: [build, judge]
+    name: selftest (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # a new part is in the last one
+        include:
+          - name: server, remote
+            parts: server remote
+          - name: machine
+            parts: machine
+          - name: all others
+            parts: --but server remote machine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -193,34 +252,56 @@ jobs:
         working-directory: compat/playwright/conformance
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: site
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - run: node selftest/run.mjs
+          pattern: '{programs,judge}'
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf judge.tar.gz
+      - name: Let the machines of the sandbox use the processor
+        run: sudo chmod 666 /dev/kvm
+      - run: node selftest/run.mjs ${{ matrix.parts }}
       # how the pages of the server look, for people to see
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && matrix.name == 'all others'
         with:
           name: pictures of the pages
           path: selftest/pages/.everytest/pictures
           include-hidden-files: true
           retention-days: 7
+  # the same server with DynamoDB and S3, or rather with servers that talk like them
+  server-aws:
+    if: ${{ !github.event.pull_request.draft }}
+    needs: [build, judge]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SELFTEST_DYNAMODB: http://127.0.0.1:8000
+      SELFTEST_S3: http://owner:not-to-be-seen@127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{programs,judge}'
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf judge.tar.gz
+      - run: docker run -d -p 8000:8000 amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86 -jar DynamoDBLocal.jar -inMemory -sharedDb -disableTelemetry
+      - run: docker run -d -p 7070:7070 --entrypoint sh versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 -c 'mkdir /about /files && exec versitygw --access owner --secret not-to-be-seen --port :7070 posix --sidecar /about /files'
+      - run: timeout 60 sh -c 'for port in 8000 7070; do until curl -s "http://127.0.0.1:$port"; do sleep 1; done; done'
+      - run: node selftest/run.mjs server -- --project aws
   # The rule for main asks for this one: green only if all of them are. GitHub takes a job that was
   # skipped for a green one, so this one always runs, and is red for a draft.
   check:
     if: always()
-    needs: [lint, test, build, suites, cypress, selftest, android]
+    needs: [lint, test, build, suites, cypress, selftest, server-aws, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success success success success"
+          test "$RESULTS" = "success success success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:
@@ -260,5 +341,6 @@ jobs:
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android
+      - run: target/release/everytest plugin check android package=com.android.settings keepData=true
       - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
         working-directory: plugins/android/tests/permissions

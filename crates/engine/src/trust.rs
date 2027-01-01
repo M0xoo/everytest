@@ -63,10 +63,28 @@ impl Question {
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
             return Err(Error::Setup(format!("{} was not run", self.name)));
         }
+        self.agree()
+    }
+
+    /// What somebody has to agree to, where no terminal asks them.
+    pub fn what(&self) -> &str {
+        &self.what
+    }
+
+    /// Remembers a yes.
+    pub fn agree(self) -> Result<()> {
         let (store, mut agreed) = agreed()?;
         agreed.checksums.extend(self.checksums);
         write(&store, &agreed)
     }
+}
+
+/// Forgets that somebody agreed to run it.
+pub fn take_back(named: &Named<'_>) -> Result<()> {
+    let (store, mut agreed) = agreed()?;
+    let checksum = hash(named.content);
+    agreed.checksums.retain(|known| *known != checksum);
+    write(&store, &agreed)
 }
 
 /// What was agreed to on this computer, and where that is written.

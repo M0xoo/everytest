@@ -99,7 +99,7 @@ struct Route {
 
 fn packed(data: &Value) -> Json {
     match data.as_host::<Bytes>() {
-        Some(bytes) => json!({ "bytes": web::to_base64(&bytes.0) }),
+        Some(bytes) => json!({ "bytes": web::to_base64(&bytes.content()) }),
         None => json!({ "text": data.to_text() }),
     }
 }

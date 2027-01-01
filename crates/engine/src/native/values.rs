@@ -50,7 +50,7 @@ pub fn pack_with(value: &Value, handles: &mut Vec<Rc<JsHandle>>) -> JsonValue {
         Value::Host(_) if value.as_host::<Address>().is_some() => json!({ "$": "url", "value": value.to_text() }),
         Value::Host(_) if value.as_host::<Big>().is_some() => json!({ "$": "bigint", "value": value.to_text() }),
         Value::Host(_) if let Some(bytes) = value.as_host::<Bytes>() => {
-            json!({ "$": "typed", "kind": "Uint8Array", "items": bytes.0.to_vec() })
+            json!({ "$": "typed", "kind": "Uint8Array", "items": *bytes.content() })
         }
         // The page gets an empty object for these from Playwright, too.
         Value::Host(host) if matches!(host.kind(), "Map" | "Set") => json!({ "$": "object", "id": 0, "entries": [] }),
@@ -97,6 +97,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
         "date" => date::date(fields.get("value").and_then(JsonValue::as_f64).unwrap_or(f64::NAN)),
         "regexp" => builtins::regex(text("source").into(), text("flags").into())?,
         "url" => Address::value(Address::parse(&text("value").into(), &Value::Undefined)?),
+        "bytes" if fields.contains_key("id") => foreign(fields)?,
         "bytes" => Bytes::value(web::from_base64(text("value"))),
         "typed" => Value::list(list("items").iter().map(|item| visit(item, seen, foreign)).collect::<Flow<Vec<_>>>()?),
         "array" => {
@@ -111,7 +112,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
             value
         }
         "object" => {
-            let value = Value::object(Fields::new());
+            let value = Value::object(Fields::default());
             seen.push(value.clone());
             for entry in list("entries") {
                 let name = entry.get(0).and_then(JsonValue::as_str).unwrap_or_default();

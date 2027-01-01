@@ -65,7 +65,7 @@ impl App {
         });
         given.insert("viewport".into(), Value::Null);
         given.extend(SHARED.iter().map(|name| (Name::from(*name), world.option(name))));
-        let (browser, context) = Browser::take(world, Fields::new(), alone, given).await?;
+        let (browser, context) = Browser::take(world, Fields::default(), alone, given).await?;
         let (main, pid) = context.begin_main(world).await?;
         let find = Value::InPage("() => globalThis[Symbol.for('everytest')].electron".into());
         let call = PageCall { keep: true, ..PageCall::new(&find, "", Value::Undefined) };

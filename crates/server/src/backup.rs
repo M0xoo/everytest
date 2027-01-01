@@ -9,7 +9,6 @@ use std::{
 };
 
 use everytest_engine::{Error, Result};
-use everytest_protocol::ErrorCode;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
@@ -58,12 +57,14 @@ pub async fn ready(store: &Store, directory: &Path, config: &Path) -> Result<()>
         Some(found) if found.value.by == here.by && found.value.format == FORMAT => return Ok(()),
         Some(found) => {
             found.value.is_known()?;
-            let to = directory.join(BEFORE_UPDATE);
-            if to.exists() {
-                fs::remove_dir_all(&to)
-                    .map_err(|source| Error::Io { context: format!("cannot remove {}", to.display()), source })?;
-            }
-            if copy(store, config, &to).await? {
+            // A server whose storage has backups of its own may have no folder that it can write to.
+            if store.can_copy().await.map_err(unread)? {
+                let to = directory.join(BEFORE_UPDATE);
+                if to.exists() {
+                    fs::remove_dir_all(&to)
+                        .map_err(|source| Error::Io { context: format!("cannot remove {}", to.display()), source })?;
+                }
+                copy(store, config, &to).await?;
                 println!("  updated from {} to {}. What was there before is in {}", found.value.by, here.by, to.display());
             }
             changed(KEY.into(), found.version, &here)
@@ -88,15 +89,15 @@ pub async fn backup(config: &Path, to: Option<PathBuf>) -> Result<()> {
     let Config { storage, files, directory, .. } = config::read(config)?;
     let plugin = storage.plugin.clone();
     let store = Store::open(storage, files, &directory).await?;
-    if !copy(&store, config, &to).await? {
+    if !store.can_copy().await.map_err(|error| Error::Setup(error.to_string()))? {
         return Err(Error::Setup(format!("the plugin {plugin} makes no backups. Its own service has to")));
     }
+    copy(&store, config, &to).await?;
     println!("  wrote {}. Keep it on another computer, and the secrets that {CONFIG} names in a safe place", to.display());
     Ok(())
 }
 
-/// Says no if the storage cannot do it.
-async fn copy(store: &Store, config: &Path, to: &Path) -> Result<bool> {
+async fn copy(store: &Store, config: &Path, to: &Path) -> Result<()> {
     let failed = |source| Error::Io { context: format!("cannot write {}", to.display()), source };
     let mut folder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -105,17 +106,13 @@ async fn copy(store: &Store, config: &Path, to: &Path) -> Result<bool> {
     let copied = async {
         // Plugins work in another folder.
         let folder = to.canonicalize().map_err(failed)?;
-        match store.copy(&folder).await {
-            Err(error) if error.code == ErrorCode::Unsupported => return Ok(false),
-            copied => copied.map_err(|error| Error::Setup(format!("the backup failed: {error}")))?,
-        }
+        store.copy(&folder).await.map_err(|error| Error::Setup(format!("the backup failed: {error}")))?;
         fs::copy(config, to.join(CONFIG)).map_err(failed)?;
         let about = serde_json::to_vec_pretty(&Written::here()).map_err(|error| Error::Setup(error.to_string()))?;
-        fs::write(to.join(ABOUT), about).map_err(failed)?;
-        Ok(true)
+        fs::write(to.join(ABOUT), about).map_err(failed)
     };
     let copied = copied.await;
-    if !matches!(copied, Ok(true)) {
+    if copied.is_err() {
         let _ = fs::remove_dir_all(to);
     }
     copied

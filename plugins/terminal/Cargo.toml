@@ -7,13 +7,12 @@ repository.workspace = true
 description = "Command line programs in a terminal, for EveryTest"
 
 [package.metadata.everytest]
-systems = ["linux", "macos"]
+systems = ["linux", "macos", "windows"]
 
 [dependencies]
 base64.workspace = true
 everytest-plugin-sdk.workspace = true
 gif.workspace = true
-libc.workspace = true
 memmap2.workspace = true
 png.workspace = true
 regress.workspace = true
@@ -22,6 +21,12 @@ serde_json.workspace = true
 swash.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [lints]
 workspace = true

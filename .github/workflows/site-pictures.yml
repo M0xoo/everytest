@@ -2,16 +2,22 @@ name: Pictures for the site
 # Takes them anew, by hand. site/shots/README.md says how they get onto the site.
 on:
   workflow_dispatch:
+    inputs:
+      of:
+        type: choice
+        options: [studio, profiler, services, teams]
 permissions:
   contents: read
 jobs:
   studio:
+    if: ${{ inputs.of == 'studio' }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             studio
@@ -28,3 +34,58 @@ jobs:
         with:
           name: pictures of Studio
           path: pictures
+  profiler:
+    if: ${{ inputs.of == 'profiler' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+        working-directory: compat/playwright/conformance
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: site/shots/profiler.sh pictures
+        env:
+          EVERYTEST: ${{ github.workspace }}/target/release/everytest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures of the profiler
+          path: pictures
+  services:
+    if: ${{ inputs.of == 'services' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-terminal -p everytest-chromium -p everytest-database -p everytest-redis -p everytest-mongodb -p everytest-rabbitmq -p everytest-kafka -p everytest-mail -p everytest-s3
+      - run: site/shots/services.sh pictures
+        env:
+          EVERYTEST: ${{ github.workspace }}/target/release/everytest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures of the services
+          path: pictures
+  teams:
+    if: ${{ inputs.of == 'teams' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+        working-directory: compat/playwright/conformance
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: node selftest/run.mjs pages -- tinmug.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures of Teams
+          path: selftest/pages/.everytest/pictures/site
+          include-hidden-files: true

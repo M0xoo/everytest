@@ -9,11 +9,13 @@ on:
       - container/**
       - crates/cli/**
       - crates/server/**
+      - plugins/containers/**
       - plugins/oauth/**
       - plugins/oidc/**
       - plugins/storage/**
       - scripts/release/**
       - selftest/container/**
+      - selftest/own-server.ts
   workflow_dispatch:
     inputs:
       push:
@@ -28,11 +30,13 @@ on:
       - container/**
       - crates/cli/**
       - crates/server/**
+      - plugins/containers/**
       - plugins/oauth/**
       - plugins/oidc/**
       - plugins/storage/**
       - scripts/release/**
       - selftest/container/**
+      - selftest/own-server.ts
 permissions:
   contents: read
 concurrency:

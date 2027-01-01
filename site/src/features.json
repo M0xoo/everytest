@@ -2,6 +2,6 @@
   "compare": false,
   "studio": true,
   "earlier-runs": true,
-  "profiler": false,
+  "profiler": true,
   "teams": false
 }

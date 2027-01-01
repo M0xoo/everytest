@@ -1,12 +1,15 @@
 // What is running right now. API objects read it to report calls and respect the test's deadline.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fileURLToPath } from 'node:url';
 
 const steps = new AsyncLocalStorage();
+/** Whether what runs is a part of a call. */
+const inCall = new AsyncLocalStorage();
 
 /** The real time; a test that is replayed sees the time of its first run. */
 export const now = Date.now;
 
-export const current = { connection: null, config: null, project: null, test: null, journal: null };
+export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null, debug: false };
 
 /** Milliseconds a call may take: its own limit, but never past the end of the test. */
 export function timeLeft(limit) {
@@ -15,16 +18,51 @@ export function timeLeft(limit) {
   return Number.isFinite(left) ? Math.ceil(left) : 24 * 60 * 60 * 1000;
 }
 
+/** Tells the engine what this worker does from now on, and how many milliseconds that may still take. Nothing may take for ever. */
+export const doing = (what, left = Infinity) => current.connection.send({ doing: { what, left: Number.isFinite(left) ? Math.max(0, Math.round(left)) : null } });
+
+/** Before code of the user's that may never wait: the engine has to know what it is busy with. */
+export async function told() {
+  if (current.connection.isBehind) await current.connection.caughtUp();
+}
+
+/** Does `work` for as long as `time`, which `test.setTimeout()` can change meanwhile. Zero is no limit. */
+export async function within(time, exceeded, work) {
+  const began = now();
+  const before = current.limit;
+  let timer;
+  let expire;
+  const expired = new Promise((_, reject) => (expire = reject));
+  const set = (time) => {
+    clearTimeout(timer);
+    const left = time ? began + time - now() : Infinity;
+    doing(time ? exceeded(time) : '', left);
+    if (time) timer = setTimeout(() => expire(new Error(`${exceeded(time)}.`)), left);
+  };
+  current.limit = set;
+  set(time);
+  try {
+    await told();
+    return await Promise.race([work(), expired]);
+  } finally {
+    clearTimeout(timer);
+    current.limit = before;
+    doing('Cleaning up');
+  }
+}
+
 /** Records `run` in the test's timeline, nested under the step it happens in. */
 export async function record(title, kind, run) {
   const test = current.test;
   if (!test) return run();
+  const isCall = kind === 'call';
+  if (isCall && !inCall.getStore() && !test.goesOn) await pause();
   const entry = { title, kind, start: now() - test.startedAt, duration: 0, error: null, steps: [] };
   (steps.getStore() ?? test.steps).push(entry);
   const kept = current.journal?.isReplaying;
   const began = performance.now();
   try {
-    return await steps.run(entry.steps, run);
+    return await steps.run(entry.steps, () => inCall.run(isCall || inCall.getStore(), run));
   } catch (error) {
     entry.error = String(error?.message ?? error).split('\n')[0];
     throw error;
@@ -32,6 +70,15 @@ export async function record(title, kind, run) {
     if (kept && current.journal?.isReplaying) entry.kept = true;
     entry.duration = Math.round((performance.now() - began) * 10) / 10;
   }
+}
+
+/** Waits until somebody at the terminal says to go on, if they want to go step by step. */
+export async function pause() {
+  const { test } = current;
+  if (!test || !current.debug) return;
+  const [, frame = ''] = trimStack(new Error()).stack.split('\n');
+  const [, where, line] = /(file:[^()]+|\/[^()]+):(\d+):\d+/.exec(frame) ?? [];
+  if (where) test.goesOn = await current.connection.pause(where.startsWith('file:') ? fileURLToPath(where) : where, Number(line));
 }
 
 /** Something a test does to the world, which is not done twice when the test is replayed. */
@@ -51,6 +98,11 @@ export function trimStack(error) {
   return error;
 }
 
+/** What a call throws that waited in vain. */
+export class TimeoutError extends Error {
+  name = 'TimeoutError';
+}
+
 /** Runs an API call: recorded, and failing with a stack that starts at the caller. */
 export async function apiCall(title, run) {
   const caller = new Error();
@@ -58,8 +110,9 @@ export async function apiCall(title, run) {
     return await record(title, 'call', run);
   } catch (error) {
     if (error?.name !== 'EngineError' && error?.name !== 'ExpectError') throw error;
-    const failure = new Error(error.name === 'EngineError' ? `${title}: ${error.message}` : error.message);
-    failure.name = error.code === 'timeout' ? 'TimeoutError' : 'Error';
+    const Failure = error.code === 'timeout' ? TimeoutError : Error;
+    const failure = new Failure(error.name === 'EngineError' ? `${title}: ${error.message}` : error.message);
+    failure.name = Failure.name;
     failure.matcherResult = error.matcherResult;
     failure.stack = caller.stack;
     throw trimStack(failure);

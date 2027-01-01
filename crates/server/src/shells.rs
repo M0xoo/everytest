@@ -21,7 +21,7 @@ use tokio::{
 
 use crate::{
     accounts::Accounts,
-    api::{KeyFor, State},
+    api::{KeyFor, OnMachine, State},
     http::Refused,
     machines::Machines,
     runs::Kept,
@@ -61,10 +61,13 @@ impl Drop for Open {
     }
 }
 
-fn refused(error: PluginError) -> Refused {
+fn refused(plugin: &str, error: PluginError) -> Refused {
     match error.code {
-        ErrorCode::Invalid => Refused::invalid(error.message),
-        _ => Refused::unavailable(format!("the machine cannot be reached: {}", error.message)),
+        ErrorCode::Invalid => Refused::invalid(format!("the plugin {plugin} says: {}", error.message)),
+        _ => {
+            eprintln!("  ! machines: {error}");
+            Refused::unavailable("the machine cannot be reached, and the log of the server says why")
+        }
     }
 }
 
@@ -84,6 +87,16 @@ impl Accounts {
         }
     }
 
+    /// How to get onto the machine of a run.
+    pub async fn reach(&self, key: &KeyFor, id: &str) -> Result<OnMachine, Refused> {
+        self.step().await;
+        let (machines, name) = self.machine_of(key, id).await?;
+        let (is_on, why) = self.going(&name).await?.map_or((false, None), |going| (going.is_on, going.why));
+        let reach =
+            if is_on { machines.reach(name).await.map_err(|error| refused(&machines.opened.title, error))? } else { None };
+        Ok(OnMachine { is_on, why, reach })
+    }
+
     /// Starts `command` on the machine of a run, and answers the lines that tell what it does. The first one has the name under
     /// which it takes bytes.
     pub async fn shell(
@@ -94,7 +107,7 @@ impl Accounts {
     ) -> Result<impl Stream<Item = String> + Send + use<>, Refused> {
         let (machines, machine) = loop {
             let (machines, name) = self.machine_of(key, id).await?;
-            if self.is_on(&name).await? {
+            if self.going(&name).await?.is_some_and(|going| going.is_on) {
                 break (machines, name);
             }
             sleep(PAUSE).await;
@@ -102,7 +115,8 @@ impl Accounts {
         if !machines.opened.is_also(KIND) {
             return Err(Refused::invalid("the machines of this server cannot be reached: their plugin is no `connection`"));
         }
-        let (program, events) = machines.opened.connect(&machine, command).await.map_err(refused)?;
+        let (program, events) =
+            machines.opened.connect(&machine, command).await.map_err(|error| refused(&machines.opened.title, error))?;
         let name = random()?;
         let open = Open { accounts: Arc::clone(self), name: name.clone(), program: program.clone() };
         machines.shells.open.lock().unwrap().insert(name.clone(), Shell { run: id.to_owned(), program });
@@ -119,7 +133,7 @@ impl Accounts {
         let program =
             machines.shells.open.lock().unwrap().get(name).filter(|shell| shell.run == id).map(|shell| shell.program.clone());
         let program = program.ok_or_else(|| Refused::not_found("the connection to this machine is over"))?;
-        program.pass_on(bytes).await.map_err(refused)
+        program.pass_on(bytes).await.map_err(|error| refused(&machines.opened.title, error))
     }
 }
 

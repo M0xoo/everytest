@@ -7,12 +7,13 @@ repository.workspace = true
 description = "Web pages in Chromium, for EveryTest"
 
 [package.metadata.everytest]
-systems = ["linux", "macos"]
+systems = ["linux", "macos", "windows"]
 
 [dependencies]
 base64.workspace = true
 everytest-plugin-sdk.workspace = true
 everytest-web.workspace = true
+everytest-webm.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

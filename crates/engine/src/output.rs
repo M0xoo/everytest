@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::channel,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use everytest_protocol::{event::RUNS, mask::Mask, report::Closing};
@@ -19,8 +19,9 @@ use tokio::{sync::mpsc, time::timeout};
 use crate::{
     Error, Event, Options, Result, event,
     record::Record,
-    report::{Known, Told},
+    report::{Known, Run, Told},
     secrets::Secrets,
+    worker::Follow,
 };
 
 /// How long a run that is over waits until all of it is kept.
@@ -34,6 +35,18 @@ pub enum Output {
     Event(Box<Event>),
     /// The folder that this run is kept in, if [`Options::tells_where`].
     Kept(PathBuf),
+    /// How a test went, if this is one of several machines that share a run. Without a `run` it got no next try.
+    Ran {
+        name: String,
+        run: Option<Box<Run>>,
+        is_over: bool,
+    },
+    /// The first `lines` of the list of what such a machine runs are done. `workers` is how many tests it runs at once.
+    Idle {
+        workers: usize,
+        lines: usize,
+        now: SystemTime,
+    },
 }
 
 impl Output {
@@ -41,7 +54,7 @@ impl Output {
         match self {
             Self::Out(text) | Self::Err(text) => mask.clean(text),
             Self::Event(event) => event::clean(event, mask),
-            Self::Kept(_) => {}
+            Self::Kept(_) | Self::Ran { .. } | Self::Idle { .. } => {}
         }
     }
 
@@ -51,7 +64,7 @@ impl Output {
             Self::Out(text) => print!("{text}"),
             Self::Err(text) => eprint!("{text}"),
             Self::Event(event) => println!("{}", serde_json::to_string(event).unwrap_or_default()),
-            Self::Kept(_) => {}
+            Self::Kept(_) | Self::Ran { .. } | Self::Idle { .. } => {}
         }
     }
 }
@@ -95,6 +108,10 @@ struct Shared {
     /// Requests that may have something in them of which nobody knows yet whether it is a secret.
     held: Mutex<Vec<Event>>,
     mask: Mutex<Mask>,
+    /// Whether tests stop before each step.
+    is_debugged: AtomicBool,
+    /// What somebody at the terminal enters there, once it was asked for.
+    answers: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
 impl Console {
@@ -154,6 +171,17 @@ impl Console {
         }
     }
 
+    /// Tells the machine that makes the report how a test went, or that it got no next try.
+    pub fn ran(&self, name: String, run: Option<Run>, is_over: bool) {
+        let run = run.map(|run| Box::new(self.shared.secrets.lock().unwrap().hide_all(run)));
+        self.tell(Output::Ran { name, run, is_over });
+    }
+
+    /// Tells it that everything it gave is done.
+    pub fn idle(&self, workers: usize, lines: usize) {
+        self.tell(Output::Idle { workers, lines, now: SystemTime::now() });
+    }
+
     fn printed(&self, text: &str, is_error: bool) {
         let running = || self.worker.and_then(|worker| self.shared.running.lock().unwrap().get(&worker).cloned());
         let test = self.test.clone().or_else(running);
@@ -203,6 +231,7 @@ impl Console {
         self.shared.is_watched.store(options.watch, Ordering::Relaxed);
         self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
         self.shared.is_pictured.store(options.watch || is_kept && options.pictures, Ordering::Relaxed);
+        self.shared.is_debugged.store(options.debug, Ordering::Relaxed);
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
@@ -316,8 +345,20 @@ impl Console {
         self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on, at, worker });
     }
 
+    /// Tells about a test that began on another machine before now.
+    pub fn began_afar(&self, test: &str, attempt: u32, worker: usize, began: SystemTime) {
+        let run = self.shared.run.lock().unwrap().as_ref().map(|(began, _)| began.elapsed()).unwrap_or_default();
+        let at = (run.saturating_sub(began.elapsed().unwrap_or_default()).as_secs_f64() * 1000.0).round();
+        self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on: false, at, worker });
+    }
+
     fn is_watched(&self) -> bool {
         self.shared.is_watched.load(Ordering::Relaxed)
+    }
+
+    /// What a worker in Node has to tell at once.
+    pub fn follow(&self) -> Follow {
+        Follow { steps: self.is_followed(), pictures: self.is_pictured() }
     }
 
     /// Whether anyone wants to know what happens.
@@ -327,6 +368,29 @@ impl Console {
 
     pub fn is_pictured(&self) -> bool {
         self.shared.is_pictured.load(Ordering::Relaxed)
+    }
+
+    pub fn is_debugged(&self) -> bool {
+        self.shared.is_debugged.load(Ordering::Relaxed)
+    }
+
+    /// Shows the line that is next and waits for somebody at the terminal. Answers whether the test goes on without stopping.
+    pub async fn pause(&self, file: &Path, line: u32) -> bool {
+        let mut answers = self.shared.answers.lock().await;
+        let answers = answers.get_or_insert_with(|| {
+            let (told, answers) = mpsc::unbounded_channel();
+            // Nothing can end this thread while it reads, so no runtime may wait for it.
+            std::thread::spawn(move || {
+                std::io::stdin().lines().map_while(std::io::Result::ok).try_for_each(|line| told.send(line))
+            });
+            answers
+        });
+        let code = std::fs::read_to_string(file).unwrap_or_default();
+        let code = code.lines().nth(line.saturating_sub(1) as usize).unwrap_or_default().trim();
+        let root = self.shared.run.lock().unwrap().as_ref().map(|(_, root)| root.clone()).unwrap_or_default();
+        let file = file.strip_prefix(&root).unwrap_or(file).display();
+        self.error_line(format_args!("\n  {file}:{line}\n  > {code}\n  Enter does this step, c goes on to the end of the test"));
+        answers.recv().await.is_none_or(|answer| answer.trim() == "c")
     }
 
     /// Tells whoever wants to know.
@@ -345,7 +409,7 @@ impl Console {
     }
 
     fn share(&self, event: Event) {
-        let event = *self.shared.secrets.lock().unwrap().hide_event(Box::new(event));
+        let event = *self.shared.secrets.lock().unwrap().hide_all(Box::new(event));
         let reports = self.shared.reports.lock().unwrap();
         // Pictures are large, and nobody can blank what they show.
         if !reports.is_empty() && !matches!(event, Event::Screen { .. }) {
@@ -439,7 +503,7 @@ mod tests {
         let request = r#"{"event":"request","test":"a","start":1,"duration":1,"method":"GET","url":"/?q=correct-horse","kind":"fetch","status":200,"error":null}"#;
         let ended = r#"{"event":"step_ended","test":"a","step":1,"duration":1,"error":null,"kept":false}"#;
 
-        console.mask().hide("fill('correct-horse')", "fill('•••')");
+        console.mask().hide("fill('correct-horse')", "fill('•••')", None);
         console.happened(|| event(request));
         assert_eq!(heard(), "");
         console.mask().add("correct-horse");
@@ -451,7 +515,7 @@ mod tests {
         assert!(heard().contains("/?q=•••"));
 
         // Nobody says what became of this one.
-        console.mask().hide("fill('something')", "fill('•••')");
+        console.mask().hide("fill('something')", "fill('•••')", None);
         console.happened(|| event(request));
         console.happened(|| {
             event(r#"{"event":"ended","test":"a","status":"failed","duration":1,"kept":false,"errors":[],"page_errors":[]}"#)

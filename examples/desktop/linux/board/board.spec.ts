@@ -16,6 +16,13 @@ test('scrolls a list of the page', async ({ desktop }) => {
   await expect(desktop.getByText('Reading topic 30')).toBeVisible();
 });
 
+test('clicks a field that does something then', async ({ desktop }) => {
+  await desktop.getByRole('textbox', { name: 'Name' }).click();
+  await expect(desktop.getByText('Your first name will do')).toBeVisible();
+  await desktop.type('Ada');
+  await expect(desktop.getByRole('textbox', { name: 'Name' })).toHaveValue('Ada');
+});
+
 test('answers a dialog of the page', async ({ desktop }) => {
   await desktop.getByRole('button', { name: 'Leave' }).click();
   await desktop.getByRole('dialog').getByRole('button', { name: 'Leave now' }).click();

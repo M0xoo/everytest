@@ -23,7 +23,7 @@ You need no Xcode project and no test bundle, only an app built for the simulato
 
 ## Its own simulators
 
-EveryTest makes simulators of its own, named `EveryTest 1 (iPhone 18 Pro)` and so on. They have no window. Yours are left alone unless `udid` names one.
+EveryTest makes simulators of its own, named `EveryTest 1 (iPhone 18 Pro)` and so on. They have no window, and Safari shows no tips over a page there. Yours are left alone unless `udid` names one.
 
 ## Use a real iPhone or iPad
 
@@ -39,7 +39,7 @@ EveryTest agrees when the app asks for a permission. That takes a second or two 
 
 EveryTest leaves it as it was, also when a run is killed: the app and the helper are removed, and light or dark mode is put back. An app that was there before is not replaced or emptied. To test that one, use `bundleId`.
 
-These only work in a simulator: setting a permission with `allow()`, `clearKeychain()`, `notify()`, `logs()`, and `stop()` for another app.
+These only work in a simulator: setting a permission with `allow()`, `clearKeychain()`, `addMedia()`, `notify()`, `logs()`, and `stop()` for another app.
 
 > **Not tried on a real iPhone yet.** Our tests run all of this on a simulator that stands in for one. The signature, the trust, Developer Mode and the connection by cable or Wi-Fi are written after Apple's documentation and not tested. Nor is that the screen gets dark: a simulator takes that request and stays light.
 

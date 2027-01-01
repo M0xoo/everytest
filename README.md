@@ -56,8 +56,7 @@ on macOS or Linux, and updates it too:
 curl -fsSL https://everytest.dev/install.sh | sh
 ```
 
-On Windows it is `irm https://everytest.dev/install.ps1 | iex` in PowerShell, for desktop apps, Android apps and
-databases: web pages and terminals cannot be tested there yet.
+On Windows it is `irm https://everytest.dev/install.ps1 | iex` in PowerShell.
 
 In a project with a `package.json`, `npm i -D everytest` will add it, and `npx everytest check` will run it even without that.
 Until the release, nothing on npm with this name is ours. You can also build it with [Rust](https://rustup.rs):
@@ -118,8 +117,12 @@ This repository has a suite that [runs under both](compat/playwright/conformance
 
 ## Coming from Maestro
 
-`everytest check flow.yaml` runs a flow of Maestro as it is, on an Android emulator. [`compat/maestro`](compat/maestro) has flows
-that are compared with Maestro itself.
+`everytest check flow.yaml` runs a flow of Maestro. [More about Maestro flows](#maestro-flows)
+
+## Coming from Appium
+
+`everytest appium` answers Appium's clients in Appium's place, on Android. Tests in any language stay as they are.
+[`compat/appium`](compat/appium) compares both servers by what they do to the app.
 
 ## For coding agents
 
@@ -139,6 +142,19 @@ carries on. [Open a project in it](site/docs/studio.md)
 
 It reads what `everytest check --watch` prints: everything that happens, as lines of JSON. Your own programs can do the same.
 
+## Your own server
+
+A server keeps the runs of a team. On a Linux computer with Docker, a name that leads to it, and ports 80 and 443:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/M0xoo/everytest/main/container/compose.yml
+echo ADDRESS=tests.acme.com > .env
+docker compose up --detach
+docker compose exec server everytest server link --name Ada
+```
+
+The last command prints a link that signs you in as the owner. The rest is in [the server's guide](site/docs/server.md).
+
 ## Plugins
 
 A plugin is a program named `everytest-<name>`, in any language. It reads requests as lines of JSON, answers in the same way, and
@@ -155,6 +171,36 @@ test('stores an order', async ({ sqlite }) => {
 [Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the
 terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 
+## Maestro flows
+
+EveryTest reads the flows of [Maestro](https://maestro.dev), without Java and without installing an app of ours on the phone. What
+each command does is being compared with Maestro itself, in [`compat/maestro`](compat/maestro); the [changelog](CHANGELOG.md) names
+those that are proven to do the same.
+
+```sh
+everytest check flow.yaml                        # on the Android device that runs
+everytest check --platform ios flows/            # in an iPhone simulator
+everytest check -e USER=ada --include-tags smoke flows/
+```
+
+A flow with `url:` runs in Chromium. `--device` names a phone; `--exclude-tags`, `config.yaml` with its order of flows,
+`runFlow`, `repeat`, `retry`, hooks and JavaScript (`evalScript`, `runScript`, `http`, `output`, `faker`) work too.
+A mistake in a flow is reported with its line before anything runs.
+
+Maestro's own flows with both, in turns on one machine: the median of ten rounds, from the start of the command to its end.
+
+| Flows | Maestro 2.14.0 | EveryTest |
+| --- | --- | --- |
+| 8 on local web pages ([run](https://github.com/M0xoo/everytest/actions/runs/52394284383)) | 34.9 s | 5.7 s |
+| 2 of the Wikipedia app, Android 16 emulator ([run](https://github.com/M0xoo/everytest/actions/runs/52849597614)) | 50.7 s | 20.9 s |
+| 2 of the Wikipedia app, iPhone 17 Pro simulator ([run](https://github.com/M0xoo/everytest/actions/runs/53037815681)) | 183.6 s | 56.8 s |
+
+Not every flow is faster: on the iPhone, two of our own, `apps` and `device`, take as long as with Maestro.
+
+Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
+error. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
+and `doubleTapOn` clicks twice, which is no double click for the page, as with Maestro.
+
 ## Documentation
 
 - Start: [getting started](site/docs/getting-started.md), [Playwright suites](site/docs/playwright.md)
@@ -168,7 +214,7 @@ terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- On Windows, terminals and iPhones.
+- iPhones on Windows.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

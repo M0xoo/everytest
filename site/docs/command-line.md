@@ -21,7 +21,7 @@ everytest check --grep "places an order"
 | `--list` | Print the tests without running them |
 | `--project <name>` | Only these projects and what they depend on |
 | `--shard 2/5` | Only one part of all tests, to spread them over machines |
-| `--grep-invert <text>` | Leave out tests with this in their title. Both take regular expressions |
+| `--grep-invert <text>` | Leave out tests with this in their title. Both take regular expressions, and capitals make no difference. `/Order/` minds them |
 | `--test-list <file>` | Only the tests in this file, one a line: `[project] › tests/login.spec.ts › title`. Project and title may be left out. `--test-list-invert` leaves them out |
 
 ## Choose how they run
@@ -34,7 +34,11 @@ everytest check --grep "places an order"
 | `--repeat-each <number>` | How often to run every test |
 | `--timeout <ms>` | How long a test may take |
 | `--headed` | Show the browser |
+| `--debug` | [Stop before each step](#go-step-by-step), and show the browser |
+| `--ui` | Open the project in [Studio](/docs/studio/) |
+| `--add-reporter <names>` | [Reports](/docs/reports/) beside those of the config |
 | `--browser <name>` | The browser, for a config without projects |
+| `--tsconfig <file>` | One tsconfig for all files, instead of the nearest one of each |
 | `--trace <when>` | When to record a trace, such as `on` or `retain-on-failure` |
 | `--shuffle <seed>` | Run the tests in a random order. The same seed gives the same order; without one, the run prints it |
 | `--update-snapshots` | Write the snapshots that differ |
@@ -46,6 +50,18 @@ everytest check --grep "places an order"
 | `--isolate false` | Let tests [share a browser context](/docs/speed/) |
 
 `everytest check --help` lists all of them. `everytest test` is the same command.
+
+## Go step by step
+
+With `--debug`, a test stops before each step and shows its line:
+
+```sh
+everytest check tests/shop.spec.ts --debug
+```
+
+Press Enter to do that step, or enter `c` to go on to the end of the test. The browser is open meanwhile, so you can look around in it. Tests run one after the other, without a time limit, and the run ends at the first failure. Steps that wait, such as `toBeVisible()`, give up as they always do.
+
+`PWDEBUG=1` does the same. `await page.pause()` in a test stops there, also after `c`. None of this goes with `--on`, as it needs a terminal on the computer that runs the tests.
 
 ## Run tests side by side
 
@@ -90,7 +106,7 @@ Tests that run one after the other stay on the same machine, so with `--fully-pa
 
 ## See why a test fails, and prove its repair
 
-`everytest case` says all that is known about a failed test, and `everytest prove` whether its repair [still checks what it did before](/docs/prove/).
+`everytest case` says all that is known about a failed test, and `everytest prove` whether its repair [still checks what it did before](/docs/prove/). `everytest fix` has an agent [write the repair](/docs/fix/).
 
 ## Stop the background session
 

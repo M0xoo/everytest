@@ -49,9 +49,10 @@ const OUTER = `(?<![\\w$.])(?:${WHOLE}${member('(?:top|parent)')}|top\\b)`;
 const OWN_WINDOW = `(?<![\\w$.])(?:${WHOLE}${member('(?:self|window)')}|(?:self|window)\\b(?!\\s*[.[(]))`;
 const LEAVES = new RegExp(`${OUTER}(?=${member('location')}|\\s*[!=]==?\\s*${OWN_WINDOW})|(?=[wgt])(?<=${OWN_WINDOW}\\s*[!=]==?\\s*)${OUTER}`, 'g');
 /** A page or script that takes itself for the outermost one also where it looks for frames around it. Its bytes stay as they are otherwise. */
+export const settledText = (text) => text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
 const settled = (bytes) => {
   const text = bytes.toString('latin1');
-  const changed = text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
+  const changed = settledText(text);
   return changed === text ? null : Buffer.from(changed, 'latin1');
 };
 const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);
@@ -204,6 +205,9 @@ export class Tab {
     this.#cookies.event(method, params);
     if (method === 'Page.frameNavigated' && !params.frame.parentId && /^https?:/.test(this.#own ?? '') && params.frame.url !== this.#own) this.lost?.('the application has left it');
     else if (method === 'Inspector.targetCrashed') this.lost?.('it has crashed');
+    if (this.#logs) this.#logged(method, params);
+    if (method === 'Network.requestWillBeSent' && ['XHR', 'Fetch'].includes(params.type)) this.#kind(params.requestId).resolve(params.type.toLowerCase());
+    else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') this.#kinds.delete(params.requestId);
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
     else if (method === 'Network.loadingFailed' && params.canceled && this.#heardOf.has(params.requestId)) this.tell({ news: { kind: 'left', id: this.#heardOf.get(params.requestId), isUnderWay: true } });
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
@@ -285,7 +289,7 @@ export class Tab {
       if (cookie) headers.cookie = cookie;
       this.#headers.set(requestId, headers);
     }
-    const about = { url: request.url.split('#')[0], method: visit?.method ?? request.method, headers, resourceType: resourceType.toLowerCase() };
+    const about = { url: request.url.split('#')[0], method: visit?.method ?? request.method, headers, resourceType: resourceType === 'XHR' && this.#routes.size ? await this.#kindOf(params.networkId) : resourceType.toLowerCase() };
     const asks = headers['access-control-request-method'];
     if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some((matcher) => matchesRequest(matcher, { ...about, method: asks }))) {
       // What is answered by a test has to be allowed as well.
@@ -296,7 +300,7 @@ export class Tab {
       const bytes = Buffer.concat((request.postDataEntries ?? []).map((entry) => Buffer.from(entry.bytes ?? '', 'base64')));
       const body = visit?.text !== undefined ? { text: visit.text } : isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
       this.#heardOf.set(params.networkId, requestId);
-      return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } });
+      return this.tell({ news: { kind: 'request', id: requestId, networkId: params.networkId, routes, request: { ...about, ...body } } });
     }
     return this.#pass(requestId, request);
   }
@@ -332,8 +336,8 @@ export class Tab {
 
   #pass(requestId, request, changes = {}, more = {}) {
     if (this.#files && request && new URL(request.url).origin === this.#files.origin) {
-      const { status, body, type } = fileFor(this.#files.folder, request.url);
-      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type }), body: body.toString('base64') });
+      const { status, body, type, location } = fileFor(this.#files.folder, request.url);
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type, ...(location && { location }) }), body: body.toString('base64') });
     }
     const { method, text } = this.#changes.get(requestId) ?? {};
     this.#changes.delete(requestId);
@@ -384,8 +388,35 @@ export class Tab {
     }
   }
 
+  #kinds = new Map();
+  #kind(id) {
+    if (!this.#kinds.has(id)) this.#kinds.set(id, Promise.withResolvers());
+    return this.#kinds.get(id);
+  }
+  /** A paused `fetch` calls itself an XHR, and the news that it is sent may come later. */
+  #kindOf(id) {
+    return Promise.race([this.#kind(id).promise, new Promise((done) => setTimeout(done, 100, 'xhr'))]);
+  }
+
+  #logs = false;
+  /** Tells what the scripts of the application ask for, as the log has it. */
+  #logged(method, { requestId, type, frameId, request, redirectResponse, response, errorText, canceled }) {
+    const say = (news) => this.tell({ news: { ...news, id: requestId } });
+    const ended = ({ status, headers }) => say({ kind: 'got', status, headers });
+    if (method === 'Network.requestWillBeSent') {
+      if (type === 'Document' && redirectResponse && frameId !== this.#main) say({ kind: 'redirected', status: redirectResponse.status, url: request.url });
+      if (!['XHR', 'Fetch'].includes(type) || frameId === this.#main || new URL(request.url).pathname.startsWith(OWN)) return;
+      const about = { url: request.url.split('#')[0], method: request.method, headers: lowered(request.headers), resourceType: type.toLowerCase() };
+      const routes = [...this.#routes].filter(([, matcher]) => matchesRequest(matcher, about)).map(([id]) => id);
+      say({ kind: 'sent', isLed: Boolean(redirectResponse), routes, request: { ...about, headers: request.headers } });
+    } else if (method === 'Network.responseReceived' && ['XHR', 'Fetch'].includes(type)) ended(response);
+    else if (method === 'Network.loadingFailed' && ['XHR', 'Fetch'].includes(type)) say({ kind: 'lost', isGivenUp: Boolean(canceled), why: errorText });
+  }
+
   /** What the page can ask for. */
   asked = {
+    /** Answers when all that happened before has been told. */
+    logRequests: ({ on }) => void (this.#logs = on),
     origins: () => [...this.#origins],
     routes: async ({ id, matcher, clear }) => {
       const before = this.#routes.size;
@@ -458,7 +489,12 @@ export class Tab {
       this.#call('look', { target: [{ kind: 'css', value: 'iframe[name="everytest-page"]' }, { kind: 'frame' }, { kind: 'css', value: selector }], timeout: 1000 });
     // jQuery knows selectors that the browser does not.
     const view = (missing && (await look(missing).catch(() => null))) || (await look('html').catch(({ message }) => void console.error(`EveryTest could not look at the page: ${message}`)));
-    return view?.url === 'about:blank' ? null : view;
+    return view?.url === 'about:blank' && !view.outline.length ? null : view;
+  }
+
+  /** What the page looks like now, for those who watch. */
+  glance() {
+    return this.#call('glance', { timeout: 1000 });
   }
 
   async picture(clip) {

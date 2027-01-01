@@ -47,10 +47,17 @@ everytest check --list                # what there is, without running it
 Most options of `playwright test` are there, with the same names; `everytest check --help` lists them. It exits with 1 when a test fails or none is found.
 
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
+- If the project needs an install, an app and variables before tests can run, describe them in `everytest.yml`: https://github.com/M0xoo/everytest/blob/main/site/docs/everytest-yml.md has the steps for a project you do not know. `everytest sandbox` checks the file and starts nothing.
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
 - `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
 - A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
+
+Runs can be on a team's server too. They need `everytest login`, which the user does, or `EVERYTEST_SERVER` and `EVERYTEST_KEY`:
+
+- `everytest show <address>` prints what failed in a run, where and why. Start there when you get the address of a run.
+- `everytest cloud runs acme/shop --json` lists the last runs, and `everytest cloud wait <id>` waits for one. It ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell.
+- `everytest cloud stop <id>` stops a run for everybody. Ask the user first, unless you started it.
 
 ## Make tests faster
 
@@ -61,7 +68,7 @@ Most options of `playwright test` are there, with the same names; `everytest che
 `everytest mcp` is an MCP server with `run_tests`, `list_tests`, `try_steps`, `profile_run` and `read_docs`. If you have its tools, use them instead of the command line. `try_steps` does steps in a page, terminal or app that stays open from one call to the next, and shows what is there after each. If you do not have them, offer to add the server; in Claude Code:
 
 ```sh
-claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+claude mcp add everytest -- everytest mcp
 ```
 
 ## Fix a failure
@@ -116,7 +123,7 @@ test('asks for a name', async ({ terminal }) => {
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
-- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android` and `ios`, and land in `test-results`.
+- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android`, `ios` and `desktop`, and land in `test-results`.
 
 Options go in `use`, in the config or with `test.use`:
 

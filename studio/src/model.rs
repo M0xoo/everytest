@@ -63,6 +63,12 @@ pub enum Look {
     Text(String),
 }
 
+impl Look {
+    pub fn picture(bytes: Vec<u8>) -> Option<Self> {
+        Some(Self::Picture { size: size_of(&bytes)?, bytes: bytes.into(), small: OnceCell::new() })
+    }
+}
+
 pub struct Frame {
     pub at: f64,
     pub look: Look,
@@ -247,8 +253,8 @@ impl Test {
                     Shown::File(_) => return,
                     Shown::Picture(picture) => {
                         let Ok(bytes) = BASE64_STANDARD.decode(picture) else { return };
-                        let Some(size) = size_of(&bytes) else { return };
-                        Look::Picture { bytes: bytes.into(), size, small: OnceCell::new() }
+                        let Some(look) = Look::picture(bytes) else { return };
+                        look
                     }
                 };
                 let at = at + self.lead;

@@ -2,13 +2,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
-import { basename, join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
-import { current, now, record, trimStack } from './current.mjs';
+import { current, doing, now, record, told, trimStack, within } from './current.mjs';
 import { KEPT_BACK, walk, wouldTake } from './files.mjs';
 import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
@@ -26,6 +26,8 @@ async function loadFile(path) {
   if (!files.has(path)) {
     const root = new Suite('', null);
     const chance = current.keepAfter === null ? undefined : new Chance();
+    doing(`Loading ${relative(process.cwd(), path)}`);
+    await told();
     await collect(root, () => withChance(chance, () => import(pathToFileURL(path).href)));
     files.set(path, { root, chance });
   }
@@ -51,6 +53,8 @@ function* testsIn(suite) {
 }
 
 const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test.title].filter(Boolean);
+/** Whether given apart or written in a title, from the outside in. */
+const tagsOf = (test) => [...test.suite.path, test].flatMap(({ title, tags }) => [...(title.match(/@\S+/g) ?? []), ...tags]);
 /** What `Mask::read_env` in crates/protocol/src/mask.rs hides, for the names of folders. */
 const NAMES_A_SECRET = /(?:^|_)(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)$|(?:API_KEY|ACCESS_KEY|PRIVATE_KEY)$/i;
 const withoutSecrets = (title) => Object.entries(process.env)
@@ -77,12 +81,15 @@ function companyOf(test, project, index) {
 
 /** Whether a filter, a part of a path or a regular expression for one, is about a file. */
 function selects({ file }, path) {
-  if (path.includes(file)) return true;
-  try {
-    return new RegExp(file, 'i').test(path);
-  } catch {
-    return false;
-  }
+  // Windows knows two ways to write a path.
+  return [path, path.replaceAll(sep, '/')].some((spelled) => {
+    if (spelled.includes(file)) return true;
+    try {
+      return new RegExp(file, 'i').test(spelled);
+    } catch {
+      return false;
+    }
+  });
 }
 
 const writes = [process.stdout, process.stderr].map((stream) => stream.write.bind(stream));
@@ -94,6 +101,24 @@ function mark(id = '') {
 
 const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
 
+/** Text with a dash for whatever is awkward in a path. */
+const forPath = (text) => text.replace(/[\x00-\x2c\x2e\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]+/g, '-');
+
+/** The folder for what a test makes, as Playwright and `run.rs` in crates/engine/src/native name it. */
+function folderOf(file, title) {
+  const LONGEST = 60;
+  let shown = withoutSecrets(title);
+  // Without what is hidden, it could be the title of another test.
+  if (shown !== title) shown += ` ${hash(title).slice(0, 5)}`;
+  const name = `${file.replace(/(\.(spec|test))\.[^.]+$/, '').replaceAll(sep, '-')}-${forPath(shown)}`;
+  const characters = [...name];
+  if (characters.length <= LONGEST) return name;
+  const middle = `-${hash(name).slice(0, 5)}-`;
+  const left = LONGEST - middle.length;
+  const start = Math.floor(left / 2);
+  return characters.slice(0, start).join('') + middle + characters.slice(start - left).join('');
+}
+
 /** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
 function idOf(project, path, titles, round) {
   const file = relative(project.testDir, path).replaceAll('\\', '/');
@@ -103,7 +128,8 @@ function idOf(project, path, titles, round) {
 function optionPattern(option, text) {
   if (!text) return undefined;
   try {
-    return new RegExp(text);
+    const [, source, flags] = text.match(/^\/(.*)\/([gi]*)$/) ?? [, text, 'gi'];
+    return new RegExp(source, flags);
   } catch (error) {
     throw new Error(`${option} "${text}" is not a regular expression: ${error.message.split(': ').at(-1)}`);
   }
@@ -145,12 +171,13 @@ async function collectAll({ projects, filters, ...given }) {
       declared[path] = count;
       for (const [index, test] of all.entries()) {
         const titles = titlesOf(test);
-        const full = [project.name, local, ...titles].join(' ');
+        const tags = tagsOf(test).filter((tag) => !titles.join(' ').includes(tag));
+        const full = [project.name, local, ...titles, ...tags].join(' ');
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
-        if (grep && !grep.test(full)) continue;
-        if (grepInvert?.test(full)) continue;
+        if (grep && !matchesAny([grep], full)) continue;
+        if (grepInvert && matchesAny([grepInvert], full)) continue;
         const isIn = (listed) =>
           (listed.project ?? project.name) === project.name && listed.file === fromTests && listed.titles.every((title, at) => title === titles[at]);
         if (onlyListed && !onlyListed.some(isIn)) continue;
@@ -158,7 +185,7 @@ async function collectAll({ projects, filters, ...given }) {
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
-            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, tags, all_tags: tagsOf(test), line: test.line, column: test.column, only: isOnly(test), round,
             annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
@@ -218,21 +245,22 @@ class RunningTest {
   #expire;
   #slot = null;
   #apart = 0;
+  #began = this.startedAt;
+  #isCleaningUp = false;
   #isFinished = false;
 
   constructor(test, project, file, attempt, round) {
     this.test = test;
     this.limit = inherited(test, 'timeout') ?? project.timeout;
-    this.expired = new Promise((_, reject) => (this.#expire = reject));
-    this.expired.catch(() => {});
+    this.#expect();
     this.setTimeout(this.limit);
     const running = this;
-    const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
-      + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
+    const folder = folderOf(relative(project.testDir, file), titlesOf(test).join(' '))
+      + [project.name && `-${forPath(project.name)}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
-      title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
+      title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], tags: tagsOf(test), file, line: test.line, column: test.column,
       retry: attempt, repeatEachIndex: round, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
-      annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, slug), snapshotSuffix: '',
+      annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, folder), snapshotSuffix: '',
       outputPath: (...parts) => {
         mkdirSync(this.info.outputDir, { recursive: true });
         return join(this.info.outputDir, ...parts);
@@ -250,13 +278,24 @@ class RunningTest {
     };
   }
 
+  #expect() {
+    this.expired = new Promise((_, reject) => (this.#expire = reject));
+    this.expired.catch(() => {});
+  }
+
   #annotateIf(type, [condition = true, description]) {
     if (condition) this.annotate(type, description);
   }
 
   annotate(type, description) {
     this.annotations.push({ type, description });
-    if (type === 'skip' || type === 'fixme') throw new Skipped(description ?? '');
+    this.obey(type, description);
+  }
+
+  obey(type, description) {
+    const expected = { skip: 'skipped', fixme: 'skipped', fail: 'failed' }[type];
+    if (expected) this.info.expectedStatus = expected;
+    if (expected === 'skipped') throw new Skipped(description ?? '');
     if (type === 'fail') this.expected = 'failed';
     if (type === 'slow') this.setTimeout(this.limit * 3);
   }
@@ -284,18 +323,30 @@ class RunningTest {
     }
   }
 
-  /** Gives what cleans up its own time. */
+  /** Gives what cleans up its own time, whatever came before. */
   allowCleanUp(time) {
     this.#slot = null;
-    this.setTimeout(now() - this.startedAt - this.#apart + time);
-    this.expired = new Promise(() => {});
+    this.#apart = 0;
+    this.#began = now();
+    this.#isCleaningUp = true;
+    this.#expect();
+    this.setTimeout(time);
+  }
+
+  #exceeded() {
+    const { name, limit } = this.#slot ?? {};
+    if (name) return `Fixture "${name}" timeout of ${limit}ms exceeded during setup`;
+    return `Test timeout of ${this.limit}ms exceeded${this.#isCleaningUp ? ' while cleaning up' : ''}`;
   }
 
   #wind() {
-    const { began, limit } = this.#slot ?? { began: this.startedAt + this.#apart, limit: this.limit };
+    const { began, limit: given } = this.#slot ?? { began: this.#began + this.#apart, limit: this.limit };
+    const limit = current.debug ? 0 : given;
     this.deadline = limit ? began + limit : Infinity;
     clearTimeout(this.#timer);
-    if (!limit || this.#isFinished) return;
+    if (this.#isFinished) return;
+    this.tell();
+    if (!limit) return;
     // Calls into the engine give up at the deadline and say why, so let them speak too.
     this.#timer = setTimeout(() => {
       this.checkTime();
@@ -307,11 +358,15 @@ class RunningTest {
     }, Math.max(0, this.deadline - now()));
   }
 
+  /** Tells the engine which limit holds. */
+  tell() {
+    doing(this.deadline === Infinity ? '' : this.#exceeded(), this.deadline - now());
+  }
+
   /** Notices that the time ended while the test was waiting. One that is late without having waited is not out of time, as in Playwright. */
   checkTime() {
     if (now() < this.deadline) return;
-    const { name, limit } = this.#slot ?? {};
-    this.outOfTime ??= new Error(name ? `Fixture "${name}" timeout of ${limit}ms exceeded during setup.` : `Test timeout of ${this.limit}ms exceeded.`);
+    this.outOfTime ??= new Error(`${this.#exceeded()}.`);
   }
 
   /** Stops waiting for the test. */
@@ -355,6 +410,7 @@ class TestRun {
 
   async #attempt(run) {
     const problems = [];
+    await told();
     try {
       await Promise.race([run(), this.running.expired]);
     } catch (error) {
@@ -375,9 +431,9 @@ class TestRun {
   }
 
   #annotate(test) {
-    for (const { type, description } of [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations]) {
-      if (['skip', 'fixme', 'fail', 'slow'].includes(type)) this.running.annotate(type, description);
-    }
+    const given = [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations];
+    this.running.annotations.push(...given);
+    for (const { type, description } of given) this.running.obey(type, description);
   }
 
   /** Whether the answer to a condition is the same for all tests of its suite. */
@@ -428,8 +484,11 @@ class TestRun {
   async examine() {
     const failed = this.errors.length || this.running.softErrors.length;
     if (!failed || this.skipped || !this.running.lastCall) return;
+    doing('Looking at the page');
     const { page, target } = this.running.lastCall;
     this.page = await Promise.race([page._look(target), sleep(2000, null, { ref: false })]).catch(() => null);
+    const unloaded = this.page?.unloaded;
+    if (unloaded) unloaded.asked = now() - this.running.startedAt - unloaded.asked;
   }
 
   /** Milliseconds a new attempt would not have to spend again, or nothing when this one cannot be carried on. */
@@ -506,10 +565,14 @@ class TestRun {
     running.info.status = this.skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
     running.info.error = errors[0];
     // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
+    const time = running.limit && this.project.timeout && Math.max(running.limit, this.project.timeout);
     if (!this.skipped || this.ready) {
-      running.allowCleanUp(this.project.timeout);
-      for (const suite of this.suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.#attempt(() => this.#call(hook.body, hook.layers));
+      for (const suite of this.suites.toReversed()) for (const hook of suite.hooks.afterEach) {
+        running.allowCleanUp(time);
+        await this.#attempt(() => this.#call(hook.body, hook.layers));
+      }
     }
+    running.allowCleanUp(time);
     const pageErrors = running.errorSources.flatMap((read) => read());
     errors.push(...(await this.pool.tearDown()), ...running.softErrors);
     this.pause();
@@ -533,32 +596,28 @@ class TestRun {
 
 /** Between tests nothing else would end the hook, or hear of what fails where nothing waits. */
 async function alone(work, title, limit) {
-  let timer;
-  const over = new Promise((_, reject) => {
-    current.giveUpHook = reject;
-    if (limit) timer = setTimeout(() => reject(new Error(`"${title.replace(/ hook$/, '')}" hook timeout of ${limit}ms exceeded.`)), limit);
-  });
+  const failed = new Promise((_, reject) => (current.giveUpHook = reject));
   try {
-    await Promise.race([work, over]);
+    await within(limit, (time) => `"${title.replace(/ hook$/, '')}" hook timeout of ${time}ms exceeded`, () => Promise.race([work(), failed]));
   } finally {
-    clearTimeout(timer);
     current.giveUpHook = null;
   }
 }
 
 async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
-  const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
+  const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout: (time) => current.limit?.(time), annotations: [] };
   const own = current.test;
   const { requestDefaults, contextDefaults } = current;
   Object.assign(current, defaultsOf(table));
   const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
-    const work = record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
-    await (own ? work : alone(work, hook.title, project.timeout));
+    const work = () => record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+    await (own ? work() : alone(work, hook.title, project.timeout));
   } finally {
     errors = await pool.tearDown();
+    own?.tell();
     Object.assign(current, { requestDefaults, contextDefaults });
   }
   if (errors.length) throw errors[0];
@@ -581,9 +640,7 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
 
   for (const [position, { index, attempt }] of tests.entries()) {
     const test = all[index % all.length];
-    const path = test.suite.path;
-    const shared = open.findIndex(({ suite }, i) => suite !== path[i]);
-    await leave(shared < 0 ? Math.min(open.length, path.length) : shared);
+    const { path } = test.suite;
     for (const suite of path.slice(open.length)) open.push({ suite, entered: false, marks: [] });
 
     mark(idOf(project, file, titlesOf(test), Math.floor(index / all.length)));
@@ -612,14 +669,15 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
     }
     const result = await run.finish();
 
-    const last = position === tests.length - 1;
     // After a failure the engine carries on in a fresh worker, as leftovers could spoil the rest.
-    if (last || result.status === 'failed') {
-      const errors = await leave(0);
-      if (errors.length) {
-        result.status = 'failed';
-        result.errors.push(...errors.map((error) => describeError(trimStack(error), file)));
-      }
+    const next = result.status === 'failed' ? undefined : tests[position + 1];
+    const ahead = next ? all[next.index % all.length].suite.path : [];
+    const shared = open.findIndex(({ suite }, i) => suite !== ahead[i]);
+    const errors = await leave(shared < 0 ? open.length : shared);
+    if (errors.length) {
+      errors.push(...(await leave(0)));
+      result.status = 'failed';
+      result.errors.push(...errors.map((error) => describeError(trimStack(error), file)));
     }
     mark();
     current.connection.send({ end: { index, ...result } });
@@ -725,11 +783,23 @@ const HANDLERS = {
       await stopped.run.finish();
       await stopped.leave();
     }
-    await workerPool.tearDown();
+    const problems = await workerPool.tearDown();
+    // Now, as the engine may end the process once the connection is closed.
+    for (const listener of process.rawListeners('exit')) {
+      process.off('exit', listener);
+      try {
+        listener.call(process, 0);
+      } catch (error) {
+        problems.push(error);
+      }
+    }
+    for (const problem of problems) current.connection.send({ not_cleaned_up: { why: problem?.message ?? String(problem) } });
+    await current.connection.end();
     process.exit(0);
   },
-  async start({ config: path, overrides, keep_after, env, worker_index, parallel_index }) {
+  async start({ config: path, overrides, keep_after, debug, env, worker_index, parallel_index }) {
     current.keepAfter = keep_after;
+    current.debug = debug;
     for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     current.workerIndex = worker_index;
@@ -741,9 +811,11 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
-        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, formats: config.source.formats ?? null,
+        plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, studio: config.source.studio ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
-        projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
+        projects: projects.map(({ name, dependencies, teardown, use, workers }) => ({
+          name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium', workers: workers === undefined ? null : String(workers),
+        })),
         settled: pack(config.source),
       },
     });

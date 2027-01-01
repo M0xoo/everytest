@@ -26,7 +26,7 @@ function target(from, path) {
   if (!path.startsWith('/')) return path ? join(root, dirname(from), path) : join(root, from);
   // Pages of the site link to each other by address.
   const [, kind, name] = path.match(/^\/(docs|plugins)\/([\w-]*)\/?$/) ?? [];
-  if (kind === 'docs') return join(root, 'site/docs', `${name}.md`);
+  if (kind === 'docs') return join(root, 'site/docs', `${name || 'getting-started'}.md`);
   if (kind === 'plugins' && (!name || plugins.includes(name))) return null;
   return join(root, 'site', path);
 }

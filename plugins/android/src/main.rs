@@ -6,7 +6,13 @@ mod keys;
 mod pool;
 mod settings;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use adb::Output;
 use device::Device;
@@ -35,7 +41,8 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
         "allow",
         "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
     ),
-    (ActionKind::Act, "setLocation", "Where an emulator is; { latitude, longitude }"),
+    (ActionKind::Act, "setLocation", "Where the device is; { latitude, longitude }"),
+    (ActionKind::Act, "addMedia", "Put pictures and videos into the gallery; takes the paths of the files"),
     (ActionKind::Act, "openUrl", "Open an address, in whatever app is for it"),
     (ActionKind::Act, "shell", "Run a command on the device; answers { stdout, stderr, exitCode }"),
     (ActionKind::Act, "setOrientation", "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`"),
@@ -67,6 +74,8 @@ struct Options {
     ask_permissions: bool,
     /// Whether the test starts the app itself.
     waits: bool,
+    /// Whether the app stays as it is when the test ends.
+    leaves_running: bool,
     /// Ports of this computer that are `localhost` on the device too.
     ports: Vec<u16>,
 }
@@ -86,6 +95,7 @@ struct Phone {
     grants: bool,
     /// The time on the device when the test began.
     since: String,
+    leaves_running: bool,
     is_closed: Mutex<bool>,
 }
 
@@ -111,6 +121,7 @@ impl Plugin for Android {
             ("keepData", "Whether the app keeps what it stored in the test before"),
             ("askPermissions", "Whether the app is asked for its permissions instead of having them"),
             ("waits", "Whether the test starts the app itself"),
+            ("leavesRunning", "Whether the app stays as it is when the test ends"),
             ("ports", "Ports of this computer that are `localhost` on the device too"),
         ])
     }
@@ -144,6 +155,9 @@ impl Plugin for Android {
             seen.lines.splice(..0, phone.crashes().await);
             return to_json(&seen);
         }
+        if let Some(answer) = phone.for_other_clients(action, &usage).await? {
+            return to_json(&answer);
+        }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
             return to_json(&phases::spend(phases::START, phone.answer(action, &usage)).await?);
         }
@@ -154,7 +168,7 @@ impl Plugin for Android {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
             let _ = phone.device.end_film(None).await;
-            let stopped = phone.stop().await;
+            let stopped = if phone.leaves_running { Ok(()) } else { phone.stop().await };
             phone.pool.give_back(&phone.device).await;
             stopped?;
         }
@@ -213,7 +227,13 @@ impl Phone {
         device.prepare().await?;
         let grants = options.app.is_some() && !options.ask_permissions;
         let package = match &options.app {
-            Some(app) => Some(device.install(&directory.join(app)).await?),
+            Some(app) => {
+                let app = directory.join(app);
+                if options.leaves_running {
+                    device.look_again(&app).await?;
+                }
+                Some(device.install(&app).await?)
+            }
             None => options.package,
         };
         for port in options.ports {
@@ -228,6 +248,7 @@ impl Phone {
             activity: options.activity,
             grants,
             since,
+            leaves_running: options.leaves_running,
             is_closed: Mutex::default(),
         };
         if grants && (options.keep_data || options.waits) {
@@ -350,6 +371,25 @@ impl Phone {
         Err(PluginError::invalid(format!("the app {package} did not start; is it installed? {}", said.trim())))
     }
 
+    /// Adds each file as a new one, also when it is there already.
+    async fn add_media(&self, files: &[PathBuf]) -> Result<()> {
+        let adb = &self.device.adb;
+        let mut taken: HashSet<String> = HashSet::new();
+        taken.extend(adb.run("ls -a /sdcard/Movies /sdcard/Pictures").await?.stdout.lines().map(str::to_owned));
+        for file in files {
+            let content = tokio::fs::read(file).await;
+            let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
+            let is_video = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"));
+            let folder = if is_video { "/sdcard/Movies" } else { "/sdcard/Pictures" };
+            let name = free_name(file, &taken);
+            let path = format!("{folder}/{name}");
+            taken.insert(name);
+            adb.push(&content, &path).await?;
+            self.device.show_in_gallery(&path).await?;
+        }
+        Ok(())
+    }
+
     async fn stop(&self) -> Result<()> {
         match &self.package {
             Some(package) => self.device.adb.shell(&format!("am force-stop {}", quoted(package))).await.map(drop),
@@ -362,6 +402,45 @@ impl Phone {
         let logged = self.device.adb.shell(&format!("logcat -d -v raw -b crash -T '{}'", self.since)).await.unwrap_or_default();
         let lines = logged.lines().filter(|line| !line.starts_with("---------"));
         lines.take(15).map(|line| line.replace('\t', "  ")).collect()
+    }
+
+    /// What only `everytest appium` asks for, whose clients have their own idea of a screen.
+    async fn for_other_clients(&self, action: &str, usage: &Usage) -> Result<Option<Value>> {
+        let first = usage.args.first().unwrap_or(&Value::Null);
+        Ok(Some(match action {
+            "ask" => self.device.ask(first.clone()).await?,
+            "about" => json!({ "serial": self.device.adb.serial, "package": self.package }),
+            "forward" => {
+                let socket = first.as_str().ok_or_else(|| PluginError::invalid("expected the name of a socket"))?;
+                self.device.adb.forward(socket).await?.into()
+            }
+            "fingerprint" => {
+                let finger = first.as_u64().ok_or_else(|| PluginError::invalid("expected the number of a finger"))?;
+                self.device.adb.emulator(&["finger", "touch", &finger.to_string()]).await?;
+                Value::Null
+            }
+            "showToCamera" => {
+                let image = first.as_str().ok_or_else(|| PluginError::invalid("expected the path of an image"))?;
+                self.device.adb.emulator(&["virtualscene-image", "table", image]).await?;
+                Value::Null
+            }
+            "endForward" => {
+                let port = first.as_u64().ok_or_else(|| PluginError::invalid("expected a port"))?;
+                self.device.adb.end_forward(port).await?;
+                Value::Null
+            }
+            "install" => {
+                let app = first["app"].as_str().ok_or_else(|| PluginError::invalid("expected { app }"))?;
+                let app = self.directory.join(app);
+                self.device.look_again(&app).await?;
+                let package = self.device.install(&app).await?;
+                if first["grants"] == true {
+                    self.device.adb.run(&granting_all(&package)).await?;
+                }
+                package.into()
+            }
+            _ => return Ok(None),
+        }))
     }
 
     async fn answer(&self, action: &str, usage: &Usage) -> Result<Value> {
@@ -383,7 +462,15 @@ impl Phone {
             "setLocation" => {
                 let side =
                     |name: &str| first[name].as_f64().ok_or_else(|| PluginError::invalid("expected { latitude, longitude }"));
-                adb.emulator(&["geo", "fix", &side("longitude")?.to_string(), &side("latitude")?.to_string()]).await?;
+                let (latitude, longitude) = (side("latitude")?, side("longitude")?);
+                // Where Android has no such command, an emulator can be moved, but only an app that listens hears of it.
+                if adb.run(&settings::place(latitude, longitude)).await?.code != 0 {
+                    adb.emulator(&["geo", "fix", &longitude.to_string(), &latitude.to_string()]).await?;
+                }
+            }
+            "addMedia" => {
+                let files = first.as_array().into_iter().flatten().filter_map(Value::as_str);
+                self.add_media(&files.map(|file| self.directory.join(file)).collect::<Vec<_>>()).await?;
             }
             "openUrl" => {
                 adb.shell(&format!("am start -W -a android.intent.action.VIEW -d {}", quoted(text()?))).await?;
@@ -427,6 +514,14 @@ impl Phone {
     }
 }
 
+/// The name of a file, with a number when there is one of that name.
+fn free_name(file: &Path, taken: &HashSet<String>) -> String {
+    let part = |part: Option<&OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let (name, stem, extension) = (part(file.file_name()), part(file.file_stem()), part(file.extension()));
+    let numbered = (1..).map(|number| format!("{stem} ({number}).{extension}"));
+    std::iter::once(name).chain(numbered).find(|name| !taken.contains(name)).unwrap_or_default()
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     serve(Android::default()).await
@@ -447,6 +542,17 @@ fn has_lost_its_process(said: &str, package: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gives_every_picture_a_name_of_its_own() {
+        let mut taken = HashSet::from(["teal.png".to_owned(), "gold.png".to_owned()]);
+        for wanted in ["teal (1).png", "teal (2).png"] {
+            let name = free_name(Path::new("media/teal.png"), &taken);
+            assert_eq!(name, wanted);
+            taken.insert(name);
+        }
+        assert_eq!(free_name(Path::new("red.png"), &taken), "red.png");
+    }
 
     /// What a phone with Android 14 said while a start did not come back.
     const STUCK: &str = "

@@ -3,7 +3,7 @@ title: Write a storage
 description: Keep what a server of EveryTest knows in a place of your own, such as the database your company runs already.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A storage keeps the accounts, teams, projects, keys and runs of an [`everytest server`](/docs/server/), and its files, such as pictures. The one that comes with EveryTest writes all of it to an SQLite file. Yours can use any database that can change several entries together. A plugin can also be only for the [files](#only-the-files).
 
@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-storage.mjs file=check.json
 
 The first command writes one in JavaScript that uses a JSON file. The second one checks that it does all that a server needs, and names what is wrong. It writes only keys and files whose names begin with `everytest-plugin-check/`, and removes them at the end. Options come after the plugin, as `name=value`.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 
@@ -93,6 +93,10 @@ These are for files, such as the pictures of a run, and only for a plugin with `
 ```
 
 `fetch` has the `name` and answers the bytes in base64, or `null` if there is no such file or it expired. `drop` has a `prefix` and removes all files whose names begin with it, for good. Answer `null` to that too. Without `expires`, or if it is `null`, a file stays until it is dropped. One that expired has to be out of reach at once, and may leave the disk later. Several servers can use the same place, each with a program of yours: what one keeps must not get lost while another drops something else. The names look like paths and come from outside: do not use them as paths without making sure that they stay in your folder.
+
+### copy, restore and room
+
+These can be left out. With `copy` and `restore`, `everytest server backup` works with your plugin: `copy` has the path of a new `file` for all that you keep, and `restore` brings it back from there, everything or nothing. If something is there already, it refuses unless `replace` is true. `room` answers for how many more bytes there is room, or `null`. When that gets low, the server takes no new runs.
 
 ## Only the files
 

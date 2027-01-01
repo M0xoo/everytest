@@ -165,6 +165,7 @@ test('what an everytest of now writes is kept', async ({ shape, person, request,
 
 for (const name of readdirSync(DATA)) {
   test(`a server goes on with what one of ${name.replace('.json', '')} wrote`, async ({ shape, request }) => {
+    test.skip(shape === 'aws', 'it fills the file of SQLite');
     const server = await serve(shape, MACHINES);
     try {
       await server.stop();

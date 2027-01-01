@@ -1,17 +1,43 @@
-// Maestro's commands, on top of the fixtures for phones.
+// Maestro's commands, on top of the fixtures for phones and for the web.
+import { existsSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, request, test } from "everytest";
 
 export { test };
 
 /** What the command line said about flows. */
 const told = { env: {}, ...JSON.parse(process.env.EVERYTEST_MAESTRO || "{}") };
-export const platform = told.platform || "android";
+/** What a flow runs on: what the command line says, or else what the flow is for. */
+export const platformFor = (isWeb) => told.platform || (isWeb ? "web" : told.phone || "android");
 
-const device = { keepData: true, waits: true, app: told.app };
-export const options =
-  platform === "ios"
+export function options(platform) {
+  if (platform === "web") return { webOptions: { keepData: true } };
+  const device = { keepData: true, waits: true, app: told.app };
+  return platform === "ios"
     ? { iosOptions: { ...device, udid: told.device } }
     : { androidOptions: { ...device, serial: told.device } };
+}
+
+/** What Maestro passes over, as there is no such thing. */
+const NOT_THERE = {
+  android: [],
+  ios: ["setAirplaneMode", "toggleAirplaneMode"],
+  web: [
+    "addMedia",
+    "clearKeychain",
+    "hideKeyboard",
+    "killApp",
+    "setAirplaneMode",
+    "setOrientation",
+    "setPermissions",
+    "stopApp",
+    "toggleAirplaneMode",
+  ],
+};
+
+const BROWSERS = ["com.android.chrome", "org.mozilla.firefox"];
+
+const NEEDS_CLOUD = "is not supported: it needs Maestro's cloud, and EveryTest sends your screens nowhere";
 
 /** How long something may take to show up, and how long if it does not have to. */
 const LOOKUP = 17_000;
@@ -27,6 +53,10 @@ const DIRECTIONS = {
   left: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } },
   right: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } },
 };
+/** A swipe on an iPhone begins further down. */
+const WHOLE_WAY_UP = { from: { x: 0.5, y: 0.9 }, to: { x: 0.5, y: 0.1 } };
+/** How a page moves when a finger would. */
+const HALVES = { up: [0, 0.5], down: [0, -0.5], left: [0.5, 0], right: [-0.5, 0] };
 const CENTER = { x: 0.5, y: 0.5 };
 /** Where a finger goes that begins on an element. */
 const EDGES = { up: { x: 0.5, y: 0.1 }, down: { x: 0.5, y: 0.9 }, left: { x: 0.1, y: 0.5 }, right: { x: 0.9, y: 0.5 } };
@@ -85,20 +115,20 @@ const SHORT = {
   stopApp: "appId",
   takeScreenshot: "path",
 };
+// Maestro takes 400 ms to move the mouse to a place, also when it is there, and begins once the tap before is over. This is from
+// press to press, the median of 100.
+const TAPS_APART = 527;
 const NOT_SELECTING = ["delay", "label", "optional", "point", "repeat", "retryTapIfNoChange", "waitToSettleTimeoutMs", "waitUntilVisible"];
-
-const FIRST_NAMES = ["Ada", "Alan", "Grace", "Linus", "Margaret", "Dennis", "Barbara", "Edsger"];
-const LAST_NAMES = ["Lovelace", "Turing", "Hopper", "Hamilton", "Ritchie", "Liskov", "Dijkstra", "Kay"];
-const CITIES = ["Lisbon", "Toronto", "Nairobi", "Osaka", "Bogota", "Oslo", "Chennai", "Perth"];
-const COUNTRIES = ["Portugal", "Canada", "Kenya", "Japan", "Colombia", "Norway", "India", "Australia"];
-const COLORS = ["red", "green", "blue", "orange", "purple", "teal", "gold", "silver"];
 
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 const isTrue = (value) => String(value) === "true";
 /** How long to look for what a command is about. What happened since the last touch counts. */
 const patience = (given) => ({ timeout: isTrue(given.optional) ? OPTIONAL_LOOKUP : LOOKUP, sinceTouch: true });
-const oneOf = (list) => list[Math.floor(Math.random() * list.length)];
-const several = (letters, count) => Array.from({ length: count }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+const shareInWindow = ({ left, top, right, bottom }) => {
+  if (left <= 0 && top <= 0 && right >= 1 && bottom >= 1) return 1;
+  const inside = (from, to) => Math.max(0, Math.min(to, 1) - Math.max(from, 0));
+  return (inside(left, right) * inside(top, bottom)) / ((right - left) * (bottom - top));
+};
 const count = (value, missing) => (value === undefined ? missing : Math.max(1, Number(value) || missing));
 
 /** A place such as `50%,20%`, or `120,300` in pixels. */
@@ -167,38 +197,49 @@ export const variables = (file) => ({
   ...(told.device && { MAESTRO_DEVICE_UDID: told.device }),
 });
 
-export function begin(app) {
+export function begin(app, platform) {
   test.setTimeout(told.timeout || 0);
-  return new Maestro(app);
+  return new Maestro(app, platform);
 }
 
 class Maestro {
-  constructor(app) {
+  constructor(app, platform) {
     this.app = app;
+    this.platform = platform;
+    /** How many flows are in each other right now. */
+    this.depth = 0;
+    this.recording = undefined;
     this.shared = {
       output: {},
       maestro: { platform, copiedText: undefined },
       http,
+      faker,
       json: (text) => JSON.parse(text),
       relativePoint: (x, y) => `${Math.ceil(x * 100)}%,${Math.ceil(y * 100)}%`,
     };
   }
 
-  flow(appId) {
-    return new Flow(this, appId);
+  flow(appId, folder) {
+    return new Flow(this, appId, folder);
   }
 }
 
 class Flow {
-  constructor(maestro, appId) {
+  constructor(maestro, appId, folder) {
+    this.maestro = maestro;
     this.app = maestro.app;
+    this.platform = maestro.platform;
+    // How much longer than asked for a finger moves on an iPhone, in milliseconds.
+    this.longer = this.platform === "ios" ? 100 : 0;
     this.shared = maestro.shared;
     this.appId = appId;
+    this.folder = folder;
   }
 
   /** Runs the commands with what the config wants before and after them. */
   async run(start, commands, complete) {
     let failure;
+    this.maestro.depth++;
     try {
       await start();
       await commands();
@@ -210,6 +251,13 @@ class Flow {
     } catch (error) {
       failure = failure || error;
     }
+    if (--this.maestro.depth === 0) {
+      try {
+        await this.stopRecording();
+      } catch (error) {
+        failure = failure || error;
+      }
+    }
     if (failure) throw failure;
   }
 
@@ -218,6 +266,11 @@ class Flow {
     const plain = typeof evaluated === "object" && !Array.isArray(evaluated) ? evaluated : { [SHORT[name] || "text"]: evaluated };
     const given = evaluated === undefined ? {} : plain;
     await test.step(title(name, given), async () => {
+      if (NOT_THERE[this.platform].includes(name)) {
+        const where = this.platform === "web" ? "the web" : "a simulated iPhone";
+        test.info().annotations.push({ type: "warning", description: `${name}: there is no such thing on ${where}` });
+        return;
+      }
       try {
         await this[name](given, inner, asked);
       } catch (error) {
@@ -247,7 +300,7 @@ class Flow {
   /** Whether all of a condition is so. */
   async meets(condition, limit = OPTIONAL_LOOKUP) {
     if (condition === undefined) return true;
-    if (condition.platform !== undefined && condition.platform.toLowerCase() !== platform) return false;
+    if (condition.platform !== undefined && condition.platform.toLowerCase() !== this.platform) return false;
     if ("true" in condition && !holds(condition.true)) return false;
     try {
       if (condition.visible !== undefined) await this.expectVisible(condition.visible, limit);
@@ -294,6 +347,7 @@ class Flow {
   async launchApp(given) {
     const { appId = given.url ?? this.appId, clearState, permissions = { all: "allow" }, arguments: values, stopApp } = given;
     const stop = stopApp === undefined || isTrue(stopApp);
+    if (isTrue(given.clearKeychain)) await this.clearKeychain();
     await this.app.launch({ package: appId, clear: isTrue(clearState), permissions, arguments: values, stop });
     await this.settle();
   }
@@ -304,7 +358,7 @@ class Flow {
 
   async killApp({ appId = this.appId }) {
     // Which only ends an app in the background, as if the system needed its memory.
-    if (platform === "android") await this.app.shell(`am kill ${appId}`);
+    if (this.platform === "android") await this.app.shell(`am kill ${appId}`);
     else await this.app.stop(appId);
   }
 
@@ -313,15 +367,17 @@ class Flow {
   }
 
   async clearKeychain() {
-    if (platform === "ios") await this.app.clearKeychain();
+    if (this.platform === "ios") await this.app.clearKeychain();
   }
 
-  async setPermissions({ appId = this.appId, permissions }) {
+  async setPermissions({ url = this.appId, appId = url, permissions }) {
     await this.app.allow(appId, permissions);
   }
 
-  async openLink({ link }) {
-    await this.app.openUrl(link);
+  async openLink({ link, browser }) {
+    if (this.platform === "android" && isTrue(browser)) await this.openInBrowser(String(link));
+    // Maestro leaves the question whether to open it to the flow.
+    else await this.app.openUrl(link, { asks: true });
     await this.settle();
   }
 
@@ -333,12 +389,10 @@ class Flow {
     const target = selects ? this.find(rest) : this.app;
     const place = given.point === undefined ? CENTER : point(given.point);
     const times = taps ?? count(repeat, 1);
-    const before = isTrue(retryTapIfNoChange) ? await this.app.outline() : undefined;
+    // On an iPhone, Maestro 2.14.0 takes every screen that stands still for a changed one, and never taps again.
+    const before = isTrue(retryTapIfNoChange) && this.platform !== "ios" ? await this.app.outline() : undefined;
     const touch = async () => {
-      for (let tap = 0; tap < times; tap++) {
-        if (tap > 0) await pause(Number(delay));
-        await target.tapAt({ ...place, held }, patience(given));
-      }
+      await target.tapAt({ ...place, held, times, apart: Number(delay), rest: this.platform === "web" ? TAPS_APART : 0 }, patience(given));
       await this.settle(given);
     };
     await touch();
@@ -360,38 +414,49 @@ class Flow {
   async swipe({ direction, from, start, end, duration = 400, waitToSettleTimeoutMs, optional }) {
     const time = Number(duration);
     if (start !== undefined && end !== undefined) {
-      await this.app.drag({ from: point(start), to: point(end), duration: time });
+      await this.app.drag({ from: point(start), to: point(end), duration: time + this.longer });
     } else if (direction === undefined) {
       throw new Error("swipe needs a `direction`, or `start` and `end`");
+    } else if (this.platform === "web") {
+      const [x, y] = HALVES[direction.toLowerCase()];
+      await this.app.scroll({ x, y });
     } else if (from !== undefined) {
       const towards = direction.toLowerCase();
-      await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time }, patience({ optional }));
+      await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time + this.longer }, patience({ optional }));
     } else {
-      await this.app.drag({ ...DIRECTIONS[direction.toLowerCase()], duration: time });
+      const way = this.platform === "ios" && direction.toLowerCase() === "up" ? WHOLE_WAY_UP : DIRECTIONS[direction.toLowerCase()];
+      await this.app.drag({ ...way, duration: time + this.longer });
     }
     await this.settle({ waitToSettleTimeoutMs });
   }
 
   async scroll() {
-    await this.swipe({ direction: "up" });
+    if (this.platform === "web") await this.swipe({ direction: "up" });
+    else await this.app.drag({ ...DIRECTIONS.up, duration: this.platform === "ios" ? 433 : 400 });
+    await this.settle();
   }
 
-  async scrollUntilVisible({ element, direction = "down", timeout = 20_000, speed = 40, centerElement, waitToSettleTimeoutMs }) {
+  async scrollUntilVisible({ element, direction = "down", timeout = 20_000, speed = 40, visibilityPercentage = 100, centerElement, waitToSettleTimeoutMs }) {
     const towards = OPPOSITES[direction.toLowerCase()];
     const end = Date.now() + Number(timeout);
     const duration = Math.trunc((1000 * (100 - Number(speed))) / 100) + 1;
     let tries = 0;
     for (;;) {
       if (await this.find(element).isVisible()) {
-        if (!isTrue(centerElement) || tries > 4) return;
         const area = await this.find(element).area();
-        const middle = ["up", "down"].includes(towards) ? (area.top + area.bottom) / 2 : (area.left + area.right) / 2;
-        if (["up", "left"].includes(towards) ? middle <= 0.5 : middle >= 0.5) return;
-        tries++;
+        if (!isTrue(centerElement) || tries > 4) {
+          // Anything below 100 is 0 for Maestro.
+          if (Number(visibilityPercentage) < 100 || shareInWindow(area) > 0.99) return;
+        } else {
+          const middle = ["up", "down"].includes(towards) ? (area.top + area.bottom) / 2 : (area.left + area.right) / 2;
+          if (["up", "left"].includes(towards) ? middle < 0.7 : middle > 0.3) return;
+          tries++;
+        }
       }
-      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
-      await this.app.drag({ from: CENTER, to: EDGES[towards], duration });
+      if (this.platform === "web") await this.swipe({ direction: towards, waitToSettleTimeoutMs });
+      else await this.app.drag({ from: CENTER, to: EDGES[towards], duration: duration + this.longer });
       await this.settle({ waitToSettleTimeoutMs });
+      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
     }
   }
 
@@ -403,20 +468,20 @@ class Flow {
   }
 
   async inputRandomText({ length }) {
-    await this.inputText({ text: several("abcdefghijklmnopqrstuvwxyz", count(length, 8)) });
+    await this.inputText({ text: several(LOWER, count(length, 8)) });
   }
 
   async inputRandomNumber({ length }) {
     const size = count(length, 8);
-    await this.inputText({ text: several("123456789", 1) + several("0123456789", size - 1) });
+    await this.inputText({ text: faker.number().randomNumber(size) });
   }
 
   async inputRandomEmail() {
-    await this.inputText({ text: `${several("abcdefghijklmnopqrstuvwxyz", 10)}@example.com` });
+    await this.inputText({ text: faker.internet().safeEmailAddress() });
   }
 
   async inputRandomPersonName() {
-    await this.inputText({ text: `${oneOf(FIRST_NAMES)} ${oneOf(LAST_NAMES)}` });
+    await this.inputText({ text: faker.name().fullName() });
   }
 
   async inputRandomCityName() {
@@ -439,8 +504,14 @@ class Flow {
   async pressKey({ key }) {
     const known = KEYS[key.toLowerCase()];
     if (known === undefined) throw new Error(`Unknown key name: ${key}`);
+    if (this.platform === "web" && known.startsWith("#")) throw new Error(`pressKey: a browser has no key ${key}`);
+    if (this.platform === "ios" && key.toLowerCase() === "home") {
+      await this.app.launch({ package: "com.apple.springboard", stop: false });
+      await this.settle();
+      return;
+    }
     // An iPhone has no such keys, and Maestro passes over them.
-    if (platform === "ios" && known.startsWith("#")) {
+    if (this.platform === "ios" && known.startsWith("#")) {
       test.info().annotations.push({ type: "warning", description: `pressKey: an iPhone has no key ${key}` });
       return;
     }
@@ -448,7 +519,22 @@ class Flow {
     await this.settle();
   }
 
+  /** Even if an app is there that opens such links. */
+  async openInBrowser(link) {
+    const { stdout } = await this.app.shell("pm list packages");
+    const installed = stdout.split("\n").map((line) => line.trim().replace("package:", ""));
+    const browser = BROWSERS.find((name) => installed.includes(name)) ?? "";
+    const quoted = `'${link.replaceAll("'", "'\\''")}'`;
+    const { exitCode, stderr } = await this.app.shell(`am start -W -a android.intent.action.VIEW -d ${quoted} ${browser}`);
+    if (exitCode) throw new Error(`openLink: ${stderr.trim()}`);
+  }
+
   async back() {
+    if (this.platform === "web") {
+      await this.app.back();
+      await this.settle();
+      return;
+    }
     await this.pressKey({ key: "back" });
   }
 
@@ -492,15 +578,43 @@ class Flow {
     if (notVisible !== undefined) await this.expectGone(notVisible, Number(timeout));
   }
 
+  /** By the picture, as not all that moves is an element. */
   async waitForAnimationToEnd({ timeout = 15_000 }) {
-    await this.app.waitUntilStill({ limit: Number(timeout) });
+    const end = Date.now() + Number(timeout);
+    const path = test.info().outputPath("before.png");
+    do {
+      await this.app.screenshot({ path });
+      if ((await this.app.likeness({ path })) >= 99.995) break;
+    } while (Date.now() < end);
+    rmSync(path);
   }
 
-  async takeScreenshot({ path, cropOn }) {
-    if (cropOn !== undefined) throw new Error("takeScreenshot with cropOn is not supported yet");
+  /** What a picture is of: an element, or all there is to see. */
+  pictured(cropOn) {
+    return cropOn === undefined ? this.app : this.find(cropOn);
+  }
+
+  async takeScreenshot({ path, cropOn, optional }) {
     const file = test.info().outputPath(`${path}.png`);
-    await this.app.screenshot({ path: file });
+    await this.pictured(cropOn).screenshot({ path: file, ...patience({ optional }) });
     await test.info().attach(path, { path: file, contentType: "image/png" });
+  }
+
+  async assertScreenshot({ path, thresholdPercentage = 95, cropOn, optional }) {
+    const wanted = Number(thresholdPercentage);
+    if (Number.isNaN(wanted)) throw new Error(`thresholdPercentage is no number: ${thresholdPercentage}`);
+    const name = /\.(png|jpe?g|gif|bmp|tiff|wbmp|hei[cf])$/i.test(path) ? path : `${path}.png`;
+    // One beside the flow, or one that was taken before.
+    const places = [resolve(this.folder, name), test.info().outputPath(name)];
+    const known = places.find((place) => existsSync(place));
+    if (known === undefined) throw new Error(`Screenshot file not found: ${name}. Searched in:\n${places.map((place) => `  - ${place}`).join("\n")}`);
+    const like = await this.pictured(cropOn).likeness({ path: known, ...patience({ optional }) });
+    if (like >= wanted) return;
+    const file = test.info().outputPath(`${name.replace(/\.\w+$/, "")}-now.png`);
+    await this.pictured(cropOn).screenshot({ path: file, ...patience({ optional }) });
+    await test.info().attach(`${name}: expected`, { path: known, contentType: "image/png" });
+    await test.info().attach(`${name}: now`, { path: file, contentType: "image/png" });
+    throw new Error(`Comparison error: ${name} is ${like.toFixed(2)}% the same, and has to be ${wanted}%`);
   }
 
   // The device.
@@ -509,15 +623,22 @@ class Flow {
     await this.app.setLocation({ latitude: Number(latitude), longitude: Number(longitude) });
   }
 
-  async travel({ points, speed }) {
+  /** As somebody walks it, so that an app hears of the places in between: 4 metres a second, and 50 places from point to point. */
+  async travel({ points, speed = 4 }) {
     const places = points.map((text) => text.split(",").map(Number));
     for (const [at, [latitude, longitude]] of places.entries()) {
-      if (at > 0 && speed !== undefined) {
-        const [before, beside] = places[at - 1];
-        const across = (longitude - beside) * Math.cos((latitude * Math.PI) / 180);
-        await pause((Math.hypot(latitude - before, across) * 111_320 * 1000) / Number(speed));
+      if (at === 0) {
+        await this.app.setLocation({ latitude, longitude });
+        continue;
       }
-      await this.app.setLocation({ latitude, longitude });
+      const [before, beside] = places[at - 1];
+      const across = (longitude - beside) * Math.cos((latitude * Math.PI) / 180);
+      const time = (Math.hypot(latitude - before, across) * 111_320 * 1000) / Number(speed);
+      for (let step = 1; step <= 50; step++) {
+        const part = step / 50;
+        await this.app.setLocation({ latitude: before + (latitude - before) * part, longitude: beside + (longitude - beside) * part });
+        await pause(time / 50);
+      }
     }
   }
 
@@ -554,29 +675,35 @@ class Flow {
     if ((await this.app.colorScheme()) !== "light") throw new Error("Assertion is false: dark mode is off");
   }
 
-  async startRecording() {
-    test.info().annotations.push({ type: "warning", description: "startRecording: EveryTest does not record videos of phones yet" });
+  async startRecording({ path }) {
+    if (this.maestro.recording !== undefined) return;
+    await this.app.startRecording();
+    this.maestro.recording = path;
   }
 
-  async stopRecording() {}
-
-  async addMedia() {
-    throw new Error("addMedia is not supported yet");
+  async stopRecording() {
+    const name = this.maestro.recording;
+    if (name === undefined) return;
+    this.maestro.recording = undefined;
+    const path = await this.app.stopRecording({ path: test.info().outputPath(name) });
+    await test.info().attach(name, { path, contentType: path.endsWith(".webm") ? "video/webm" : "video/mp4" });
   }
 
-  async assertScreenshot() {
-    throw new Error("assertScreenshot is not supported yet");
+  async addMedia({ files }) {
+    await this.app.addMedia(files.map((file) => resolve(this.folder, file)));
   }
+
+  // Maestro has its own paid service look at the screen for these.
 
   async assertNoDefectsWithAI() {
-    throw new Error("assertNoDefectsWithAI is not supported yet");
+    throw new Error(`assertNoDefectsWithAI ${NEEDS_CLOUD}`);
   }
 
   async assertWithAI() {
-    throw new Error("assertWithAI is not supported yet");
+    throw new Error(`assertWithAI ${NEEDS_CLOUD}`);
   }
 
   async extractTextWithAI() {
-    throw new Error("extractTextWithAI is not supported yet");
+    throw new Error(`extractTextWithAI ${NEEDS_CLOUD}`);
   }
 }

@@ -1,7 +1,7 @@
 //! Proves a repair by running it: the old tests fail, the new ones pass, and they still can fail.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env, fmt, fs,
     path::{Path, PathBuf},
     process::Command,
@@ -21,6 +21,15 @@ use crate::{
 /// How often a test runs to see whether it always goes the same way.
 pub const TIMES: u32 = 3;
 
+/// How long a test may hang that is expected to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// Much longer than it should take. For somebody who waits for the answer.
+    Early,
+    /// As long as its config says.
+    Whole,
+}
+
 pub struct Asked {
     /// The folder of the config.
     pub directory: PathBuf,
@@ -31,6 +40,7 @@ pub struct Asked {
     pub times: u32,
     /// Only compares the code, and runs nothing.
     pub only_code: bool,
+    pub wait: Wait,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,7 +67,7 @@ pub struct Proof {
 }
 
 /// Files that say how tests run, and what agents and services do. No repair of a test needs them.
-fn is_setting(path: &str) -> bool {
+pub fn is_setting(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let is_config =
         name.starts_with("everytest.") || name.starts_with("playwright.config.") || name.starts_with("playwright-ct.config.");
@@ -66,11 +76,11 @@ fn is_setting(path: &str) -> bool {
         || [".github/", ".cursor/", ".claude/", ".circleci/"].iter().any(|folder| path.starts_with(folder))
 }
 
-fn is_snapshot(path: &str) -> bool {
+pub fn is_snapshot(path: &str) -> bool {
     path.split('/').any(|part| part.ends_with("-snapshots") || part == "__snapshots__") || path.ends_with(".aria.yml")
 }
 
-fn is_code(path: &str) -> bool {
+pub fn is_code(path: &str) -> bool {
     ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].iter().any(|end| path.rsplit('.').next() == Some(end))
 }
 
@@ -83,6 +93,18 @@ struct Changed {
     new: Vec<Unit>,
 }
 
+/// A repaired test, by its file and line for the command.
+struct Repaired {
+    local: String,
+    line: u32,
+    /// Its file from the top of the repository.
+    key: String,
+    /// What is left out of it, one in each round.
+    actions: Vec<(u32, (usize, usize))>,
+    /// The round in which it failed.
+    noticed: Option<usize>,
+}
+
 /// How often a test ran, and how that went.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -93,6 +115,38 @@ pub struct Outcome {
     error: Option<String>,
     /// The longest that a line of a file took, in milliseconds. Line 0 is the whole test.
     times: BTreeMap<(PathBuf, u32), f64>,
+    /// The steps in which it was when its time was over.
+    hung: Vec<String>,
+    /// Whether its time was over, in a step or not.
+    is_over: bool,
+}
+
+impl Outcome {
+    /// Whether it failed each time, and each time because it did not get past `step`.
+    pub fn hangs_at(&self, step: &str) -> bool {
+        self.passed == 0 && self.failed > 0 && self.hung.len() == self.failed as usize && self.hung.iter().all(|at| at == step)
+    }
+}
+
+const OVER: &str = "Test timeout of ";
+
+/// How a test failed whose time was over.
+#[derive(Debug)]
+pub struct Hang {
+    /// The step that did not end.
+    pub step: String,
+    /// How long the test had, and how long it took to get to that step, in milliseconds.
+    pub limit: f64,
+    pub before: f64,
+}
+
+impl Hang {
+    pub fn of(test: &Value) -> Option<Self> {
+        let limit = test["errors"][0]["message"].as_str()?.strip_prefix(OVER)?.split("ms").next()?.parse().ok()?;
+        let step = test["steps"].as_array()?.iter().rfind(|step| !step["error"].is_null())?;
+        let before = test["duration"].as_f64()? - step["duration"].as_f64()?;
+        Some(Self { step: step["title"].as_str()?.to_owned(), limit, before })
+    }
 }
 
 pub fn prove(asked: &Asked) -> Result<Proof> {
@@ -195,7 +249,7 @@ pub fn prove(asked: &Asked) -> Result<Proof> {
     let inside = |folder: &Path| folder.strip_prefix(&top).unwrap_or(Path::new("")).to_owned();
     let place = Place { directory: inside(&directory), root: inside(&root), top, tests };
     runner.make_way(&directory)?;
-    runner.run_all(&mut proof, &place, &changed, timed, asked.times)?;
+    runner.run_all(&mut proof, &place, &changed, timed, asked)?;
     Ok(proof.settled())
 }
 
@@ -256,11 +310,26 @@ impl Runner {
 
     /// Runs what `filters` name in `copy`. Answers the tests by their identity.
     pub fn run(&self, copy: &Copy, place: &Place, filters: &[String], times: u32) -> Result<BTreeMap<String, Outcome>> {
+        self.run_within(None, copy, place, filters, times)
+    }
+
+    /// The same, where a test may take `limit` milliseconds instead of what the config says.
+    pub fn run_within(
+        &self,
+        limit: Option<u32>,
+        copy: &Copy,
+        place: &Place,
+        filters: &[String],
+        times: u32,
+    ) -> Result<BTreeMap<String, Outcome>> {
         let directory = copy.root.join(&place.directory);
         let last = copy.root.join(&place.root).join(".everytest/last-run.json");
         let _ = fs::remove_file(&last);
         let mut command = self.command(&directory);
         command.args(["--no-session", "--continue", "never", "--record", "false", "--reporter", "dot", "--retries", "0"]);
+        if let Some(limit) = limit {
+            command.args(["--timeout", &limit.to_string()]);
+        }
         command.args(["--repeat-each", &times.to_string()]).args(filters);
         let output = command.output().map_err(|source| Error::Io { context: "cannot run everytest".into(), source })?;
         let read = fs::read(&last).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
@@ -280,6 +349,8 @@ impl Runner {
             let error =
                 test["errors"][0]["message"].as_str().and_then(|error| error.lines().find(|line| !line.trim().is_empty()));
             outcome.error = outcome.error.take().or(error.map(|error| error.trim().to_owned()));
+            outcome.is_over |= outcome.error.as_ref().is_some_and(|error| error.starts_with(OVER));
+            outcome.hung.extend(Hang::of(test).map(|hang| hang.step));
             let whole = test["duration"].as_f64().unwrap_or_default();
             longest(&mut outcome.times, (PathBuf::new(), 0), whole);
             steps(&test["steps"], &copy.root, &mut outcome.times);
@@ -287,7 +358,8 @@ impl Runner {
         Ok(outcomes)
     }
 
-    fn run_all(&self, proof: &mut Proof, place: &Place, changed: &[Changed], timed: Vec<Finding>, times: u32) -> Result<()> {
+    fn run_all(&self, proof: &mut Proof, place: &Place, changed: &[Changed], timed: Vec<Finding>, asked: &Asked) -> Result<()> {
+        let times = asked.times;
         let filters: Vec<_> = place.tests.iter().filter_map(|file| self.filter(place, file)).collect();
         let copy = Copy::of(&place.top)?;
         let now = self.run(&copy, place, &filters, times)?;
@@ -319,7 +391,16 @@ impl Runner {
         for file in changed {
             old.put(&file.name, file.old_text.as_deref())?;
         }
-        let before = self.run(&old, place, &filters, 1)?;
+        let longest = now.values().filter_map(|outcome| outcome.times.get(&(PathBuf::new(), 0))).copied().fold(0.0, f64::max);
+        let limit = (asked.wait == Wait::Early).then(|| longest.mul_add(3.0, 2000.0).max(5000.0) as u32);
+        let mut before = self.run_within(limit, &old, place, &filters, 1)?;
+        // Without a step in which it stopped, nobody knows what the rest of its time would have brought.
+        let is_told = |outcome: &Outcome| outcome.failed == 0 || !outcome.is_over || !outcome.hung.is_empty();
+        let is_early = limit.is_some() && before.values().all(is_told) && before.values().any(|outcome| outcome.failed > 0);
+        if limit.is_some() && !is_early {
+            before = self.run(&old, place, &filters, 1)?;
+        }
+        let limit = limit.filter(|_| is_early);
         drop(old);
         let failed: Vec<_> = before.iter().filter(|(_, outcome)| outcome.failed > 0).collect();
         for (id, outcome) in &before {
@@ -329,11 +410,17 @@ impl Runner {
             }
         }
         for (_, outcome) in &failed {
-            proof.seen.push(format!(
-                "before, {} fails: {}",
-                outcome.title,
-                outcome.error.as_deref().unwrap_or("no reason given")
-            ));
+            proof.seen.push(match (limit, outcome.hung.first()) {
+                (Some(limit), Some(step)) => format!(
+                    "before, {} hangs at `{}`. This is an early answer: it had {:.1} s and not its whole time, and the repaired \
+                     tests take {:.1} s at most",
+                    outcome.title,
+                    clean(step),
+                    f64::from(limit) / 1000.0,
+                    longest / 1000.0
+                ),
+                _ => format!("before, {} fails: {}", outcome.title, outcome.error.as_deref().unwrap_or("no reason given")),
+            });
         }
         proof.seen.push(format!(
             "{} test{} passed {times} of {times} times, without retries",
@@ -345,10 +432,11 @@ impl Runner {
         }
         proof.repaired = failed.iter().map(|(_, outcome)| outcome.title.clone()).collect();
         let ids: Vec<_> = failed.iter().map(|(id, _)| id.as_str()).collect();
-        self.can_fail(proof, place, &copy, &now, &ids)
+        self.can_fail(proof, place, &copy, &now, &ids, limit)
     }
 
-    /// Leaves out the last actions before the last check of each repaired test, one at a time, until the test notices.
+    /// Leaves out the last actions before the last check of each repaired test, one at a time, until the test notices. Those of
+    /// all tests run together.
     fn can_fail(
         &self,
         proof: &mut Proof,
@@ -356,8 +444,10 @@ impl Runner {
         copy: &Copy,
         now: &BTreeMap<String, Outcome>,
         repaired: &[&str],
+        limit: Option<u32>,
     ) -> Result<()> {
-        let mut done = HashSet::new();
+        let mut open = Vec::<Repaired>::new();
+        let mut texts = HashMap::new();
         for id in repaired {
             // The file can have another name since then.
             let titles = |id: &str| id.splitn(3, " › ").nth(2).map(ToOwned::to_owned);
@@ -366,44 +456,89 @@ impl Runner {
                 proof.find(Weight::Refused, "", 0, &format!("{id} does not run any more"));
                 continue;
             };
-            if !done.insert((local.clone(), line)) {
+            if open.iter().any(|test| test.local == local && test.line == line) {
                 continue;
             }
             let key = place.root.join(&local).display().to_string();
-            let text = fs::read_to_string(place.top.join(&key)).unwrap_or_default();
-            let units = outline(&text, Path::new(&key)).unwrap_or_default();
+            let text =
+                texts.entry(key.clone()).or_insert_with_key(|key| fs::read_to_string(place.top.join(key)).unwrap_or_default());
+            let units = outline(text, Path::new(&key)).unwrap_or_default();
             let actions = units.iter().find(|unit| unit.is_test && unit.line == line).map(last_actions).unwrap_or_default();
             if actions.is_empty() {
                 let said = "no action is seen before its last check, so nobody can tell whether the test can still fail";
                 proof.find(Weight::Person, &key, line, said);
-                continue;
             }
-            let mut missed = Vec::new();
-            let mut is_noticed = false;
-            for (at, (from, to)) in &actions {
-                // Everything stays on its line.
-                let blank: String = text[*from..*to].chars().filter(|letter| *letter == '\n').collect();
-                let without = format!("{};{blank}{}", &text[..*from], &text[*to..]);
-                copy.put(&key, Some(without.as_bytes()))?;
-                let outcomes = self.run(copy, place, &[format!("{local}:{line}")], 1);
-                copy.put(&key, Some(text.as_bytes()))?;
-                let step = clean(text[*from..*to].split_whitespace().collect::<Vec<_>>().join(" "));
-                is_noticed = outcomes?.values().any(|outcome| outcome.failed > 0);
-                if is_noticed {
-                    proof.seen.push(format!("without `{step}` in line {at}, {local}:{line} fails, as it should"));
-                    break;
+            open.push(Repaired { local, line, key, actions, noticed: None });
+        }
+        for round in 0..open.iter().map(|test| test.actions.len()).max().unwrap_or_default() {
+            let left: Vec<_> =
+                (0..open.len()).filter(|at| open[*at].noticed.is_none() && open[*at].actions.len() > round).collect();
+            let mut results =
+                self.without(place, copy, &texts, &left.iter().map(|at| &open[*at]).collect::<Vec<_>>(), round, limit)?;
+            for (at, result) in left.iter().zip(&mut results) {
+                // Another one that failed can keep it from running.
+                if result.is_none() && left.len() > 1 {
+                    *result = self.without(place, copy, &texts, &[&open[*at]], round, limit)?.remove(0);
                 }
-                missed.push(format!("`{step}`"));
             }
-            if !is_noticed {
+            for (at, result) in left.into_iter().zip(results) {
+                open[at].noticed = (result == Some(true)).then_some(round);
+            }
+        }
+        for Repaired { local, line, key, actions, noticed } in open.iter().filter(|test| !test.actions.is_empty()) {
+            let step = |(_, (from, to)): &(u32, (usize, usize))| {
+                clean(texts[key][*from..*to].split_whitespace().collect::<Vec<_>>().join(" "))
+            };
+            if let Some(action) = noticed.map(|round| &actions[round]) {
+                proof.seen.push(format!("without `{}` in line {}, {local}:{line} fails, as it should", step(action), action.0));
+            } else {
+                let missed: Vec<_> = actions.iter().map(|action| format!("`{}`", step(action))).collect();
                 let said = format!(
                     "the test passes without {} too, so its checks do not see what that does",
                     missed.join(", or without ")
                 );
-                proof.find(Weight::Person, &key, line, &said);
+                proof.find(Weight::Person, key, *line, &said);
             }
         }
         Ok(())
+    }
+
+    /// Whether each of `tests` fails without its action of this round, if it ran.
+    fn without(
+        &self,
+        place: &Place,
+        copy: &Copy,
+        texts: &HashMap<String, String>,
+        tests: &[&Repaired],
+        round: usize,
+        limit: Option<u32>,
+    ) -> Result<Vec<Option<bool>>> {
+        let files: BTreeSet<_> = tests.iter().map(|test| &test.key).collect();
+        for key in &files {
+            let mut text = texts[*key].clone();
+            let mut spans: Vec<_> = tests.iter().filter(|test| test.key == **key).map(|test| test.actions[round].1).collect();
+            spans.sort_unstable();
+            for (from, to) in spans.into_iter().rev() {
+                // Everything stays on its line.
+                let blank: String = text[from..to].chars().filter(|letter| *letter == '\n').collect();
+                text.replace_range(from..to, &format!(";{blank}"));
+            }
+            copy.put(key, Some(text.as_bytes()))?;
+        }
+        let filters: Vec<_> = tests.iter().map(|test| format!("{}:{}", test.local, test.line)).collect();
+        let outcomes = self.run_within(limit, copy, place, &filters, 1);
+        for key in files {
+            copy.put(key, Some(texts[key].as_bytes()))?;
+        }
+        let outcomes = outcomes?;
+        let of = |test: &&Repaired| {
+            let ran = outcomes.values().filter(|outcome| {
+                outcome.failed + outcome.passed > 0
+                    && place_in(&outcome.title).is_some_and(|(file, line)| file == test.local && line == test.line)
+            });
+            ran.map(|outcome| outcome.failed > 0).reduce(|one, other| one || other)
+        };
+        Ok(tests.iter().map(of).collect())
     }
 
     fn filter(&self, place: &Place, file: &Path) -> Option<String> {

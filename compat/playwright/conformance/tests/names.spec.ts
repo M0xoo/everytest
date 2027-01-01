@@ -46,3 +46,36 @@ test('a group inside a tree item is not part of its name', async ({ page }) => {
   await expect(page.locator('#button')).toHaveAccessibleName('Open now');
   await expect(page.locator('#labelled')).toHaveAccessibleName('Told by a group');
 });
+
+test('what is hidden names an element that refers to it, with all it holds', async ({ page }) => {
+  await page.setContent(`<label><input type="checkbox" id="ticked" aria-labelledby="deep"><span id="deep" aria-hidden="true"><span>a <b>choice</b></span></span></label>
+    <button id="far" aria-labelledby="away">x</button><div id="away" style="display: none">Far <i>away</i><script>no</script></div>
+    <button id="partly" aria-labelledby="open">x</button><div id="open">Open <span aria-hidden="true">not <b>this</b></span></div>
+    <label for="field" hidden>For <b>a field</b></label><input id="field">
+    <button id="told" aria-describedby="deep">Told</button>`);
+  await expect(page.getByRole('checkbox', { name: 'a choice', exact: true })).toHaveCount(1);
+  await expect(page.locator('#ticked')).toHaveAccessibleName('a choice');
+  await expect(page.locator('#far')).toHaveAccessibleName('Far away');
+  await expect(page.locator('#partly')).toHaveAccessibleName('Open');
+  await expect(page.locator('#field')).toHaveAccessibleName('For a field');
+  await expect(page.locator('#told')).toHaveAccessibleDescription('a choice');
+});
+
+test('what stands in a line as a block is a word of its own in a name', async ({ page }) => {
+  await page.setContent(`<style>.apart { display: inline-block } .row { display: inline-flex }</style>
+    <label for="title">Title<span class="apart">*</span></label><input id="title">
+    <button id="row">Save<span class="row">all</span><i>s</i></button><button id="lines">One<br>two</button>`);
+  await expect(page.getByRole('textbox', { name: 'Title *', exact: true })).toHaveCount(1);
+  await expect(page.locator('#row')).toHaveAccessibleName('Save all s');
+  await expect(page.locator('#lines')).toHaveAccessibleName('One two');
+});
+
+test('an element in what names it is a part of its name', async ({ page }) => {
+  await page.setContent(`<h5 id="title">Question <span><button id="clear" aria-labelledby="title"><b>Clear</b></button></span></h5>
+    <div id="around">Name <input id="typed" aria-labelledby="around" value="Ada"></div>
+    <label>Town <input id="own" value="Rome"> now</label>`);
+  await expect(page.getByRole('button', { name: 'Clear' })).toHaveCount(1);
+  await expect(page.locator('#clear')).toHaveAccessibleName('Question Clear');
+  await expect(page.locator('#typed')).toHaveAccessibleName('Name Ada');
+  await expect(page.locator('#own')).toHaveAccessibleName('Town now');
+});

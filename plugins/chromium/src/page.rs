@@ -11,11 +11,11 @@ use std::{
 use everytest_plugin_sdk::{Events, PluginError, Result, from_json, phases};
 use everytest_web::{
     BINDING,
-    params::{LoadState, Viewport},
+    params::{LoadState, Settings, Viewport},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
@@ -39,9 +39,13 @@ pub struct Page {
     /// The size it was given.
     viewport: Mutex<Option<(f64, f64)>>,
     is_touched: AtomicBool,
+    /// What it was given before anyone asked for it.
+    pub guessed: Mutex<Settings>,
     has_binding: AtomicBool,
     /// It was opened by somebody else, who may have it load something.
     is_opened: AtomicBool,
+    /// The test ran a script of its own, which may have begun something.
+    pub has_run_script: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -106,8 +110,10 @@ impl Page {
             screen: Mutex::new((1.0, false)),
             viewport: Mutex::default(),
             is_touched: AtomicBool::default(),
+            guessed: Mutex::default(),
             has_binding: AtomicBool::default(),
             is_opened: AtomicBool::default(),
+            has_run_script: AtomicBool::default(),
         }
     }
 
@@ -200,6 +206,20 @@ impl Page {
 
     pub fn url(&self) -> String {
         self.tab.state.borrow().main().url.clone()
+    }
+
+    /// Whether it stands for a service worker.
+    pub fn is_service(&self) -> bool {
+        self.tab.state.borrow().is_service
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tab.state.borrow().closed
+    }
+
+    /// The frames in it right now with those they are in, the main one without any.
+    pub fn frames(&self) -> Vec<(String, Option<String>)> {
+        self.tab.state.borrow().frames.iter().map(|(id, frame)| (id.clone(), frame.parent.clone())).collect()
     }
 
     pub async fn close(&self) -> Result<()> {
@@ -349,8 +369,16 @@ impl Page {
     }
 
     pub async fn reload(&self, until: LoadState, deadline: Instant) -> Result<()> {
-        let before = self.tab.state.borrow().main().loader.clone();
-        self.send("Page.reload", json!({})).await?;
+        let before = loop {
+            let before = self.tab.state.borrow().main().loader.clone();
+            match self.send("Page.reload", json!({})).await {
+                // The page is about to be replaced by the next one, which can be reloaded.
+                Err(error) if error.message.contains("Not attached to an active page") && Instant::now() < deadline => {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                sent => break sent.map(|_| before)?,
+            }
+        };
         self.wait(
             deadline,
             || "the page did not finish reloading".into(),
@@ -389,7 +417,7 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
-        if until == LoadState::NetworkIdle {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             self.tab.follow_requests().await?;
         }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));

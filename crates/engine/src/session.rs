@@ -212,25 +212,43 @@ pub fn detached(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Starts a process that stays alive when this console or this SSH connection closes.
+/// Starts a process that stays alive when this console or this SSH connection closes. It has a console of its own that nobody
+/// sees: without one, Windows makes new ones for the programs it starts, which takes time.
 #[cfg(windows)]
 pub fn detached(command: &mut Command) -> io::Result<Child> {
+    use std::ffi::c_void;
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const ERROR_ACCESS_DENIED: i32 = 5;
     const HANDLE_FLAG_INHERIT: u32 = 1;
     unsafe extern "system" {
-        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
-        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessHandleCount(process: *mut c_void, count: *mut u32) -> i32;
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
     }
-    // Windows would hand it our own output too, and whoever reads that would wait for the session to end.
-    for which in [-10_i32, -11, -12] {
-        // SAFETY: only says that new processes do not get these. Rust makes copies for those that should.
-        unsafe { SetHandleInformation(GetStdHandle(which as u32), HANDLE_FLAG_INHERIT, 0) };
+    // Windows would hand it all that we were given, and whoever reads our output would wait for the session to end. That is not
+    // only what we write to: Windows PowerShell 5.1 gives us its own output too, beside the pipe it reads from us.
+    let mut left = 0;
+    // SAFETY: only counts our own handles.
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut left) };
+    // Handles are multiples of four.
+    for handle in (4..0x10_0000_usize).step_by(4).map(std::ptr::without_provenance_mut) {
+        if left == 0 {
+            break;
+        }
+        let mut flags = 0;
+        // SAFETY: only says that new processes do not get it. Rust makes copies of those that should.
+        unsafe {
+            if GetHandleInformation(handle, &raw mut flags) != 0 {
+                left -= 1;
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
     }
-    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
         // Some jobs let nobody leave, such as those around the steps of a GitHub runner. It ends with the job then.
         Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => command.creation_flags(flags).spawn(),
@@ -311,7 +329,7 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
         }
     }
     let _ = fs::remove_file(&address);
-    let_go(&engine).await;
+    end(&engine).await;
     Ok(())
 }
 
@@ -345,10 +363,11 @@ pub fn create_private(folder: &Path) -> io::Result<()> {
     builder.recursive(true).create(folder)
 }
 
-/// Cleans up after a kept test, unless a run is going on. Right after one the engine is busy for a moment.
-async fn let_go(engine: &Mutex<Engine>) {
+/// Ends what the engine keeps, unless a run is going on. Right after one the engine is busy for a moment.
+async fn end(engine: &Mutex<Engine>) {
     if let Ok(mut engine) = timeout(Duration::from_secs(1), engine.lock()).await {
         engine.let_go().await;
+        engine.end().await;
     }
 }
 
@@ -386,7 +405,9 @@ async fn answer(
             // Only a run that goes on hears this. It stops its servers before it gives the turn away.
             turn.halted.notify_waiters();
             let _taken = timeout(Duration::from_secs(8), turn.taken.lock()).await;
-            let_go(engine).await;
+            end(engine).await;
+            // Only the end of this process hangs up. Until then Windows lets nobody delete its folder.
+            std::mem::forget((reader, writer));
             return false;
         }
         Ok(None) | Err(_) => return true,

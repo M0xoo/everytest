@@ -9,6 +9,7 @@ mod builtins;
 mod cdp;
 mod clock;
 mod config;
+mod counting;
 mod coverage;
 mod date;
 mod declare;
@@ -74,7 +75,7 @@ use std::{
 };
 
 use everytest_language::Expr;
-use everytest_protocol::mask::Mask;
+use everytest_protocol::mask::{Mask, names_a_secret};
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -90,9 +91,9 @@ use fixtures::{Pool, Table, Tables};
 use journal::{Journal, Kind, draw};
 use line::Line;
 use modules::Modules;
-use steps::RunningTest;
+use steps::{Limit, RunningTest};
 use tracing::Tracers;
-use value::{Fields, Place, Scope, Stop, Value};
+use value::{Place, Scope, Stop, Value};
 
 /// How deep the functions of a test can call each other depends on this.
 const STACK: usize = 64 * 1024 * 1024;
@@ -122,6 +123,8 @@ struct World {
     tracers: Tracers,
     declaring: RefCell<Option<Rc<Suite>>>,
     test: RefCell<Option<Rc<RunningTest>>>,
+    /// What holds where the test's own limit does not.
+    limit: RefCell<Option<Rc<Limit>>>,
     /// What a hook has instead that runs when no test does.
     hook: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
@@ -132,6 +135,8 @@ struct World {
     /// The call whose answer the statement it is in does not use.
     unused: Cell<*const Expr>,
     is_answer_used: Cell<bool>,
+    /// What the tests want called when the worker ends.
+    at_exit: RefCell<Vec<Value>>,
 }
 
 impl World {
@@ -141,7 +146,8 @@ impl World {
         let mut mask = Mask::default();
         if let Value::Object(environment) = &self.environment {
             let fields = environment.fields.borrow();
-            let texts: Vec<_> = fields.iter().map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
+            let secrets = fields.iter().filter(|(name, _)| names_a_secret(name));
+            let texts: Vec<_> = secrets.map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
             mask.read_env(texts.iter().map(|(name, value)| (name, value)));
         }
         let mut shown = title.to_owned();
@@ -154,7 +160,7 @@ impl World {
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
         }
-        let environment = Value::object(Fields::new());
+        let environment = Value::Object(Rc::new(value::Object { ignores_case: cfg!(windows), ..value::Object::default() }));
         globals.declare(&"process".into(), process::process(&directory, environment.clone()));
         Rc::new(Self {
             directory,
@@ -176,6 +182,7 @@ impl World {
             tracers: Tracers::default(),
             declaring: RefCell::default(),
             test: RefCell::default(),
+            limit: RefCell::default(),
             hook: RefCell::default(),
             tables: RefCell::default(),
             table: RefCell::default(),
@@ -183,6 +190,7 @@ impl World {
             journal: RefCell::default(),
             unused: Cell::new(std::ptr::null()),
             is_answer_used: Cell::new(true),
+            at_exit: RefCell::default(),
         })
     }
 
@@ -205,6 +213,23 @@ impl World {
     /// An option of the running test.
     fn option(&self, name: &str) -> Value {
         self.table.borrow().as_ref().map(|table| Pool::option(table, name)).unwrap_or_default()
+    }
+
+    /// What `test.setTimeout()` does. Answers whether there is anything to limit.
+    fn set_limit(&self, time: Duration) -> bool {
+        if let Some(limit) = &*self.limit.borrow() {
+            limit.set(self, time);
+        } else if let Some(test) = self.test() {
+            test.set_limit(time);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// How long whatever is no part of a test may take.
+    fn general_limit(&self) -> Duration {
+        self.project.borrow().as_ref().map(|project| project.timeout).unwrap_or_default()
     }
 
     fn expect_timeout(&self) -> Option<f64> {
@@ -260,6 +285,8 @@ pub fn launch(
         let line = Line {
             plugins: Arc::clone(&plugins),
             worker: id,
+            console: console.clone(),
+            inbox: inbox.clone(),
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),

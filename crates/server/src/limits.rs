@@ -33,6 +33,8 @@ pub struct Limits {
     pub machines: Option<usize>,
     /// How many minutes one run may take.
     pub longest: u32,
+    /// How often a key may read in a minute.
+    pub requests: u32,
     /// For all accounts in a month, in dollars.
     pub budget: Option<f64>,
     /// Gets a message when most of the budget is used, and when all is.
@@ -41,7 +43,16 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { minutes: None, start_minutes: None, runs: None, machines: None, longest: 60, budget: None, tell: None }
+        Self {
+            minutes: None,
+            start_minutes: None,
+            runs: None,
+            machines: None,
+            longest: 60,
+            requests: 600,
+            budget: None,
+            tell: None,
+        }
     }
 }
 
@@ -162,11 +173,11 @@ pub struct Part {
 }
 
 impl Used {
-    /// Gives back what was set aside for a machine, and counts what it used.
-    pub fn end(&mut self, name: &str, seconds: u32, is_known: bool) {
+    /// Gives back what was set aside for a machine, and counts what it used: with who it was and for what, if it still `has_names`.
+    pub fn end(&mut self, name: &str, seconds: u32, has_names: bool) {
         let Some(held) = self.held.remove(name) else { return };
         self.seconds += seconds;
-        if !is_known || seconds == 0 {
+        if !has_names || seconds == 0 {
             return;
         }
         let is_same = |part: &&mut Part| {
@@ -199,6 +210,9 @@ pub struct Spent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Going {
     pub run: String,
+    /// A server before this one did not write it down.
+    #[serde(default)]
+    pub account: String,
     /// Where its account keeps what it used.
     pub used: String,
     /// In milliseconds since 1970.
@@ -209,6 +223,9 @@ pub struct Going {
     /// The most that it can cost.
     pub most: u64,
     pub is_on: bool,
+    /// What it is waited for, if its plugin says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// How often it did not start.
     pub failed: u32,
     /// Until when somebody else looks after it, in milliseconds since 1970. Whoever does may stop at any moment.

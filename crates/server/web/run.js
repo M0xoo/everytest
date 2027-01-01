@@ -66,8 +66,11 @@ export async function run(server, me, id) {
   } }, parts);
   const item = (test, says) => link({ test: test.id }, { 'data-test': test.id, class: isBad(test) && 'bad', title: `${name(test)}, ${place(test)}` }, () => pick(test),
     test.status === 'running' && isOn() ? h('i', { class: 'dot' }) : icon(isBad(test) ? 'cross' : test.status === 'passed' ? 'tick' : test.status === 'waiting' ? 'clock' : 'dash'),
-    h('span', {}, h('span', { class: 'name' }, test.titles.at(-1)), says && h('small', {}, says)));
+    h('span', {}, h('span', { class: 'name' }, test.titles.at(-1)), says && h('small', { title: says }, says)));
 
+  /** Says that nothing new comes, and by that what is here may be old. */
+  const lost = h('p', { class: 'lost', role: 'status' });
+  const isLost = is => { lost.textContent = is ? 'No connection to the server. Trying again.' : ''; };
   const summary = h('div', { class: 'sum' });
   const tests = h('nav', { class: 'tests', 'aria-label': 'Tests' });
   const find = h('input', { type: 'search', placeholder: 'Find a test', 'aria-label': 'Find a test', oninput: () => sift() });
@@ -107,7 +110,7 @@ export async function run(server, me, id) {
         about.duration !== undefined && h('li', {}, long(about.duration)), about.state === 'running' && h('li', { class: 'so-far', title: `Since ${hour(about.started)}` }, soFar()), about.state !== 'running' && h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, when(about.started)),
         /^https:\/\//.test(pull) && h('li', {}, away(pull, `Pull request ${pull.split('/').at(-1)}`))),
       isOn() && account.role && account.role !== 'viewer' && h('button', { class: 'button stop', onclick: () =>
-        sure(`Stop run ${about.number}?`, 'It ends now. What is here already stays.', 'Stop', async () => {
+        sure(`Stop run ${about.number}?`, 'What is here already stays. A command on somebody’s own computer ends within 15 seconds.', 'Stop', async () => {
           await ask(`${path}/stop`, { method: 'POST' });
           await refresh();
         }) }, 'Stop'),
@@ -279,7 +282,7 @@ export async function run(server, me, id) {
     draw();
   }
 
-  show(`Run ${about.number}`, h('header', { class: 'side of-run' }, h('div', { class: 'brand' }, h('a', { class: 'back', href: listLeft(account), 'aria-label': `Run ${about.number}, back to the runs` }, icon('left'), `Run ${about.number}`)), summary, finder, tests, last), main);
+  show(`Run ${about.number}`, h('header', { class: 'side of-run' }, h('div', { class: 'brand' }, h('a', { class: 'back', href: listLeft(account), 'aria-label': `Run ${about.number}, back to the runs` }, icon('left'), `Run ${about.number}`)), lost, summary, finder, tests, last), main);
   addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || $('dialog[open]')) return;
     if (event.target.closest('input:not([type=range]), select, textarea') || (event.key === ' ' && event.target.closest('button, a, summary'))) return;
@@ -291,6 +294,7 @@ export async function run(server, me, id) {
   draw();
   if (about.state === 'refused') return;
   setInterval(() => {
+    if (lost.textContent) return;
     grow?.();
     const far = $('.so-far', summary);
     if (far && far.textContent !== soFar()) far.textContent = soFar();
@@ -300,14 +304,14 @@ export async function run(server, me, id) {
   let later;
   const heard = () => { later ??= requestAnimationFrame(() => { later = undefined; isRead = true; draw(); }); };
   while (about.state === 'waiting') {
-    await refresh().catch(() => {});
+    await refresh().then(() => isLost(false), () => isLost(true));
     if (about.state === 'waiting') await new Promise(done => setTimeout(done, 3000));
   }
   if (about.state === 'refused') return;
   await follow(`/v1${path}/events`, recording, heard, !isOn(), async () => {
     await refresh();
     return !isOn();
-  });
+  }, isLost);
   isRead = true;
   draw();
 }

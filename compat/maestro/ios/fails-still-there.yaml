@@ -1,0 +1,7 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- assertVisible: "General"
+- extendedWaitUntil:
+    notVisible: "General"
+    timeout: 1500

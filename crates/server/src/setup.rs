@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{ENOUGH_ROOM, Error, Result, room_in};
 use tokio::{
     net::{TcpListener, lookup_host},
     time::timeout,
@@ -25,8 +25,6 @@ use crate::{
 };
 
 const PORT: u16 = 4300;
-/// With less than this, in bytes, the disk is full after a few runs with pictures.
-const ENOUGH_ROOM: u64 = 1 << 30;
 
 /// What is asked for if it is missing here.
 pub struct Answers {
@@ -239,30 +237,6 @@ fn is_enough(room: Option<u64>, directory: &Path) -> Result<()> {
     }
 }
 
-/// How many bytes are free, if this system says so.
-#[cfg(unix)]
-fn room_in(directory: &Path) -> Option<u64> {
-    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
-
-    let directory = CString::new(directory.as_os_str().as_bytes()).ok()?;
-    let mut found = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the path ends with a zero, and what is found is only read when the call has filled it in.
-    let found = unsafe {
-        if libc::statvfs(directory.as_ptr(), found.as_mut_ptr()) != 0 {
-            return None;
-        }
-        found.assume_init()
-    };
-    // Smaller numbers on a Mac than on Linux.
-    #[allow(clippy::useless_conversion)]
-    Some(u64::from(found.f_bavail) * u64::from(found.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn room_in(_: &Path) -> Option<u64> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,7 +265,5 @@ mod tests {
     fn says_when_the_disk_is_almost_full() {
         assert!(is_enough(Some(ENOUGH_ROOM), Path::new(".")).is_ok());
         assert!(is_enough(Some(300 << 20), Path::new(".")).unwrap_err().to_string().contains("only 300 MB"));
-        #[cfg(unix)]
-        assert!(room_in(Path::new(".")).is_some_and(|room| room > 0));
     }
 }

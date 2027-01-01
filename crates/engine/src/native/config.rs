@@ -74,6 +74,7 @@ pub struct Project {
     pub grep_invert: Patterns,
     pub dependencies: Vec<String>,
     pub teardown: Option<String>,
+    pub workers: Option<String>,
     pub retries: u32,
     /// How often to run every test.
     pub rounds: u32,
@@ -117,7 +118,8 @@ impl Patterns {
     pub fn from_option(option: &str, text: Option<&str>) -> Flow<Self> {
         let pattern = text.map(|text| {
             let failed = |error| Stop::error(format!("{option} \"{text}\" is not a regular expression: {error}"));
-            Regex::new(text.into(), "".into()).map(Rc::new).map_err(failed)
+            let (source, flags) = written(text).unwrap_or((text, "gi"));
+            Regex::new(source.into(), flags.into()).map(Rc::new).map_err(failed)
         });
         Ok(Self(pattern.transpose()?.into_iter().collect()))
     }
@@ -135,6 +137,12 @@ impl Patterns {
     }
 }
 
+/// The source and the flags of a regular expression that is written as `/source/i`.
+fn written(text: &str) -> Option<(&str, &str)> {
+    let (source, flags) = text.strip_prefix('/')?.rsplit_once('/')?;
+    flags.bytes().all(|flag| matches!(flag, b'g' | b'i')).then_some((source, flags))
+}
+
 fn first_of(values: [Value; 2]) -> Value {
     let [first, second] = values;
     if matches!(first, Value::Undefined) { second } else { first }
@@ -145,13 +153,25 @@ fn whole(value: &Value) -> Option<u32> {
 }
 
 fn merged(below: &Value, above: &Value) -> Fields {
-    let mut fields = Fields::new();
+    let mut fields = Fields::default();
     for value in [below, above] {
         if let Value::Object(object) = value {
             fields.extend(object.fields.borrow().clone());
         }
     }
     fields
+}
+
+/// The tsconfig that a config names for all files.
+pub fn tsconfig(config: &Value, root: &Path) -> Flow<Option<PathBuf>> {
+    match config.field("tsconfig") {
+        Value::Undefined => Ok(None),
+        Value::Text(name) => {
+            let file = root.join(name.to_string());
+            if file.exists() { Ok(Some(file)) } else { Err(Stop::error("config.tsconfig does not exist")) }
+        }
+        _ => Err(Stop::error("config.tsconfig must be a string")),
+    }
 }
 
 /// The config with what the command line replaces in it, for every project.
@@ -184,7 +204,7 @@ fn usual_address(config: &Value, environment: &Value) -> Fields {
         variables.fields.borrow_mut().insert(NAME.into(), address.as_str().into());
     }
     let given = environment.field(NAME);
-    if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
+    if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::default() }
 }
 
 /// The variables a server gets from the config, beside those it names. `NO_COLOR` is for servers, too, where Playwright gives
@@ -217,7 +237,7 @@ fn shutdown(given: &Value) -> Option<Json> {
 pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> {
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
-        _ => vec![Value::object(Fields::new())],
+        _ => vec![Value::object(Fields::default())],
     };
     let servers = match config.field("webServer") {
         Value::List(servers) => servers.borrow().clone(),
@@ -263,6 +283,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             grep_invert: Patterns::read(&either("grepInvert"))?,
             dependencies: texts(project.field("dependencies")),
             teardown: project.field("teardown").as_text().map(ToString::to_string),
+            workers: workers(project),
             retries: whole(&either("retries")).unwrap_or(0),
             rounds: whole(&either("repeatEach")).unwrap_or(1),
             timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
@@ -270,7 +291,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             expect_timeout: expect.get("timeout").and_then(Value::as_number).unwrap_or(5000.0),
             expect,
             output_dir: path(either("outputDir"), "test-results"),
-            metadata: first_of([either("metadata"), Value::object(Fields::new())]),
+            metadata: first_of([either("metadata"), Value::object(Fields::default())]),
             options: Value::object(options),
         }))
     });
@@ -307,7 +328,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     };
     Ok(Config {
         root: root.to_owned(),
-        workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
+        workers: workers(config),
         forbid_only: config.field("forbidOnly").is_true(),
         max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
         shard: config.field("shard").to_json().and_then(|shard| serde_json::from_value(shard).ok()),
@@ -324,6 +345,11 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     })
 }
 
+/// How many workers a config or one of its projects asks for.
+fn workers(asking: &Value) -> Option<String> {
+    Some(asking.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text())
+}
+
 impl Config {
     /// What the engine has to know about it.
     pub fn announce(&self) -> worker::Config {
@@ -333,6 +359,7 @@ impl Config {
                 name: project.name.clone(),
                 dependencies: project.dependencies.clone(),
                 teardown: project.teardown.clone(),
+                workers: project.workers.clone(),
                 browser: browser.as_text().map_or("chromium", |browser| browser).to_owned(),
             }
         });
@@ -350,6 +377,7 @@ impl Config {
             plugins: self.plugins.clone(),
             formats: self.value.field("formats").to_json().unwrap_or_default(),
             secrets: self.value.field("secrets").to_json().unwrap_or_default(),
+            studio: self.value.field("studio").to_json().unwrap_or_default(),
             described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),

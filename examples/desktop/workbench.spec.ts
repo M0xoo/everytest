@@ -35,6 +35,13 @@ test('sorts a table and chooses from it', async ({ desktop }) => {
   await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 150');
 });
 
+test('checks a box in one row of many', async ({ desktop }) => {
+  await desktop.getByRole('checkbox', { name: 'Pack Tool 3', exact: true }).click();
+  await expect(desktop.getByTestId('status')).toHaveText('Packed Tool 3');
+  await expect(desktop.getByRole('checkbox', { name: 'Pack Tool 3', exact: true })).toBeChecked();
+  await expect(desktop.getByRole('checkbox', { name: 'Pack Tool 2', exact: true })).not.toBeChecked();
+});
+
 test('opens a branch of a tree', async ({ desktop }) => {
   const tree = desktop.getByTestId('folders');
   await expect(tree.getByText('Nails')).toHaveCount(0);
@@ -56,6 +63,14 @@ test('uses web content', async ({ desktop }) => {
   await expect(page.getByText('Ordered for Ada')).toBeHidden();
   await page.getByRole('textbox', { name: 'Customer' }).type(' B');
   await expect(page.getByRole('textbox', { name: 'Customer' })).toHaveValue('Ada B');
+});
+
+test('clicks a field of web content that does something then', async ({ desktop }) => {
+  const page = desktop.getByRole('document');
+  await page.getByRole('textbox', { name: 'Customer' }).click();
+  await expect(page.getByText('Who is it for?')).toBeVisible();
+  await desktop.type('Ada');
+  await expect(page.getByRole('textbox', { name: 'Customer' })).toHaveValue('Ada');
 });
 
 test('copies and pastes without the clipboard of the computer', async ({ desktop }) => {

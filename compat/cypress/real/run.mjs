@@ -120,9 +120,11 @@ async function run(tool, name) {
   const got = [...events.values()].map(({ at, all }) => [at, ...all.map((what) => what.join(' '))]);
   writeFileSync(join(output, `${name}.effect.json`), effect.map((one) => JSON.stringify(one)).join('\n'));
   if (got.length) writeFileSync(join(output, `${name}.events.json`), JSON.stringify(got, null, 1));
-  for (const line of text.split('\n').filter((one) => /is tried again|\(failed\)/.test(one))) console.log(`${name}: ${line.trim()}`);
+  for (const line of text.split('\n').filter((one) => one.includes('(failed)'))) console.log(`${name}: ${line.trim()}`);
   const count = (state) => Object.values(tests).filter(([one]) => one === state).length;
-  console.log(`${name}: ${seconds.toFixed(1)} s, exit code ${code}, ${count('passed')} passed, ${count('failed')} failed, ${count('left out')} left out, ${effect.length} requests that change something`);
+  // The reporter of Cypress leaves out the tries before the last one, but each took a picture.
+  const again = tool === 'cypress' ? Math.max(0, (text.match(/\(failed\)\.png/g)?.length ?? 0) - count('failed')) : Object.values(tests).filter(([state, tries]) => state === 'passed' && tries).length;
+  console.log(`${name}: ${seconds.toFixed(1)} s, exit code ${code}, ${count('passed')} passed (${again} not at the first try), ${count('failed')} failed, ${count('left out')} left out, ${effect.length} requests that change something`);
   return { seconds, tests, effect, app, got, waited: between.state.waited };
 }
 

@@ -119,7 +119,7 @@ pub fn flow(documents: &[Node], name: &str, folder: &Path, free: &[String]) -> O
     }
     writer.out.line(top, "const $env0 = { ...$outer };");
     writer.define(env);
-    writer.out.line(app.at, &format!("const $flow = $maestro.flow({});", value(app)));
+    writer.out.line(app.at, &format!("const $flow = $maestro.flow({}, {});", value(app), quoted(&folder.to_string_lossy())));
     writer.out.line(top, "await $flow.run(async () => {");
     writer.commands(config.get("onFlowStart"))?;
     writer.out.line(top, "}, async () => {");
@@ -131,13 +131,21 @@ pub fn flow(documents: &[Node], name: &str, folder: &Path, free: &[String]) -> O
     let title = config.get("name").and_then(Node::text).unwrap_or(name);
     let tags = config.get("tags").map(Node::items).unwrap_or_default().iter().filter_map(Node::text);
     let tags: Vec<_> = tags.map(|tag| quoted(&format!("@{}", tag.trim_start_matches('@')))).collect();
+    let properties = config.get("properties").map(Node::entries).unwrap_or_default().iter();
+    let properties: Vec<_> = properties
+        .filter_map(|(name, value)| Some(format!("{{ type: {}, description: {} }}", quoted(name.text()?), quoted(value.text()?))))
+        .collect();
     writer.out.line(
         top,
         &format!(
-            "export const declare = () => {{ $test.use($options); const $about = {{ tag: [{}] }}; \
-             if ($platform === \"ios\") $test({title}, $about, async ({{ ios }}) => run($begin(ios), $variables({file}))); \
-             else $test({title}, $about, async ({{ android }}) => run($begin(android), $variables({file}))); }};",
+            "export const declare = () => {{ const $platform = $platformFor({is_web}); $test.use($options($platform)); \
+             const $about = {{ tag: [{}], annotation: [{}] }}; \
+             if ($platform === \"ios\") $test({title}, $about, async ({{ ios }}) => run($begin(ios, $platform), $variables({file}))); \
+             else if ($platform === \"web\") $test({title}, $about, async ({{ web }}) => run($begin(web, $platform), $variables({file}))); \
+             else $test({title}, $about, async ({{ android }}) => run($begin(android, $platform), $variables({file}))); }};",
             tags.join(", "),
+            properties.join(", "),
+            is_web = config.get("url").is_some() || app.text().is_some_and(|app| app.starts_with("http")),
             title = quoted(title),
             file = quoted(name),
         ),
@@ -145,7 +153,7 @@ pub fn flow(documents: &[Node], name: &str, folder: &Path, free: &[String]) -> O
     writer.out.line(
         top,
         &format!(
-            "import {{ begin as $begin, options as $options, platform as $platform, test as $test, variables as $variables }} from {};",
+            "import {{ begin as $begin, options as $options, platformFor as $platformFor, test as $test, variables as $variables }} from {};",
             quoted(COMMANDS)
         ),
     );
@@ -221,6 +229,9 @@ impl Writer<'_> {
                 }
             }
             known if KNOWN.contains(&known) => {
+                if known == "addMedia" {
+                    self.media(item, given)?;
+                }
                 self.out.line(item.at, &format!("await $flow.do({}, () => ({}));", quoted(name), value(given)));
                 return Ok(());
             }
@@ -284,6 +295,27 @@ impl Writer<'_> {
     fn env(&self, given: &Node) -> String {
         let own = given.get("env").map(|env| object(env.entries().iter())).unwrap_or_else(|| "{}".to_owned());
         format!("{{ ...$env{}, ...{own} }}", self.depth)
+    }
+
+    /// Finds pictures and videos that are not there, or that no phone takes.
+    fn media(&self, item: &Node, given: &Node) -> Outcome {
+        const KINDS: &[&str] = &["gif", "jpeg", "jpg", "mp4", "png"];
+        let files = given.get("files").unwrap_or(given);
+        if files.items().is_empty() {
+            return Err(item.error("addMedia needs a list of files"));
+        }
+        for (node, file) in files.items().iter().filter_map(|file| Some((file, file.text()?))) {
+            if file.contains("${") {
+                continue;
+            }
+            if !self.folder.join(file).is_file() {
+                return Err(node.error(format!("there is no file {file}")));
+            }
+            if !file.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&kind)) {
+                return Err(node.error(format!("{file} is none of {}", KINDS.join(", "))));
+            }
+        }
+        Ok(())
     }
 
     fn file(&mut self, item: &Node, kind: &str, file: &str) -> Outcome<String> {

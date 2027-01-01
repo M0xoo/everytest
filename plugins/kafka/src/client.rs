@@ -237,7 +237,14 @@ impl Client {
     }
 
     /// The messages from `next` on. If there are none, it waits for one, but not longer than `limit`.
-    pub async fn fetch(&self, leader: &str, topic: &str, partition: i32, next: i64, limit: Duration) -> Result<Vec<Record>> {
+    pub async fn fetch(
+        &self,
+        leader: &str,
+        topic: &str,
+        partition: i32,
+        next: i64,
+        limit: Duration,
+    ) -> Result<(Vec<Record>, i64)> {
         let wanted =
             FetchPartition::default().with_partition(partition).with_fetch_offset(next).with_partition_max_bytes(MOST_BYTES);
         let wanted = FetchTopic::default().with_topic(named(topic)).with_partitions(vec![wanted]);
@@ -251,16 +258,18 @@ impl Client {
         let answer = self.ask(leader, 10, &request, limit + CONNECTS_WITHIN).await?;
         good(answer.error_code, None)?;
         let mut found = Vec::new();
+        let mut after = next;
         for partition in answer.responses.iter().flat_map(|topic| &topic.partitions) {
             good(partition.error_code, None)?;
             let mut batches = partition.records.clone().unwrap_or_default();
             while let Some(mut batch) = first_batch(&mut batches) {
+                after = after.max(end_of(&batch).unwrap_or(next));
                 found.extend(RecordBatchDecoder::decode(&mut batch).map_err(failed)?.records);
             }
         }
         // A batch comes as a whole, also if it began earlier.
         found.retain(|record| record.offset >= next);
-        Ok(found)
+        Ok((found, after))
     }
 }
 
@@ -269,6 +278,13 @@ fn first_batch(batches: &mut Bytes) -> Option<Bytes> {
     let length = batches.get(8..12)?.try_into().ok().map(i32::from_be_bytes)?;
     let length = 12 + usize::try_from(length).ok()?;
     (length <= batches.len()).then(|| batches.split_to(length))
+}
+
+/// Where the batch after this one begins. Not all that was in a batch is still there: Kafka clears old messages away.
+fn end_of(batch: &[u8]) -> Option<i64> {
+    let first = i64::from_be_bytes(batch.get(..8)?.try_into().ok()?);
+    let last = i32::from_be_bytes(batch.get(23..27)?.try_into().ok()?);
+    Some(first + i64::from(last) + 1)
 }
 
 #[cfg(test)]
@@ -282,5 +298,11 @@ mod tests {
         assert_eq!(first_batch(&mut batches).map(|batch| batch.len()), Some(15));
         assert_eq!(first_batch(&mut batches).map(|batch| batch.len()), Some(17));
         assert_eq!(first_batch(&mut batches), None);
+    }
+
+    #[test]
+    fn a_batch_ends_where_it_ended_before_messages_were_cleared_away() {
+        let batch = [&5_i64.to_be_bytes()[..], &[0; 15], &3_i32.to_be_bytes()].concat();
+        assert_eq!(end_of(&batch), Some(9));
     }
 }

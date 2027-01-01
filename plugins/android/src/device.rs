@@ -155,7 +155,7 @@ impl Device {
     }
 
     /// Asks the helper, which is started when there is none.
-    async fn ask(&self, message: Value) -> Result<Value> {
+    pub async fn ask(&self, message: Value) -> Result<Value> {
         let mut helper = self.helper.lock().await;
         let mut running = match helper.take() {
             Some(running) => running,
@@ -169,6 +169,11 @@ impl Device {
             Some(error) => Err(PluginError::internal(error)),
             None => Ok(answer["ok"].take()),
         }
+    }
+
+    /// Returns once the gallery knows the picture or video at `path`.
+    pub async fn show_in_gallery(&self, path: &str) -> Result<()> {
+        self.ask(json!({ "do": "scan", "path": path })).await.map(drop)
     }
 
     /// Starts the helper, once another run that has nothing to do has let go of the device.
@@ -281,6 +286,17 @@ impl Device {
     }
 
     /// Installs an app unless the device has exactly that, and answers its package.
+    /// Has [`install`](Self::install) look again when someone else may have removed the app.
+    pub async fn look_again(&self, file: &Path) -> Result<()> {
+        let mut installed = self.installed.lock().await;
+        if let Some((package, _)) = installed.get(file)
+            && self.adb.run(&format!("pm path {package}")).await?.code != 0
+        {
+            installed.remove(file);
+        }
+        Ok(())
+    }
+
     pub async fn install(&self, file: &Path) -> Result<String> {
         let content = tokio::fs::read(file).await;
         let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
@@ -373,6 +389,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, elements: &mut Vec<El
         is_editable: is('t'),
         is_secret: is('p'),
         is_scrollable: is('r'),
+        ..Element::default()
     });
     for child in told["children"].as_array().into_iter().flatten() {
         add(child, window, Some(index), elements);
@@ -412,6 +429,9 @@ fn screen(told: &Value) -> Screen {
 }
 
 impl Driver for Device {
+    /// Quicker than a person, but as far: the finger rests before it is lifted.
+    const SCROLLS_IN: Duration = Duration::from_millis(80);
+
     async fn look(&self) -> Result<Screen> {
         let mut tries = 0;
         loop {
@@ -466,7 +486,7 @@ impl Driver for Device {
         }
         // There are no keys for some of it.
         let screen = self.look().await?;
-        let before = screen.elements.iter().find(|element| element.is_focused).map(|field| field.text.clone());
+        let before = screen.focused().map(|field| field.text.clone());
         self.set_text(&(before.unwrap_or_default() + text)).await
     }
 

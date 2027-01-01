@@ -1,4 +1,5 @@
 // Every example is run, or at least read where it needs a phone.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,11 +8,12 @@ import { CATALOG, FILES, SKILL, blocks, expect, read, steady, test } from './doc
 /** What needs a phone, or an app that only its author has. */
 const PHONES = /\b(androidOptions|iosOptions|desktopOptions)\b/;
 /** What a config names plugins for, and what `plugin new` calls it. */
-const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', reporter: 'report' };
+const KINDS = { plugins: 'fixture', formats: 'format', secrets: 'secrets', reporter: 'report', studio: 'studio' };
 const at = ({ file, line }) => `${file}:${line}`;
 
 for (const file of FILES) {
-  const all = blocks(file).filter((block) => block.lang === 'ts');
+  // Those of Cypress have a test of their own.
+  const all = blocks(file).filter((block) => block.lang === 'ts' && file !== 'site/docs/cypress.md');
   const named = all.filter((block) => block.name);
   // What tests need next to them, such as a schema.
   const files = blocks(file).filter(({ lang }) => lang === 'sql');
@@ -41,7 +43,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron/.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron|'powershell'/.test(code);
       const [, key, plugin] = (isConfig && /^ {2}(\w+): .*'(\.\/tools\/[\w-]+\.mjs)'/m.exec(code)) || [];
       if (plugin) {
         expect((await shop.run(['everytest', 'plugin', 'new', KINDS[key], plugin])).exitCode).toBe(0);
@@ -54,6 +56,27 @@ for (const file of FILES) {
     });
   }
 }
+
+test('the project of Cypress runs, with the options that the docs name', async ({ shop }) => {
+  const file = 'site/docs/cypress.md';
+  for (const { name, code } of blocks(file).filter(({ name }) => name)) shop.write(name, code);
+  shop.write('package.json', '{ "devDependencies": { "cypress": "16.7.0" } }');
+  const server = spawn('node', ['server.mjs'], { cwd: shop.folder, env: { ...process.env, PORT: shop.port }, stdio: 'ignore' });
+  try {
+    await expect.poll(() => fetch(`http://localhost:${shop.port}/`).then(({ ok }) => ok, () => false)).toBe(true);
+    for (const options of [[], ['--spec', 'cypress/e2e/cart*', '--env', 'stage=test', '--config', 'retries=2']]) {
+      const { exitCode, said } = await shop.check(...options);
+      expect(said).toMatch(/^ {2}1 passed/m);
+      expect(exitCode).toBe(0);
+    }
+    const missing = await shop.check('--spec', 'cypress/e2e/other/*');
+    expect(missing.exitCode).toBe(1);
+  } finally {
+    server.kill();
+  }
+  const [, count, names] = read(file).match(/These (\d+) do the same here: (.*)/)!;
+  expect(names.match(/`--[a-z\d-]+`/g)).toHaveLength(Number(count));
+});
 
 test('a missing row looks as the docs show it', async ({ shop }) => {
   shop.write('it.spec.ts', `import { test, expect } from 'everytest';
@@ -111,13 +134,13 @@ test('places an order', async ({ page }) => {
 
 for (const file of FILES) {
   const lines = blocks(file).filter((block) => block.lang === 'sh').flatMap((block) => block.code.split('\n'));
-  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test|profile)\b/.test(line));
+  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test|profile|appium)\b/.test(line));
   if (commands.length > 0) {
     test(`the commands of ${file}`, async ({ shop }) => {
       shop.write('it.spec.ts', "import { test } from 'everytest'; test('it', () => {});");
       const known = (await shop.run(['everytest', '--help'])).said;
       for (const command of commands) {
-        const given = command.match(/everytest ((?:check|stop|mcp|test|profile)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
+        const given = command.match(/everytest ((?:check|stop|mcp|test|profile|appium)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
         if (given[0] === 'profile') {
@@ -125,6 +148,8 @@ for (const file of FILES) {
           await shop.run(['cp', '.everytest/last-run.json', 'before.json']);
           expect((await shop.run(['everytest', ...given])).exitCode, command).toBe(0);
         }
+        // `--ui` opens a window: selftest/core has a stand-in for it.
+        if (given.includes('--ui')) continue;
         // `--on` needs a machine: selftest/remote has one.
         if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed') || given.includes('--on')) continue;
         const { exitCode, said } = await shop.run(['everytest', ...given, '--list', '--pass-with-no-tests'].filter((word, i, all) => all.indexOf(word) === i));
@@ -137,13 +162,14 @@ for (const file of FILES) {
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
   let help = '';
-  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile'], ['prove'], ['case'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
+  for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['cloud', 'runs'], ['cloud', 'run'], ['cloud', 'wait'], ['cloud', 'stop'], ['profile'], ['prove'], ['case'], ['fix'], ['server', 'setup'], ['server', 'link'], ['server', 'backup'], ['server', 'restore'], ['appium']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--mail-from', '--mail-rcpt', '--upload-file', '--detach'];
+  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--only-shell', '--no-install', '--repo', '--port', '--strip-components', '--mail-from', '--mail-rcpt', '--upload-file', '--detach', '--permission-mode', '--max-budget-usd', '--mcp-config', '--allowed', '--append', '--groups'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
-    const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));
+    const own = file === 'site/docs/cypress.md' ? read('crates/cli/src/cypress.rs').match(/(?<![\w-])--[a-z][a-z-]*/g)! : [];
+    const wrong = said.filter((option) => !known.has(option) && !own.includes(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));
     expect(wrong, file).toEqual([]);
   }
   // `everytest profile` has a `--trace` of its own.

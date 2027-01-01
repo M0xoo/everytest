@@ -1,0 +1,14 @@
+appId: com.android.settings
+---
+- setPermissions:
+    appId: com.android.settings
+    permissions:
+      all: allow
+- launchApp:
+    permissions:
+      all: deny
+    arguments:
+      name: Ada
+      times: 3
+      isNew: true
+- assertVisible: "Network & internet"

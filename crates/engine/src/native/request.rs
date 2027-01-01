@@ -11,6 +11,8 @@ use std::{
 
 use everytest_language::Name;
 use everytest_protocol::phase;
+#[cfg(target_os = "linux")]
+use reqwest::Certificate;
 use reqwest::{Client, Method, NoProxy, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,7 +21,7 @@ use url::Url;
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local, read},
     browser::Context,
     journal::perform,
     steps::{record, spend},
@@ -203,23 +205,36 @@ impl Clients {
         if let Some(client) = self.known.borrow().get(&key) {
             return Ok(client.clone());
         }
-        let mut client =
-            Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
-        // Zero would be forever.
-        client = if idle.is_zero() { client.pool_max_idle_per_host(0) } else { client.pool_idle_timeout(idle) };
-        if is_plain {
-            client = client.tls_certs_only([]);
-        }
-        if !proxy.is_nothing() {
-            let [server, bypass, username, password] =
-                ["server", "bypass", "username", "password"].map(|name| proxy.field(name).as_text().cloned());
-            let mut proxy = reqwest::Proxy::all(&*server.unwrap_or_default()).map_err(failed)?;
-            if let Some(username) = username {
-                proxy = proxy.basic_auth(&username, &password.unwrap_or_default());
+        let make = || {
+            let mut client =
+                Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
+            // Zero would be forever.
+            client = if idle.is_zero() { client.pool_max_idle_per_host(0) } else { client.pool_idle_timeout(idle) };
+            if is_plain {
+                client = client.tls_certs_only([]);
             }
-            client = client.proxy(proxy.no_proxy(bypass.and_then(|bypass| NoProxy::from_string(&bypass))));
-        }
-        let client = client.build().map_err(failed)?;
+            if !proxy.is_nothing() {
+                let [server, bypass, username, password] =
+                    ["server", "bypass", "username", "password"].map(|name| proxy.field(name).as_text().cloned());
+                let mut proxy = reqwest::Proxy::all(&*server.unwrap_or_default()).map_err(failed)?;
+                if let Some(username) = username {
+                    proxy = proxy.basic_auth(&username, &password.unwrap_or_default());
+                }
+                client = client.proxy(proxy.no_proxy(bypass.and_then(|bypass| NoProxy::from_string(&bypass))));
+            }
+            Ok(client)
+        };
+        let client = make()?.build();
+        // A small container has no certificates. Like Node, EveryTest then takes those that Mozilla trusts.
+        #[cfg(target_os = "linux")]
+        let client = match client {
+            Err(_) => {
+                let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|root| Certificate::from_der(root).ok());
+                make()?.tls_certs_only(roots).build()
+            }
+            made => made,
+        };
+        let client = client.map_err(failed)?;
         self.known.borrow_mut().insert(key, client.clone());
         Ok(client)
     }
@@ -293,10 +308,18 @@ fn decompress(encoding: Option<&str>, body: Vec<u8>) -> std::io::Result<Vec<u8>>
 type Body = Option<(String, Vec<u8>)>;
 
 /// The body of a request, and what type it is unless the headers say so.
-fn encode_body(options: &Value, headers: &Headers) -> Flow<Body> {
+async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> Flow<Body> {
     let [data, form, multipart] = ["data", "form", "multipart"].map(|name| options.field(name));
     if [&data, &form, &multipart].iter().filter(|body| !matches!(body, Value::Undefined)).count() > 1 {
         return Err(Stop::error("only one of \"data\", \"form\" and \"multipart\" can be given"));
+    }
+    for (name, form) in [("form", &form), ("multipart", &multipart)] {
+        if let Some(remote) = form.as_host::<Remote>() {
+            let encoded = remote.form(world, name).await?;
+            read(world, std::slice::from_ref(&encoded)).await?;
+            let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default();
+            return Ok(Some((encoded.field("type").to_text(), body)));
+        }
     }
     for body in [&data, &form, &multipart] {
         only_local(body, "sending")?;
@@ -312,7 +335,7 @@ fn encode_body(options: &Value, headers: &Headers) -> Flow<Body> {
         return Ok(Some(encode_parts(&parts.fields.borrow())));
     }
     if let Some(bytes) = data.as_host::<Bytes>() {
-        return Ok(Some((binary(), bytes.0.clone())));
+        return Ok(Some((binary(), bytes.content().clone())));
     }
     let json = |value: &Value| value.to_json().unwrap_or_default().to_string().into_bytes();
     Ok(match &data {
@@ -339,7 +362,7 @@ fn encode_parts(parts: &Fields) -> (String, Vec<u8>) {
             body.extend(
                 format!("; filename=\"{}\"\r\nContent-Type: {kind}\r\n\r\n", quoted(&value.field("name").to_text())).bytes(),
             );
-            body.extend(&content.0);
+            body.extend(content.content().iter());
         } else {
             body.extend(format!("\r\n\r\n{}", value.to_text()).bytes());
         }
@@ -448,7 +471,7 @@ impl Requests {
         Some(format!("Basic {}", web::to_base64(pair.as_bytes())))
     }
 
-    async fn send(&self, world: &World, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
+    async fn send(&self, world: &Rc<World>, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
         if self.is_disposed.get() {
             return Err(Stop::error("the request context has been disposed"));
         }
@@ -469,7 +492,7 @@ impl Requests {
         }
         headers.add(self.options.get("extraHTTPHeaders").unwrap_or(&Value::Undefined));
         headers.add(&options.field("headers"));
-        let mut body = encode_body(options, &headers)?;
+        let mut body = encode_body(world, options, &headers).await?;
         if let Some((kind, _)) = &body
             && headers.get("content-type").is_none()
         {
@@ -726,11 +749,6 @@ pub fn cookie_pairs(header: &str) -> impl Iterator<Item = (&str, &str)> {
     header.split(';').filter_map(|pair| pair.trim().split_once('='))
 }
 
-pub fn parse_body(body: &[u8]) -> Flow<Value> {
-    let parsed = serde_json::from_slice(body).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-    Ok(Value::from_json(&parsed))
-}
-
 impl Host for ApiResponse {
     fn kind(&self) -> &'static str {
         "response"
@@ -742,7 +760,7 @@ impl Host for ApiResponse {
             "body" | "text" | "json" if self.is_disposed.get() => Err(Stop::error("the response has been disposed")),
             "body" => Ok(Bytes::value(answer.body.clone())),
             "text" => Ok(String::from_utf8_lossy(&answer.body).into_owned().into()),
-            "json" => parse_body(&answer.body),
+            "json" => Value::parse(&answer.body),
             "ok" => Ok(answer.is_ok().into()),
             "status" => Ok(f64::from(answer.status).into()),
             "statusText" => Ok(answer.reason.as_str().into()),

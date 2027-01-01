@@ -100,6 +100,8 @@ pub struct Aimed<'a> {
     pub force: bool,
     pub enabled: bool,
     pub press: bool,
+    /// Whether the test ran a script of its own since the last time.
+    pub after_script: bool,
 }
 
 /// Elements to run something on.

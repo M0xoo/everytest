@@ -1,19 +1,32 @@
 package everytest;
 
+import android.app.ActivityManager;
 import android.app.UiAutomation;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.AttributionSource;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
+import android.text.Spanned;
+import android.text.style.ClickableSpan;
 import android.util.Base64;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
@@ -25,7 +38,12 @@ import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -34,9 +52,13 @@ public final class Device {
     private static final int PREFETCH =
             AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID | AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE;
 
+    /** What the system knows an element by, for as long as it is there. */
+    private static final Method SOURCE = source();
+
     private final UiAutomation automation;
     private final Object changed = new Object();
     private long changes = 0;
+    private long changedAt = SystemClock.uptimeMillis();
 
     private Device(UiAutomation automation) {
         this.automation = automation;
@@ -49,6 +71,7 @@ public final class Device {
         automation.setOnAccessibilityEventListener(event -> {
             synchronized (changed) {
                 changes++;
+                changedAt = SystemClock.uptimeMillis();
                 changed.notifyAll();
             }
         });
@@ -87,24 +110,43 @@ public final class Device {
         return automation;
     }
 
+    private static Method source() {
+        try {
+            return AccessibilityNodeInfo.class.getMethod("getSourceNodeId");
+        } catch (NoSuchMethodException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
     private Object answer(JSONObject asked) throws Exception {
         switch (asked.getString("do")) {
             case "look":
-                return look();
+                return look(asked);
             case "wait":
                 return await(asked.getLong("since"), asked.getLong("limit"));
             case "touch":
                 return touch(asked.getJSONArray("path"), asked.getLong("held"));
+            case "pointers":
+                return isMoved(asked.optJSONObject("on")) ? "moved" : pointers(asked.getJSONArray("events"));
             case "key":
                 return key(asked.getInt("code"), asked.optInt("meta"));
             case "type":
                 return type(asked.getString("text"));
             case "fill":
                 return fill(asked.getString("text"));
+            case "set":
+                return set(known.get(asked.getString("key")), asked.getString("text"));
             case "about":
                 return about(asked.getString("path"));
+            case "copy":
+                clipboard().setPrimaryClip(ClipData.newPlainText(asked.getString("label"), asked.getString("text")));
+                return true;
+            case "copied":
+                return copied();
             case "picture":
-                return picture();
+                return picture(asked.optJSONArray("box"));
+            case "scan":
+                return scan(asked.getString("path"));
             default:
                 throw new IllegalArgumentException("unknown request");
         }
@@ -124,6 +166,24 @@ public final class Device {
         }
     }
 
+    /**
+     * Whether nothing has changed for `quiet`, once that is so or `limit` is over. What was done `ago` counts as a change: a slow app
+     * says nothing for a while.
+     */
+    private boolean idle(long quiet, long limit, long ago) throws InterruptedException {
+        long begin = SystemClock.uptimeMillis();
+        long end = begin + limit;
+        synchronized (changed) {
+            while (true) {
+                long now = SystemClock.uptimeMillis();
+                long left = Math.max(changedAt, begin - ago) + quiet - now;
+                if (left <= 0) return true;
+                if (now >= end) return false;
+                changed.wait(Math.min(left, end - now));
+            }
+        }
+    }
+
     // --- what is there ---
 
     /** Apps that go deeper than this have lost themselves. */
@@ -132,8 +192,19 @@ public final class Device {
     /** How many elements of a window did not answer. */
     private int lost;
 
-    private JSONObject look() throws Exception {
+    /** Whether to tell everything, for clients that ask for what tests here do not. */
+    private boolean tellsAll;
+
+    /** What was told last, by its key. */
+    private final Map<String, AccessibilityNodeInfo> known = new HashMap<>();
+    private long lookedAt;
+
+    private JSONObject look(JSONObject asked) throws Exception {
+        boolean all = asked.optBoolean("all");
+        boolean isQuiet = asked.has("quiet") && idle(asked.getLong("quiet"), asked.getLong("limit"), asked.optLong("ago", Long.MAX_VALUE));
         long since = changes();
+        tellsAll = all;
+        known.clear();
         if (Build.VERSION.SDK_INT >= 34) automation.clearCache();
         JSONArray windows = new JSONArray();
         for (AccessibilityWindowInfo window : automation.getWindows()) {
@@ -153,7 +224,33 @@ public final class Device {
             if (root != null) told.put("root", describe(root, isKeyboard ? DEEPEST : 0));
             windows.put(told.put("lost", lost));
         }
-        return new JSONObject().put("changes", since).put("windows", windows);
+        JSONObject told = new JSONObject().put("changes", since).put("windows", windows);
+        if (all) {
+            told.put("quiet", isQuiet);
+            Class<?> displays = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object manager = displays.getMethod("getInstance").invoke(null);
+            Display display = (Display) displays.getMethod("getRealDisplay", int.class).invoke(manager, Display.DEFAULT_DISPLAY);
+            Point size = new Point();
+            display.getRealSize(size);
+            Point free = new Point();
+            display.getSize(free);
+            told.put("display", new JSONArray().put(size.x).put(size.y).put(display.getRotation()).put(free.x).put(free.y));
+        }
+        lookedAt = SystemClock.uptimeMillis();
+        return told;
+    }
+
+    /** Whether an element is not where it was when it was told. What moves is somewhere else after two frames. */
+    private boolean isMoved(JSONObject on) throws Exception {
+        if (on == null) return false;
+        long wait = lookedAt + 34 - SystemClock.uptimeMillis();
+        if (wait > 0) SystemClock.sleep(wait);
+        AccessibilityNodeInfo node = known.get(on.getString("key"));
+        if (node == null || !node.refresh()) return true;
+        Rect box = new Rect();
+        node.getBoundsInScreen(box);
+        JSONArray was = on.getJSONArray("box");
+        return !box.equals(new Rect(was.getInt(0), was.getInt(1), was.getInt(2), was.getInt(3)));
     }
 
     private JSONObject describe(AccessibilityNodeInfo node, int depth) throws Exception {
@@ -185,6 +282,17 @@ public final class Device {
         if (node.isScrollable()) is.append('r');
         if (node.isShowingHintText()) is.append('h');
         if (Build.VERSION.SDK_INT >= 28 && node.isHeading()) is.append('H');
+        if (tellsAll) {
+            if (node.isFocusable()) is.append('F');
+            if (node.isLongClickable()) is.append('l');
+            if (node.isImportantForAccessibility()) is.append('i');
+            if (node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)) is.append('>');
+            if (node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)) is.append('<');
+            String key = node.getWindowId() + ":" + Long.toHexString((Long) SOURCE.invoke(node));
+            known.put(key, node);
+            told.put("key", key);
+            told.put("more", more(node));
+        }
         told.put("is", is.toString());
         JSONArray children = new JSONArray();
         for (int index = 0; depth < DEEPEST && index < node.getChildCount(); index++) {
@@ -196,6 +304,42 @@ public final class Device {
         return told;
     }
 
+    /** What only tests written for Appium ask for, under the names that they use. */
+    private static JSONObject more(AccessibilityNodeInfo node) throws Exception {
+        JSONObject told = new JSONObject();
+        told.put("a11y-focused", String.valueOf(node.isAccessibilityFocused()));
+        told.put("content-invalid", String.valueOf(node.isContentInvalid()));
+        told.put("context-clickable", String.valueOf(node.isContextClickable()));
+        told.put("dismissable", String.valueOf(node.isDismissable()));
+        told.put("drawing-order", String.valueOf(node.getDrawingOrder()));
+        told.put("live-region", String.valueOf(node.getLiveRegion()));
+        if (node.getInputType() != 0) told.put("input-type", String.valueOf(node.getInputType()));
+        if (node.getCollectionInfo() != null) told.put("is-collection", "true");
+        if (node.getCollectionItemInfo() != null) told.put("is-collection-item", "true");
+        if (node.getMaxTextLength() != -1) {
+            told.put("max-text-length", String.valueOf(node.getMaxTextLength()));
+            told.put("multiline", String.valueOf(node.isMultiLine()));
+        }
+        int start = node.getTextSelectionStart();
+        int end = node.getTextSelectionEnd();
+        if (start >= 0 && end >= 0 && start != end) {
+            told.put("selection-start", String.valueOf(start));
+            told.put("selection-end", String.valueOf(end));
+        }
+        if (node.getText() instanceof Spanned) {
+            Spanned text = (Spanned) node.getText();
+            told.put("text-has-clickable-span", String.valueOf(text.getSpans(0, text.length(), ClickableSpan.class).length > 0));
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            told.put("screen-reader-focusable", String.valueOf(node.isScreenReaderFocusable()));
+            put(told, "tooltip-text", node.getTooltipText());
+        }
+        if (Build.VERSION.SDK_INT >= 29) told.put("text-entry-key", String.valueOf(node.isTextEntryKey()));
+        if (Build.VERSION.SDK_INT >= 34) put(told, "container-title", node.getContainerTitle());
+        if (node.getRangeInfo() != null) told.put("range", String.valueOf(node.getRangeInfo().getCurrent()));
+        return told;
+    }
+
     private static JSONArray sides(Rect box) {
         return new JSONArray().put(box.left).put(box.top).put(box.right).put(box.bottom);
     }
@@ -204,12 +348,48 @@ public final class Device {
         if (value != null && value.length() > 0) told.put(name, value.toString());
     }
 
-    private String picture() {
+    private String picture(JSONArray box) throws Exception {
         Bitmap bitmap = automation.takeScreenshot();
         if (bitmap == null) throw new IllegalStateException("the screen cannot be captured");
+        if (box != null) {
+            Rect part = new Rect(box.getInt(0), box.getInt(1), box.getInt(2), box.getInt(3));
+            if (!part.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight())) throw new IllegalArgumentException("it is not on the screen");
+            bitmap = Bitmap.createBitmap(bitmap, part.left, part.top, part.width(), part.height());
+        }
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes);
         return Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+    }
+
+    /** Tells the gallery of a file, and returns once it knows it. This is what the shell's `content call` does. */
+    private static boolean scan(String path) throws Exception {
+        String shell = Process.myUid() == 0 ? "root" : "com.android.shell";
+        String gallery = "media";
+        String scans = "scan_file";
+        Object system = ActivityManager.class.getMethod("getService").invoke(null);
+        Class<?> manager = Class.forName("android.app.IActivityManager");
+        Binder token = new Binder();
+        Object holder =
+                manager.getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
+                        .invoke(system, gallery, 0, token, "everytest");
+        try {
+            Object provider = holder.getClass().getField("provider").get(holder);
+            Class<?> kind = Class.forName("android.content.IContentProvider");
+            Class<?> text = String.class;
+            if (Build.VERSION.SDK_INT >= 31) {
+                AttributionSource source = new AttributionSource.Builder(Process.myUid()).setPackageName(shell).build();
+                kind.getMethod("call", AttributionSource.class, text, text, text, Bundle.class)
+                        .invoke(provider, source, gallery, scans, path, null);
+            } else if (Build.VERSION.SDK_INT == 30) {
+                kind.getMethod("call", text, text, text, text, text, Bundle.class)
+                        .invoke(provider, shell, null, gallery, scans, path, null);
+            } else {
+                kind.getMethod("call", text, text, text, text, Bundle.class).invoke(provider, shell, gallery, scans, path, null);
+            }
+        } finally {
+            manager.getMethod("removeContentProviderExternal", String.class, IBinder.class).invoke(system, gallery, token);
+        }
+        return true;
     }
 
     // --- touching it ---
@@ -249,6 +429,61 @@ public final class Device {
         return event;
     }
 
+    /** Plays [finger, 0 down | 1 move | 2 up, x, y, milliseconds since the start]. Answers false if it may not begin. */
+    private Object pointers(JSONArray events) throws Exception {
+        long down = SystemClock.uptimeMillis();
+        long start = down;
+        // The fingers that are down, in the order in which they came.
+        List<Integer> fingers = new ArrayList<>();
+        Map<Integer, float[]> places = new HashMap<>();
+        for (int index = 0; index < events.length(); index++) {
+            JSONArray event = events.getJSONArray(index);
+            int finger = event.getInt(0);
+            int kind = event.getInt(1);
+            long wait = start + event.getLong(4) - SystemClock.uptimeMillis();
+            if (wait > 0) SystemClock.sleep(wait);
+            places.put(finger, new float[] {(float) event.getDouble(2), (float) event.getDouble(3)});
+            // One that comes too late is left out if the next one is due as well, or a gesture would take longer than it should.
+            if (kind == 1 && index + 1 < events.length()) {
+                JSONArray next = events.getJSONArray(index + 1);
+                if (next.getInt(1) == 1 && start + next.getLong(4) <= SystemClock.uptimeMillis()) continue;
+            }
+            if (kind == 0) fingers.add(finger);
+            if (fingers.size() == 1 && kind == 0) down = SystemClock.uptimeMillis();
+            int position = fingers.indexOf(finger) << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+            int action = MotionEvent.ACTION_MOVE;
+            if (kind == 0) action = fingers.size() == 1 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_POINTER_DOWN | position;
+            if (kind == 2) action = fingers.size() == 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_POINTER_UP | position;
+            boolean isTaken = automation.injectInputEvent(fingers(action, down, fingers, places), true);
+            if (!isTaken && index == 0) {
+                automation.injectInputEvent(fingers(MotionEvent.ACTION_CANCEL, down, fingers, places), false);
+                return false;
+            }
+            if (!isTaken) throw new IllegalStateException("the system refused the input");
+            // An app that is slow to take the first touch must not make the finger faster.
+            if (index == 0) start = SystemClock.uptimeMillis();
+            if (kind == 2) fingers.remove((Integer) finger);
+        }
+        return true;
+    }
+
+    private static MotionEvent fingers(int action, long down, List<Integer> fingers, Map<Integer, float[]> places) {
+        MotionEvent.PointerProperties[] who = new MotionEvent.PointerProperties[fingers.size()];
+        MotionEvent.PointerCoords[] where = new MotionEvent.PointerCoords[fingers.size()];
+        for (int index = 0; index < who.length; index++) {
+            who[index] = new MotionEvent.PointerProperties();
+            who[index].id = fingers.get(index);
+            who[index].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            where[index] = new MotionEvent.PointerCoords();
+            where[index].x = places.get(fingers.get(index))[0];
+            where[index].y = places.get(fingers.get(index))[1];
+            where[index].pressure = 1;
+            where[index].size = 1;
+        }
+        long now = SystemClock.uptimeMillis();
+        return MotionEvent.obtain(down, now, action, who.length, who, where, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+    }
+
     private Object key(int code, int meta) {
         long now = SystemClock.uptimeMillis();
         inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0));
@@ -266,7 +501,10 @@ public final class Device {
 
     /** Replaces the text of the focused field, or answers false when it does not let anyone. */
     private Object fill(String text) {
-        AccessibilityNodeInfo field = automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        return set(automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT), text);
+    }
+
+    private static Object set(AccessibilityNodeInfo field, String text) {
         if (field == null) return false;
         Bundle arguments = new Bundle();
         arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
@@ -275,12 +513,36 @@ public final class Device {
 
     /** The package in an APK. */
     private static Object about(String path) throws Exception {
-        Class<?> activities = Class.forName("android.app.ActivityThread");
-        Object thread = activities.getMethod("systemMain").invoke(null);
-        Context context = (Context) activities.getMethod("getSystemContext").invoke(thread);
-        PackageInfo info = context.getPackageManager().getPackageArchiveInfo(path, 0);
+        PackageInfo info = context().getPackageManager().getPackageArchiveInfo(path, 0);
         if (info == null) throw new IllegalArgumentException("it is not an APK");
         return info.packageName;
+    }
+
+    private static Context context;
+
+    private static Context context() throws Exception {
+        if (context == null) {
+            Class<?> activities = Class.forName("android.app.ActivityThread");
+            Object thread = activities.getMethod("systemMain").invoke(null);
+            context = (Context) activities.getMethod("getSystemContext").invoke(thread);
+        }
+        return context;
+    }
+
+    /** The system only lets a package at it that belongs to who asks. */
+    private static ClipboardManager clipboard() throws Exception {
+        Context shell = new ContextWrapper(context()) {
+            @Override
+            public String getOpPackageName() {
+                return "com.android.shell";
+            }
+        };
+        return ClipboardManager.class.getDeclaredConstructor(Context.class, Handler.class).newInstance(shell, new Handler(Looper.getMainLooper()));
+    }
+
+    private static String copied() throws Exception {
+        ClipData clip = clipboard().getPrimaryClip();
+        return clip == null || clip.getItemCount() == 0 ? "" : clip.getItemAt(0).coerceToText(context()).toString();
     }
 
     private void inject(InputEvent event) {

@@ -29,6 +29,7 @@ test('answers a file chooser', async ({ page }, info) => {
   await page.getByRole('button', { name: 'Choose', exact: true }).click();
   const chooser = await waiting;
   expect([chooser.isMultiple(), chooser.page() === page]).toEqual([true, true]);
+  expect(await chooser.element().getAttribute('id')).toBe('many');
   await chooser.setFiles([buffer('x.txt', 'chosen')]);
   await expect(page.locator('#out')).toContainText('change x.txt:text/plain:chosen;');
 });

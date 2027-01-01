@@ -113,15 +113,19 @@ export function forAgent(test, one) {
 
 /**
  * Hears the events of a run as they come, until there are no more. `heard` is called after every handful, and `isOver` finds out
- * whether the run is. An answer may end before the run does, as some servers only tell what there is: then it asks again.
+ * whether the run is. An answer may end before the run does, as some servers only tell what there is: then it asks again. `lost` hears
+ * whether the server cannot be reached. One try that fails is none, as a long answer may be broken off on its way.
  */
-export async function follow(path, recording, heard, isLast, isOver) {
+export async function follow(path, recording, heard, isLast, isOver, lost) {
   let lines = 0;
+  let failed = 0;
   for (let pause = 500; ; pause = Math.min(pause * 2, 10_000)) {
     try {
       const answer = await fetch(`${path}?from=${lines}`);
       if (answer.status === 404) return;
       if (!answer.ok) throw new Error(`the server answers ${answer.status}`);
+      failed = 0;
+      lost(false);
       const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
       let rest = '';
       for (;;) {
@@ -140,6 +144,7 @@ export async function follow(path, recording, heard, isLast, isOver) {
       isLast = await isOver();
       if (!isLast) await new Promise(done => setTimeout(done, 2000));
     } catch {
+      lost(++failed > 1);
       await new Promise(done => setTimeout(done, pause));
     }
   }

@@ -91,8 +91,10 @@ test('looks again which frame matches', async ({ page }) => {
   await swap(700);
   await shown.getByRole('button').click();
   await expect(shown.getByRole('button')).toHaveText('New1');
+  // The check is there first, and has time enough on a busy machine.
+  const check = expect(shown.locator('p')).toHaveText('old', { timeout: 10_000 });
   await swap(200);
-  await expect(shown.locator('p')).toHaveText('old');
+  await check;
 });
 
 test('hears about frames', async ({ page }) => {

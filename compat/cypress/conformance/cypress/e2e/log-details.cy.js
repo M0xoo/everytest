@@ -1,9 +1,9 @@
 // What plugins read in an entry of the log: what the page does by itself, and what stands beside the name.
 
-const OWN = ['command', 'text', 'displayName', 'type', 'event', 'instrument', 'state', 'alias', 'aliasType', 'referencesAlias', 'group', 'groupLevel', 'groupStart', 'url', 'status', 'method', 'numResponses', 'response', 'isStubbed', 'renderProps', 'consoleProps', 'sessionInfo', 'timeout', 'err', 'error'];
+const OWN = ['command', 'text', 'displayName', 'type', 'event', 'instrument', 'state', 'alias', 'aliasType', 'referencesAlias', 'group', 'groupLevel', 'groupStart', 'url', 'status', 'method', 'numResponses', 'response', 'isStubbed', 'sessionInfo', 'timeout', 'err'];
 const told = (value, depth = 0) => {
   if (typeof value === 'function') return 'a function';
-  if (typeof value === 'string') return value.replace(/\d+(\.\d+)?( ?ms\b)/g, 'N$2').slice(0, 300);
+  if (typeof value === 'string') return value.split('\n    at ')[0].replace(/\d+(\.\d+)?( ?ms\b)/g, 'N$2').slice(0, 300);
   if (value === null || typeof value !== 'object') return value;
   if (value.window === value) return 'a window';
   if (value.nodeType) return `<${value.localName ?? 'document'}>`;
@@ -11,29 +11,34 @@ const told = (value, depth = 0) => {
   if (value instanceof Error || value.stack) return `${value.name}: ${value.message}`;
   if (depth > 5) return 'more';
   if (Array.isArray(value)) return value.slice(0, 5).map((one) => told(one, depth + 1));
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, /duration|snapshot|stack|^id$|browserRequestId|date|-agent|sec-ch|sec-fetch/i.test(key) ? typeof value[key] : told(value[key], depth + 1)]));
+  const one = (key) => {
+    // Which headers there are is compared in the other files.
+    if (/headers$/i.test(key) && value[key]) return Object.entries(value[key]).filter(([name]) => /^(content-type|x-.*)$/i.test(name)).map((header) => header.join(': '));
+    return /duration|stack|^(id|routeId|expiry)$|browserRequestId/i.test(key) ? typeof value[key] : told(value[key], depth + 1);
+  };
+  return Object.fromEntries(Object.keys(value).sort().filter((key) => key !== 'snapshot').map((key) => [key, one(key)]));
 };
-const shape = ({ name: command, message: text, ...given }, log, ids) => {
+const shape = ({ name: command, message: text, ...given }, ids) => {
   const all = { command, text, ...given };
   if (all.group) all.group = ids.get(all.group) ?? 'unknown';
-  const read = log?.get?.('renderProps');
-  return Object.fromEntries(OWN.filter((name) => all[name] !== undefined && all[name] !== null).map((name) => [name, told(all[name])]).concat([['rendered', typeof read === 'function' ? told(read()) : told(read)]]));
+  return Object.fromEntries(OWN.filter((name) => all[name] !== undefined && all[name] !== null).map((name) => [name, told(all[name])]));
 };
 /** Every entry as it began, the states it went through, and as it was in the end. */
 const listen = () => {
   const ids = new Map();
   const entries = new Map();
-  cy.on('log:added', (given, log) => {
+  cy.on('log:added', (given) => {
     ids.set(given.id, `${given.name}-${ids.size}`);
-    entries.set(given.id, { began: shape(given, log, ids), states: [given.state], log });
+    const began = shape(given, ids);
+    entries.set(given.id, { began, states: [given.state], ended: began, shown: told(given.renderProps), details: told(given.consoleProps) });
   });
-  cy.on('log:changed', (given, log) => {
+  cy.on('log:changed', (given) => {
     const entry = entries.get(given.id);
     if (!entry) return;
     if (entry.states.at(-1) !== given.state) entry.states.push(given.state);
-    entry.ended = shape(given, log, ids);
+    Object.assign(entry, { ended: shape(given, ids), shown: told(given.renderProps), details: told(given.consoleProps) });
   });
-  return () => [...entries.values()].map(({ began, states, ended }) => ({ began, states, ended }));
+  return () => [...entries.values()].map(({ began: { text, type, displayName, url }, ...more }) => ({ began: { text, type, displayName, url }, ...more }));
 };
 const PAGE = '<a id="to" href="/html?body=there">there</a><a id="part" href="#part">part</a><form id="f" action="/html"><input name="n" value="1"><button id="send">Send</button></form><p class="p">1</p><p class="p">2</p>';
 
@@ -95,7 +100,7 @@ describe('the details of the log', () => {
     setTimeout(() => control.abort(), 50);
     return asked;
   });
-  asks('a request nobody can answer', (win) => win.fetch('http://localhost:1/x').then(() => null, () => null));
+  asks('a request nobody can answer', (win) => win.fetch('http://localhost:4599/x').then(() => null, () => null));
   asks('no requests of the program', (win) => new Cypress.Promise((resolve) => {
     const image = new win.Image();
     image.onerror = () => resolve(null);
@@ -144,7 +149,7 @@ describe('the details of the log', () => {
   says('commands', () => {
     cy.get('.p');
     cy.get('.none').should('not.exist');
-    cy.get('#f').within(() => { cy.get('input').type('a{enter}', { delay: 0 }); });
+    cy.get('#f').within(() => { cy.get('input').type('ab', { delay: 0 }); });
     cy.get('.p').first().invoke('text').should('eq', '1');
     cy.wrap({ a: 1 }).its('a').as('one');
     cy.get('@one');
@@ -163,11 +168,58 @@ describe('the details of the log', () => {
     cy.clock();
     cy.tick(5);
   }, 0);
+  says('commands that change something', () => {
+    cy.get('#part').rightclick();
+    cy.get('#part').dblclick({ force: true });
+    cy.get('#part').trigger('mouseover');
+    cy.get('#part').scrollIntoView();
+    cy.get('input').clear();
+    cy.get('input').focus().blur();
+    cy.get('#f').submit();
+    cy.fixture('user.json').then(() => {});
+    cy.writeFile('cypress/written/details.txt', 'x');
+    cy.getCookies();
+    cy.clearCookie('none');
+    cy.clearCookies();
+    cy.clearLocalStorage();
+    cy.window();
+    cy.document();
+    cy.location('pathname');
+    cy.hash();
+    cy.focused().should('not.exist');
+    cy.get('a').each(() => {});
+    cy.get('a').filter('#to').parent().find('input').should('have.value', '1');
+    cy.screenshot('details', { capture: 'viewport' });
+  }, 0);
   says('doubles', () => {
     const one = { a: (x) => x };
     cy.stub(one, 'a').as('a').returns(2);
     cy.spy();
     cy.then(() => { one.a(3); one.a('x', { b: 1 }); });
+  });
+  for (const [title, run] of Object.entries({
+    'an element': () => cy.get('.none', { timeout: 20 }),
+    'a press': () => cy.get('.p').click(),
+    'an assertion': () => cy.get('#f', { timeout: 20 }).should('have.class', 'two'),
+    'a callback': () => cy.then(() => { throw new Error('mine'); }),
+    'a task': () => cy.task('breaks'),
+    'a request': () => cy.request('/api/status/500'),
+    'a page': () => cy.visit('/page-status/500'),
+  })) {
+    it(`what fails: ${title}`, () => {
+      show(PAGE);
+      cy.then(() => {
+        const heard = listen();
+        cy.on('fail', () => { heard().forEach(({ states, ...entry }, index) => note(`entry ${index}`, entry)); return false; });
+        run();
+      });
+    });
+  }
+  describe('the fields', () => {
+    let fields;
+    const keep = (given) => { if (given.name === 'get' || given.name === 'route') (fields ??= []).push(Object.fromEntries(Object.entries(given).map(([name, value]) => [name === 'name' ? 'command' : name, name === 'hookId' ? [value === given.testId, String(value).replace(/\d+/, 'N')] : value === null ? null : ['boolean', 'number'].includes(typeof value) && !/Timestamp|viewport/.test(name) ? value : typeof value]))); };
+    beforeEach(() => { fields = []; show(PAGE); cy.on('log:added', keep); cy.on('log:changed', keep); cy.get('#f'); });
+    it('of an entry', () => { cy.get('.p'); cy.intercept('/x'); cy.wait(50, { log: false }).then(() => fields.forEach((one, index) => note(`fields ${index}`, one))); });
   });
   says('words of a plugin', () => {
     cy.then(() => {

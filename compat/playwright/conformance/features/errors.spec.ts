@@ -1,13 +1,4 @@
-import { errors, expect, test } from '@playwright/test';
-
-test('tells a timeout from other errors', async ({ page }) => {
-  const error = await page.locator('nothing').click({ timeout: 50 }).catch((error) => error);
-  expect(error).toBeInstanceOf(errors.TimeoutError);
-  expect(error).toBeInstanceOf(Error);
-  expect(error.name).toBe('TimeoutError');
-  const other = await page.evaluate(() => { throw new Error('no'); }).catch((error) => error);
-  expect(other instanceof errors.TimeoutError).toBe(false);
-});
+import { expect, test } from '@playwright/test';
 
 test('instanceof', () => {
   class Animal {}

@@ -32,12 +32,13 @@ static class Effects {
             var list = (ListView)control;
             return list.IsHandleCreated && list.TopItem != null ? list.TopItem.Index : 0;
         });
-        if (control is MenuStrip) foreach (ToolStripMenuItem menu in ((MenuStrip)control).Items) foreach (ToolStripItem item in menu.DropDownItems) Watch(item);
-        if (control.ContextMenuStrip != null) foreach (ToolStripItem item in control.ContextMenuStrip.Items) Watch(item);
+        if (control is MenuStrip) foreach (ToolStripMenuItem menu in ((MenuStrip)control).Items) Watch(menu.DropDown);
+        if (control.ContextMenuStrip != null) Watch(control.ContextMenuStrip);
         foreach (Control inside in control.Controls) Watch(inside);
     }
 
-    static void Watch(ToolStripItem item) { item.Click += delegate { Tell("menu " + item.Text); }; }
+    // Before the item does what it is for, which may take until a dialog is closed.
+    static void Watch(ToolStrip menu) { menu.ItemClicked += delegate(object sender, ToolStripItemClickedEventArgs e) { Tell("menu " + e.ClickedItem.Text); }; }
 
     // Lists do not say that they were scrolled.
     static void Follow(string name, Func<int> place) {

@@ -319,7 +319,7 @@ pub fn buffer() -> Vec<(&'static str, Value)> {
                 let (Some(one), Some(other)) = (one.as_host::<Bytes>(), other.as_host::<Bytes>()) else {
                     return Err(Stop::gap("Buffer.compare() of something else"));
                 };
-                Ok(Value::Number(f64::from(one.0.cmp(&other.0) as i8)))
+                Ok(Value::Number(f64::from(one.content().cmp(&other.content()) as i8)))
             }),
         ),
         (

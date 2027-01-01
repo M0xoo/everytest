@@ -15,7 +15,8 @@ test.afterAll(() => void server.close());
 // Where the link is, the Safari of a new simulator shows its tip "View Bookmarks, Share Menu, and Open Tabs".
 test('nothing covers a page in Safari', async ({ ios }) => {
   await ios.openUrl(`http://localhost:${(server.address() as AddressInfo).port}/`);
-  await expect(ios.getByRole('heading', { name: 'Shop' })).toBeVisible();
+  // The first page after a boot takes longer than 12 s on a Mac of GitHub.
+  await expect(ios.getByRole('heading', { name: 'Shop' })).toBeVisible({ timeout: 60_000 });
   await ios.getByRole('link', { name: 'To the basket' }).first().tap();
   await expect(ios.getByRole('heading', { name: 'Basket' })).toBeVisible();
 });

@@ -22,24 +22,39 @@ Any other language works too: EveryTest runs your program and speaks in lines of
 
 ## Use it
 
-```ts
-// everytest.config.ts
-export default { plugins: { chromium: './tools/our-browser.mjs' } };
+```ts everytest.config.ts
+import { defineConfig } from 'everytest';
+
+export default defineConfig({
+  plugins: { chromium: './tools/our-browser.mjs' },
+});
 ```
 
-Each run says that your program stands in for `chromium`. EveryTest asks once in a terminal whether it may run it, and writes your answer to `everytest.lock`. CI [only runs what is in that file](/docs/extend/#what-all-of-them-share), so commit it.
+Each run says that your program stands in for `chromium`. EveryTest asks once in a terminal whether it may run it, and writes your answer to `everytest.lock`. CI [only runs what is in that file](/docs/extend/#what-is-the-same-for-all-of-them), so commit it.
 
 ## Messages
 
 All of the [plugin protocol](/docs/protocol/) holds here. This page has what is different for a browser.
 
-`hello` says `"kinds": ["browser"]`, and lists the options that `open` may bring. An option that is not listed is refused:
+`hello` says `"kinds": ["browser"]`, lists the options that `open` may bring, and your actions:
 
-WIRE hello
+```json
+{ "id": 1, "method": "hello", "params": { "protocol": 1 } }
+```
+
+```json
+{ "id": 1, "result": { "name": "our-browser", "version": "1.0.0", "protocol": 1, "kinds": ["browser"], "options": [{ "name": "settings", "description": "What its pages see of the world" }, { "name": "isolate", "description": "Whether a test gets a context of its own" }, { "name": "downloads", "description": "The folder for downloads" }, { "name": "holds_windows", "description": "Whether new windows wait" }], "actions": [{ "name": "goto", "description": "Load an address" }, { "name": "click", "description": "Click an element" }] } }
+```
 
 `open` begins a test. Its options are in `params` itself, and not in `options`:
 
-WIRE open
+```json
+{ "id": 5, "method": "open", "params": { "isolate": true, "settings": { "viewport": { "width": 800, "height": 600 }, "locale": "en-US" }, "downloads": "/tmp/everytest-32210-0-downloads", "holds_windows": true } }
+```
+
+```json
+{ "id": 5, "result": 1 }
+```
 
 | Option | What it is |
 |---|---|
@@ -47,8 +62,7 @@ WIRE open
 | `isolate` | Whether the test gets a context that nothing else has used |
 | `downloads` | The folder for files that the pages download |
 | `holds_windows` | Whether a window that a page opens waits for `begin_page` |
-| `owner` | Sessions with different owners must not share a browser |
-| `proxy`, `launch`, `whole` | From the test's own settings. Leave them out of `hello` if you cannot do them |
+| `proxy`, `launch`, `owner`, `whole` | Only there if a test needs a proxy, a browser started in its own way, the clipboard, or a browser it launched itself. Answer with the code `unsupported` if you cannot do it |
 
 A session begins with one page, which has the number 0. `new_page` opens another one and answers with its number. All other calls say in `page` which one they mean.
 
@@ -56,7 +70,13 @@ A session begins with one page, which has the number 0. `new_page` opens another
 
 A call has its values by name, and `timeout` in milliseconds:
 
-WIRE goto
+```json
+{ "id": 6, "method": "call", "session": 1, "action": "goto", "params": { "url": "http://localhost:3000/", "page": 0, "timeout": 29944 } }
+```
+
+```json
+{ "id": 6, "result": null }
+```
 
 [`read_docs`](/docs/mcp/) with the page `chromium` lists all actions. Begin with those that the check uses: `goto`, `title`, `fill`, `click`, `expect`, `evaluate` and `screenshot`.
 
@@ -66,7 +86,9 @@ Answer an action that you do not have with the code `unsupported`. The step that
 
 `target` says which element is meant, in steps. Each step looks inside of what the one before found:
 
-WIRE target
+```json
+{ "id": 8, "method": "call", "session": 1, "action": "click", "params": { "target": [{ "kind": "css", "value": "form" }, { "kind": "role", "role": "button", "name": "Buy" }], "page": 0, "timeout": 29917 } }
+```
 
 | `kind` | Finds |
 |---|---|
@@ -85,7 +107,13 @@ A text is a string, or `{ "regex": "sh.p", "flags": "i" }`. If an action needs o
 
 `expect` has the name of the matcher, and what it is compared with:
 
-WIRE expect
+```json
+{ "id": 9, "method": "call", "session": 1, "action": "expect", "params": { "matcher": "toHaveText", "not": false, "options": {}, "target": [{ "kind": "css", "value": "#total" }], "expected": "12 €", "page": 0, "timeout": 5000 } }
+```
+
+```json
+{ "id": 9, "error": { "code": "timeout", "message": "\"10 €\"" } }
+```
 
 Look again and again until it holds, and then answer. With `"not": true` it has to stop holding. Otherwise answer with the code `timeout` when the time is over. The message is what you saw last, and is shown after `Received:`.
 
@@ -103,6 +131,8 @@ Look again and again until it holds, and then answer. With `"not": true` it has 
 
 Tell EveryTest whenever the address of a page changes. `page.url()` and `toHaveURL()` live from it:
 
-WIRE url
+```json
+{ "event": "url", "session": 1, "data": { "url": "http://localhost:3000/", "page": 0 } }
+```
 
 All other events are only sent after the test asked for them. `watch` names a `topic`: `network`, `console`, `dialog`, `filechooser`, `sockets` or `lifecycle`. `hold_requests` comes with the `patterns` of `page.route()`: every request that fits has to wait until the test has said how it goes on. Without `watch`, `page.goto()` still works, and answers `null` instead of the response.

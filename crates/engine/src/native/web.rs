@@ -1,7 +1,7 @@
 //! `Buffer`, `URL` and `URLSearchParams`.
 
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     rc::Rc,
 };
 
@@ -27,6 +27,10 @@ fn argument(arguments: &[Value], at: usize) -> Value {
 /// A `Buffer`.
 pub struct Bytes {
     content: RefCell<Vec<u8>>,
+    /// How many there are, also while they are only in Node.
+    length: Cell<usize>,
+    /// Whether `content` is not what it holds: Node has it, and nothing here looked at it yet.
+    is_unread: Cell<bool>,
     /// The same one in Node, once it is known there: what Node writes into it is seen here too.
     pub origin: RefCell<Option<Rc<Remote>>>,
 }
@@ -65,6 +69,9 @@ pub fn to_base64(bytes: &[u8]) -> String {
 }
 
 pub fn from_base64(text: &str) -> Vec<u8> {
+    if let Ok(bytes) = BASE64.decode(text) {
+        return bytes;
+    }
     // Both alphabets are fine, as they are for Node.
     let text: String = text
         .chars()
@@ -84,14 +91,39 @@ impl Bytes {
     }
 
     pub fn new(bytes: Vec<u8>) -> Self {
-        Self { content: RefCell::new(bytes), origin: RefCell::default() }
+        let length = Cell::new(bytes.len());
+        Self { content: RefCell::new(bytes), length, is_unread: Cell::default(), origin: RefCell::default() }
+    }
+
+    /// One whose content is still in Node.
+    pub fn unread(length: usize) -> Self {
+        let bytes = Self::new(Vec::new());
+        bytes.length.set(length);
+        bytes.is_unread.set(true);
+        bytes
+    }
+
+    pub fn is_unread(&self) -> bool {
+        self.is_unread.get()
+    }
+
+    /// Node wrote into it, so what is here says nothing any more.
+    pub fn forget(&self) {
+        self.content.take();
+        self.is_unread.set(true);
     }
 
     pub fn content(&self) -> Ref<'_, Vec<u8>> {
+        if self.is_unread() {
+            // Whoever looks here had to ask for it before, so the file goes to Node.
+            let _ = Stop::gap("looking here into a large buffer of Node");
+        }
         self.content.borrow()
     }
 
     pub fn replace(&self, content: Vec<u8>) {
+        self.length.set(content.len());
+        self.is_unread.set(false);
         *self.content.borrow_mut() = content;
     }
 
@@ -182,7 +214,7 @@ impl Host for Bytes {
 
     fn get(&self, name: &str) -> Option<Value> {
         if matches!(name, "length" | "byteLength") {
-            return Some(self.content().len().into());
+            return Some(self.length.get().into());
         }
         if name == "buffer" {
             return Some(Value::Host(Rc::new(Memory(self.content().clone()))));

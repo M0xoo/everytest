@@ -19,7 +19,7 @@ use super::{
     promises,
     proxies::Proxy,
     value::{ClassValue, Closure, Decorated, Fields, Flow, Host, Local, Native, Object, Promise, Scope, Stop, Thrown, Value},
-    web::Address,
+    web::{Address, Bytes},
 };
 
 type Running<'a, T> = std::pin::Pin<Box<dyn Future<Output = Flow<T>> + 'a>>;
@@ -36,6 +36,10 @@ const CLASS: &str = "class of this";
 /// Where a generator meets whoever goes through it.
 const MEETING: &str = "yield";
 
+/// Functions that hand on what they are given without looking into it.
+const KEEPING: &[&str] =
+    &["all", "allSettled", "any", "assign", "entries", "isArray", "isBuffer", "keys", "race", "resolve", "values"];
+
 /// Calls any value that can be called. Whatever it began and did not wait for is a promise.
 pub fn call(world: &Rc<World>, callee: &Value, this: Option<Value>, arguments: Vec<Value>) -> Local<Flow<Value>> {
     match callee {
@@ -47,6 +51,13 @@ pub fn call(world: &Rc<World>, callee: &Value, this: Option<Value>, arguments: V
                 && !this.is_some_and(|this| this.is_identical(owner)) =>
         {
             Box::pin(std::future::ready(Err(Stop::gap("a method without the object it belongs to"))))
+        }
+        Value::Native(native) if !KEEPING.contains(&native.name) && bridge::has_unread(world) => {
+            let (world, native) = (Rc::clone(world), Rc::clone(native));
+            Box::pin(async move {
+                bridge::read(&world, &arguments).await?;
+                (native.body)(world, arguments).await
+            })
         }
         Value::Native(native) => (native.body)(Rc::clone(world), arguments),
         Value::Host(host) => Rc::clone(host).call(Rc::clone(world), "".into(), arguments),
@@ -722,6 +733,9 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         return begin(world, &function, &Rc::clone(&owner.scope), Some(object.clone()), Some(owner), Vec::new()).await;
     }
     if let Value::Host(host) = object {
+        if !matches!(name, "length" | "byteLength") {
+            bridge::read(world, std::slice::from_ref(object)).await?;
+        }
         return Ok(host.get(name).unwrap_or_else(|| bound(object, name)));
     }
     builtins::member(object, name)
@@ -794,6 +808,13 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                 call_member(world, &Value::Object(Rc::clone(own)), name, arguments).await
             }
             Value::Host(host) => {
+                // A part of a buffer is made in Node.
+                if !matches!(&**name, "slice" | "subarray") {
+                    bridge::read(world, std::slice::from_ref(object)).await?;
+                }
+                if object.as_host::<Remote>().is_none() {
+                    bridge::read(world, &arguments).await?;
+                }
                 let answer = Rc::clone(host).call(Rc::clone(world), Arc::clone(name), arguments).await?;
                 browser::slow_down(world, host.kind(), name).await;
                 Ok(answer)
@@ -1069,6 +1090,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                     Value::Error(Rc::new(Thrown { at, object: Some(this), ..(*error).clone() }))
                 }
                 Value::Native(native) => {
+                    bridge::read(world, &arguments).await?;
                     // An error says where it was made, not where it was thrown.
                     return Ok(match builtins::construct(world, native.name, arguments).await? {
                         Value::Error(error) if error.at.is_none() => {
@@ -1110,6 +1132,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                 && let Some(answer) = remote.is_made_by(world, &b).await?
             {
                 return Ok(answer);
+            }
+            for value in [&a, &b] {
+                if value.as_host::<Bytes>().is_some() {
+                    bridge::read(world, std::slice::from_ref(value)).await?;
+                }
             }
             binary(*operator, &a, &b)?
         }
@@ -1178,7 +1205,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                     match item {
                         Item::One(value) => Ok(vec![finish(world, evaluate(world, value, scope).await?).await?]),
                         Item::Spread(list) => {
-                            let list = builtins::iterate(&evaluate(world, list, scope).await?)?;
+                            let list = {
+                                let list = evaluate(world, list, scope).await?;
+                                bridge::read(world, std::slice::from_ref(&list)).await?;
+                                builtins::iterate(&list)?
+                            };
                             for item in &list {
                                 if let Value::Promise(promise) = item {
                                     promise.is_awaited.set(true);

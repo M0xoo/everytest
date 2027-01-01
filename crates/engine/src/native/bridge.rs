@@ -171,6 +171,39 @@ impl Bridge {
     }
 }
 
+/// Fetches what large buffers hold that are among `values` or in them, for what looks at them from here.
+pub async fn read(world: &Rc<World>, values: &[Value]) -> Flow<()> {
+    fn look(value: &Value, depth: usize, found: &mut Vec<Rc<Bytes>>) {
+        match value {
+            Value::Host(_) => found.extend(value.as_host::<Bytes>().filter(|bytes| bytes.is_unread())),
+            Value::List(items) if depth > 0 => items.borrow().iter().for_each(|item| look(item, depth - 1, found)),
+            Value::Object(object) if depth > 0 => {
+                object.fields.borrow().values().for_each(|field| look(field, depth - 1, found));
+            }
+            _ => {}
+        }
+    }
+    if !has_unread(world) {
+        return Ok(());
+    }
+    let mut found = Vec::new();
+    values.iter().for_each(|value| look(value, 5, &mut found));
+    for bytes in found {
+        let origin = bytes.origin.borrow().clone();
+        if let Some(origin) = origin {
+            let content = origin.helper()?.ask(world, "content", json!({ "id": origin.id })).await?;
+            bytes.replace(web::from_base64(&content.to_text()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether there is a buffer of which only Node knows what it holds.
+pub fn has_unread(world: &World) -> bool {
+    let Some(helper) = world.bridge.helper.get() else { return false };
+    helper.buffers.borrow().values().filter_map(Weak::upgrade).any(|bytes| bytes.is_unread())
+}
+
 /// Whether a value is or holds something that lives in the helper, so that it cannot be looked at from here.
 pub fn holds_remote(value: &Value) -> bool {
     fn look(value: &Value, depth: usize) -> bool {
@@ -290,7 +323,10 @@ impl Helper {
             let id = change[0].as_u64().unwrap_or_default();
             let buffer = self.buffers.borrow().get(&id).and_then(Weak::upgrade);
             if let Some(buffer) = buffer {
-                buffer.replace(web::from_base64(change[1].as_str().unwrap_or_default()));
+                match change[1].as_str() {
+                    Some(content) => buffer.replace(web::from_base64(content)),
+                    None => buffer.forget(),
+                }
                 continue;
             }
             let known = self.shared.borrow().get(&id).map(|(value, _)| value.clone());
@@ -320,7 +356,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "get" | "list" | "number" | "part" | "text");
+        let is_read = matches!(operation, "content" | "get" | "list" | "number" | "part" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -472,16 +508,19 @@ impl Helper {
             return Ok(value);
         }
         if packed["$"] == "bytes" {
-            let content = web::from_base64(packed["value"].as_str().unwrap_or_default());
+            let content = packed.get("value").and_then(Json::as_str).map(web::from_base64);
             let known = self.buffers.borrow().get(&id).and_then(Weak::upgrade);
             if let Some(buffer) = known {
-                buffer.replace(content);
+                if let Some(content) = content {
+                    buffer.replace(content);
+                }
                 if let Some(origin) = &*buffer.origin.borrow() {
                     origin.received.set(origin.received.get() + 1);
                 }
                 return Ok(Value::Host(buffer));
             }
-            let buffer = Rc::new(Bytes::new(content));
+            let length = packed.get("length").and_then(Json::as_u64).and_then(|length| usize::try_from(length).ok());
+            let buffer = Rc::new(content.map_or_else(|| Bytes::unread(length.unwrap_or_default()), Bytes::new));
             self.share_buffer(id, &buffer);
             return Ok(Value::Host(buffer));
         }
@@ -734,7 +773,10 @@ impl Remote {
 pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
     match value.as_host::<Remote>() {
         Some(remote) => Ok(remote.helper()?.ask(world, "text", json!({ "id": remote.id })).await?.to_text()),
-        None => Ok(value.to_text()),
+        None => {
+            read(world, std::slice::from_ref(value)).await?;
+            Ok(value.to_text())
+        }
     }
 }
 

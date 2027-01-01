@@ -135,7 +135,8 @@ test('an update needs no folder where the storage makes no backups', async ({ sh
   expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
 });
 
-test('restore finds the copy of an update from anywhere, and says when a backup belongs to somebody else', async ({ own, act, person, request, terminal }, info) => {
+test('restore finds the copy of an update from anywhere, and says when a backup belongs to somebody else', async ({ shape, own, act, person, request, terminal }, info) => {
+  test.skip(shape === 'aws', 'its own service makes the backups');
   const rosa = await enter(own, person, request, 'rosa');
   expect((await act('backup', '--to', 'before-update')).exitCode).toBe(0);
   await own.stop();

@@ -72,7 +72,7 @@ async function ran(server: Server, key: string, id: string, tests: Record<string
 }
 
 test('a picture that is too large for the server is named, and stays on disk', async ({ server, person, request, project }) => {
-  const rosa = await enter(server, person, request, 'rosa-large');
+  const rosa = await enter(server, person, request, 'rosa-picture');
   const key = await keyFor(rosa, rosa.account, 'shop');
   project.write({
     'a.spec.ts': `import { test } from 'everytest';

@@ -27,7 +27,13 @@ function described() {
 }
 
 createServer((request, response) => {
-  const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
+  const { hostname, pathname } = new URL(request.url, 'http://localhost');
+  // Asked as a proxy, it lets only ada there.
+  const ada = `Basic ${Buffer.from('ada:p@ss').toString('base64')}`;
+  if (hostname === 'closed.test' && request.headers['proxy-authorization'] !== ada) {
+    return response.writeHead(407, { 'proxy-authenticate': 'Basic realm="acme"' }).end();
+  }
+  const path = decodeURIComponent(pathname);
   if (path === '/everytest') {
     response.setHeader('content-type', 'application/json');
     return response.end(JSON.stringify(described()));

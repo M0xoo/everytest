@@ -1,6 +1,6 @@
 // One run on several machines at once: the same as on one, also when one of them is lost.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { machines } from './machines.mjs';
 import { test, expect, type Office } from './office';
@@ -104,6 +104,36 @@ test('the tests are shared, and the report is that of one machine', async ({ off
   expect(on('setup')).toEqual(['one', 'three', 'two']);
   expect(on('cleanup')).toEqual(['one', 'three', 'two']);
   expect(new Set(ran.filter(({ what }) => isShared(what)).map(({ machine }) => machine)).size).toBe(3);
+});
+
+test('a single test runs on one machine, and carries on there', async ({ office }) => {
+  const did = join(office.folder, 'did');
+  const steps = (last: string) => `import { appendFileSync } from 'node:fs';
+import { test, expect } from 'everytest';
+test('takes steps', async ({ terminal }) => {
+  appendFileSync('${did}', process.cwd().split('/everytest/')[0].split('/').pop() + '\\n');
+  await terminal.exec('sleep 2');
+  expect(1).toBe(${last});
+});
+test('is another', () => {});
+`;
+  // Nothing waits in CI, so the commands of the machines are ones that somebody agreed to.
+  const { programs } = JSON.parse(readFileSync(join(office.folder, 'shop/everytest.lock'), 'utf8'));
+  const settings = join(office.folder, 'settings');
+  mkdirSync(join(settings, 'everytest'), { recursive: true });
+  writeFileSync(join(settings, 'everytest/agreed.json'), JSON.stringify({ checksums: Object.values<any>(programs).map(({ sha256 }) => sha256) }));
+  const run = () => office.run(['check', 'tests/steps.spec.ts:3', '--on', 'office', '--machines', '3'], { XDG_CONFIG_HOME: settings });
+  office.write({ 'tests/steps.spec.ts': steps('2') });
+  const failed = await run();
+  expect(failed.exitCode, failed.stderr).toBe(1);
+  expect(failed.stderr).toContain('Running on one, as it is a single test\n');
+  expect(readFileSync(did, 'utf8')).toBe('one\n');
+  office.write({ 'tests/steps.spec.ts': steps('1') });
+  const fixed = await run();
+  expect(fixed.stdout, fixed.stderr).toContain('Carried on from where the test stopped');
+  expect(fixed.exitCode).toBe(0);
+  // Once it gets to the end, it runs from the start as well.
+  expect(readFileSync(did, 'utf8')).toBe('one\none\n');
 });
 
 test('another machine runs what a lost one had', async ({ office }) => {

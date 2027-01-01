@@ -1,6 +1,7 @@
 // `everytest check --on everytest`: the tests of a project run on a machine that the server gives, and what comes of it is here and there.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -59,10 +60,11 @@ const log = (server: Server) => {
   return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
 };
 const theRun = async (somebody: Somebody) => (await somebody.ask('GET', `/accounts/${somebody.account}/runs`)).body.runs[0];
-const passes = (shop: Shop) => {
-  const folder = join(shop.home, '.config/everytest/cloud');
-  return existsSync(folder) ? readdirSync(folder) : [];
-};
+/** The files of whoever began the run that have this text in them. */
+const filesWith = (shop: Shop, text: string) =>
+  readdirSync(shop.home, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(text))
+    .map(entry => entry.name);
 
 /** Goes on until somebody makes the file `go`, and writes `begun` when it begins. */
 const WAITS = `import { test } from 'everytest';
@@ -104,7 +106,7 @@ test('knows where it is', async () => { writeFileSync('where.txt', [process.env.
   // It has a home of its own, and no key.
   expect(shop.read('where.txt')).toBe(`everytest ${readFileSync(join(cloud.folder, `${run.id}-1.home`), 'utf8')} `);
   await expect.poll(() => log(cloud)).toEqual([`start ${run.id}-1 5`, `stop ${run.id}-1`]);
-  expect(passes(shop)).toEqual([]);
+  expect(filesWith(shop, key)).toEqual([]);
 });
 
 test('a test that fails there fails here, and is among what is to fix', async ({ cloud, shop, person, request }) => {
@@ -150,13 +152,28 @@ test('without a machine nothing runs, and the reason is no failed test', async (
   const nobody = await shop.check(undefined);
   expect(nobody.exitCode).toBe(1);
   expect(nobody.stderr).toContain('EVERYTEST_KEY');
-  writeFileSync(join(cloud.folder, 'broken'), '');
+  // Where nothing answers, a machine that never came cannot be stopped either.
+  for (const name of ['broken', 'no-stop']) writeFileSync(join(cloud.folder, name), '');
   const broken = await shop.check(await keyFor(rosa, 'shop'));
   expect(broken.exitCode).toBe(1);
-  expect(broken.stderr).toContain('no machine could be started, which is not your fault');
+  expect(broken.stderr).toMatch(/no machine could be started, which is not your fault: .*there are (no machines today|too many machines)/);
   expect(broken.stdout).not.toContain('failed');
   expect(await theRun(rosa)).toMatchObject({ state: 'refused' });
-  expect(passes(shop)).toEqual([]);
+});
+
+test('a run waits for its machine for as long as that takes', async ({ shape, cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  shop.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
+  const taken = join(cloud.folder, 'taken');
+  writeFileSync(taken, '');
+  const checked = shop.check(await keyFor(rosa, 'shop'));
+  await expect.poll(async () => (await theRun(rosa))?.state).toBe('running');
+  // Longer than a machine may take to answer once it is on.
+  await new Promise(over => setTimeout(over, 32_000));
+  rmSync(taken);
+  const { exitCode, stdout, stderr } = await checked;
+  expect(exitCode, stdout + stderr).toBe(0);
+  expect(stderr).toContain(`Waiting for its machine: ${shape === 'aws' ? 'it is not on yet' : 'other runs have them'}`);
 });
 
 test('a group of machines.yml with that name comes first', async ({ cloud, shop, person, request }) => {
@@ -166,6 +183,50 @@ test('a group of machines.yml with that name comes first', async ({ cloud, shop,
   expect(exitCode).toBe(1);
   expect(stderr).toContain('nowhere');
   expect(log(cloud)).toEqual([]);
+});
+
+test('another plugin can be the way to the machine of a server, and only it gets the key', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  // It leaves the work to ours, and writes down what it was asked for.
+  const way = `import { spawn } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const ours = spawn(${JSON.stringify(join(dirname(everytest), 'everytest-cloud'))}, { stdio: ['pipe', 'pipe', 'inherit'] });
+const hellos = new Set();
+createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line);
+  if (message.method === 'hello') hellos.add(message.id);
+  if (message.method === 'open') {
+    const { colour, key, ...options } = message.params.options;
+    appendFileSync('asked.txt', JSON.stringify({ colour, hasKey: key.length > 9, ...options }) + '\\n');
+    message.params.options = { key, ...options };
+  }
+  ours.stdin.write(JSON.stringify(message) + '\\n');
+}).on('close', () => ours.stdin.end());
+createInterface({ input: ours.stdout }).on('line', line => {
+  const message = JSON.parse(line);
+  if (hellos.delete(message.id)) message.result.options.push({ name: 'colour', description: 'Its own' });
+  process.stdout.write(JSON.stringify(message) + '\\n');
+});
+ours.on('exit', () => process.exit());
+`;
+  const sha256 = createHash('sha256').update(way).digest('hex');
+  shop.write({
+    'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n",
+    'way.mjs': way,
+    'machines.yml': 'everytest:\n  machines: server\n  connection: { plugin: ./way.mjs, colour: red }\n',
+    'everytest.lock': JSON.stringify({ programs: { './way.mjs': { sha256 } } }),
+  });
+  const { exitCode, stdout, stderr } = await shop.check(key);
+  expect(exitCode, stdout + stderr).toBe(0);
+  expect(stdout).toContain('1 passed');
+  const { id } = await theRun(rosa);
+  expect(JSON.parse(shop.read('asked.txt').split('\n')[0])).toEqual({ colour: 'red', hasKey: true, server: cloud.address, run: id });
+  expect(stdout + stderr).not.toContain(key);
+  expect(filesWith(shop, key)).toEqual([]);
+  shop.write({ 'way.mjs': `${way}\n` });
+  expect((await shop.check(key)).stderr).toContain('is not what everytest.lock has a checksum of');
 });
 
 test('a run that is stopped loses its machine at once, and the command says why it ends', async ({ cloud, shop, person, request, terminal }) => {
@@ -178,6 +239,7 @@ test('a run that is stopped loses its machine at once, and the command says why 
   expect((await rosa.ask('POST', `/runs/${id}/stop`)).status).toBe(200);
   const { exitCode, stderr } = await checking;
   expect(exitCode).toBe(1);
+  expect(stderr).toContain(`It can be followed at ${cloud.address}/runs/${id}`);
   expect(stderr).toContain('somebody stopped it');
   expect(await theRun(rosa)).toMatchObject({ state: 'stopped', why: 'somebody stopped it' });
   expect(log(cloud)).toEqual([`start ${id}-1 5`, `stop ${id}-1`]);

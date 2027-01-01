@@ -146,6 +146,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - When the server sends the first visit of a test to another origin, the tests go on at that one, without `cy.origin`. The test begins
   again there, and so do the `before` hooks around it.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
+  Names in a list take one each, also the same name twice.
+- An answer that a route gives by itself has `null` as `method`, `httpVersion` and `statusMessage`.
   Two routes may have one name: their requests are taken in the order of the routes.
   It does not stay with one request: two waits get the two that were answered, whichever they are.
 - A page that is left takes its requests along. One whose handler still thinks is `Errored`, one whose answer a handler still looks at
@@ -174,6 +176,9 @@ Nothing is made for the log unless somebody listens to `log:added` or `log:chang
 - What the page does by itself is told too: `page load`, `new url`, `form sub`, and `request` for each `fetch` and `XMLHttpRequest`, with `event: true`. A request that a route takes has the route's alias.
 - `cy.session` is an entry with what it does inside: create, restore, recreate and validate, each a group.
 - `consoleProps` is a function in the entry, and its result in what `log:added` hands over: `{ name, type, props }`, with `error`, `groups` and `table` where there is something to say.
+- A command that found something is not to blame for a `should` that fails: its entry has passed, and that of the assertion has the error.
+- `click`, `dblclick`, `rightclick`, `type` and `clear` have a `table` of the events they sent, each a function: `1` those of the mouse, `2` those of the keys.
+- Runnables are counted with the suites, the file first: the `testId` of the first test in a `describe` is `r3`.
 - An intercepted `fetch` has the `resourceType` `fetch`, also where a route asks for it.
 
 ## What a reporter hears (`options/reporter.js`)

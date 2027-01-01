@@ -167,6 +167,7 @@ Nothing is made for the log unless somebody listens to `log:added` or `log:chang
 
 - Each command is an entry, without those with `{ log: false }` and without `as`, `each`, `fixture`, `spread` and `then`. A `then` that throws is one.
 - An assertion is an entry of its own, with what it is about between `**`. Of those that are tried again only the last try is told. It is a `child` behind a command and a `parent` in a callback of `then`.
+  Where Chai checks several things for one `should`, as in `have.property` with a value, only the first is told.
 - In `Cypress.log()` the name and the message that are not given are those of the command that runs. The entry ends with that command.
 - `click`, `dblclick` and `rightclick` with `multiple` are one entry for each element.
 - A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.

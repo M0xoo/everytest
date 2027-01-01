@@ -11,6 +11,7 @@ mod http;
 mod jobs;
 mod limits;
 mod machines;
+mod mcp;
 mod owner;
 mod projects;
 mod runs;

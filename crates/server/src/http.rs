@@ -298,11 +298,29 @@ async fn reading(
     }
 }
 
+/// A message of a coding agent.
+async fn for_agent(accounts: &Accounts, reader: &Reader, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
+    if request.method() != Method::POST {
+        // An agent asks with GET whether it can listen here, and goes on without.
+        let message = "send each message with POST".into();
+        return Err(Refused { status: StatusCode::METHOD_NOT_ALLOWED, message });
+    }
+    let answer = accounts.tell_agent(reader, &read(request, LARGEST, PATIENCE).await?).await?;
+    Ok(answer.map_or_else(
+        || {
+            let mut heard = Response::new(whole(Bytes::new()));
+            *heard.status_mut() = StatusCode::ACCEPTED;
+            heard
+        },
+        |answer| ok(&answer),
+    ))
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
     let parts: Vec<_> = path.strip_prefix("/v1/").unwrap_or_default().split('/').collect();
-    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs") {
+    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs" | "mcp") {
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
@@ -318,6 +336,9 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
     }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
+        if parts == ["mcp"] {
+            return for_agent(accounts, &Reader::Project(Box::new(key)), request).await;
+        }
         return match (method.as_str(), parts.as_slice()) {
             ("GET", ["key"]) => Ok(ok(&key)),
             ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
@@ -343,6 +364,9 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         };
     }
     let me = accounts.who(token).await?;
+    if parts == ["mcp"] {
+        return for_agent(accounts, &Reader::Somebody(me), request).await;
+    }
     match (method.as_str(), parts.as_slice()) {
         ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
         ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),

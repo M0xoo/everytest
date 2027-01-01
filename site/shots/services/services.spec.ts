@@ -1,10 +1,10 @@
-// Each of these fails, so that EveryTest shows what is there.
+// Each of these fails, so that EveryTest shows what is there. The cards of the plugins page have room for eight short lines.
 import { expect, test } from 'everytest';
 
 const soon = { timeout: 1000 };
 
 test('database', async ({ database }) => {
-  await expect(database.table('orders')).toContainRow({ customer: 'Ada', total: 35 }, soon);
+  await expect(database.table('orders')).toContainRow({ id: 1042, total: 35 }, soon);
 });
 
 test('redis', async ({ redis }) => {
@@ -13,8 +13,8 @@ test('redis', async ({ redis }) => {
 });
 
 test('mongodb', async ({ mongodb }) => {
-  await mongodb.insert('orders', [{ customer: 'Bob', items: ['tray'] }, { customer: 'Ada', items: ['mug', 'mug'] }]);
-  await expect(mongodb.find('orders')).toContainDocument({ customer: 'Ada', items: ['mug'] }, soon);
+  await mongodb.insert('orders', [{ _id: 1041, customer: 'Cleo' }, { _id: 1042, customer: 'Ada' }]);
+  await expect(mongodb.find('orders')).toContainDocument({ customer: 'Bob' }, soon);
 });
 
 test('rabbitmq', async ({ rabbitmq }) => {
@@ -31,8 +31,8 @@ test('kafka', async ({ kafka }) => {
 
 test('mail', async ({ mail, terminal }) => {
   const env = { MAIL: await mail.address() };
-  await terminal.run(`printf 'Subject: Order 1042 is on its way\\n\\nIt arrives on Thursday.\\n' | curl -s "$MAIL" --mail-from shop@example.com --mail-rcpt ada@example.com --upload-file -`, { env });
-  await expect(mail.to('ada@example.com')).toContainMessage({ subject: 'Order 1042 was placed' }, soon);
+  await terminal.run(`printf 'Subject: Order 1042\\n\\nIt is on its way.\\n' | curl -s "$MAIL" --mail-from shop@example.com --mail-rcpt ada@example.com --upload-file -`, { env });
+  await expect(mail.to('ada@example.com')).toContainMessage({ subject: 'Order 1043' }, soon);
 });
 
 test('s3', async ({ s3 }) => {

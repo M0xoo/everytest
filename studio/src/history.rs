@@ -457,13 +457,13 @@ pub fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let reasons = test.reasons();
     let all: usize = reasons.iter().map(|(_, count)| count).sum();
     for (said, count) in reasons.into_iter().take(4) {
-        let said = text(said).font(BODY.lh(18.0)).color(paint.ink).max_lines(3).wrap().grow(1.0).min_w(0.0);
+        let said = text(said).font(BODY.lh(18.0)).color(paint.ink).max_lines(3).wrap_anywhere().grow(1.0).min_w(0.0);
         let often = label(format!("{count} of {all}"), SMALL, paint.faint).shrink();
         top = top.child(row().w_full().gap(12.0).child(said).child(often));
     }
     if let Some((before, now)) = test.slower() {
         let said = format!("It takes {} in its last runs, and took {} before.", words::time(now), words::time(before));
-        top = top.child(text(said).font(BODY.lh(18.0)).color(paint.ink).wrap());
+        top = top.child(text(said).font(BODY.lh(18.0)).color(paint.ink).wrap_anywhere());
     }
     if test.told().next().is_some() {
         top = top.child(row().pt(4.0).child(button(paint, "open-last", "Open the last one", None, "↵", true, |state, _| {

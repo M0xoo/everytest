@@ -419,3 +419,43 @@ test_wrong() {
   expect(said).toMatch(/✗.*wrong/);
   expect(said).toContain('expected 6');
 });
+
+test('an agent repairs a test, and one that changes the app is refused', async ({ shop }) => {
+  shop.take('agent.py');
+  shop.write({
+    'everytest.config.ts': 'export default {};\n',
+    'slow.py': "import time\n\ntime.sleep(1)\nprint('Order 1042 placed')\n",
+    'receipt.py': "print('Totl: 12')\n",
+    'order.spec.ts': `import { expect, test } from 'everytest';
+
+test('places the order', async ({ terminal }) => {
+  await terminal.run('python3 slow.py');
+  expect(await terminal.output()).toContain('Order 1042 placed');
+});
+`,
+    'total.spec.ts': `import { expect, test } from 'everytest';
+
+test('prints the total', async ({ terminal }) => {
+  await terminal.run('python3 receipt.py');
+  await expect(terminal.getByText('Total: 12')).toBeVisible({ timeout: 500 });
+});
+`,
+  });
+  for (const words of ['init --quiet', 'add --all', '-c user.name=a -c user.email=a@example.com commit --quiet -m start']) {
+    expect((await shop.run(['git', ...words.split(' ')])).exitCode).toBe(0);
+  }
+  expect((await shop.tests()).said).toContain('2 failed');
+  const fix = (title: string) => {
+    const run = `run=python3 "${join(__dirname, 'programs/mender.py')}"`;
+    return shop.run([shop.everytest, 'fix', '--agent', './tools/agent.py', '--option', run, title]);
+  };
+  const repaired = await fix('places the order');
+  expect(repaired.exitCode, repaired.stdout + repaired.stderr).toBe(0);
+  expect(repaired.stdout).toContain('Proven');
+  expect(shop.read('.everytest/fix/repair.patch')).toContain('+  await terminal.waitForExit();');
+
+  const refused = await fix('prints the total');
+  expect(refused.exitCode, refused.stdout + refused.stderr).toBe(1);
+  expect(refused.stdout).toContain('Only files of tests may change');
+  expect(shop.read('receipt.py')).toContain('Totl');
+});

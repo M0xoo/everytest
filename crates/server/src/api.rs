@@ -547,6 +547,8 @@ pub struct Tested {
 pub struct OnMachine {
     /// Whether it can be used. If not, ask again a moment later.
     pub is_on: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// If there is none, all goes through the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,

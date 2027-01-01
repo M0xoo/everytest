@@ -79,10 +79,13 @@ pub struct Wants {
     pub labels: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Started {
     /// Whether it can be used. If not, the server asks again a moment later.
     pub is_on: bool,
+    /// What it is waited for, for whoever began the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// What a [`Target`](crate::connection::Target) has as its options if it is one of these machines.

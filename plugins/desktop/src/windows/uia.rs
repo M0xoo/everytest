@@ -374,7 +374,7 @@ impl Node {
     }
 
     /// A page gives the focus in a process of its own, a moment later.
-    fn gets_focus(&self) -> bool {
+    pub fn gets_focus(&self) -> bool {
         let end = Instant::now() + GETS_FOCUS_WITHIN;
         while !self.has_focus() {
             if Instant::now() >= end {

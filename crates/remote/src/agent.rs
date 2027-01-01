@@ -550,11 +550,12 @@ fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
 async fn follow(log: PathBuf, from: usize, outbox: Outbox) {
     let Ok(file) = File::open(&log) else { return };
     let mut lines = Lines::new(file);
-    let (mut line, mut seen, mut is_over) = (String::new(), 0, false);
+    let (mut line, mut seen, mut is_over) = (Vec::new(), 0, false);
     loop {
-        match lines.read_line(&mut line) {
-            Ok(1..) if line.ends_with('\n') => {
-                let reply = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
+        // As bytes, as what is there may end in the middle of a character.
+        match lines.read_until(b'\n', &mut line) {
+            Ok(1..) if line.ends_with(b"\n") => {
+                let reply = serde_json::from_slice::<serde_json::Value>(&line).unwrap_or_default();
                 line.clear();
                 let is_last = reply.get("finished").is_some();
                 seen += 1;
@@ -642,5 +643,25 @@ mod tests {
         forget_unused(&projects, UNUSED);
         assert!(!busy.exists());
         fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_rest_of_a_character() {
+        let log = env::temp_dir().join(format!("everytest-half-{}.log", std::process::id()));
+        let mark = File::create(session::mark(&log)).unwrap();
+        mark.lock().unwrap();
+        let line = "{\"output\":{\"out\":\"\u{203a}\"}}\n";
+        let (half, rest) = line.as_bytes().split_at(line.find('\u{203a}').unwrap() + 1);
+        let mut file = File::create(&log).unwrap();
+        file.write_all(half).unwrap();
+        let (outbox, mut said) = mpsc::channel(4);
+        tokio::spawn(follow(log.clone(), 0, outbox));
+        sleep(LOOK * 10).await;
+        file.write_all(rest).unwrap();
+        let Some((Answer::Reply(reply), _)) = said.recv().await else { panic!("it says nothing") };
+        assert_eq!(reply["output"]["out"], "\u{203a}", "{reply}");
+        mark.unlock().unwrap();
+        fs::remove_file(session::mark(&log)).unwrap();
+        fs::remove_file(log).unwrap();
     }
 }

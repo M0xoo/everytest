@@ -15,8 +15,8 @@ test('says how a machine is and what runs there', async ({ office }) => {
   expect((await running).exitCode).toBe(0);
   const after = await look();
   expect(after).toMatch(/Running +nothing/);
-  // What the machine itself says, where the run has made the folder.
-  expect(after).toContain((await office.there('node --version')).trim());
+  // What the machine itself says, in the login shell that tests get there.
+  expect(after).toContain((await office.there('"$SHELL" -lc "node --version"')).trim());
 });
 
 test('says which machine of a group cannot be used', async ({ office, host }) => {

@@ -9,7 +9,7 @@ use std::{env, fs, io::ErrorKind, path::PathBuf, sync::Mutex as Held, time::Dura
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result,
-    connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Start, Target, WRITE},
+    connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
     from_json,
     machines::Reach,
     serve, to_json,
@@ -68,6 +68,7 @@ struct Heard {
 #[derive(Deserialize)]
 struct OnMachine {
     is_on: bool,
+    why: Option<String>,
     reach: Option<Reach>,
 }
 
@@ -184,8 +185,9 @@ impl Machine {
         self.http.post(format!("{}/v1/runs/{}/{path}", self.pass.server, self.run)).bearer_auth(&self.pass.key)
     }
 
-    /// How to get to the machine without the server, once it is on.
+    /// How to get to the machine without the server, once it is on. Until then it says what it waits for.
     async fn reach(&self) -> Result<Option<Reach>> {
+        let mut told = None;
         loop {
             let answer = self.post("reach").timeout(PATIENCE).send().await.map_err(lost)?;
             // An older server does not know the question. If it is the run that it does not know, it says so next.
@@ -193,9 +195,13 @@ impl Machine {
                 return Ok(None);
             }
             let answer = accepted(answer).await?.bytes().await.map_err(lost)?;
-            let OnMachine { is_on, reach } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
+            let OnMachine { is_on, why, reach } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
             if is_on {
                 return Ok(reach);
+            }
+            if why.is_some() && why != told {
+                told.clone_from(&why);
+                self.events.emit(SAID, to_json(&Said { text: why.unwrap_or_default() })?);
             }
             sleep(PAUSE).await;
         }

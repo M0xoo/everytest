@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { PROJECTS } from './components.mjs';
 import { lines } from './options/lines.mjs';
 import { serve } from './server.mjs';
 import versions from './version.js';
@@ -41,7 +42,7 @@ const run = async (options, line = '') => {
 };
 await run({ spec });
 await run({ project: 'files' });
-for (const name of ['react', 'vue', 'broken', 'react-webpack', 'vue-webpack', 'broken-webpack', 'react-server']) await run({ project: 'components', configFile: `${name}.config.js`, testingType: 'component' }, `${name}: `);
+for (const { name, folder, config } of PROJECTS) await run({ project: folder, configFile: config, testingType: 'component' }, `${name}: `);
 // Cypress looks for reporters nowhere else.
 if (!existsSync('options/node_modules')) symlinkSync(resolve('node_modules'), 'options/node_modules', 'junction');
 for (const [index, words] of lines(versions.version).entries()) await run(await cypress.cli.parseRunArguments(['cypress', 'run', ...words]), `line ${index + 1}, `);

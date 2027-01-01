@@ -545,8 +545,9 @@ class Run {
       [test.err] = errors;
       test.duration = pristine.now() - began;
       if (!isHeld) await endOfTest(test, errors);
-      await Promise.all(tell('test:before:after:run:async', attributesOf(test), test));
-      tell('test:after:run', { ...attributesOf(test), state: test.state, err: test.err, duration: test.duration }, test);
+      const ended = { ...attributesOf(test), state: test.state, err: test.err, duration: test.duration };
+      await Promise.all(tell('test:before:after:run:async', ended, test));
+      tell('test:after:run', ended, test);
       attempts.push(test.state);
       if (errors.length && attempt < retriesOf(test)) {
         this.report.again(test, errors, state.steps);

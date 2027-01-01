@@ -22,7 +22,7 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
   const shorter = (value) => (typeof value === 'string' ? inSlashes(value).replace(/^.*\/components(?=\/|$)/, '') : value);
   note('what a server is given', [
     ['given', Object.keys(given).sort()],
-    ['specs', specs.map((spec) => Object.fromEntries(Object.entries(spec).map(([name, value]) => [name, shorter(value)])))],
+    ['specs', specs.map((spec) => Object.fromEntries(Object.entries(spec).sort().map(([name, value]) => [name, shorter(value)])))],
     ['config', Object.fromEntries(['devServerPublicPathRoute', 'indexHtmlFile', 'supportFile', 'projectRoot', 'testingType', 'specPattern', 'baseUrl', 'port', 'isTextTerminal', 'version'].map((name) => [name, name === 'port' ? typeof cypressConfig[name] : name === 'version' ? /^\d+\./.test(cypressConfig[name]) : shorter(cypressConfig[name]) ?? null]))],
     ['repo', root.startsWith(cypressConfig.repoRoot)],
     ['events', [typeof devServerEvents?.on, typeof devServerEvents?.emit]],

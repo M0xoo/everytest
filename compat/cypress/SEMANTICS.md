@@ -213,3 +213,6 @@ Seen with React 18 and with Vue 3, each with Vite and with webpack 5, in 13.17, 
 - With webpack the page has neither `process` nor `global`, with Vite it has both. Of the config's `devServer` Cypress keeps `static`, `headers` and `proxy`; without `static` the folder `public` is there.
 - A file that webpack cannot put together fails when it is loaded, with webpack's own words: "Cannot find module", "Module build failed".
 - `cypress/react` and its like, and the config as a function, are the same with both.
+- A `devServer` function gets `specs`, `cypressConfig`, `devServerEvents` and `config`, and gives back `port`. Cypress asks that server for `devServerPublicPathRoute` + `/index.html`. The page hands `Cypress.onSpecWindow` what loads the support file and the test file, and they are loaded one after the other. `Cypress.config('supportFile')` is a whole path there.
+- Cypress 13 does not reach such a server when it listens on `::1` alone, and waits without an end.
+- Around each test come `test:before:run`, `test:before:run:async`, the test with its hooks, `test:before:after:run:async` and `test:after:run`. Cypress waits for what a listener of the two `async` ones gives back. The last two know how the test ended. Cypress's own `mount` takes its component away in `test:before:after:run:async`.

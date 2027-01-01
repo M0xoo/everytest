@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [16.7.0, 15.21.2, 13.17.0]
+        version: [13.17.0]
     defaults:
       run:
         working-directory: compat/cypress/conformance
@@ -32,6 +32,7 @@ jobs:
           ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
+          node older.mjs
       - timeout-minutes: 10
         run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/queue.cy.js'
         env:

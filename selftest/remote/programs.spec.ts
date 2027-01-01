@@ -1,8 +1,11 @@
 // A machine with another system gets its EveryTest from the release of the same version. The machine here is this computer,
 // which only says that it is another one, and the release is on a server of the test.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
+import { createServer as createSafeServer } from 'node:https';
+import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { expect, test as base, type Office } from './office';
 
@@ -87,6 +90,44 @@ test('programs that are missing are fetched once', async ({ release }) => {
   expect(second.stderr).toContain('Setting up EveryTest');
   expect(second.stderr).not.toContain('Downloading');
   expect(release.asked).toHaveLength(count);
+});
+
+test('they come through the proxy of a company, with a certificate of its own', async ({ release, office }) => {
+  const [key, cert] = ['key.pem', 'cert.pem'].map(name => join(office.folder, name));
+  const names = ['-subj', '/CN=releases.test', '-addext', 'subjectAltName=DNS:releases.test'];
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', ...names, '-keyout', key, '-out', cert], { stdio: 'pipe' });
+  const safe = createSafeServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
+    get(`${release.address}${request.url}`, { method: request.method }, answer => {
+      response.writeHead(answer.statusCode!, answer.headers);
+      answer.pipe(response);
+    });
+  });
+  const ways: string[] = [];
+  const proxy = createServer().on('connect', (request, way) => {
+    ways.push(request.url!);
+    const on = connect((safe.address() as { port: number }).port, '127.0.0.1', () => way.write('HTTP/1.1 200 OK\r\n\r\n'));
+    on.pipe(way).pipe(on);
+    for (const end of [on, way]) end.on('error', () => {});
+  });
+  for (const server of [safe, proxy]) await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const env = {
+    EVERYTEST_DOWNLOADS: 'https://releases.test/good',
+    HTTPS_PROXY: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`,
+    NO_PROXY: '',
+  };
+  try {
+    const stranger = await release.run(env);
+    expect(stranger.stderr).toMatch(/cannot download https:\/\/releases\.test\/.*/);
+    expect(existsSync(release.kept) ? readdirSync(release.kept) : []).toEqual([]);
+    const { stdout, stderr } = await release.run({ ...env, CURL_CA_BUNDLE: cert });
+    expect(stdout, stderr).toContain('1 passed');
+    expect(new Set(ways)).toEqual(new Set(['releases.test:443']));
+  } finally {
+    for (const server of [safe, proxy]) {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
 });
 
 test('two runs can fetch them at once', async ({ release }) => {

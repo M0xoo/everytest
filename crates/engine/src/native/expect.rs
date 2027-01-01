@@ -520,13 +520,8 @@ impl Host for Expectation {
         Box::pin(async move {
             let outcome = match &self.mode {
                 Mode::Poll { intervals } => {
-                    record(
-                        &world,
-                        || format!("expect.poll().{method}()"),
-                        "call",
-                        self.poll(&world, &method, &arguments, intervals),
-                    )
-                    .await
+                    let title = || format!("expect.poll().{method}()");
+                    record(&world, title, "call", self.poll(&world, &method, &arguments, intervals)).await
                 }
                 _ => self.check(&world, &method, &arguments).await,
             };
@@ -567,9 +562,9 @@ impl Expectation {
         let received = match (&self.mode, &self.received) {
             (Mode::Resolves | Mode::Rejects, received) => {
                 let received = if received.is_function() {
-                    call_and_wait(world, received, Vec::new()).await
+                    Box::pin(call_and_wait(world, received, Vec::new())).await
                 } else {
-                    finish(world, received.clone()).await
+                    Box::pin(finish(world, received.clone())).await
                 };
                 match (received, is_rejection) {
                     (Ok(value), false) => value,
@@ -585,17 +580,17 @@ impl Expectation {
         bridge::read(world, std::slice::from_ref(&received)).await?;
         let matcher = self.matchers.borrow().get(method).cloned();
         if let Some(matcher) = matcher {
-            return self.check_own(world, &matcher, received, method, arguments).await;
+            return Box::pin(self.check_own(world, &matcher, received, method, arguments)).await;
         }
         if &**method == "toPass" {
-            return self.pass(world, arguments).await;
+            return Box::pin(self.pass(world, arguments)).await;
         }
         if let "toThrow" | "toThrowError" = &**method {
             let expected = argument(arguments, 0);
             let thrown = if is_rejection {
                 Some(received)
             } else {
-                match call_and_wait(world, &received, Vec::new()).await {
+                match Box::pin(call_and_wait(world, &received, Vec::new())).await {
                     Err(Stop::Thrown(error)) => Some(error),
                     Err(other) => return Err(other),
                     Ok(_) => None,
@@ -615,19 +610,19 @@ impl Expectation {
         }
         if let Some(subject) = received.as_host::<Subject>() {
             let limit = self.settings.timeout.or_else(|| world.expect_timeout());
-            return subject.expect(world, method, self.not, arguments, limit).await;
+            return Box::pin(subject.expect(world, method, self.not, arguments, limit)).await;
         }
         let is_page = received.as_host::<Page>().is_some();
         if &**method == "toHaveScreenshot" {
-            return self.check_screen(world, &received, arguments).await;
+            return Box::pin(self.check_screen(world, &received, arguments)).await;
         }
         if let ("toHaveJSProperty", Some(locator)) = (&**method, received.as_host::<Locator>()) {
-            return self.check_property(world, &locator, arguments).await;
+            return Box::pin(self.check_property(world, &locator, arguments)).await;
         }
         if let ("toHaveURL", Some(page)) = (&**method, received.as_host::<Page>())
             && argument(arguments, 0).is_function()
         {
-            return self.check_address(world, &page, arguments).await;
+            return Box::pin(self.check_address(world, &page, arguments)).await;
         }
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
             let timeout = asked.options.get("timeout").and_then(Value::as_number);

@@ -915,11 +915,14 @@ impl Attempt<'_> {
     }
 
     /// Runs a part of the test for as long as the test may take.
-    async fn guard(&self, work: impl Future<Output = Flow<()>>) -> Flow<()> {
-        tokio::select! {
-            biased;
-            outcome = self.running.watch(work, &self.world().is_looping) => outcome,
-            reason = self.running.over() => Err(reason),
+    fn guard(&self, work: impl Future<Output = Flow<()>>) -> impl Future<Output = Flow<()>> {
+        let work = Box::pin(work);
+        async move {
+            tokio::select! {
+                biased;
+                outcome = self.running.watch(work, &self.world().is_looping) => outcome,
+                reason = self.running.over() => Err(reason),
+            }
         }
     }
 

@@ -3,7 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     future::poll_fn,
-    pin::pin,
+    pin::{Pin, pin},
     rc::Rc,
     time::Duration,
 };
@@ -254,22 +254,33 @@ impl Typing {
 }
 
 /// Records `work` in the timeline of the running test, below the step it happens in.
-pub async fn record<T>(
+pub fn record<T>(
     world: &World,
     title: impl FnOnce() -> String,
     kind: &'static str,
     work: impl Future<Output = Flow<T>>,
-) -> Flow<T> {
-    record_typing(world, title, kind, None, work).await
+) -> impl Future<Output = Flow<T>> {
+    record_typing(world, title, kind, None, work)
 }
 
 /// The same for a step that types.
-pub async fn record_typing<T>(
+pub fn record_typing<T>(
     world: &World,
     title: impl FnOnce() -> String,
     kind: &'static str,
     typing: Option<&Typing>,
     work: impl Future<Output = Flow<T>>,
+) -> impl Future<Output = Flow<T>> {
+    // It can take kilobytes, and each function it is handed on to would copy it.
+    record_boxed(world, title, kind, typing, Box::pin(work))
+}
+
+async fn record_boxed<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    typing: Option<&Typing>,
+    work: Pin<Box<impl Future<Output = Flow<T>>>>,
 ) -> Flow<T> {
     let Some(test) = world.test() else {
         let Some(typing) = typing else { return work.await };

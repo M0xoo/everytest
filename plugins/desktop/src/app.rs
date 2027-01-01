@@ -19,7 +19,9 @@ use tokio::{
 use crate::{
     ax::{self, Known, Mouse, Node},
     crash,
+    film::Camera,
     keys::Key,
+    picture,
     process::Process,
     seen::{Seen, meet},
     start::Start,
@@ -32,6 +34,9 @@ const ENDS_WITHIN: Duration = Duration::from_secs(2);
 const ACTS_WITHIN: Duration = Duration::from_millis(200);
 /// How long to wait before looking again.
 const PAUSE: Duration = Duration::from_millis(15);
+/// How long an app may take to say which window is in front, for a picture and for one of many.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
+const GLANCES_WITHIN: Duration = Duration::from_millis(100);
 /// Deeper than any app goes that has no mistake in what it tells.
 const DEEPEST: usize = 100;
 
@@ -116,6 +121,16 @@ impl App {
     /// What it was doing when it crashed.
     pub async fn last_calls(&self) -> Vec<String> {
         crash::told_of(self.pid).await
+    }
+
+    pub fn camera(&self) -> Camera {
+        let pid = self.pid;
+        let mut last = None;
+        Box::new(move || {
+            // While the app is busy, it is still the same window.
+            last = ax::front(pid, GLANCES_WITHIN).or(last.take());
+            picture::take(last.clone().or_else(|| ax::some_front(pid)))
+        })
     }
 
     pub fn logs(&self) -> String {
@@ -624,11 +639,14 @@ impl Driver for App {
     }
 
     async fn picture(&self) -> Result<Vec<u8>> {
-        let window = ax::window_numbers(self.pid).into_iter().next();
-        let window = window.ok_or_else(|| PluginError::invalid("the app has no window"))?;
+        let pid = self.pid;
+        let front = spawn_blocking(move || ax::front(pid, ANSWERS_WITHIN).or_else(|| ax::some_front(pid)))
+            .await
+            .map_err(PluginError::internal)?;
+        let front = front.ok_or_else(|| PluginError::invalid("the app has no window"))?;
         let file = self.log.with_extension("png");
         let taken = Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-o", "-t", "png", "-l", &window.to_string()])
+            .args(["-x", "-o", "-t", "png", "-l", &front.window.to_string()])
             .arg(&file)
             .output();
         let said = taken.await.map_err(PluginError::internal)?;

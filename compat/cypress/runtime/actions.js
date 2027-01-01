@@ -109,11 +109,12 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
   const timeout = options.timeout ?? setting('defaultCommandTimeout');
   command.set('timeout', timeout);
   const force = options.force ?? false;
+  const found = (about) => (tellLater(command, { point: about.point }), about);
   return retry(async () => {
     const subject = command.ask();
     const element = isJQuery(subject) ? subject[0] : subject;
     const shown = describeElement(element);
-    if (force) return { element, subject, point: pointIn(element, place), target: element };
+    if (force) return found({ element, subject, point: pointIn(element, place), target: element });
     if (isScrolled) scrollInto(element, options.scrollBehavior ?? setting('scrollBehavior'));
     const style = styleOf(element);
     if (whyHidden(element, { checksOpacity: false })) stop(failure(command, `this element is not visible:\n\n\`${shortHtml(element)}\`\n\n${hiddenBecause(element)}`));
@@ -128,9 +129,9 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
       stop(`\`cy.${command.name}()\` could not be issued because this element is currently animating:\n\n\`${shown}\`\n\nYou can fix this problem by:\n  - Passing \`{force: true}\` which disables all error checking\n  - Passing \`{waitForAnimations: false}\` which disables waiting on animations\n  - Passing \`{animationDistanceThreshold: 20}\` which decreases the sensitivity`);
     }
     const point = pointIn(element, place);
-    if (mayBeCovered) return { element, subject, point, target: element };
+    if (mayBeCovered) return found({ element, subject, point, target: element });
     const target = uncovered(command, element, place, options);
-    return { element, subject, point: pointIn(element, place), target };
+    return found({ element, subject, point: pointIn(element, place), target });
   }, timeout);
 };
 
@@ -533,6 +534,7 @@ action('trigger', async function (subject, type, ...given) {
     const kind = eventConstructor ?? 'Event';
     if (typeof win[kind] !== 'function') stop(`Timed out retrying: The \`${kind}\` constructor is not available in your application.`);
     const where = point && { clientX: point.x, clientY: point.y, screenX: point.x, screenY: point.y, pageX: point.x + win.scrollX, pageY: point.y + win.scrollY };
+    tellLater(this, { event: { bubbles, cancelable, ...where, ...more } });
     const init = { bubbles, cancelable, ...(kind !== 'Event' && { view: win }), ...where, ...more };
     let event;
     try {

@@ -7,22 +7,23 @@ let groups = [];
 const endGroup = (log) => {
   if (groups.includes(log)) groups = groups.slice(0, groups.indexOf(log));
 };
+const placeInLog = () => pageInLog.url || (page.address ?? '');
 const shownWithStack = (error) => String(error.stack ?? error);
 /** Where and when an entry is made. */
 const surroundings = () => {
   const now = new Date();
   const testId = state.test && attributesOf(state.test).id;
   return {
-    alias: undefined, aliasType: undefined, referencesAlias: undefined, err: undefined, event: false, hidden: false, isCrossOriginLog: false, ...(isVersion(15) && { defaultCollapsedState: undefined }),
-    chainerId: state.current?.chain, url: page.hasVisited ? (page.address ?? '') : '', timeout: setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'),
-    testId, hookId: testId, testCurrentRetry: state.test?.attempt ?? 0, wallClockStartedAt: now.toJSON(), createdAtTimestamp: now.getTime(), updatedAtTimestamp: now.getTime(), renderProps: () => ({}),
+    alias: undefined, aliasType: undefined, referencesAlias: undefined, err: undefined, hidden: false, isCrossOriginLog: false, ...(isVersion(15) && { defaultCollapsedState: 'collapsed' }),
+    chainerId: state.current?.chain, url: placeInLog(), timeout: setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'),
+    testId, hookId: state.hook ? `h${state.hook}` : testId, testCurrentRetry: state.test?.attempt ?? 0, wallClockStartedAt: now.toJSON(), createdAtTimestamp: now.getTime(), updatedAtTimestamp: now.getTime(), renderProps: () => ({}),
   };
 };
 const logged = (options = {}) => {
   const { consoleProps = () => ({}), more = () => ({}), ...given } = options;
   let details = consoleProps;
   const values = {
-    id: `log-${location.origin}-${++entries}`, state: 'pending', ...(given.instrument === 'command' && surroundings()), ...(groups.length && { group: groups.at(-1).get('id'), groupLevel: groups.length }), ...given,
+    id: `log-${location.origin}-${++entries}`, state: 'pending', ...surroundings(), ...(given.instrument === 'command' ? { event: false } : { message: undefined, timeout: undefined }), ...(groups.length && { group: groups.at(-1).get('id'), groupLevel: groups.length }), ...given,
     consoleProps: () => ({ name: values.name, type: values.event ? 'event' : 'command', props: details() ?? {}, ...(values.err && { error: shownWithStack(values.err) }), ...more() }),
   };
   /** As listeners get it, where nothing is left to call. */
@@ -59,7 +60,7 @@ const logged = (options = {}) => {
 const inLog = (value) => {
   if (isElements(value)) return describeElements(value);
   if (typeof value === 'function') return 'function(){}';
-  if (Array.isArray(value)) return value.map(inLog).join(', ');
+  if (Array.isArray(value)) return value.map((one) => (Array.isArray(one) ? `[${inLog(one)}]` : inLog(one))).join(', ');
   if (!value || typeof value !== 'object' || isRegExp(value)) return String(value);
   const names = Object.keys(value);
   return names.length > 2 ? `Object{${names.length}}` : `{${names.map((name) => `${name}: ${inLog(value[name])}`).join(', ')}}`;
@@ -80,6 +81,7 @@ const messageFor = ({ name, args }) => {
   if (name === 'visit') return String(isOptions(args[0]) ? args[0].url : args[0]);
   if (['readFile', 'writeFile', 'screenshot', 'session'].includes(name)) return args.length && !isOptions(args[0]) ? inLog(args[0]) : '';
   if (name === 'wrap') return inLog(args[0]);
+  if (name === 'wait' && Array.isArray(args[0])) return `[${inLog(args[0])}]`;
   const given = name === 'select' ? args.filter((one) => !Array.isArray(one)) : args;
   const shown = given.map((one, index) => {
     if (!isOptions(one) || index < given.length - 1 || name === 'log' || name === 'task') return inLog(one);
@@ -98,20 +100,28 @@ const typeFor = ({ name, definition, isFirst }) => {
 };
 
 const TELLS_SELECTOR = / to (exist in the DOM|contain|have a length of|have property) ?/;
+/** What `contains` has not found: Cypress before 16 has no name for it. */
+const missedBy = ({ args }) => (isVersion(16) ? args.filter((one) => !isOptions(one)).join(', ') : 'undefined');
 /** What is said while a command waits for it can be said many times, and only the last time is told. */
 const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}) => {
   if (!isLogHeard()) return;
   const object = flagOf(assertion, 'object');
-  const places = { this: object, exp: expected, act: actual ?? object };
+  const missing = isJQuery(object) && !object.length && [state.current, state.current?.before].find((one) => one?.name === 'contains');
+  const isMissed = Boolean(missing);
+  const places = { this: isMissed ? missedBy(missing) : object, exp: expected, act: actual ?? object };
   const words = (typeof message === 'function' ? message() : message) ?? '';
   // Why it did not hold is not said where it does.
   const text = (holds ? words.replace(/,? but\b.*|\n\n {4}The following calls[^]*/s, '') : words)
+    .replace(isMissed ? `'${object.selector}'` : '', isMissed ? `'${missedBy(missing)}'` : '')
     .replace(/'([^']*)'/g, '**$1**')
     .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${typeof places[place] === 'string' ? places[place] : (shownInMessages(places[place])?.slice(1, -1) ?? chai.util.objDisplay(places[place]))}**`);
   const prefix = flagOf(assertion, 'message');
   const elements = isJQuery(object) && object.length ? { numElements: object.length, visible: isSeen(object) } : {};
   if (elements.numElements && TELLS_SELECTOR.test(words)) elements.selector = state.current?.args?.[0];
-  const said = { name: 'assert', message: prefix ? `${prefix}: ${text}` : text, type: state.said ? 'child' : 'parent', instrument: 'command', event: false, ...elements, ...about, holds };
+  const details = {
+    Message: text.replaceAll('**', ''), ...(isJQuery(object) && object.length ? { subject: object, ...(expected !== undefined && { expected, actual }) } : { expected: isMissed && !isVersion(16) ? undefined : isMissed ? places.this : isJQuery(object) ? object.selector : expected, actual: isMissed && !isVersion(16) ? undefined : isMissed ? places.this : isJQuery(object) ? object.selector : actual ?? object }),
+  };
+  const said = { timeout: 0, consoleProps: () => details, name: 'assert', message: prefix ? `${prefix}: ${text}` : text, type: state.said ? 'child' : 'parent', instrument: 'command', event: false, ...elements, ...about, holds };
   if (state.said) state.said.push(said);
   else endAssertion(said);
 };
@@ -130,7 +140,7 @@ const logForPlugin = ({ groupStart, groupEnd, emitOnly: _, autoEnd = true, ...gi
   const { $el, message = command?.args ?? [] } = given;
   const elements = isJQuery($el) ? { numElements: $el.length, visible: isSeen($el) } : {};
   const isChild = command && command.definition.subject !== false && !command.isFirst;
-  const log = logged({ name: command?.name, type: isChild ? 'child' : 'parent', instrument: 'command', event: false, renderProps: () => ({}), consoleProps: () => ({}), ...elements, ...given, message: inLog(message) });
+  const log = logged({ name: command?.name, type: isChild ? 'child' : 'parent', instrument: 'command', event: false, renderProps: () => ({}), consoleProps: () => ({ Yielded: undefined }), ...elements, ...given, message: inLog(message) });
   if (groupStart) groups.push(log);
   if (groupEnd) groups.pop();
   if (autoEnd && command) (command.logs ??= []).push(log);
@@ -142,18 +152,25 @@ const forgetLog = () => {
   doublesInLog = {};
   groups = [];
 };
-const logDouble = (double, kind) => {
+const logDouble = (double, kind, owner) => {
   if (!isLogHeard()) return double;
   doublesInLog[kind] = (doublesInLog[kind] ?? 0) + 1;
   const name = `${kind}-${doublesInLog[kind]}`;
-  logged({ name, instrument: 'agent' });
+  double.inLog = logged({ name, instrument: 'agent', url: placeInLog() });
   const { invoke } = double;
   double.invoke = function (run, self, given) {
     const alias = double.__alias;
     const called = [kind, undefined].includes(double.displayName) ? 'function' : double.displayName;
     const shown = [...[...given].slice(0, 3).map(shownInCall), ...(given.length > 3 ? ['...'] : [])];
-    logged({ name, message: `${alias ?? called}(${shown.join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true });
-    return invoke.call(this, run, self, given);
+    const log = logged({ name, message: `${alias ?? called}(${shown.join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true,
+      consoleProps: () => ({ 'Call #': double.callCount, ...(alias && { Alias: alias }), [`${kind === 'stub' ? 'Stubbed' : 'Spied'} Obj`]: owner, [kind]: double, Context: self, Arguments: [...given], Returned: double.lastCall?.returnValue }),
+      more: () => ({ name: `${name} called`, error: null }),
+    });
+    try {
+      return invoke.call(this, run, self, given);
+    } finally {
+      log.set({});
+    }
   };
   return double;
 };
@@ -165,6 +182,8 @@ const logEvent = (name, message, more) => logged({ name, message, type: 'parent'
 /** Commands that lead the page somewhere, which say so themselves. */
 const isLedByTest = () => ['visit', 'reload', 'go', 'session'].includes(state.current?.name) && !state.current.isDone;
 const pageInLog = {
+  /** Where the page is, or was before a session took it away. */
+  url: '',
   loading: null,
   leaves() {
     if (this.loading || isLedByTest() || !isLogHeard()) return;
@@ -175,6 +194,7 @@ const pageInLog = {
     this.loading = null;
   },
   moves(url, by, given) {
+    this.url = url;
     if (isLedByTest() || !isLogHeard()) return;
     logEvent('new url', url, { url, state: 'passed', ended: true, consoleProps: () => ({ 'New Url': url, 'Url Updated By': by, ...(given && { Args: given }) }) });
   },
@@ -208,6 +228,7 @@ const asksInLog = {
     await call('logRequests', { on: isOn });
   },
   forget() {
+    pageInLog.url = '';
     this.known.clear();
     this.seen.clear();
     this.answers.clear();
@@ -231,14 +252,14 @@ const asksInLog = {
         wentToOrigin: !isOurs(),
       }),
       consoleProps: () => {
-        const matched = interceptions().map(({ route, interception: { request, response } }) => ({
-          ...(route.alias && { Alias: route.alias }), Request: request, ...(response && { Response: response }), RouteMatcher: route.matcher, RouteHandler: route.handler ?? route.answer,
+        const matched = interceptions().map(({ route, isAnswered, interception: { request, response } }) => ({
+          ...(route.alias && { Alias: route.alias }), Request: lodash.omit(request, requests.called.has(request) ? [] : ['alias']), ...(response && { Response: lodash.omit(response, ['httpVersion', 'method', ...(isAnswered ? ['statusMessage'] : [])]) }), RouteMatcher: route.matcher, RouteHandler: route.handler ?? route.answer,
           'RouteHandler Type': route.handler ? 'Function' : route.answer ? 'StaticResponse stub' : 'Spy',
         }));
         const { request: sent, response } = last()?.interception ?? {};
         return {
           'Resource Type': resourceType, Method: method, URL: url, 'Request went to origin?': isOurs() ? 'no (response was stubbed, see below)' : 'yes', 'Request Headers': headers,
-          ...(last()?.changed === 'req modified' && { 'Request modified?': 'yes' }), ...(matched.length > 1 ? { 'Matched `cy.intercept()`s': matched } : matched.length && { 'Matched `cy.intercept()`': matched[0] }), ...(sent?.body && { 'Request Body': sent.body }),
+          ...(last()?.changed === 'req modified' && { 'Request modified?': 'yes' }), ...(last()?.changed === 'res modified' && { 'Response modified?': 'yes' }), ...(matched.length > 1 ? { 'Matched `cy.intercept()`s': matched } : matched.length && { 'Matched `cy.intercept()`': matched[0] }), ...(sent?.body && { 'Request Body': sent.body }),
           ...(about.status !== null && { 'Response Status Code': about.status, 'Response Headers': about.headers, ...(response && { 'Response Body': response.body }) }), ...(about.error && { Error: about.error }),
         };
       },
@@ -267,12 +288,12 @@ const asksInLog = {
       if (answer) this.got(answer);
     }
   },
-  lost({ id, isGivenUp }) {
+  lost({ id, isGivenUp, why }) {
     const known = this.known.get(id);
     // Before 16 nobody hears of one that the page has given up.
     if (!known || (isGivenUp && !isVersion(16))) return;
     const error = this.seen.get(id)?.some(({ route }) => route.answer?.forceNetworkError) ? new Error('forceNetworkError called')
-      : isGivenUp ? named(new Error('The browser closed the connection before the response completed.'), 'BrowserConnectionClosedError') : new Error(`CDP Fetch response failed for ${known.log.get('url')}: Failed`);
+      : isGivenUp ? named(new Error('The browser closed the connection before the response completed.'), 'BrowserConnectionClosedError') : new Error(why === 'net::ERR_CONNECTION_REFUSED' ? `connect ECONNREFUSED ${new URL(known.log.get('url')).host}` : `CDP Fetch response failed for ${known.log.get('url')}: Failed`);
     this.end(id, { error }, 'failed', { err: error });
   },
 };
@@ -296,21 +317,96 @@ const seenBy = ({ name, args, chain, definition, subject }) => {
   else if (name === 'invoke' || name === 'its') [subject] = chainOf(chain).length > 1 ? [subjectOf(chainOf(chain).slice(0, -1))] : [];
   else if (!definition.isQuery || String(args[0]).startsWith('@')) return {};
   else if (subject === null && name !== 'focused') return { numElements: 0 };
-  return isJQuery(subject) ? { numElements: subject.length, visible: isSeen(subject) } : {};
+  return isJQuery(subject) ? { $el: subject, numElements: subject.length, visible: isSeen(subject), highlightAttr: 'data-cypress-el', snapshot: false } : {};
 };
+
+/** Keeps what a command knows for its entry in the log. */
+const tellLater = (command, more) => void (command.left = { ...command.left, ...more });
 
 /** What plugins read beside the name of a command. */
 const detailsOf = (command) => {
-  const { name, args, definition, subject, isOver } = command;
-  const isFound = isJQuery(subject);
-  if (!isOver) return definition.isQuery && name === 'get' ? {} : { Yielded: undefined };
-  return {
-    ...(definition.isQuery && typeof args[0] === 'string' && isFound && { Selector: args[0] }),
-    ...(isFound && { Elements: subject.length }),
-    Yielded: isFound ? inConsole(subject) : subject,
-  };
+  const { name, args, chain, definition, isOver, left = {} } = command;
+  const options = args.findLast(isOptions);
+  const asked = args[0];
+  // Before a command is over nothing but what it was given is known.
+  const subject = isOver ? command.result : undefined;
+  const before = () => subjectOf(chainOf(chain).slice(0, definition.isQuery ? -1 : undefined));
+  const from = command.appliedTo ?? null;
+  const yields = { Yielded: isOver && !(name === 'contains' && subject === null) ? inConsole(subject) : undefined };
+  const pointed = { 'Applied To': from, ...(left.point && { Elements: 1, Coords: { x: left.point.x, y: left.point.y } }) };
+  const ownOptions = lodash.omit(options ?? {}, ['log']);
+  const shownOptions = Object.keys(ownOptions).length ? ownOptions : undefined;
+  const isAlias = typeof asked === 'string' && asked.startsWith('@');
+  if (PRESSES.includes(name)) return left.point ? { ...pointed, Options: shownOptions, Yielded: undefined } : isOver || command.hasFailed ? { 'Applied To': from } : yields;
+  if (name === 'type') return left.point ? { Typed: asked, ...pointed, Options: shownOptions } : {};
+  if (name === 'clear' || name === 'check' || name === 'uncheck' || name === 'select') return { ...pointed, Options: shownOptions };
+  if (name === 'focus' || name === 'blur') return { 'Applied To': from };
+  if (name === 'submit') return { 'Applied To': from, Elements: 1 };
+  if (name === 'trigger') return { Yielded: [from].flat(), 'Event options': left.event };
+  if (name === 'scrollIntoView') return { 'Applied To': from, 'Scrolled Element': from };
+  if (name === 'task') return { task: asked, arg: args[1], ...(isOver && yields) };
+  if (name === 'exec') return { 'Shell Used': undefined, ...(isOver && yields) };
+  if (name === 'log') return { message: asked };
+  if (name === 'viewport') return { Width: setting('viewportWidth'), Height: setting('viewportHeight'), ...left.size };
+  if (name === 'visit') return left.visit ?? {};
+  if (name === 'session') return left.session ?? yields;
+  if (name === 'wait' && left.waited) return { 'Waited For': left.waited, ...yields };
+  if (name === 'request') return left.request ?? { Request: [], Yielded: {} };
+  if (name === 'writeFile') return isOver ? { Contents: args[1], 'File Path': left.path } : {};
+  if (name === 'readFile') return isOver ? { Contents: subject, 'File Path': left.path } : {};
+  if (name === 'screenshot') return isOver && left.picture ? left.picture : options ?? {};
+  if (/^(set|get|clear)(All)?Cookies?$/.test(name)) {
+    if (!isOver && !left.cookies) return {};
+    const found = left.cookies === undefined ? subject : left.cookies;
+    if (Array.isArray(found)) return found.length ? { Yielded: found, 'Num Cookies': found.length } : {};
+    if (found) return { Yielded: found };
+    const isOne = name.endsWith('Cookie');
+    return { Yielded: 'null', Note: isOne ? `No cookie with the name: '${asked}' was found${name === 'clearCookie' ? ' or removed' : ''}.` : 'No cookies were found or removed.' };
+  }
+  if (name === 'its') return isOver ? { Property: `.${args.find((one) => !isOptions(one))}`, Subject: before(), ...yields } : yields;
+  if (name === 'invoke') {
+    const at = args.findIndex((one) => !isOptions(one));
+    return isOver ? { Subject: before(), Function: `.${args[at]}()`, 'With Arguments': args.slice(at + 1), ...yields } : yields;
+  }
+  if (name === 'get' || definition.subject && definition.isQuery) {
+    if (!isOver && name === 'get' && subject === undefined && !command.isTried) return {};
+    if (isAlias) return { Alias: asked, ...(isJQuery(subject) && { Elements: subject.length }), ...yields };
+    const Elements = isJQuery(subject) ? subject.length : 0;
+    if (name === 'get') return { Selector: asked, ...yields, Elements };
+    if (isJQuery(before())) return { Selector: typeof asked === 'string' ? asked : '', 'Applied To': inConsole(before()), ...yields, Elements };
+  }
+  if (name === 'contains') {
+    const words = typeof args[1] === 'string' || isRegExp(args[1]) ? args[1] : asked;
+    return { Content: words, 'Applied To': page.document.body, ...yields, Elements: isJQuery(subject) ? subject.length : 0 };
+  }
+  if (name === 'focused') return isOver && !subject?.length ? { Yielded: '--nothing--', Elements: 0 } : { ...yields, ...(isOver && { Elements: subject.length }) };
+  return yields;
 };
-const inConsole = ($found) => ($found.length === 1 ? $found[0] : $found.toArray());
+const inConsole = (value) => (!isJQuery(value) ? value : value.length === 1 ? value[0] : value.length ? value.toArray() : undefined);
+const requestedBy = (args) => {
+  const [first, second] = args;
+  const { url = '', method = 'GET' } = isOptions(first) ? first : args.length > 1 && isMethod(first) ? { url: second, method: first } : { url: first };
+  return { method: method.toUpperCase(), url };
+};
+/** How long a command may take, as its entry says. */
+const timeoutFor = ({ name, args, extra }) => {
+  const given = args.findLast(isOptions)?.timeout;
+  if (given !== undefined) return given;
+  if (['visit', 'reload', 'go'].includes(name)) return setting('pageLoadTimeout');
+  if (['request', 'screenshot', 'setCookie', 'clearCookie', 'clearCookies', 'clearAllCookies'].includes(name) || (!isVersion(16) && /^get.*Cookies?$/.test(name))) return setting('responseTimeout');
+  if (name === 'wait' && typeof args[0] !== 'number') return setting('responseTimeout');
+  if (name === 'task' || name === 'exec') return setting(`${name}Timeout`) ?? 60000;
+  return extra.timeout ?? setting('defaultCommandTimeout');
+};
+/** The name that a command gives to what it found, and the one it asks for. */
+const aliasFor = ({ name, args, chain, subject }, next) => {
+  const kindOf = (value) => (isJQuery(value) ? 'dom' : 'primitive');
+  const named = next?.name === 'as' && next.chain === chain && name !== 'intercept' ? { alias: next.args[0], aliasType: kindOf(subject) } : {};
+  if (name !== 'get' || !String(args[0]).startsWith('@')) return named;
+  const asked = args[0].slice(1).replace(/\.(all|\d+)$/, (rest) => (state.aliases.has(args[0].slice(1)) ? rest : ''));
+  const isRoute = [...requests.routes.values()].some(({ alias }) => alias === asked);
+  return { ...named, referencesAlias: { name: asked }, aliasType: isRoute ? 'intercept' : typeof subject === 'function' ? 'agent' : kindOf(subject) };
+};
 
 /** Tells who listens that a command begins, and answers how to tell its end. */
 const logCommand = (command, next) => {
@@ -326,19 +422,20 @@ const logCommand = (command, next) => {
       passed() {},
       failed(error) {
         // Nobody has said yet what failed.
-        if (failures === before) logged({ name, message: inLog(args), type: command.isFirst ? 'parent' : 'child', instrument: 'command', event: false, state: 'failed', ended: true, error, err: error });
+        if (failures === before) logged({ name, message: inLog(args), type: command.isFirst ? 'parent' : 'child', instrument: 'command', state: 'failed', ended: true, error, err: error, consoleProps: () => ({ 'Applied To': subjectOf(chainOf(command.chain)) }) });
       },
     };
   }
-  const begun = new Date();
   const about = {
-    name, message: messageFor(command), type: typeFor(command), instrument: 'command', event: false, hidden: false, chainerId: command.chain, url: page.window?.location.href ?? '',
-    timeout: command.extra.timeout ?? setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'), wallClockStartedAt: begun.toJSON(), createdAtTimestamp: begun.getTime(),
-    ...(name === 'wait' && typeof args[0] !== 'number' && { aliasType: 'route' }),
-    testId: state.test && attributesOf(state.test).id, testCurrentRetry: state.test?.attempt ?? 0, updatedAtTimestamp: begun.getTime(), renderProps: () => ({}), consoleProps: () => detailsOf(command),
+    name, message: messageFor(command), type: typeFor(command), instrument: 'command', chainerId: command.chain, url: placeInLog(), timeout: timeoutFor(command),
+    ...(name === 'wait' && typeof args[0] !== 'number' && { aliasType: 'route' }), ...(name === 'session' && { groupStart: true }), consoleProps: () => detailsOf(command),
+    ...(name === 'request' && { renderProps: () => command.left?.shown ?? { indicator: 'pending', message: `${requestedBy(args).method} --- ${requestedBy(args).url}` } }),
+    ...(name === 'session' && { more: () => command.left?.held ?? {} }),
+    ...(name === 'log' && args.length > 1 && { more: () => ({ args: args.slice(1) }) }),
   };
   const before = about.type === 'child' && !definition.isQuery && !command.isFirst ? subjectOf(chainOf(command.chain)) : null;
   const elements = isElements(before) ? $(before).toArray() : [];
+  if (elements.length) command.appliedTo = inConsole($(before));
   const isEach = PRESSES.includes(name) && args.some((one) => isOptions(one) && one.multiple);
   const isSaid = elements.length === 1 || isEach || !PRESSES.includes(name);
   const logs = (isEach ? elements : [elements]).map((one) => logged({ ...about, ...(elements.length && isSaid && { numElements: isEach ? 1 : elements.length, visible: isSeen($(one)) }) }));
@@ -347,11 +444,14 @@ const logCommand = (command, next) => {
   return {
     passed() {
       command.isOver = true;
+      command.result = definition.isQuery ? command.subject : subjectOf(chainOf(command.chain));
       const seen = seenBy(command);
-      for (const log of logs) log.set({ ...seen, state: command.warns ? 'warned' : 'passed', ended: true });
+      const words = command.left?.words;
+      for (const log of logs) log.set({ ...seen, ...aliasFor(command, next), ...(words && { message: words }), ...(name === 'visit' && { url: command.left?.address ?? log.get('url') }), state: command.warns ? 'warned' : 'passed', ended: true });
       endGroup(logs[0]);
     },
     failed(error) {
+      command.hasFailed = true;
       for (const log of logs) log.error(error);
       endGroup(logs[0]);
     },

@@ -81,12 +81,15 @@ function companyOf(test, project, index) {
 
 /** Whether a filter, a part of a path or a regular expression for one, is about a file. */
 function selects({ file }, path) {
-  if (path.includes(file)) return true;
-  try {
-    return new RegExp(file, 'i').test(path);
-  } catch {
-    return false;
-  }
+  // Windows knows two ways to write a path.
+  return [path, path.replaceAll(sep, '/')].some((spelled) => {
+    if (spelled.includes(file)) return true;
+    try {
+      return new RegExp(file, 'i').test(spelled);
+    } catch {
+      return false;
+    }
+  });
 }
 
 const writes = [process.stdout, process.stderr].map((stream) => stream.write.bind(stream));

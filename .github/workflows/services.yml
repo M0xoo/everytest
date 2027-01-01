@@ -295,7 +295,7 @@ jobs:
       - run: ../../target/release/everytest check --no-session
         working-directory: examples/mail
       - if: always()
-        run: node selftest/run.mjs services -- mail
+        run: node selftest/run.mjs services -- mail certificates
   s3:
     if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]

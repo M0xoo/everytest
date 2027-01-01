@@ -21,8 +21,10 @@ export const quoted = (word: string) => (process.platform === 'win32' ? `"${word
 
 /** Windows starts no scripts, so it gets a program that has `sh` run this one. */
 function startWithShell(script: string) {
-  const code = `using System.Diagnostics; class Start { static int Main() {
-    var shell = Process.Start(new ProcessStartInfo("sh", "\\"${script.replaceAll('\\', '/')}\\"") { UseShellExecute = false });
+  const code = `using System.Diagnostics; class Start { static int Main(string[] given) {
+    var words = "\\"${script.replaceAll('\\', '/')}\\"";
+    foreach (var word in given) words += " \\"" + word + "\\"";
+    var shell = Process.Start(new ProcessStartInfo("sh", words) { UseShellExecute = false });
     shell.WaitForExit(); return shell.ExitCode; } }`;
   const build = `Add-Type -OutputType ConsoleApplication -OutputAssembly '${script}.exe' -TypeDefinition '${code}'`;
   writeFileSync(`${script}.ps1`, build);

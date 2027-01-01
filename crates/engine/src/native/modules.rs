@@ -32,7 +32,7 @@ use super::{
     process, promises,
     request::{self, RequestFactory},
     selector, sockets, tracing,
-    value::{Fields, Flow, Place, Scope, Stop, Value},
+    value::{Fields, Flow, Host, Local, Place, Scope, Stop, Value},
     windows, workers,
 };
 use crate::{formats, paths};
@@ -394,7 +394,10 @@ const LIBRARY: [&str; 2] = ["playwright", "playwright-core"];
 /// What tests import that were written for EveryTest. It has everything Playwright has.
 const OURS: &str = "everytest";
 const PLAYWRIGHT_EXPORTS: &[&str] = &[
+    "_android",
+    "_baseTest",
     "_electron",
+    "_utilityTest",
     "chromium",
     "default",
     "defineConfig",
@@ -846,6 +849,19 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
     Ok(File { source, code, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
+/// An export that a file may import, and that only Node goes on with when it is used.
+struct Untranslated(&'static str);
+
+impl Host for Untranslated {
+    fn kind(&self) -> &'static str {
+        self.0
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(std::future::ready(Err(Stop::gap(format_args!("{}.{method}()", self.0)))))
+    }
+}
+
 /// What `@playwright/test` exports.
 fn playwright(world: &World) -> Exports {
     let config = Value::pure("defineConfig", |arguments| match arguments {
@@ -868,6 +884,10 @@ fn playwright(world: &World) -> Exports {
         ("_electron", Value::Host(Rc::new(Electron))),
     ]
     .into_iter()
+    .chain(
+        ["_android", "_baseTest", "_utilityTest", "firefox", "webkit"]
+            .map(|name| (name, Value::Host(Rc::new(Untranslated(name)) as _))),
+    )
     .map(|(name, value)| (Name::from(name), value))
     .chain(BrowserType::all())
     .collect();

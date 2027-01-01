@@ -36,7 +36,8 @@ use std::{
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{
-    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, Typed, from_json, phases, to_json,
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, Setting, Typed, from_json, phases,
+    settings, to_json,
 };
 pub use everytest_web::params::LoadState;
 use everytest_web::{
@@ -834,6 +835,19 @@ impl Plugin for Chromium {
 
     fn kinds(&self) -> Vec<String> {
         vec!["browser".to_owned()]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("isolate", "Whether the session gets a context of the browser that nothing else has used"),
+            ("settings", "What its pages see of the world: their size, language, place, permissions and more"),
+            ("whole", "Whether it gets the browser itself, with the pages that are open from the start"),
+            ("downloads", "The folder for the files that its pages download. Without one they get none"),
+            ("holds_windows", "Whether windows that its pages open wait for `begin_page`"),
+            ("owner", "Sessions with different owners never share a browser"),
+            ("proxy", "What its requests go through: `server`, and maybe `bypass`, `username` and `password`"),
+            ("launch", "Which browser it is, and how it is started"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

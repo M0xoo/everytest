@@ -26,6 +26,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORTS = {"Appium": 4723, "EveryTest": 4733}
+# How conftest.py says that a test never came to its command.
+UNPREPARED = "the preparation failed"
 
 
 SWALLOWING = 4743
@@ -322,9 +324,11 @@ def main():
         differing, _, own = judge(passed, rounds, swallowed)
         again = [rounds[0]["Appium"][test]["id"] for test in {**differing, **own}]
         looks = [{name: run(name, options, folder, again) for name in order} for order in (names, names[::-1], names)] if again else []
+    everyone = {**{name: rounds + looks for name in names}, "EveryTest that does nothing": [{"EveryTest that does nothing": swallowed}]}
+    unprepared = {test: f"with {name}: {found['why']}" for name, runs in everyone.items() for tests in runs for test, found in tests[name].items() if UNPREPARED in found["why"]}
     different, stumbles = {}, {}
     for tests in rounds:
-        for test in sorted(set().union(*tests.values())):
+        for test in sorted(set().union(*tests.values()) - unprepared.keys()):
             both = {name: tests[name].get(test) for name in names}
             should = "fails" if test.startswith("test_fails_") else "passes"
             for name, found in both.items():
@@ -344,9 +348,10 @@ def main():
     others = [test for test in known if test not in changing]
     alone = [test for test in changing if LEAVES_ALONE in test]
     stumbles = {test: why for test, why in stumbles.items() if test not in different}
-    compared = [test for test in changing if test not in different and test not in stumbles]
+    compared = [test for test in changing if not any(test in bad for bad in (different, stumbles, unprepared))]
     same_verdict, unsteady, own = judge(compared, rounds + looks, swallowed)
     for title, tests in [
+        ("Not decided, as it never came to the command", unprepared),
         ("Different", different),
         ("The same verdict only", same_verdict),
         ("Appium itself fails while the screen moves, and EveryTest does not", stumbles),
@@ -358,7 +363,7 @@ def main():
             if looks and tests in (same_verdict, unsteady, own):
                 print("".join(f"\n  {test}, every time:{all_ways(test, [found for found in rounds + looks if all(test in found[name] for name in PORTS)])}" for test in tests))
     changing = [test for test in changing if test not in alone]
-    good = lambda tests: len([test for test in tests if not any(test in bad for bad in (different, same_verdict, stumbles, unsteady, own))])
+    good = lambda tests: len([test for test in tests if not any(test in bad for bad in (different, same_verdict, stumbles, unsteady, own, unprepared))])
     moving = [test for test in changing if test.startswith(MOVING)]
     changing = [test for test in changing if test not in moving]
     print(f"\nTouches while something is still moving, the same effect: {good(moving)} of {len(moving)}")
@@ -367,10 +372,12 @@ def main():
     print(f"Commands that change something, the same verdict only: {len([test for test in same_verdict if test in changing])}")
     print(f"Commands that EveryTest does in its own way: {len(own)}")
     print(f"Commands that have to leave the app alone, and do with both: {good(alone)} of {len(alone)}")
-    print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different])} of {len(others)}")
+    print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different and test not in unprepared])} of {len(others)}")
+    if unprepared:
+        print(f"Not decided, as the preparation failed: {len(unprepared)}")
     if len(options.tests) > 1:
-        board({test: not any(test in bad for bad in (different, same_verdict, own)) for test in known})
-    return 1 if different or same_verdict else 0
+        board({test: not any(test in bad for bad in (different, same_verdict, own, unprepared)) for test in known})
+    return 1 if different or same_verdict or unprepared else 0
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, pause, perform, refuse, strictApi, timeLeft } from './current.mjs';
 import { Clock } from './clock.mjs';
 import { DOWNLOADS, Download } from './downloads.mjs';
 import { Emitter } from './emitter.mjs';
@@ -10,6 +10,7 @@ import { isRead } from './journal.mjs';
 import { loaded } from './loader.mjs';
 import { Documents, Frame } from './frames.mjs';
 import { hold } from './handles.mjs';
+import { History, neededEvents } from './history.mjs';
 import { Finders, isCharacter, join, Locator } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
@@ -248,7 +249,7 @@ class FileChooser {
 }
 
 function thrownError({ exceptionDetails: { exception, text } }) {
-  const description = exception?.description ?? (exception && 'value' in exception ? String(exception.value) : text);
+  const description = exception?.description ?? (exception && 'value' in exception ? String(exception.value) : text.replace(/^Uncaught /, ''));
   const [, name, message] = /^(\w*Error): ([^]*?)(?=\n\s+at |$)/.exec(description) ?? [null, 'Error', description];
   return Object.assign(new Error(message), { name, stack: description });
 }
@@ -309,6 +310,7 @@ export class Page extends Emitter(Documents(Finders(Object))) {
   #sessions = new Map();
   #exposed = new Exposed();
   #opener;
+  _history = new History();
   /** The same frame is always the same object for the test. The main one has no id. */
   #frames = new Map();
 
@@ -375,6 +377,7 @@ export class Page extends Emitter(Documents(Finders(Object))) {
     this.#prepare(this._ask('watch', { topic }));
   }
   _tell(event, value) {
+    this._history.note(event, value);
     if (!SHARED.includes(event)) return this._emit(event, value);
     const told = event === 'console' ? [this, this.#context] : [this.#context, this];
     return told.map((one) => one._emit(event, value)).includes(true);
@@ -566,8 +569,24 @@ export class Page extends Emitter(Documents(Finders(Object))) {
   bringToFront() {
     return apiCall('page.bringToFront()', () => this._call('bring_to_front', {}));
   }
-  /** Nobody is there to go on by hand. */
-  async pause() {}
+  pause() {
+    return pause();
+  }
+  async consoleMessages(options) {
+    return this._history.read('consoleMessages', options);
+  }
+  async clearConsoleMessages() {
+    this._history.clear('consoleMessages');
+  }
+  async pageErrors(options) {
+    return this._history.read('pageErrors', options);
+  }
+  async clearPageErrors() {
+    this._history.clear('pageErrors');
+  }
+  async requests() {
+    return this._history.read('requests');
+  }
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
@@ -758,6 +777,7 @@ export class BrowserContext extends Emitter(Object) {
         if (/^https?:/.test(data.url)) BrowserContext.#origins.get(key)?.add(new URL(data.url).origin);
         current.journal?.loaded();
         const page = this.#pageOf(data);
+        if (!data.within) page?._history.turn();
         page?._emit('framenavigated', page.mainFrame());
       } else if (event === 'frame' || event === 'frame_gone') this.#follow(event, data);
       else if (event === 'window') this.#welcome(data);
@@ -799,7 +819,7 @@ export class BrowserContext extends Emitter(Object) {
     calls.push(...this._exposed.scripts.map((source) => ['expose', { source }]), ...this.#changes.map((settings) => ['emulate', { settings }]));
     if (Object.keys(this._headers).length) calls.push(['set_headers', { headers: this._headers }]);
     if (this._routes.patterns.length) calls.push(['hold_requests', { patterns: this._routes.patterns }]);
-    const isThere = await page._begin(from, calls, [...this.#topicEvents]).catch((error) => {
+    const isThere = await page._begin(from, calls, [...this.#topicEvents, ...neededEvents()]).catch((error) => {
       if (!this.#closed) this.errors.push(`a new window could not be set up: ${error.message}`);
       return false;
     });
@@ -1016,7 +1036,7 @@ export class BrowserContext extends Emitter(Object) {
     for (const source of this._exposed.scripts) await page._call('expose', { source });
     for (const settings of this.#changes) await page._call('emulate', { settings });
     this.#pages.push(page);
-    for (const event of this.#topicEvents) page._expect(event);
+    for (const event of [...this.#topicEvents, ...neededEvents()]) page._expect(event);
     if (Object.keys(this._headers).length) await page._sendHeaders();
     if (this._routes.patterns.length) await page._holdRequests();
     this._emit('page', page);

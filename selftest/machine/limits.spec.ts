@@ -1,4 +1,6 @@
 // What a machine may not reach or use up, asked of the plugin itself.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { networkInterfaces } from 'node:os';
@@ -95,4 +97,23 @@ test('is gone when the plugin is killed', async ({ plugin, machines }) => {
   const next = new Plugin(machines.cache);
   await next.run(await next.open({ from: 'ready' }), 'true');
   await next.end();
+});
+
+test('ends with its run while it waits for another one to make the disk', async () => {
+  const cache = mkdtempSync('/tmp/everytest-waits-');
+  const folder = `${cache}/everytest/machines`;
+  mkdirSync(folder, { recursive: true });
+  const other = spawn('sh', ['-c', 'exec 9>"$0/lock"; flock 9; echo held; exec sleep 60', folder]);
+  await new Promise((resolve) => other.stdout.once('data', resolve));
+  const plugin = new Plugin(cache);
+  const session = await plugin.open();
+  let hasStarted = false;
+  plugin.run(session, 'true').then(() => (hasStarted = true), () => {});
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(hasStarted || existsSync(`${folder}/from`)).toBe(false);
+  const began = Date.now();
+  await plugin.end();
+  expect(Date.now() - began).toBeLessThan(10_000);
+  other.kill('SIGKILL');
+  rmSync(cache, { recursive: true, force: true });
 });

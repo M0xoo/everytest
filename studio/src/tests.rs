@@ -1166,8 +1166,8 @@ fn what_is_done_on_the_page_becomes_the_test() {
     let (mut window, root) = recording();
     press_page(&mut window, 60.0, 120.0);
     press_page(&mut window, 160.0, 120.0);
-    window.update(|state, _| state.recorder(|recording| recording.typed = TextEdit::new("it's new")));
-    window.frame(2.3);
+    window.key(KeyEvent { key: Key::Text("it's new".into()), mods: Default::default() });
+    window.frame(2.4);
     window.key(KeyEvent { key: Key::Enter, mods: Default::default() });
     answer(&mut window);
     window.click_by_role("button", "Check something");

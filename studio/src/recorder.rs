@@ -499,6 +499,7 @@ fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
             row().h(28.0).grow(1.0).max_w(460.0).min_w(120.0).px(10.0).ml(8.0).center_y().radius(6.0).fill(paint.up).child(
                 text_input(&recording.address, BODY.lh(20.0))
                     .key("address")
+                    .select_all_on_focus(true)
                     .label("The address of the page")
                     .single_line()
                     .grow(1.0)
@@ -662,6 +663,7 @@ pub fn marks(paint: Paint, recording: &Recording, seen: &Seen, screen: El, w: f3
         row().h(30.0).w_full().px(8.0).center_y().child(
             text_input(&recording.typed, BODY.lh(20.0))
                 .key("typed")
+                .select_all_on_focus(true)
                 .label(name)
                 .single_line()
                 .grow(1.0)

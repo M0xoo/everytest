@@ -49,7 +49,7 @@ Your plugin is a [connection](/docs/write-a-connection/) that also starts the ma
 { "id": 2, "result": 1 }
 ```
 
-**The machine is empty at first.** EveryTest copies itself and the project there through the connection. The machine needs a shell, and a home folder and a `/tmp` that programs can write to. EveryTest listens on a socket in `/tmp/everytest-sessions-<user id>`, as the path of a socket has to be short. Node.js is not copied: have it there, or let the `setup` install it.
+**The machine is empty at first.** EveryTest copies itself and the project there through the connection. The machine needs a shell, and a home folder that programs can write to. If you close `/tmp`, leave `/tmp/everytest-sessions-<user id>` open: EveryTest listens on sockets there, as their paths have to be short. Others are in `TMPDIR`, or in `/tmp` itself if that path is long. Node.js is not copied: have it there, or let the `setup` install it.
 
 **`close` takes all of it away:** the programs, the files and what else you made for it. Answer when nothing is left. EveryTest waits 5 seconds for that, so go on by yourself if it takes longer. Do the same when stdin ends, as after a crash nobody sends `close`.
 
@@ -105,7 +105,7 @@ The run then ends without a result, and no test counts as failed for it. A machi
 `everytest plugin check` starts some machines, one or two at a time, and sees whether your plugin:
 
 - can start a machine on this computer
-- lets programs write to `/tmp`
+- lets EveryTest write to its folder in `/tmp`
 - does what [a connection](/docs/write-a-connection/#check-it) has to
 - keeps two at once apart
 - begins as new each time, or, with `stays`, has the same files the next time

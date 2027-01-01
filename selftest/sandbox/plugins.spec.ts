@@ -65,7 +65,7 @@ test('one of somebody else can pass, too, with or without `keep`', async ({ shop
 });
 
 for (const [fault, says] of Object.entries({
-  closed: '✗ lets programs write to /tmp: EveryTest cannot start there: ',
+  closed: '✗ lets EveryTest write to its folder in /tmp: EveryTest cannot start there: ',
   shared: '✗ keeps two at once apart: the second one had a file that the first one wrote',
   old: '✗ begins as new each time: a file of the one before was still there',
   pretends: '✗ refuses to begin as one that it never kept: it started one, though it has nothing with the name in `from`',

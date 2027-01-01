@@ -32,7 +32,6 @@ test('reaches the services alone', async () => {
   const all = await Promise.all([1, 2, 3].map((one) => fetch(STORE, { method: 'POST', body: one + sent, headers: { authorization: WORD } }).then((answer) => answer.text())));
   expect(all.map((text) => text === text[0] + sent && text[0])).toEqual(['1', '2', '3']);
   console.log('the word is', WORD);
-  await expect(fetch(DECOY)).rejects.toThrow();
 
   const cache = connect(Number(CACHE), '127.0.0.1').setNoDelay();
   const answer = () => new Promise((resolve, reject) => cache.once('data', (data) => resolve(String(data))).once('error', reject));
@@ -45,6 +44,7 @@ test('reaches the services alone', async () => {
   }
   cache.destroy();
   console.log('a question to redis:', times.sort((a, b) => a - b)[100].toFixed(2), 'ms');
+  await expect(fetch(DECOY)).rejects.toThrow();
 });
 `;
 
@@ -68,8 +68,13 @@ const left = () => docker('ps', '-a', '--filter', 'name=everytest-', '--format',
 const answers = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {
     const socket = connect({ host, port, timeout: 3000 });
-    const is = (open: boolean) => () => resolve((socket.destroy(), open));
-    socket.on('connect', is(true)).on('error', is(false)).on('timeout', is(false));
+    const say = (open: boolean) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.on('connect', () => say(true));
+    socket.on('error', () => say(false));
+    socket.on('timeout', () => say(false));
   });
 
 for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {

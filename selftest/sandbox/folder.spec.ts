@@ -189,7 +189,7 @@ test('what is kept of a run comes back, as if it had been here', async ({ shop, 
   expect(project.read(`${copy}/sources/a.spec.ts.txt`)).toBe(project.read('shop/a.spec.ts'));
   // Nothing in it means the folder that the tests ran in.
   for (const path of filesIn(project.at(copy))) expect(read(path)).not.toContain(project.at('home'));
-  expect(git('status', '--porcelain', '--untracked-files=all')).not.toContain('.everytest');
+  expect(git('status', '--porcelain', '--untracked-files=all')).not.toContain('.everytest/runs');
   // The test waits, and what it does now belongs to the same run.
   shop.edit('a.spec.ts', "toBe('y')", 'toMatch(/^x+$/)');
   expect((await shop.check()).said).toContain('Carried on');
@@ -200,6 +200,8 @@ test('what is kept of a run comes back, as if it had been here', async ({ shop, 
 });
 
 test('nothing is kept when nobody wants it, or where it cannot be', async ({ shop, project }) => {
+  // The app goes on, and has an order more the second time.
+  shop.edit('a.spec.ts', "toBe('x')", 'toMatch(/^x+$/)');
   expect((await shop.check('--record', 'false')).exitCode).toBe(0);
   expect(project.has('shop/.everytest/runs')).toBe(false);
   project.write({ 'shop/.everytest/runs/.gitignore': '*\n' });

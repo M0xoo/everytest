@@ -130,6 +130,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     }
     let none = [
         ("longest", limits.longest == 0),
+        ("requests", limits.requests == 0),
         ("keep-runs", keep_runs == 0),
         ("runs", limits.runs == Some(0)),
         ("machines", limits.machines == Some(0)),
@@ -201,7 +202,7 @@ sign-in:
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
         assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
-        for name in ["longest", "runs", "machines"] {
+        for name in ["longest", "requests", "runs", "machines"] {
             assert!(problem(format!("{TEXT}limits: {{ {name}: 0 }}")).contains(name));
         }
         assert!(problem(format!("{TEXT}keep-runs: 0")).contains("keep-runs"));

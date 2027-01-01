@@ -155,6 +155,14 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 
 A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
+A program of yours can read those runs with it:
+
+```sh
+curl "https://tests.acme.com/v1/accounts/acme/runs?limit=50" -H "Authorization: Bearer $EVERYTEST_KEY"
+```
+
+They come newest first, up to 100 at once. If there are more, `next` is in the answer: ask again with `before=` and that number. Each answer to a key says in `RateLimit-Remaining` how often it can still read in this minute, and in `RateLimit-Reset` in how many seconds the next one begins. After that the server answers 429, and `Retry-After` says when to come back. Sending results is never held up. Whatever goes wrong, the answer is `{ "error": "…" }` and says why.
+
 For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
 
 ```sh
@@ -282,6 +290,7 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 | `runs` | How many machines the runs of an account have at once, and never more than 100 for one run. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
+| `requests` | How often a [key](#projects-and-keys) may read in a minute; 600 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
 | `tell` | An address that gets `{ "text": "…" }` when 80 % of the budget are used, and when no run gets a machine any more |
 

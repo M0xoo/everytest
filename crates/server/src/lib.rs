@@ -15,6 +15,7 @@ mod look;
 mod machines;
 mod news;
 mod owner;
+mod pace;
 mod projects;
 mod public;
 mod runs;

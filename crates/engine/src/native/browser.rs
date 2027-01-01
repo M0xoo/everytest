@@ -1209,10 +1209,10 @@ impl Page {
 
     /// Straight to the plugin, as no step of the test.
     pub async fn tell_plugin(&self, world: &World, action: &str, asked: serde_json::Value) -> Flow<Option<Json>> {
-        self.tell(world, action, asked).await.map_err(|error| failed(action, &error))
+        self.request_plugin(world, action, asked).await.map_err(|error| failed(action, &error))
     }
 
-    async fn tell(&self, world: &World, action: &str, mut asked: serde_json::Value) -> Reply {
+    async fn request_plugin(&self, world: &World, action: &str, mut asked: serde_json::Value) -> Reply {
         asked["page"] = self.id.into();
         asked["timeout"] = world.time_left(None).into();
         self.context.ask(world, action, &asked).await
@@ -1241,7 +1241,7 @@ impl Page {
         let (page, world) = (Rc::clone(self), Rc::clone(world));
         tokio::task::spawn_local(async move {
             // A page that is gone says so in the next step.
-            if let Err(error) = page.tell(&world, action, asked).await
+            if let Err(error) = page.request_plugin(&world, action, asked).await
                 && error.code == ErrorCode::Unsupported
             {
                 let problem = format!("the browser answered `{action}`, which the test needs, with: {}", error.message);

@@ -52,7 +52,7 @@ const TRIES: usize = 20;
 const BUSY: u64 = 60_000;
 /// How long it is waited before somebody asks again whether a machine is on, in milliseconds. Its run waits for it.
 const SOON: u64 = 100;
-/// The same for one that did not start.
+/// The same for one that did not start, or that waits for something.
 const AGAIN: u64 = 2_000;
 /// How often a machine may not start.
 const FAILS: u32 = 3;
@@ -80,9 +80,9 @@ impl Machines {
         Ok(Self { opened, offer, owner, shells: Shells::default() })
     }
 
-    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<bool, PluginError> {
+    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<Started, PluginError> {
         let start = Start { owner: self.owner.clone(), name, seconds: going.seconds, wants };
-        Ok(self.opened.ask::<Started>(START, &start).await?.is_on)
+        self.opened.ask(START, &start).await
     }
 
     async fn stop(&self, name: String) -> Result<Option<u64>, PluginError> {
@@ -256,15 +256,15 @@ impl Accounts {
         Ok(!is_needed || clock() >= going.deadline())
     }
 
-    /// Whether this machine can be used by now.
-    pub async fn is_on(&self, name: &str) -> Result<bool, PluginError> {
+    /// How it is with this machine, unless it is over.
+    pub async fn going(&self, name: &str) -> Result<Option<Going>, PluginError> {
         let this = Month::at(now());
         for month in [this.before(), this] {
-            if let Some(going) = self.spent(month).await?.1.going.get(name) {
-                return Ok(going.is_on);
+            if let Some(going) = self.spent(month).await?.1.going.remove(name) {
+                return Ok(Some(going));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Starts machines that are written down already. One that does not start costs its run no minutes.
@@ -273,7 +273,11 @@ impl Accounts {
             let wants = self.known(&going.run).await?.map(|known| known.run.value.wants).unwrap_or_default();
             let mut why = None;
             match machines.start(name.clone(), &going, wants).await {
-                Ok(is_on) => (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + SOON }),
+                Ok(Started { is_on, why }) => {
+                    // One that says what it waits for can take long.
+                    let pause = if why.is_some() { AGAIN } else { SOON };
+                    (going.is_on, going.why, going.busy) = (is_on, why, if is_on { 0 } else { clock() + pause });
+                }
                 Err(error) => {
                     eprintln!("  ! machines: {name} does not start: {error}");
                     going.failed += 1;
@@ -582,6 +586,7 @@ impl Accounts {
                 seconds: each,
                 most: cost,
                 is_on: false,
+                why: None,
                 failed: 0,
                 busy: clock() + BUSY,
             };

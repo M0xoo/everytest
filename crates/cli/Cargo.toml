@@ -17,6 +17,7 @@ everytest-remote.workspace = true
 everytest-sandbox.workspace = true
 everytest-server.workspace = true
 everytest-webdriver.workspace = true
+mimalloc.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true

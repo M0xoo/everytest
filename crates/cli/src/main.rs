@@ -37,6 +37,10 @@ use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+/// The one of the system asks it for memory in small steps, and with musl all threads wait for each other.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Tests web pages, programs, phone and desktop apps, APIs and databases. Runs Playwright test files too.
 #[derive(Parser)]
 #[command(version = everytest_engine::VERSION)]

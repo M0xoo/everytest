@@ -2,7 +2,6 @@
 import { everytest, expect, Project, test } from '../project';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 
 const TICKETS = './tools/tickets.mjs';
 const create = [everytest, 'plugin', 'new', 'studio', 'tools/tickets.mjs'];
@@ -44,8 +43,15 @@ for (const [what, from, to, says] of [
 async function studio(project: Project) {
   const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
   const pages = spawn(everytest, ['pages'], { cwd: project.directory, env, stdio: ['pipe', 'pipe', 'inherit'] });
-  const lines = createInterface({ input: pages.stdout })[Symbol.asyncIterator]();
-  const next = async () => JSON.parse((await lines.next()).value);
+  const ended = once(pages, 'exit');
+  let said = '';
+  pages.stdout.on('data', (data) => (said += data));
+  const next = async () => {
+    await expect.poll(() => said, { timeout: 20_000 }).toContain('\n');
+    const [line] = said.split('\n', 1);
+    said = said.slice(line.length + 1);
+    return JSON.parse(line);
+  };
   let id = 0;
   return {
     first: await next(),
@@ -56,7 +62,6 @@ async function studio(project: Project) {
       return error ?? result;
     },
     async end() {
-      const ended = once(pages, 'exit');
       pages.stdin.end();
       expect((await ended)[0]).toBe(0);
     },

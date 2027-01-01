@@ -1,0 +1,34 @@
+// What a reporter is told of each way that a test can end.
+it('without a suite', () => {});
+
+describe('outer', () => {
+  before(() => {});
+  beforeEach(() => {});
+  afterEach(() => {});
+  after(() => {});
+  it('passes', () => { cy.wrap(1).should('eq', 1); });
+  it('fails', () => { expect({ a: 1 }).to.deep.equal({ a: 2 }); });
+  it('fails in a command', () => { cy.wrap(1, { timeout: 50 }).should('eq', 2); });
+  it('has no body');
+  it.skip('is skipped', () => {});
+  it('is skipped while it runs', function () { this.skip(); });
+  describe('inner', { retries: 1 }, () => {
+    let tries = 0;
+    it('passes at the second try', () => { expect(++tries).to.equal(2); });
+    it('fails twice', () => { expect(1).to.equal(2); });
+  });
+});
+
+describe('a beforeEach that fails', () => {
+  beforeEach(() => { throw new Error('before each'); });
+  it('first', () => {});
+  it('second', () => {});
+});
+
+describe('an after that fails', () => {
+  after(() => { throw new Error('after all'); });
+  it('first', () => {});
+  it('last', () => {});
+});
+
+describe('nothing in it', () => {});

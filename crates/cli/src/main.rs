@@ -458,9 +458,11 @@ struct CheckArgs {
     /// Open the project in Studio, which runs its tests and shows what they do
     #[arg(long)]
     ui: bool,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    /// The same as `--ui`, as Studio is an app and has no address
+    #[arg(long, value_name = "HOST")]
     ui_host: Option<String>,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    /// The same as `--ui`, as Studio is an app and has no port
+    #[arg(long, value_name = "PORT")]
     ui_port: Option<String>,
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
     debug: Option<String>,

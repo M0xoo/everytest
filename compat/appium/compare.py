@@ -125,6 +125,7 @@ def run(name, options, folder, tests, swallows=False):
     env = {**os.environ, "SERVER": f"http://127.0.0.1:{SWALLOWING if swallows else PORTS[name]}", "SWALLOWS": str(int(swallows)), "DEVICE": options.device, "SAID": str(said)}
     command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", "--confcutdir=.", *tests]
     server = start(name, options, folder)
+    began = time.monotonic()
     try:
         with open(folder / "tests.log", "w") as log:
             tests = subprocess.Popen(command, cwd=HERE if options.platform == "android" else HERE / "ios", env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -137,6 +138,7 @@ def run(name, options, folder, tests, swallows=False):
     finally:
         server.terminate()
         server.wait(30)
+        print(f"{name}{' that does nothing' if swallows else ''}: {(time.monotonic() - began) / 60:.1f} minutes", file=sys.stderr, flush=True)
     if not report.exists():
         raise SystemExit(f"no tests ran with {name}:\n{(folder / 'tests.log').read_text()}\n{(folder / f'{name}.log').read_text()[-20000:]}")
     answers = dict(json.loads(line) for line in said.read_text().splitlines()) if said.exists() else {}

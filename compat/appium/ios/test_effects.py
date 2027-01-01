@@ -73,9 +73,8 @@ def test_effect(outside, session, tell, command):
     prepare, do = COMMANDS[command]
     for time in ["first", "second"]:
         prepare(session)
-        before = outside.settled()
-        outside.begin()
+        before = outside.before()
         with doing():
             do(session)
         after = outside.settled()
-        tell(**{time: after, f"before the {time}": {**before, "log": []}})
+        tell(**{time: after, f"before the {time}": before})

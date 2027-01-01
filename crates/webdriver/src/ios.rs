@@ -345,6 +345,7 @@ pub fn options(wanted: &Map<String, Value>, devices: usize) -> Result<Value> {
         "devices": devices,
         "keepData": wanted.get("noReset") == Some(&Value::Bool(true)),
         "waits": wanted.get("autoLaunch") == Some(&Value::Bool(false)),
+        "stays": wanted.get("noReset") == Some(&Value::Bool(true)),
     });
     for (theirs, ours) in [("app", "app"), ("udid", "udid"), ("deviceName", "device")] {
         // A simulator that is named by its id needs no other name.
@@ -356,12 +357,32 @@ pub fn options(wanted: &Map<String, Value>, devices: usize) -> Result<Value> {
     }
     if let Some(bundle) = named("bundleId").filter(|_| named("app").is_none()) {
         options["bundleId"] = bundle.into();
+        // `start_what_is_there` does it.
+        options["waits"] = true.into();
     }
     Ok(options)
 }
 
 impl Session {
+    /// An app that no file is given for loses what it stored and starts anew, unless `noReset` is set.
+    async fn start_what_is_there(&mut self, wanted: &Map<String, Value>) -> Result<()> {
+        let Some(bundle) = wanted.get("bundleId").and_then(Value::as_str).filter(|_| !wanted.contains_key("app")) else {
+            return Ok(());
+        };
+        let is_kept = wanted.get("noReset") == Some(&Value::Bool(true));
+        if !is_kept {
+            // What belongs to iOS cannot be installed anew.
+            let how = if bundle.starts_with("com.apple.") { "stop" } else { "clearData" };
+            self.act(how, bundle.into()).await?;
+        }
+        if wanted.get("autoLaunch") != Some(&Value::Bool(false)) {
+            self.act("launch", json!({ "package": bundle, "stop": !is_kept })).await?;
+        }
+        Ok(())
+    }
+
     pub async fn begin_on_iphone(&mut self, wanted: &Map<String, Value>) -> Result<()> {
+        self.start_what_is_there(wanted).await?;
         let about = self.act("about", Value::Null).await?;
         self.package = about["bundle"].as_str().map(ToOwned::to_owned);
         for (name, value) in wanted {
@@ -601,6 +622,9 @@ mod tests {
         assert!(failure.message.ends_with(": autoAcceptAlerts, language"), "{}", failure.message);
         let wanted = json!({ "platformName": "iOS", "app": "Shop.app", "deviceName": "iPhone 16", "noReset": true });
         let options = options(wanted.as_object().unwrap(), 2).unwrap();
-        assert_eq!(options, json!({ "devices": 2, "keepData": true, "waits": false, "app": "Shop.app", "device": "iPhone 16" }));
+        assert_eq!(
+            options,
+            json!({ "devices": 2, "keepData": true, "waits": false, "stays": true, "app": "Shop.app", "device": "iPhone 16" })
+        );
     }
 }

@@ -83,6 +83,8 @@ struct Options {
     ask_permissions: bool,
     /// Whether the test starts the app itself.
     waits: bool,
+    /// Whether the app goes on when the test has ended.
+    stays: bool,
 }
 
 #[derive(Default)]
@@ -97,6 +99,7 @@ struct Phone {
     bundle: Option<String>,
     directory: PathBuf,
     grants: bool,
+    stays: bool,
     began: SystemTime,
     events: Events,
     /// The process of the app, unless it was stopped.
@@ -180,7 +183,9 @@ impl Plugin for Ios {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
             let _ = phone.device.end_film(None).await;
-            phone.stop().await;
+            if !phone.stays {
+                phone.stop().await;
+            }
             phone.pool.give_back(&phone.device).await;
         }
         Ok(())
@@ -200,6 +205,7 @@ impl Phone {
             bundle: options.bundle_id,
             directory,
             grants: !options.ask_permissions,
+            stays: options.stays,
             began: SystemTime::now(),
             events,
             running: Mutex::default(),

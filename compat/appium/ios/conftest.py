@@ -47,6 +47,15 @@ def folder():
     return Path(found.stdout.strip()) if found.returncode == 0 else None
 
 
+def process():
+    """The number of the process of the app, if it runs."""
+    for line in simctl("spawn", "launchctl", "list").stdout.splitlines():
+        number, _, name = line.split("\t")
+        if name.startswith(f"UIKitApplication:{SHOP}[") and number != "-":
+            return number
+    return None
+
+
 class Outside:
     """What happened to the app, seen from outside of the tool that is tested."""
 
@@ -60,15 +69,27 @@ class Outside:
 
     def begin(self):
         self.seen = self.events()
+        self.process = process()
+        # It goes with all that the app stored, whose new file may begin like the old one.
+        home = folder()
+        self.mark = home and home / "Documents" / "mark"
+        if self.mark and self.mark.parent.exists():
+            self.mark.touch()
+
+    def before(self):
+        """What is there before a command, once the app has come to rest. What is seen from here on is of the command."""
+        self.settled()
+        self.begin()
+        return self.look()
 
     def look(self):
-        events = self.events()
-        # An app that was installed anew begins another file.
-        goes_on = events[: len(self.seen)] == self.seen
+        events, now = self.events(), process()
+        is_kept = self.mark is None or self.mark.exists()
         return {
-            "log": events[len(self.seen) :] if goes_on else ["another file", *events],
+            "log": events[len(self.seen) :] if is_kept else ["another file", *events],
             "installed": folder() is not None,
-            "running": f"UIKitApplication:{SHOP}[" in simctl("spawn", "launchctl", "list").stdout,
+            "running": now is not None,
+            "the same process": now is not None and now == self.process,
         }
 
     def settled(self):
@@ -125,7 +146,7 @@ def doing():
 
 
 def connect(**capabilities):
-    wanted = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": os.environ["DEVICE"], "appium:wdaLaunchTimeout": 800_000}
+    wanted = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": os.environ["DEVICE"], "appium:wdaLaunchTimeout": 800_000, "appium:simulatorStartupTimeout": 600_000}
     return webdriver.Remote(os.environ["SERVER"], options=XCUITestOptions().load_capabilities({**wanted, **capabilities}))
 
 

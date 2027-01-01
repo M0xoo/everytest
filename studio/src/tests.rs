@@ -1139,6 +1139,13 @@ fn visit(window: &mut Runtime<State>, address: &str) {
     window.frame(2.0);
 }
 
+/// Lets what was pressed arrive, and the page answer.
+fn answer(window: &mut Runtime<State>) {
+    window.frame(2.2);
+    window.update(|state, _| state.wait_for_recorder());
+    window.frame(2.3);
+}
+
 /// Presses the page at this point of its own.
 fn press_page(window: &mut Runtime<State>, x: f32, y: f32) {
     let ([left, top, wide, _], _) = window.presented("screen").unwrap();
@@ -1147,8 +1154,7 @@ fn press_page(window: &mut Runtime<State>, x: f32, y: f32) {
     window.frame(2.1);
     window.pointer_down(left + x * scale, top + y * scale);
     window.pointer_up(left + x * scale, top + y * scale);
-    window.update(|state, _| state.wait_for_recorder());
-    window.frame(2.2);
+    answer(window);
 }
 
 fn recorded(window: &Runtime<State>) -> Vec<String> {
@@ -1163,14 +1169,12 @@ fn what_is_done_on_the_page_becomes_the_test() {
     window.update(|state, _| state.recorder(|recording| recording.typed = TextEdit::new("it's new")));
     window.frame(2.3);
     window.key(KeyEvent { key: Key::Enter, mods: Default::default() });
-    window.update(|state, _| state.wait_for_recorder());
-    window.frame(2.4);
+    answer(&mut window);
     window.click_by_role("button", "Check something");
     window.frame(2.5);
     press_page(&mut window, 60.0, 120.0);
     window.click_by_role("menuitem", "says “Save”");
-    window.update(|state, _| state.wait_for_recorder());
-    window.frame(2.6);
+    answer(&mut window);
     let lines = [
         "await page.goto('http://localhost/a');",
         "await page.getByRole('button', { name: 'Save' }).click();",
@@ -1181,6 +1185,7 @@ fn what_is_done_on_the_page_becomes_the_test() {
     assert_eq!(recorded(&window), lines);
     window.update(|state, _| state.recorder(|recording| recording.name = TextEdit::new("Keeps a note")));
     window.click_by_role("button", "Save the test");
+    window.frame(2.4);
     window.update(|state, _| state.wait());
     let source = format!(
         "import {{ expect, test }} from 'everytest';\n\ntest('Keeps a note', async ({{ page }}) => {{\n  {}\n}});\n",
@@ -1201,7 +1206,7 @@ fn a_step_that_fails_is_no_line_and_undo_goes_there_again() {
     assert_eq!(recorded(&window).len(), 2);
     assert!(!shows(&window, "alert", "no such host"));
     window.click_by_role("button", "Undo");
-    window.update(|state, _| state.wait_for_recorder());
+    answer(&mut window);
     assert_eq!(recorded(&window), ["await page.goto('http://localhost/a');"]);
     let wishes = fs::read_to_string(root.join("wishes")).unwrap();
     let last: Value = serde_json::from_str(wishes.lines().last().unwrap()).unwrap();

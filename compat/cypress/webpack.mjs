@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { SourceMap } from 'node:module';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, MOUNTS, OURS, PAGE, withLoader } from './components.mjs';
+import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, packageOf, PAGE, withLoader } from './components.mjs';
 
 const ENTRY = 'everytest';
 const TYPES = { '.css': 'text/css', '.gif': 'image/gif', '.html': 'text/html', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.js': 'text/javascript', '.json': 'application/json', '.map': 'application/json', '.mjs': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.webp': 'image/webp' };
@@ -64,6 +64,7 @@ export const serveWithWebpack = async (project, html) => {
   if (majorOf(root, 'webpack') !== 5) throw new Error('component tests with webpack 4 and older are not supported yet');
   const own = await configOf(root, config.devServer.webpackConfig);
   const { alias, externals } = mounts(project);
+  const vue = packageOf(root, 'vue');
   const wanted = new Set(support ? [support] : []);
   const folder = join(root, 'node_modules', '.everytest');
   const aliases = Array.isArray(own.resolve?.alias) ? [...own.resolve.alias, ...Object.entries(alias).map(([name, to]) => ({ name: name.slice(0, -1), alias: to, onlyModule: true }))] : { ...own.resolve?.alias, ...alias };
@@ -86,8 +87,8 @@ export const serveWithWebpack = async (project, html) => {
       ...own.module,
       rules: [
         ...(own.module?.rules ?? []),
-        // What our `mount` imports is the project's.
-        { include: MOUNTS, resolve: { modules: ['node_modules', join(homeOf(root), 'node_modules')] } },
+        // What our `mount` imports is the project's. Parts of Vue may be installed next to it alone.
+        { include: OURS, resolve: { modules: ['node_modules', join(homeOf(root), 'node_modules'), ...(vue ? [join(dirname(vue), 'node_modules'), dirname(dirname(vue))] : [])] } },
         ...(config.modifyObstructiveCode === false ? [] : [{ enforce: 'post', test: /\.([cm]?[jt]sx?|vue|svelte)$/, exclude: [/[/\\]node_modules[/\\]/, OURS], loader: fileURLToPath(new URL('webpack-loader.mjs', import.meta.url)) }]),
       ],
     },

@@ -9,7 +9,7 @@ import { settledText } from './browser.mjs';
 export const BASE = '/__cypress/src/';
 export const PAGE = '/__cypress/iframes/index.html';
 export const OURS = fileURLToPath(new URL('.', import.meta.url)).replace(/[/\\]$/, '');
-export const MOUNTS = join(OURS, 'mount');
+const MOUNTS = join(OURS, 'mount');
 export const inSlashes = (path) => path.replaceAll(sep, '/');
 
 /** A package as the project has it, by its entry for `import`. */

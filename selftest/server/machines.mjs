@@ -62,7 +62,7 @@ const actions = {
   offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0, least: options.least ?? 60 }),
   async start({ owner, name, seconds, wants: { region, ...others } }) {
     if (existsSync(file('broken'))) throw new Error('there are no machines today');
-    if (existsSync(file('taken'))) return { is_on: false };
+    if (existsSync(file('taken'))) return { is_on: false, why: 'other runs have them' };
     const [unknown] = Object.keys(others);
     if (unknown) throw new Never(`nobody can choose the ${unknown} here`);
     if (region && region !== 'north') throw new Never(`there is no region ${region}`);

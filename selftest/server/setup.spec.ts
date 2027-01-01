@@ -177,6 +177,12 @@ test('a run says that the certificate of its server is what is wrong', async ({ 
     const { stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: folder, env });
     expect(stderr).toMatch(/cannot reach https:\/\/127\.0\.0\.1:\d+: .*certificate/i);
     expect(exitCode).toBe(1);
+    // Waiting for it would not help.
+    const since = Date.now();
+    const here = await terminal.exec([everytest, 'check', '--no-session'], { cwd: folder, env });
+    expect(here.stderr).toMatch(/! the server does not have all of this run: cannot reach .*certificate/i);
+    expect(here.exitCode).toBe(0);
+    expect(Date.now() - since).toBeLessThan(30_000);
   } finally {
     server.close();
   }

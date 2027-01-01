@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { freePort } from '../project';
 import { ended, everytest, expect, next, onDisk, SECRET, serve, started, test } from './team';
 
 const bearer = (token?: string) => ({ headers: { authorization: `Bearer ${token}` } });
@@ -133,6 +134,24 @@ test('the log says that the secret of the server is wrong, once', async ({ reque
     expect(log).not.toContain('another');
   } finally {
     await ended(running);
+    await own.end();
+  }
+});
+
+test('says which sign-in service cannot be reached, and nobody gets to read a program', async ({ request, terminal }) => {
+  const own = await serve('server');
+  try {
+    await own.stop();
+    const config = join(own.folder, 'server.yml');
+    const away = `http://127.0.0.1:${await freePort()}/token`;
+    writeFileSync(config, readFileSync(config, 'utf8').replace(/token-url: .*/, `token-url: ${away}`));
+    await own.start();
+    const { stdout } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: own.env });
+    expect(stdout).toMatch(new RegExp(`✗ sign-in with stand-in: cannot reach ${away}: .*refused`, 'i'));
+    const service = await next(request, `${own.address}/v1/sign-in/stand-in?port=9&challenge=${hash('x')}`);
+    const back = new URL(await next(request, await next(request, service, 'rosa')));
+    expect(back.searchParams.get('error')).toBe('signing in does not work right now. Whoever runs this server has to mend that, and its log says how');
+  } finally {
     await own.end();
   }
 });

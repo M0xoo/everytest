@@ -150,6 +150,25 @@ test('tests that are found again are counted once, also while they run', async (
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body.fixes).toMatchObject([{ test: 'a', tests: 1 }]);
 });
 
+test('a command that waits for its server says so, and sends the run when it is back', async ({ person, request, project }) => {
+  const own = await serve('server');
+  try {
+    const rosa = await enter(own, person, request, 'rosa');
+    const key = await keyFor(rosa, rosa.account, 'shop');
+    await own.stop();
+    project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
+    const checked = project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { EVERYTEST_KEY: key, EVERYTEST_SERVER: own.address });
+    await new Promise(over => setTimeout(over, 3_000));
+    await own.start();
+    const { exitCode, stderr } = await checked;
+    expect(exitCode).toBe(0);
+    expect(stderr).toMatch(/The server does not take this run yet: cannot reach .*refused.*Trying on for up to 60 s/);
+    expect(stderr).toContain('This run: ');
+  } finally {
+    await own.end();
+  }
+});
+
 test('no trouble with the server makes a test fail', async ({ server, person, request, project }) => {
   const rosa = await enter(server, person, request, 'rosa-trouble');
   const key = await keyFor(rosa, rosa.account, 'shop');

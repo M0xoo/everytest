@@ -31,5 +31,5 @@ export async function signIn() {
     h('p', { class: 'soft note' },
       minutes && (minutes.start === minutes.proven || !ways.length ? `You get ${minutes.proven} minutes a month. `
         : `You get ${minutes.proven} minutes a month, or ${minutes.start} while your account there is younger than 30 days. `),
-      'We read your profile and e-mail address, never your code.'));
+      'We read your profile, never your code.'));
 }

@@ -107,7 +107,7 @@ async fn state(sending: &Sending, id: &str) -> Option<State> {
 
 /// Waits until the run has a machine. An error says why it gets none.
 async fn wait(sending: &Sending, id: &str) -> Result<bool> {
-    let (mut told, mut is_told) = (None, false);
+    let mut told = None;
     let mut tries = 0;
     loop {
         let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/events?from=0"));
@@ -116,9 +116,12 @@ async fn wait(sending: &Sending, id: &str) -> Result<bool> {
                 let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/reach"));
                 match sending.ask::<OnMachine>(request).await {
                     Ok(OnMachine { is_on: true, .. }) => return Ok(true),
-                    Ok(_) if !is_told => {
-                        eprintln!("  Waiting until its machine is on");
-                        is_told = true;
+                    Ok(OnMachine { why, .. }) => {
+                        let why = why.unwrap_or_else(|| "it is not on yet".into());
+                        if told.as_ref() != Some(&why) {
+                            eprintln!("  Waiting for its machine: {why}");
+                            told = Some(why);
+                        }
                     }
                     // If it is over by now, the next answer says why.
                     _ => {}

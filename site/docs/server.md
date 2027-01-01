@@ -41,7 +41,7 @@ docker compose exec server everytest server link --name Ada
 
 The last command prints the link of the owner. Open it in your browser and press `Sign in`. Then the page asks for the name of your project, makes its [key](#projects-and-keys), and shows the command that sends your first run.
 
-The link works once. To sign in the command on your own computer too, [install EveryTest](/docs/getting-started/) there, make a second link with `docker compose exec server everytest server link`, and give it to `everytest login --link`.
+The link works once. To sign in the command on your own computer too, [install EveryTest](/docs/) there, make a second link with `docker compose exec server everytest server link`, and give it to `everytest login --link`.
 
 To change `server.yml`, and then to use it:
 
@@ -69,6 +69,41 @@ sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 
 What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. Only root can read that file. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
 
+### With your own certificate, or without the internet
+
+The server itself asks nothing of the internet. Only the proxy does, for its certificate. To give it one of your own, write a `Caddyfile`:
+
+```text Caddyfile
+tests.acme.com {
+  tls /certs/tests.crt /certs/tests.key
+  reverse_proxy 127.0.0.1:4300
+}
+```
+
+`sudo caddy run` in its folder starts it. With Docker the last address is `server:4300`, and this file goes beside `compose.yml`:
+
+```yaml compose.override.yml
+services:
+  server:
+    volumes: ["/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro"]
+  proxy:
+    command: caddy run --config /etc/caddy/Caddyfile
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./certs:/certs:ro"]
+```
+
+If the certificate comes from an authority of your own, whoever goes to the server has to know that authority: the computer of the server, those with the command, and the browsers, which often have a list of their own. On Debian and Ubuntu, and then start the server again:
+
+```sh
+sudo cp acme.crt /usr/local/share/ca-certificates/
+sudo update-ca-certificates
+```
+
+Behind nginx, also set `client_max_body_size 0;`. It refuses everything over 1 MB otherwise, and pictures can be larger.
+
+To install without the internet, take `install.sh` and the files of a [release](https://github.com/M0xoo/everytest/releases) there yourself. `EVERYTEST_DOWNLOADS=/srv/everytest` names the folder in which they are in `download/preview/`, or in `download/v0.1.0/` for a version. `docker save` and `docker load` carry the two images of `compose.yml`.
+
+The tests of a team are another matter: Chrome, for one, asks for addresses of Google when it starts.
+
 ## When something is wrong
 
 ```sh
@@ -85,9 +120,10 @@ A server that does not start says why in its log, which is in `docker compose lo
 | address already in use, for port 80 or 443 with Docker | The proxy needs both. End the program that has them, and run `docker compose up --detach` again |
 | the disk is full, or only a few MB are free | Make room on the disk that has the folder of the server. To keep less from then on, set `keep-runs` to fewer days. Under 1 GB `check` fails; under 320 MB [no new run begins](#limits) |
 | cannot reach the address, or it leads to something else or to another server | Correct `address` if the name is wrong. If it is right, look at your DNS, and whether the proxy runs |
-| the certificate ended, or is not good | The proxy renews it, so look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or the certificate has to come from you |
+| the certificate ended, or is not good | The proxy renews it, so look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or you give it [a certificate of your own](#with-your-own-certificate-or-without-the-internet), whose authority has to be known here |
 | sign-in with … : the client or its secret is wrong | Compare `client-id` and the secret with what the service shows, and start the server again |
-| the owner is signed out everywhere | Make a new link: `everytest server link` |
+| the owner is signed out everywhere | Make a new link: `everytest server link`. The other ways to sign in lead to an account of their own, and not to that of the owner |
+| sign-in with … : cannot reach the service | See whether the service runs, and whether the computer of the server gets there |
 
 ## Backups
 
@@ -164,7 +200,7 @@ Everybody who signs in gets an account of their own. One person can make one tea
 | Limit or delete a project, delete a run, end the keys of others | yes | | |
 | Invite, change roles, take people out, delete the team | yes | | |
 
-A team always has an owner. Who is taken out is out at once, and the keys they made stop.
+A team always has an owner. Who is taken out is out at once, and the keys they made for the team stop. Do that when somebody leaves the company: the service they sign in with no longer lets them in, but a sign-in from before lasts up to 90 days, for their own account.
 
 ## Projects and keys
 
@@ -180,7 +216,7 @@ EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytes
 
 At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
-If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
+If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. It tries for up to a minute after the last test. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
 To read what became of a run without a browser, such as from a coding agent, give its address to `everytest show`:
 
@@ -281,7 +317,14 @@ machines: { plugin: containers, image: "mcr.microsoft.com/playwright:v1.66.1-nob
 limits: { machines: 3 }
 ```
 
-The image has to have what your tests need, such as Node, browsers and the packages of a project. EveryTest brings itself. Packages that your tests import are not sent either, so install them in the image, such as with `RUN npm install --prefix / …`. Every run gets as many processors and GB of memory as you say, so set `machines` to how many of them the computer can carry.
+The image has to have what your tests need, such as Node, browsers and the packages of a project. EveryTest brings itself. Packages that your tests import are not sent either, so install them in the image, where the folders above every project are looked through too:
+
+```docker Dockerfile
+FROM mcr.microsoft.com/playwright:v1.66.1-noble
+RUN mkdir /packages && cd /packages && npm init --yes && npm install dayjs && ln -s /packages/node_modules /node_modules
+```
+
+Every run gets as many processors and GB of memory as you say, so set `machines` to how many of them the computer can carry.
 
 The first run waits until the image is there, which can take minutes. To have it before, run `docker pull` with its name.
 
@@ -368,7 +411,10 @@ sign-in:
     token-url: https://id.acme.com/token
     person-url: https://id.acme.com/userinfo
     scope: openid profile
+    name: preferred_username
 ```
+
+Invitations to a team go by `name`, so take a field that no two people share, and not their full name. Everybody whom the service lets in gets an account on this server, so decide there who may use it.
 
 `id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing. `since` names the field with the day on which they came to the service, for `start-minutes`.
 

@@ -58,7 +58,9 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     };
 
     let runs = match TcpListener::bind(listen).await {
-        Ok(_) => Err(format!("nothing listens on {listen}. Start it: {}", start(&directory))),
+        Ok(_) => {
+            Err(format!("nothing listens on {listen}. Start it: {}. If it does not stay on, its log says why", start(&directory)))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => answers(listen)
             .await
             .then(|| format!("listens on {listen}"))
@@ -72,7 +74,11 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     }
     // A server that does not run, or a certificate that is not good, says nothing about the name.
     if runs.is_ok() && !certificate.as_ref().is_some_and(Found::is_err) {
-        reached = reached.map_err(|problem| format!("{problem}. If the name is wrong, correct `address` in {file}"));
+        reached = reached.map_err(|problem| {
+            format!(
+                "{problem}. If the address is wrong, correct `address` in {file}. If it is right, look at the proxy and your DNS"
+            )
+        });
     }
     if is_here(&address) {
         reached = reached.map(|found| {
@@ -109,6 +115,10 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
         (Some(machines), Some(store)) => {
             let machines = Machines::open(machines, &directory, &store).await;
             let machines = machines.map_err(|error| error.to_string()).and_then(|machines| match &machines.offer.problems[..] {
+                [] if is_here(&address) => Err(format!(
+                    "the plugin has some to give, but other computers and containers do not reach the server at {address}, so they \
+                     cannot tell it how a run goes. Set `address` in {file} to one that they reach"
+                )),
                 [] => Ok("the plugin has some to give".into()),
                 problems => Err(problems.join("\n    ")),
             });
@@ -185,7 +195,13 @@ async fn reach(address: &Url) -> (Found, Option<Found>) {
             let shown = shown.map(|found| found.and_then(|_| Err(format!("is not good: {reason}"))));
             return match shown {
                 Some(_) => (Err(format!("cannot reach {address} from here, because of its certificate")), shown),
-                None => (Err(format!("cannot reach {address} from here: {reason}")), None),
+                None => {
+                    // What proxies say for a name that they do not know.
+                    let is_unknown = reason.contains("fatal alert");
+                    let more =
+                        ": the proxy has no certificate for this name. With Docker, `ADDRESS` in .env has to have the same one";
+                    (Err(format!("cannot reach {address} from here: {reason}{}", if is_unknown { more } else { "" })), None)
+                }
             };
         }
     };
@@ -196,7 +212,7 @@ async fn reach(address: &Url) -> (Found, Option<Found>) {
         Err(_) if status.is_server_error() => {
             Err(format!("{address} answers {status}: what is in front of the server does not reach it"))
         }
-        Err(_) => Err(format!("{address} leads to something else, which answers {status}. Look at the proxy and your DNS")),
+        Err(_) => Err(format!("{address} leads to something else, which answers {status}")),
     };
     (reached, certificate)
 }

@@ -214,6 +214,9 @@ pub struct Going {
     pub is_on: bool,
     /// How often it did not start.
     pub failed: u32,
+    /// What it waits for while it is not on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// Until when somebody else looks after it, in milliseconds since 1970. Whoever does may stop at any moment.
     pub busy: u64,
 }

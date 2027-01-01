@@ -86,6 +86,9 @@ pub struct Wants {
 pub struct Started {
     /// Whether it can be used. If not, the server asks again a moment later.
     pub is_on: bool,
+    /// What it waits for, if that is known. Whoever began the run gets to read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// What a [`Target`](crate::connection::Target) has as its options if it is one of these machines.

@@ -197,15 +197,18 @@ impl Accounts {
         let finish = Finish { back: self.back(way), kept: pending.kept, query };
         let person = match plugin.ask::<Person>(FINISH, &finish).await {
             Ok(person) => Ok(self.person(way, person).await?),
-            Err(error) if error.code == ErrorCode::Invalid => {
+            Err(error) => {
                 if checkup::is_of_server(&error) {
                     log(format!("sign-in with {way}: {}", checkup::wrong_client(&error)));
-                    Err(format!("{}. Whoever runs this server has to mend that, and its log says how", error.message))
+                    let what = match error.code {
+                        ErrorCode::Invalid => error.message,
+                        _ => "signing in does not work right now".into(),
+                    };
+                    Err(format!("{what}. Whoever runs this server has to mend that, and its log says how"))
                 } else {
                     Err(error.message)
                 }
             }
-            Err(error) => return Err(error.into()),
         };
         match (pending.then, person) {
             (Then::Command(leaving), person) => {

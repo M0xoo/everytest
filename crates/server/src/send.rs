@@ -221,7 +221,7 @@ impl Drop for Beat {
 }
 
 pub async fn send(sending: &mut Sending, mut over: watch::Receiver<bool>) -> Result<Option<String>, String> {
-    let mut late = None;
+    let (mut late, mut is_told) = (None, false);
     loop {
         // Asked first: what is there afterwards is all.
         let is_over = *over.borrow_and_update();
@@ -232,6 +232,10 @@ pub async fn send(sending: &mut Sending, mut over: watch::Receiver<bool>) -> Res
             Ok(()) if is_over || sending.is_stopped => return Ok(sending.page.clone()),
             Err(Failed::Refused(reason)) => return Err(reason),
             Err(Failed::Unreachable(reason)) if late.is_some_and(|late| Instant::now() > late) => return Err(reason),
+            Err(Failed::Unreachable(reason)) if is_over && !is_told => {
+                eprintln!("  The server does not take this run yet: {reason}. Trying on for up to {} s", PATIENCE.as_secs());
+                is_told = true;
+            }
             Ok(()) | Err(Failed::Unreachable(_)) => {}
         }
         tokio::select! {
@@ -444,8 +448,11 @@ impl Sending {
 
     pub async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
-        let unreachable =
-            |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", reason(&error.without_url())));
+        let unreachable = |error: reqwest::Error| {
+            let reason = format!("cannot reach {address}: {}", reason(&error.without_url()));
+            // A certificate that is not good is not better a moment later.
+            if reason.contains("certificate") { Failed::Refused(reason) } else { Failed::Unreachable(reason) }
+        };
         let request = match &self.key {
             Some(key) => request.bearer_auth(key),
             None => request,

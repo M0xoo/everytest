@@ -11,7 +11,7 @@ use everytest_plugin_sdk::{
 };
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
-use tokio::{io::AsyncWriteExt, time::timeout};
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 use crate::{explain, quoted, ssh};
 
@@ -73,7 +73,16 @@ async fn ask(host: &str, words: &[&str]) -> Result<String> {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
     let said: Vec<String> = String::from_utf8_lossy(&output.stderr).lines().map(str::to_owned).collect();
-    Err(PluginError::internal(format!("{host}: {}", explain(host, &said))))
+    let problem = explain(host, &said);
+    // The keys and the known computers are those of the user that the server runs as, who may not be whoever reads this.
+    let who = if problem.contains("`ssh ") { user().await } else { None };
+    let who = who.map(|user| format!(". All of this is about {user}, the user of the server: put `sudo -u {user}` in front"));
+    Err(PluginError::internal(format!("{host}: {problem}{}", who.unwrap_or_default())))
+}
+
+async fn user() -> Option<String> {
+    let said = Command::new("id").arg("-un").output().await.ok().filter(|said| said.status.success())?;
+    Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 
 async fn look(host: &str) -> Result<Look> {
@@ -142,7 +151,7 @@ impl Places {
         looks.sort_by_key(|(_, look)| {
             look.as_ref().map_or(3, |look| if look.claim == claim { 0 } else { 1 + u8::from(!look.claim.is_empty()) })
         });
-        let (mut is_taken, mut problem) = (false, None);
+        let (mut taken, mut problems) = (Vec::new(), Vec::new());
         for (host, look) in looks {
             let answer = match look {
                 Err(error) => Err(error),
@@ -152,19 +161,22 @@ impl Places {
             match answer.as_deref().map(|answer| answer.lines().last().unwrap_or_default()) {
                 Ok("on") => {
                     self.0.lock().unwrap().insert(name, host.clone());
-                    return Ok(Started { is_on: true });
+                    return Ok(Started { is_on: true, why: None });
                 }
-                Ok("taken") => is_taken = true,
+                Ok("taken") => taken.push(host.as_str()),
                 Ok("other") => {}
-                Ok(answer) => problem = Some(PluginError::internal(format!("{host} answers {answer:?}"))),
-                Err(_) => problem = answer.err(),
+                Ok(answer) => problems.push(format!("{host} answers {answer:?}")),
+                Err(error) => problems.push(error.message.clone()),
             }
         }
-        match problem {
-            _ if is_taken => Ok(Started { is_on: false }),
-            Some(problem) => Err(problem),
-            None => Err(PluginError::invalid("none of the `hosts` is such a machine")),
+        if !taken.is_empty() {
+            problems.insert(0, format!("other runs have {}", taken.join(" and ")));
+            return Ok(Started { is_on: false, why: Some(problems.join("; ")) });
         }
+        if problems.is_empty() {
+            return Err(PluginError::invalid("none of the `hosts` is such a machine"));
+        }
+        Err(PluginError::internal(problems.join("; ")))
     }
 
     pub async fn stop(&self, hosts: &[String], Stop { owner, name }: Stop) -> Result<()> {

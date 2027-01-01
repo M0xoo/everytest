@@ -492,6 +492,9 @@ pub struct OnMachine {
     /// If there is none, all goes through the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
+    /// What it waits for while it is not on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -172,7 +172,7 @@ test('a run waits for its machine for as long as that takes', async ({ cloud, sh
   rmSync(taken);
   const { exitCode, stdout, stderr } = await checked;
   expect(exitCode, stdout + stderr).toBe(0);
-  expect(stderr).toContain('Waiting until its machine is on');
+  expect(stderr).toContain('Waiting for its machine: other runs have them');
 });
 
 test('a group of machines.yml with that name comes first', async ({ cloud, shop, person, request }) => {

@@ -4,9 +4,13 @@
 use std::{
     env,
     ffi::c_void,
+    fs,
     io::{self, PipeReader, PipeWriter},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+    path::PathBuf,
     sync::{Mutex, PoisonError},
+    thread,
+    time::Duration,
 };
 
 use windows::{
@@ -67,6 +71,11 @@ fn desktop() -> io::Result<String> {
     Ok(String::from_utf16_lossy(&name[..length]))
 }
 
+/// Where the apps on this desktop keep what no other may use. It goes with the desktop.
+pub fn folder() -> io::Result<PathBuf> {
+    Ok(env::temp_dir().join(desktop()?))
+}
+
 /// It is there until its last process and this handle are gone.
 fn create(name: &str) -> windows::core::Result<Owned<HDESK>> {
     let name = wide(name);
@@ -95,6 +104,9 @@ pub fn run_there(desktop: &str, input: PipeReader, output: PipeWriter, work: imp
     /// A process gets all streams that are shared when it starts, also those for another one.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _desktop = create(desktop).map_err(|error| io::Error::other(format!("cannot make a desktop for the apps: {error}")))?;
+    let folder = env::temp_dir().join(desktop);
+    // One that was killed left it there.
+    let _ = fs::remove_dir_all(&folder);
     let (program, mut desktop) = (wide(env::current_exe()?), wide(desktop));
     let (job, mut started) = (job()?, PROCESS_INFORMATION::default());
     let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
@@ -121,5 +133,12 @@ pub fn run_there(desktop: &str, input: PipeReader, output: PipeWriter, work: imp
     work();
     // SAFETY: the process is ours.
     unsafe { WaitForSingleObject(handle(&process), INFINITE) };
+    // The last processes of an app may hold it a little longer.
+    for _ in 0..100 {
+        if !folder.exists() || fs::remove_dir_all(&folder).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }

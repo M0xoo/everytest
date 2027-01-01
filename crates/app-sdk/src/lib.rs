@@ -19,7 +19,7 @@ use everytest_plugin_sdk::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Typed, Usage, VIEW, View, phases, types_into,
 };
 pub use gesture::Finger;
-use gesture::{Direction, stroke};
+use gesture::{Direction, SWIPES_IN, stroke};
 pub use lock::Lock;
 use picture::Picture;
 pub use screen::{Area, Element, Point, Screen, find};
@@ -30,6 +30,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 pub trait Driver: Send + Sync {
     /// Whether it touches places, so that what moves has to come to rest first.
     const TOUCHES_PLACES: bool = true;
+    /// How long a finger moves to scroll to something.
+    const SCROLLS_IN: Duration = SWIPES_IN;
     fn look(&self) -> impl Future<Output = Result<Screen>> + Send;
     /// Answers once something happened after `changes`, or after `limit`.
     fn wait(&self, changes: u64, limit: Duration) -> impl Future<Output = Result<()>> + Send;
@@ -80,6 +82,28 @@ pub trait Driver: Send + Sync {
     fn end_film(&self, _: Option<&Path>) -> impl Future<Output = Result<()>> + Send {
         async { Err(PluginError::invalid("this platform cannot film")) }
     }
+}
+
+/// Where a film is written that `stopRecording` or [`END_FILM`] ends, if it is wanted.
+pub async fn film_goes_to(action: &str, usage: &Usage, directory: &Path, film_type: &str) -> Result<Option<PathBuf>> {
+    let first = usage.args.first().unwrap_or(&Value::Null);
+    if action == END_FILM {
+        return Ok(first.as_str().map(|path| format!("{path}.{film_type}").into()));
+    }
+    let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
+    let to = directory.join(format!("{path}.{film_type}"));
+    if let Some(folder) = to.parent() {
+        tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
+    }
+    Ok(Some(to))
+}
+
+/// What those two answer then.
+pub fn film_went_to(action: &str, to: Option<&Path>) -> Result<Value> {
+    if action != END_FILM && !to.is_some_and(Path::exists) {
+        return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
+    }
+    Ok(to.map(Path::to_string_lossy).into())
 }
 
 /// The actions that [`answer`] knows for a platform that can film.
@@ -429,15 +453,15 @@ async fn scroll_to<D: Driver>(
         let towards = found.first().map(|element| Direction::towards(&area, &screen.elements[*element].area));
         // What is further down comes up when the finger moves up.
         let finger = direction.or(towards).unwrap_or(Direction::Down).opposite();
-        touch(driver, &stroke(&area, finger, if D::TOUCHES_PLACES { 0.6 } else { 0.9 }), end).await?;
+        touch(driver, &stroke(&area, finger, if D::TOUCHES_PLACES { 0.6 } else { 0.9 }, D::SCROLLS_IN), end).await?;
         // An app that is busy moves later, and one swipe can be lost to a keyboard that just came up.
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
         let moved = until(driver, soon, |now| {
             let is_same = now.elements == screen.elements && now.above_keyboard(area) == area;
-            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
+            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(now.clone()) })
         });
         match moved.await {
-            Ok(now) => (in_vain, seen) = (0, now),
+            Ok(now) => (in_vain, seen) = (0, Some(now)),
             Err(PluginError { code: ErrorCode::Timeout, .. }) => in_vain += 1,
             Err(error) => return Err(error),
         }
@@ -603,7 +627,7 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
                     .map(|element| element.area)
                     .ok_or_else(nothing))
             };
-            let stroke = stroke(&until(driver, end, area).await?, direction, distance.clamp(0.0, 1.0));
+            let stroke = stroke(&until(driver, end, area).await?, direction, distance.clamp(0.0, 1.0), SWIPES_IN);
             touch(driver, &stroke, end).await?;
         }
         "scrollIntoView" => {
@@ -663,22 +687,10 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
             return Ok(now.likeness(&before).into());
         }
         FILM | "startRecording" => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
-        "stopRecording" => {
-            let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
-            let to = directory.join(format!("{path}.{}", driver.film_type()));
-            if let Some(folder) = to.parent() {
-                tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
-            }
-            driver.end_film(Some(&to)).await?;
-            if !to.exists() {
-                return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
-            }
-            return Ok(to.to_string_lossy().into());
-        }
-        END_FILM => {
-            let to = first.as_str().map(|path| format!("{path}.{}", driver.film_type()));
-            driver.end_film(to.as_ref().map(Path::new)).await?;
-            return Ok(to.into());
+        "stopRecording" | END_FILM => {
+            let to = film_goes_to(action, usage, directory, driver.film_type()).await?;
+            driver.end_film(to.as_deref()).await?;
+            return film_went_to(action, to.as_deref());
         }
         "textContent" if has_target => {
             let said = |screen: &Screen| Ok(only_one(screen, usage)?.map(|element| screen.text_of(element)));
@@ -962,5 +974,73 @@ mod tests {
         let (answer, touches) = taps("tap", usize::MAX, 50).await;
         assert_eq!(answer.unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(touches, 0);
+    }
+
+    /// A list that is longer than the screen, with a button further down.
+    #[derive(Default)]
+    struct List {
+        scrolled: Mutex<f64>,
+        looks: Mutex<usize>,
+        swipes: Mutex<usize>,
+    }
+
+    impl Driver for List {
+        const SCROLLS_IN: Duration = Duration::from_millis(80);
+
+        async fn look(&self) -> Result<Screen> {
+            *self.looks.lock().unwrap() += 1;
+            let area = Area { left: 0.0, top: 0.0, right: 100.0, bottom: 100.0 };
+            let top = 250.0 - *self.scrolled.lock().unwrap();
+            let is_visible = (0.0..=90.0).contains(&top);
+            let list = Element { role: "list".into(), area, is_visible: true, is_scrollable: true, ..Element::default() };
+            let button = Element {
+                role: "button".into(),
+                area: Area { top, bottom: top + 10.0, ..area },
+                is_visible,
+                ..Element::default()
+            };
+            Ok(Screen { windows: vec![area], elements: vec![list, button], ..Screen::default() })
+        }
+
+        async fn wait(&self, _: u64, _: Duration) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn touch(&self, finger: &Finger) -> Result<bool> {
+            assert_eq!(finger.path[20].1, Self::SCROLLS_IN);
+            assert_eq!(finger.path[21], (finger.path[20].0, Self::SCROLLS_IN + Duration::from_millis(60)), "it rests");
+            *self.swipes.lock().unwrap() += 1;
+            *self.scrolled.lock().unwrap() += finger.path[0].0.y - finger.path[finger.path.len() - 1].0.y;
+            Ok(true)
+        }
+
+        async fn type_text(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn set_text(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn hide_keyboard(&self) -> Result<bool> {
+            unreachable!()
+        }
+
+        async fn press(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn picture(&self) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn looks_once_after_each_swipe() {
+        let list = List::default();
+        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("button")] }];
+        let usage = Usage { target, args: Vec::new(), not: false, timeout: 5000 };
+        answer(&list, "scrollIntoView", &usage, std::path::Path::new(".")).await.unwrap();
+        assert_eq!((*list.swipes.lock().unwrap(), *list.looks.lock().unwrap()), (3, 4));
     }
 }

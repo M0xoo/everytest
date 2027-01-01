@@ -376,6 +376,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
             }
             Value::Undefined
         }
+        (Value::Host(host), _) if let Some(value) = host.get(name) => value,
         (Value::Function(closure), "name") if let Some(name) = &closure.function.name => Value::Text(Arc::clone(name)),
         (Value::Native(native), name) if native.members.contains_key(name) => native.members[name].clone(),
         // Names of its own that a test gives to one of these are kept above, and all else is not there in JavaScript.

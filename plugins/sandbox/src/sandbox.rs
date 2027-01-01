@@ -6,7 +6,7 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED as OVER, Ended, KIND, SAID as TOLD, START, Said, Start, Target, WRITE},
     from_json, to_json,
 };
@@ -16,7 +16,7 @@ use tokio::{io::WriteHalf, sync::Mutex, task::JoinHandle};
 
 use crate::{
     machine::{self, Machine, Pipe},
-    options::{Options, is_name},
+    options::{ALL, Options, is_name},
     talk::{MOST, OUTPUT, SAID, ended, next_piece, send_piece},
 };
 
@@ -63,6 +63,10 @@ impl Plugin for Sandbox {
 
     fn kinds(&self) -> Vec<String> {
         vec![KIND.to_owned(), SANDBOX.to_owned()]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(ALL.map(|(name, description)| Setting { name: name.to_owned(), description: description.to_owned() }).to_vec())
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {

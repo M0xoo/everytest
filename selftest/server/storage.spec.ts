@@ -3,17 +3,8 @@ import { mkdtempSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { place } from './aws';
-import { Plugin } from './plugin';
+import { Store } from './store';
 import { expect, test as base } from './team';
-
-interface Entry { key: string; value: any; version: number }
-interface Change { key: string; version?: number | null; value?: any; expires?: number }
-
-class Store extends Plugin {
-  read = (key: string): Promise<Entry | null> => this.call('read', { key });
-  list = (group: string, limit = 1000, after?: string): Promise<Entry[]> => this.call('list', { group, limit, after });
-  write = (...changes: Change[]): Promise<boolean> => this.call('write', { changes: changes.map(change => ({ version: null, value: null, ...change })) });
-}
 
 const test = base.extend<{ open: (more?: { storage?: string }) => Promise<Store> }>({
   open: async ({ shape }, use) => {

@@ -14,6 +14,8 @@ use vp8_encoder::{Encoder, EncoderConfig};
 
 /// The least time between two pictures.
 const PAUSE: Duration = Duration::from_millis(100);
+/// How long apps may take to draw what a test did last.
+const DRAWS_WITHIN: Duration = Duration::from_millis(100);
 /// How long the last picture shows at least.
 const REST: Duration = Duration::from_secs(1);
 const BITS_A_SECOND: u32 = 4_000_000;
@@ -61,6 +63,9 @@ impl Films {
 
     /// Takes a last picture of the app, which is about to stop.
     pub async fn leave(&self) -> Result<()> {
+        if self.going.lock().unwrap().is_some() {
+            tokio::time::sleep(DRAWS_WITHIN).await;
+        }
         self.on_stage(|stage| {
             stage.take();
             stage.camera = None;
@@ -86,7 +91,11 @@ impl Films {
 
     /// Writes what was filmed to `to`, with how the app looks now, or forgets it.
     pub async fn end(&self, to: Option<PathBuf>) -> Result<()> {
-        *self.going.lock().unwrap() = None;
+        let going = self.going.lock().unwrap().take();
+        if going.is_some() && to.is_some() {
+            tokio::time::sleep(DRAWS_WITHIN).await;
+        }
+        drop(going);
         self.on_stage(move |stage| {
             if to.is_some() {
                 stage.take();

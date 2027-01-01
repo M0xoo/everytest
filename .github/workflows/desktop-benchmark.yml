@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -35,6 +36,19 @@ jobs:
           cargo build --release --locked -p everytest-desktop
       - run: app/build.sh
         working-directory: examples/desktop
+      # only on this branch: what the click in a menu did before, and does now
+      - name: The examples with menus, without the mend and with it
+        working-directory: examples/desktop
+        run: |
+          git checkout -q origin/desktop-right-place -- ../../plugins/desktop/src
+          cargo build --release --locked -p everytest-desktop --target-dir "$RUNNER_TEMP/old"
+          git checkout -q HEAD -- ../../plugins/desktop/src
+          mkdir "$RUNNER_TEMP/before" && cp "$RUNNER_TEMP/bin/everytest" "$RUNNER_TEMP/old/release/everytest-desktop" "$RUNNER_TEMP/before"
+          only='checks, chooses|context menu'
+          "$RUNNER_TEMP/before/everytest" check --no-session --workers=1 --repeat-each=5 --grep="$only" | tee before.txt | grep -vE '^        ' || true
+          "$RUNNER_TEMP/bin/everytest" check --no-session --workers=1 --repeat-each=20 --grep="$only" | tee now.txt | tail -60
+          "$RUNNER_TEMP/bin/everytest" check --no-session | tail -60
+        continue-on-error: true
       - name: Appium's Mac2 driver, built and started once before anything is timed
         working-directory: ${{ runner.temp }}
         run: |

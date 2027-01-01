@@ -1,5 +1,7 @@
 //! What a page sees of the world around it: its screen, language, place, permissions and connection.
 
+use std::mem;
+
 use everytest_plugin_sdk::{PluginError, Result};
 use everytest_web::{
     NO_SERVICE_WORKERS,
@@ -9,9 +11,47 @@ use serde_json::{Value, json};
 
 use crate::{cdp::ContextId, page::Page, tab::NO_SCRIPTS};
 
+/// What nearly all sessions of a run want the same, and what takes the place of an earlier one.
+pub fn usual(settings: &Settings) -> Settings {
+    Settings {
+        viewport: settings.viewport,
+        screen: settings.screen,
+        device_scale_factor: settings.device_scale_factor,
+        is_mobile: settings.is_mobile,
+        user_agent: settings.user_agent.clone(),
+        locale: settings.locale.clone(),
+        ..Settings::default()
+    }
+}
+
 impl Page {
+    /// Gives a page that nobody has asked for yet what the next session will most likely want.
+    pub async fn guess(&self, settings: Settings, context: &ContextId) -> Result<()> {
+        self.apply(&settings, context).await?;
+        *self.guessed.lock().unwrap() = Settings { follows_requests: false, ..settings };
+        Ok(())
+    }
+
     pub async fn apply(&self, settings: &Settings, context: &ContextId) -> Result<()> {
+        let guessed = mem::take(&mut *self.guessed.lock().unwrap());
         let mut sent = Vec::new();
+        let rest;
+        let settings = if guessed == usual(settings) {
+            rest = Settings { viewport: None, user_agent: None, locale: None, ..settings.clone() };
+            &rest
+        } else {
+            if guessed.viewport.is_some() && settings.viewport.is_none() {
+                sent.push(self.clear_viewport());
+            }
+            let has_agent = |settings: &Settings| settings.user_agent.is_some() || settings.locale.is_some();
+            if has_agent(&guessed) && !has_agent(settings) {
+                sent.push(self.tab.send_to_all("Emulation.setUserAgentOverride", json!({ "userAgent": "" })));
+            }
+            if guessed.locale.is_some() && settings.locale.is_none() {
+                sent.push(self.tab.send_to_all("Emulation.setLocaleOverride", json!({})));
+            }
+            settings
+        };
         if let Some(viewport) = &settings.viewport {
             self.set_screen(settings.device_scale_factor.unwrap_or(1.0), settings.is_mobile);
             sent.push(self.set_viewport(viewport, settings.screen.as_ref()));

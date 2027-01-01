@@ -11,7 +11,7 @@ use std::{
 use everytest_plugin_sdk::{Events, PluginError, Result, from_json, phases};
 use everytest_web::{
     BINDING,
-    params::{LoadState, Viewport},
+    params::{LoadState, Settings, Viewport},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
@@ -39,6 +39,8 @@ pub struct Page {
     /// The size it was given.
     viewport: Mutex<Option<(f64, f64)>>,
     is_touched: AtomicBool,
+    /// What it was given before anyone asked for it.
+    pub guessed: Mutex<Settings>,
     has_binding: AtomicBool,
     /// It was opened by somebody else, who may have it load something.
     is_opened: AtomicBool,
@@ -106,6 +108,7 @@ impl Page {
             screen: Mutex::new((1.0, false)),
             viewport: Mutex::default(),
             is_touched: AtomicBool::default(),
+            guessed: Mutex::default(),
             has_binding: AtomicBool::default(),
             is_opened: AtomicBool::default(),
         }
@@ -142,6 +145,12 @@ impl Page {
 
     pub fn set_screen(&self, scale: f64, is_mobile: bool) {
         *self.screen.lock().unwrap() = (scale, is_mobile);
+    }
+
+    pub fn clear_viewport(&self) -> Pending {
+        self.set_screen(1.0, false);
+        *self.viewport.lock().unwrap() = None;
+        self.send("Emulation.clearDeviceMetricsOverride", json!({}))
     }
 
     pub fn viewport(&self) -> Option<(f64, f64)> {

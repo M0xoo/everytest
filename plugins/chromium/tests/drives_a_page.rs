@@ -1126,6 +1126,34 @@ fn sessions_with_an_owner_are_prepared_ahead() {
     assert_eq!(open().1, 3);
 }
 
+#[test]
+fn a_page_prepared_for_another_kind_of_session_keeps_nothing_of_it() {
+    let mut plugin = Plugin::start();
+    plugin.request(json!({ "method": "prepare", "params": { "sessions": 12, "at_once": 1 } })).unwrap();
+    let mut see = |settings: Value| {
+        let session = plugin.request(json!({ "method": "open", "params": { "settings": settings } })).unwrap().as_u64().unwrap();
+        let look = "() => [innerWidth, devicePixelRatio, navigator.userAgent, navigator.languages.join(), \
+                    new Intl.NumberFormat().resolvedOptions().locale, matchMedia('(max-width: 400px)').matches]";
+        let seen = plugin.evaluate(session, look);
+        plugin.close(session);
+        seen
+    };
+    let phone = json!({
+        "viewport": { "width": 390, "height": 700 }, "deviceScaleFactor": 3, "isMobile": true, "userAgent": "a phone", "locale": "fr-FR",
+    });
+    let desk = json!({ "viewport": { "width": 800, "height": 600 }, "locale": "de-DE" });
+    let plain = see(json!({}));
+    assert_ne!(plain[2], "a phone");
+    let german = json!([800, 1, plain[2], "de-DE", "de-DE", false]);
+    let french = json!([390, 3, "a phone", "fr-FR", "fr-FR", true]);
+    // Two are ready at any time, so the third of a kind is the first that was prepared for it.
+    for (settings, expected) in [(&phone, &french), (&json!({}), &plain), (&phone, &french), (&desk, &german)] {
+        for _ in 0..3 {
+            assert_eq!(see(settings.clone()), *expected);
+        }
+    }
+}
+
 /// A page can be much slower with it. The machine these tests run on has room for the browser's files.
 /// The flags are what a test can see: a page that is only shown keeps nothing there, and how much slower it gets depends on
 /// the machine.

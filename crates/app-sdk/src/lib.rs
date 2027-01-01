@@ -84,6 +84,28 @@ pub trait Driver: Send + Sync {
     }
 }
 
+/// Where a film is written that `stopRecording` or [`END_FILM`] ends, if it is wanted.
+pub async fn film_goes_to(action: &str, usage: &Usage, directory: &Path, film_type: &str) -> Result<Option<PathBuf>> {
+    let first = usage.args.first().unwrap_or(&Value::Null);
+    if action == END_FILM {
+        return Ok(first.as_str().map(|path| format!("{path}.{film_type}").into()));
+    }
+    let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
+    let to = directory.join(format!("{path}.{film_type}"));
+    if let Some(folder) = to.parent() {
+        tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
+    }
+    Ok(Some(to))
+}
+
+/// What those two answer then.
+pub fn film_went_to(action: &str, to: Option<&Path>) -> Result<Value> {
+    if action != END_FILM && !to.is_some_and(Path::exists) {
+        return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
+    }
+    Ok(to.map(Path::to_string_lossy).into())
+}
+
 /// The actions that [`answer`] knows for a platform that can film.
 pub fn film_actions() -> [Action; 4] {
     [
@@ -665,22 +687,10 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
             return Ok(now.likeness(&before).into());
         }
         FILM | "startRecording" => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
-        "stopRecording" => {
-            let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
-            let to = directory.join(format!("{path}.{}", driver.film_type()));
-            if let Some(folder) = to.parent() {
-                tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
-            }
-            driver.end_film(Some(&to)).await?;
-            if !to.exists() {
-                return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
-            }
-            return Ok(to.to_string_lossy().into());
-        }
-        END_FILM => {
-            let to = first.as_str().map(|path| format!("{path}.{}", driver.film_type()));
-            driver.end_film(to.as_ref().map(Path::new)).await?;
-            return Ok(to.into());
+        "stopRecording" | END_FILM => {
+            let to = film_goes_to(action, usage, directory, driver.film_type()).await?;
+            driver.end_film(to.as_deref()).await?;
+            return film_went_to(action, to.as_deref());
         }
         "textContent" if has_target => {
             let said = |screen: &Screen| Ok(only_one(screen, usage)?.map(|element| screen.text_of(element)));

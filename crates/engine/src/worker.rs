@@ -71,6 +71,10 @@ pub enum FromWorker {
     Begin {
         index: TestIndex,
     },
+    /// What happens in a test, from a worker that tells it at once if somebody [follows](Follow).
+    StepBegan(StepBegan),
+    StepEnded(StepEnded),
+    Screen(Screen),
     End(Box<TestResult>),
     /// `kept`: the test that failed waits where it stopped, for [`ToWorker::CarryOn`].
     Done {
@@ -97,6 +101,41 @@ pub enum FromWorker {
     Untranslatable {
         reasons: Vec<String>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StepBegan {
+    pub index: TestIndex,
+    pub step: u64,
+    pub parent: u64,
+    pub title: String,
+    pub kind: String,
+    pub start: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StepEnded {
+    pub index: TestIndex,
+    pub step: u64,
+    pub duration: f64,
+    pub error: Option<String>,
+    pub kept: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Screen {
+    pub index: TestIndex,
+    /// Milliseconds since the test began.
+    pub at: f64,
+    /// A PNG or JPEG in base64.
+    pub picture: String,
+}
+
+/// What somebody wants to know of a test while it runs.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Follow {
+    pub steps: bool,
+    pub pictures: bool,
 }
 
 /// What a worker is busy with until it says something else.
@@ -147,12 +186,15 @@ pub enum ToWorker {
         limits: Vec<(u64, u32)>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
+        follow: Follow,
         /// Where one of our own workers finds what comes after these.
         #[serde(skip)]
         queue: Queue,
     },
     /// Runs the kept test again, from where it stopped.
-    CarryOn {},
+    CarryOn {
+        follow: Follow,
+    },
     Global {
         stage: Stage,
     },
@@ -169,7 +211,6 @@ pub struct Start {
     pub overrides: serde_json::Value,
     pub keep_after: Option<u32>,
     /// The file whose test is done step by step, whatever else the config selects.
-    #[serde(skip)]
     pub live: Option<PathBuf>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
@@ -459,6 +500,9 @@ pub struct TestResult {
     /// Its worker tries it again itself.
     #[serde(default, skip_serializing)]
     pub tries_again: bool,
+    /// Its worker told its steps when they happened.
+    #[serde(default, skip_serializing)]
+    pub is_told: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,

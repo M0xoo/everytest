@@ -134,6 +134,8 @@ struct World {
     /// The call whose answer the statement it is in does not use.
     unused: Cell<*const Expr>,
     is_answer_used: Cell<bool>,
+    /// What the tests want called when the worker ends.
+    at_exit: RefCell<Vec<Value>>,
 }
 
 impl World {
@@ -187,6 +189,7 @@ impl World {
             journal: RefCell::default(),
             unused: Cell::new(std::ptr::null()),
             is_answer_used: Cell::new(true),
+            at_exit: RefCell::default(),
         })
     }
 

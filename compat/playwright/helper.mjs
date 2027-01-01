@@ -145,7 +145,7 @@ function unpack(packed) {
       case 'error': return Object.assign(new Error(item.message), { name: item.name });
       case 'ref': return things.get(item.id);
       case 'shared': return shared.get(item.id).value;
-      case 'callback': return (...given) => callBack(item, given);
+      case 'callback': return { call(...given) { return callBack(item, this, given); } }.call;
       case 'bytes': return Buffer.from(item.value, 'base64');
       case 'memory': return Uint8Array.from(Buffer.from(item.value, 'base64')).buffer;
       case 'url': return new URL(item.value);
@@ -250,6 +250,11 @@ const operations = {
   load,
   global: ({ name }) => ({ ok: reference(globalThis[name]) }),
   get: ({ id, name }) => ({ ok: pack(things.get(id)[name]) }),
+  // Some numbers of an array at once, after how many it has.
+  part({ id, from, count }) {
+    const thing = things.get(id);
+    return { ok: pack([thing.length, ...thing.subarray(from, from + count)]) };
+  },
   set({ id, name, value }) {
     things.get(id)[name] = unpack(value);
     return { ok: null };
@@ -285,21 +290,31 @@ const operations = {
   },
 };
 
+/** What a function of the test is called on, unless the other side would get a copy, where changes are lost. */
+function packThis(self) {
+  const packed = pack(self);
+  return packed.$ === 'array' || packed.$ === 'object' ? undefined : packed;
+}
+
 const pendingCallbacks = new Map();
 let nextCallback = 1;
+/** How many functions of the test are being waited for right here. */
+let awaited = 0;
 
 /**
  * Calls a function of the test. A library that expects its answer right away gets it right away, unless the function
  * does something that takes time: then there is a promise, as there is for an async function.
  */
-function callBack({ id, is_async }, given) {
+function callBack({ id, is_async, has_this }, self, given) {
   const call = nextCallback++;
   const pending = {};
   const answer = new Promise((resolve, reject) => Object.assign(pending, { resolve, reject }));
   pendingCallbacks.set(call, pending);
-  send({ callback: { call, id, args: given.map((item) => pack(item)) }, shared: changes(), env: environmentChanges() });
+  send({ callback: { call, id, this: has_this ? packThis(self) : undefined, args: given.map((item) => pack(item)) }, shared: changes(), env: environmentChanges() });
   if (is_async) return answer;
+  awaited += 1;
   waitHereFor(pending);
+  awaited -= 1;
   if (!pending.outcome) return answer;
   answer.catch(() => {}); // it is thrown instead
   if (pending.outcome.error) throw pending.outcome.error;
@@ -395,7 +410,7 @@ function receive(message) {
     return;
   }
   const reply = (outcome) => {
-    send({ reply: message.call, ...outcome, shared: changes(), env: environmentChanges() });
+    send({ reply: message.call, stands_still: awaited === 0, ...outcome, shared: changes(), env: environmentChanges() });
     standStill();
   };
   const fail = (error) => reply({ error: failure(error) });

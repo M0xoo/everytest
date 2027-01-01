@@ -69,6 +69,7 @@ It works in the folder it is started in. Every tool that runs something also tak
 The answer has what the code printed, what went wrong, and the page as text. The next call goes on from there, also after a step that failed.
 
 - It uses your config: its `baseURL`, its `webServer`, and the projects it depends on.
+- In a [Cypress](/docs/cypress/) project the steps use `cy`, as in the body of an `it`.
 - `fixtures` names what the steps use, such as `["terminal"]` or `["page", "android"]`. It is `page` at first.
 - `test_from` names a file that exports a `test` with your own fixtures.
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.

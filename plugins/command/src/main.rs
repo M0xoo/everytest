@@ -1,6 +1,13 @@
 //! An agent that is any command: it gets the task on its stdin, works in the folder, and its last lines are what it says.
 
-use std::{collections::VecDeque, env, fs, path::PathBuf, pin::pin, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    path::PathBuf,
+    pin::pin,
+    process::{self, Stdio},
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
@@ -178,5 +185,7 @@ fn shell(command: &str) -> Command {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    serve(AnyCommand).await
+    serve(AnyCommand).await?;
+    // On Windows the runtime would wait for the output of an agent that was ended and still runs. It ends with us.
+    process::exit(0)
 }

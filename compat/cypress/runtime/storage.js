@@ -102,7 +102,10 @@ const sessionStep = async (command, title, work, isGroup = true) => {
       more = heldBy(held);
       props = { id: command.sessionKey, Domains: `This session captured data from ${location.hostname}.`, Step: title, ...(message && { Message: message }) };
     }
-    if (problem && !isLast) log.error(problem);
+    if (problem && !isLast) {
+      props = { Error: problem };
+      log.error(problem);
+    }
     else if (!problem || isVersion(16)) log.end();
     return problem;
   } finally {
@@ -114,6 +117,9 @@ action('session', async function (_, id, setup, options = {}) {
   this.limit = Infinity;
   if (!id || !['string', 'object'].includes(typeof id)) stop('`cy.session()` was passed an invalid argument. The first argument `id` must be an string or serializable object.');
   if (setup !== undefined && typeof setup !== 'function') stop('`cy.session()` was passed an invalid argument. The optional second argument `setup` must be a function.');
+  for (const [name, wanted] of [['validate', 'function'], ['cacheAcrossSpecs', 'boolean']]) {
+    if (name in options && typeof options[name] !== wanted) stop(`\`cy.session()\` was passed an invalid option value. **${name}** must be of type **${wanted}** but was **${options[name]}**.`);
+  }
   const { validate, cacheAcrossSpecs = false } = options;
   const key = keyed(id);
   this.sessionKey = key;
@@ -130,19 +136,22 @@ action('session', async function (_, id, setup, options = {}) {
   }) : null;
   const verdictOf = async () => {
     let verdict;
+    let isPromised = false;
     try {
       verdict = await runNested(this, () => {
         const result = validate.call(state.context);
         // Only what is promised counts, as in Cypress.
-        return isPromise(result) ? result : undefined;
+        isPromised = isPromise(result);
+        return isPromised ? result : undefined;
       });
       const last = this.nested.at(-1);
       if (verdict === undefined && last) verdict = subjectOf(chainOf(last.chain)) === false ? false : undefined;
     } catch (error) {
       return error;
     }
-    return verdict === false ? new CypressError('Your `cy.session()` **validate** callback returned false.') : null;
+    return verdict === false ? new CypressError(isPromised ? 'Your `cy.session` **validate** promise resolved false.' : 'Your `cy.session()` **validate** callback returned false.') : null;
   };
+  const hold = () => tellLater(this, { session: { id: key, Domains: `This session captured data from ${location.hostname}.` }, held: heldBy(sessions.get(key)) });
   const status = (name) => this.sessionInLog?.set({ sessionInfo: { id: key, isGlobalSession: cacheAcrossSpecs, status: name } });
   const make = async (isAgain = false) => {
     if (!setup) stop(`No session is defined with the name\n\n  **${key}**\n\nIn order to use \`cy.session()\`, provide a \`setup\` as the second argument:\n\n\`cy.session(id, setup)\``);
@@ -157,6 +166,7 @@ action('session', async function (_, id, setup, options = {}) {
         setup.call(state.context);
       });
       sessions.set(key, await kept());
+      hold();
       return { held: sessions.get(key), message: 'The following is the collected session data after the session was successfully setup:' };
     });
     const problem = await check(true);
@@ -178,6 +188,7 @@ action('session', async function (_, id, setup, options = {}) {
       Object.assign(sessionStorage, session);
       if (others) await elsewhereStored({ write: others });
       await call('setCookies', { cookies });
+      hold();
       return { held: sessions.get(key) };
     }, false);
     if (await check(false)) {

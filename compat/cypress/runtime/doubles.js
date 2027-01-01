@@ -7,6 +7,7 @@ const nameable = (double, kind) => {
     as(name) {
       if (typeof name !== 'string' || !name) stop(`\`cy.${kind}.as()\` cannot be passed an empty string.`);
       double.__alias = name;
+      double.inLog?.set({ alias: name, aliasType: 'agent' });
       double.named?.(name);
       state.aliases.set(name, { chain: [double] });
       if (state.context) state.context[name] = double;
@@ -30,8 +31,8 @@ const nameable = (double, kind) => {
   return double;
 };
 const boxes = {
-  stub: (...given) => journal.double(() => logDouble(nameable(box.stub(...given), 'stub'), 'stub')),
-  spy: (...given) => journal.double(() => logDouble(nameable(box.spy(...given), 'spy'), 'spy')),
+  stub: (...given) => journal.double(() => logDouble(nameable(box.stub(...given), 'stub'), 'stub', given[0])),
+  spy: (...given) => journal.double(() => logDouble(nameable(box.spy(...given), 'spy'), 'spy', given[0])),
   restore() {
     box.restore();
     forgetLog();

@@ -122,6 +122,7 @@ const requests = {
   },
 
   complete(seen, response) {
+    for (const { request } of seen) request.responseTimeout ??= setting('responseTimeout');
     this.end(seen, { response, state: 'Complete' });
   },
 
@@ -179,7 +180,7 @@ const requests = {
       isThere = await call('answer', { id, status: response.statusCode, headers, ...(raw.bytes && !sent ? { bytes: raw.bytes } : written(response.body)), throttleKbps: options.throttleKbps });
     } else isThere = await call('goOn', { id });
     if (isThere === false) return this.left({ id });
-    this.complete(seen, { ...response, body: typeof response.body === 'string' ? parsed(response.body, response.headers) : response.body });
+    this.complete(seen, { ...response, method: null, ...(isVersion(16) && { httpVersion: null }), body: typeof response.body === 'string' ? parsed(response.body, response.headers) : response.body });
     for (const listener of listeners['after:response']) await listener(response);
   },
 
@@ -189,9 +190,16 @@ const requests = {
     this.end(known.seen, { error: new Error(message), state: 'Errored' });
   },
 
+  /** The names that requests got from `cy.wait` and `cy.get`, and not from a function. */
+  called: new WeakSet(),
+  call(interception, name) {
+    const { request } = interception;
+    if (request.alias === undefined) this.called.add(Object.assign(request, { alias: name }));
+    return interception;
+  },
   /** All requests with this name: of the routes that have it, and those that a function has given it. */
   named(name) {
-    return [...this.routes.values()].flatMap((route) => route.calls.filter(({ request }) => (request.alias ?? route.alias) === name));
+    return [...this.routes.values()].flatMap((route) => route.calls.filter(({ request }) => (this.called.has(request) ? route.alias : (request.alias ?? route.alias)) === name));
   },
 
   /** The page that sent it was left, or gave it up. */
@@ -253,7 +261,7 @@ const requests = {
     // The page has yet to get the answer, and to do something with it.
     const left = this.endedAt.get(interception) + pace() - pristine.now();
     if (left > 0) await wait(left);
-    return interception;
+    return this.call(interception, plain);
   },
 };
 const ordinal = (count) => `${count}${count % 100 > 10 && count % 100 < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][count % 10] ?? 'th')}`;
@@ -264,6 +272,7 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'failed') return requests.failed(given);
   if (kind === 'left') return requests.left(given);
   if (kind === 'sent' || kind === 'got' || kind === 'lost') return asksInLog[kind](given);
+  if (kind === 'redirected') return void page.redirects.push(`${given.status}: ${given.url}`);
   if (kind === 'led') return page.led?.(given.origin);
   if (kind === 'outside') return page.sendTo(given.url);
   if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;
@@ -389,6 +398,15 @@ parent('intercept', async function (...given) {
 
 const shownHeaders = (headers) => JSON.stringify(headers, null, 2);
 const LINE = '-----------------------------------------------------------';
+/** What the log tells of an answer. */
+const answeredInLog = (response, method, target) => {
+  const { allRequestResponses: all = [], status, body, headers, duration } = response;
+  const own = target.origin === baseOf()?.replace(/\/$/, '') || target.origin === location.origin ? target.pathname + target.search : target.href;
+  return {
+    request: { Request: all.length > 1 ? all : all[0] ?? [], Yielded: { body, status, headers, duration } },
+    shown: { indicator: /^2/.test(status) ? 'successful' : 'bad', message: `${method} ${status} ${own}` },
+  };
+};
 parent('request', async function (...given) {
   this.limit = Infinity;
   let options;
@@ -426,6 +444,7 @@ parent('request', async function (...given) {
     response.body = bytesOf(response.bytes).buffer;
     delete response.bytes;
   }
+  tellLater(this, answeredInLog(response, method, target));
   this.keeps = response;
 });
 const formBytes = async (form) => {

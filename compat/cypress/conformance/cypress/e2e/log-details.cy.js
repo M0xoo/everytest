@@ -14,25 +14,27 @@ const told = (value, depth = 0) => {
   const one = (key) => {
     // Which headers there are is compared in the other files.
     if (/headers$/i.test(key) && value[key]) return Object.entries(value[key]).filter(([name]) => /^(content-type|x-.*)$/i.test(name)).map((header) => header.join(': '));
-    return /duration|stack|^(id|routeId|expiry)$|browserRequestId/i.test(key) ? typeof value[key] : told(value[key], depth + 1);
+    return /duration|takenAt|dimensions|^size$|Call #|stack|^(id|routeId|expiry)$|browserRequestId/i.test(key) ? typeof value[key] : told(value[key], depth + 1);
   };
   return Object.fromEntries(Object.keys(value).sort().filter((key) => key !== 'snapshot').map((key) => [key, one(key)]));
 };
+/** The events that a press and words bring, which Cypress shows as tables. */
+const tablesOf = ({ table }) => Object.fromEntries(Object.entries(table ?? {}).map(([name, read]) => [name, told(read())]));
 const shape = ({ name: command, message: text, ...given }, ids) => {
   const all = { command, text, ...given };
   if (all.group) all.group = ids.get(all.group) ?? 'unknown';
   return Object.fromEntries(OWN.filter((name) => all[name] !== undefined && all[name] !== null).map((name) => [name, told(all[name])]));
 };
 /** Every entry as it began, the states it went through, and as it was in the end. */
-const listen = () => {
+const listen = (on = cy) => {
   const ids = new Map();
   const entries = new Map();
-  cy.on('log:added', (given) => {
+  on.on('log:added', (given) => {
     ids.set(given.id, `${given.name}-${ids.size}`);
     const began = shape(given, ids);
     entries.set(given.id, { began, states: [given.state], ended: began, shown: told(given.renderProps), details: told(given.consoleProps) });
   });
-  cy.on('log:changed', (given) => {
+  on.on('log:changed', (given) => {
     const entry = entries.get(given.id);
     if (!entry) return;
     if (entry.states.at(-1) !== given.state) entry.states.push(given.state);
@@ -62,12 +64,24 @@ describe('the details of the log', () => {
   says('a page that moves itself', () => {
     cy.window({ log: false }).then((win) => { win.history.pushState({}, '', '/pushed'); win.history.replaceState({}, '', '/replaced'); win.location.hash = 'x'; });
     cy.wait(50, { log: false });
-    cy.window({ log: false }).then((win) => win.history.back());
-    cy.wait(50, { log: false });
     cy.window({ log: false }).then((win) => { win.location.href = '/redirect?to=/html'; });
     cy.wait(200, { log: false });
     cy.window({ log: false }).then((win) => win.location.reload());
     cy.wait(200, { log: false });
+  });
+  says('a page that is led on', () => {
+    cy.window({ log: false }).then((win) => { win.location.href = '/redirect?to=/html'; });
+    cy.wait(200, { log: false });
+    cy.window({ log: false }).then((win) => { win.history.pushState({}, '', '/pushed'); win.location.href = '/html?body=next'; });
+    cy.wait(200, { log: false });
+    cy.window({ log: false }).then((win) => win.location.reload());
+    cy.wait(200, { log: false });
+  });
+  says('a page that goes back', () => {
+    cy.window({ log: false }).then((win) => { win.history.pushState({}, '', '/pushed'); });
+    cy.wait(50, { log: false });
+    cy.window({ log: false }).then((win) => win.history.back());
+    cy.wait(100, { log: false });
   });
   says('a visit, a reload and a step back', () => {
     cy.visit('/html?body=one');
@@ -120,9 +134,17 @@ describe('the details of the log', () => {
     cy.intercept('/api/users').as('users');
     cy.window({ log: false }).then((win) => { win.fetch('/api/users'); win.fetch('/api/users'); });
     cy.wait(['@users', '@users']);
+    cy.window({ log: false }).then((win) => win.fetch('/api/users').then(() => null));
+    cy.wait('@users');
     cy.get('@users').its('response.statusCode');
   });
-  says('a request of the test', () => { cy.request('/api/users'); cy.request({ method: 'POST', url: '/api/echo', body: { a: 1 } }).its('status'); cy.request({ url: '/api/status/404', failOnStatusCode: false }); });
+  says('a wait for an answer of the test', () => {
+    cy.intercept('/api/users', { body: [1] }).as('users');
+    cy.window({ log: false }).then((win) => win.fetch('/api/users').then(() => null));
+    cy.wait('@users').its('response.body');
+    cy.get('@users.all').its('length');
+  });
+  says('a request of the test', () => { cy.request('/api/users').its('requestBody'); cy.request({ method: 'POST', url: '/api/echo', body: { a: 1 } }).its('status'); cy.request({ url: '/api/status/404', failOnStatusCode: false }); });
 
   const session = (options) => cy.session('details', () => { cy.visit('/html'); cy.setCookie('s', '1'); cy.window({ log: false }).then((win) => win.localStorage.setItem('l', '1')); }, options);
   says('a session that is made', () => { session(); });
@@ -135,17 +157,20 @@ describe('the details of the log', () => {
     cy.session('worn', () => { cy.setCookie('s', '1'); }, options);
     cy.session('worn', () => { cy.setCookie('s', '1'); }, options);
   });
-  for (const [title, setup, validate] of [['cannot be made', () => { cy.get('.none', { timeout: 20 }); }], ['is never good', () => { cy.setCookie('s', '1'); }, () => { cy.getCookie('none').should('exist'); }]]) {
-    it(`a session that ${title}`, { defaultCommandTimeout: 50 }, () => {
-      const heard = listen();
-      cy.on('fail', () => { heard().forEach((entry, index) => note(`entry ${index}`, entry)); return false; });
-      cy.session(title, setup, { validate });
-    });
-  }
   describe('without isolation', { testIsolation: false }, () => {
     says('a session', () => { cy.session('kept', () => { cy.setCookie('s', '1'); }); });
   });
 
+  says('tables of events', () => {
+    cy.then(() => {
+      const logs = [];
+      cy.on('log:changed', (given) => { if (given.ended && ['click', 'type', 'clear'].includes(given.name)) logs.push([given.name, given.consoleProps]); });
+      cy.get('#part').click();
+      cy.get('input').clear();
+      cy.get('input').type('aB{enter}');
+      cy.wait(200, { log: false }).then(() => logs.forEach(([command, props], index) => note(`${command} ${index}`, tablesOf(props))));
+    });
+  });
   says('commands', () => {
     cy.get('.p');
     cy.get('.none').should('not.exist');
@@ -161,13 +186,38 @@ describe('the details of the log', () => {
     cy.getCookie('a');
     cy.viewport(500, 400);
     cy.readFile('package.json', { log: true }).its('private');
-    cy.exec('echo words');
+    if (Number.parseInt(Cypress.version, 10) < 16) cy.exec('echo words');
     cy.title();
     cy.url();
     cy.scrollTo('bottom', { ensureScrollable: false });
     cy.clock();
     cy.tick(5);
   }, 0);
+  says('assertions', () => {
+    cy.get('#send').should('have.text', 'Send').and('contain.text', 'en').and('have.html', 'Send').and('have.attr', 'id', 'send').and('have.attr', 'id');
+    cy.get('#send').should('have.prop', 'tagName', 'BUTTON').and('have.css', 'display', 'inline-block').and('have.id', 'send').and('not.have.class', 'none');
+  });
+  says('more assertions', () => {
+    cy.get('#send').should('be.visible').and('be.enabled').and('not.be.disabled').and('not.be.hidden').and('exist').and('have.length', 1).and('contain', 'Send').and('not.have.attr', 'title');
+    cy.get('.p').should('have.length', 2);
+    cy.get('#f').should('have.descendants', 'input');
+    cy.wrap({ a: 1 }).should('have.property', 'a', 1);
+    cy.wrap([1, 2]).should('include', 1).and('have.length.above', 1).and('deep.equal', [1, 2]);
+    cy.wrap('word').should('match', /w/).and('be.a', 'string').and('not.be.empty');
+    cy.then(() => { expect(1, 'one').to.equal(1); assert.isOk(true, 'is ok'); expect(null).to.be.null; });
+  });
+  it('errors of assertions', () => {
+    show(PAGE);
+    cy.get('#send').then(($send) => {
+      for (const [name, ...given] of [['text', 'x'], ['html', 'x'], ['value', 'x'], ['attr', 'id', 'x'], ['attr', 'none'], ['prop', 'id', 'x'], ['css', 'display', 'x'], ['class', 'x'], ['id', 'x'], ['length', 3]]) {
+        try {
+          expect($send).to.have[name](...given);
+        } catch (error) {
+          note(`${name} ${given}`, [told(error), told(error.expected), told(error.actual), error.showDiff]);
+        }
+      }
+    });
+  });
   says('commands that change something', () => {
     cy.get('#part').rightclick();
     cy.get('#part').dblclick({ force: true });
@@ -190,36 +240,52 @@ describe('the details of the log', () => {
     cy.get('a').filter('#to').parent().find('input').should('have.value', '');
     cy.screenshot('details', { capture: 'viewport' });
     cy.get('#f').submit();
-  }, 0);
+  });
   says('doubles', () => {
     const one = { a: (x) => x };
     cy.stub(one, 'a').as('a').returns(2);
     cy.spy();
     cy.then(() => { one.a(3); one.a('x', { b: 1 }); });
   });
-  for (const [title, run] of Object.entries({
-    'an element': () => cy.get('.none', { timeout: 20 }),
-    'a press': () => cy.get('.p').click(),
-    'an assertion': () => cy.get('#f', { timeout: 20 }).should('have.class', 'two'),
-    'a callback': () => cy.then(() => { throw new Error('mine'); }),
-    'a task': () => cy.task('breaks'),
-    'a request': () => cy.request('/api/status/500'),
-    'a page': () => cy.visit('/page-status/500'),
-  })) {
-    it(`what fails: ${title}`, () => {
-      show(PAGE);
-      cy.then(() => {
-        const heard = listen();
-        cy.on('fail', () => { heard().forEach((entry, index) => note(`entry ${index}`, entry)); return false; });
-        run();
+  describe('what fails', () => {
+    let heard;
+    // Cypress tells how an entry ended a little after the test has failed.
+    afterEach(() => { cy.wait(100, { log: false }).then(() => heard().filter(({ began }) => began.text !== undefined).forEach((entry, index) => note(`entry ${index}`, entry))); });
+    for (const [title, run] of Object.entries({
+      'an element': () => cy.get('.none', { timeout: 20 }),
+      'a press': () => cy.get('.p').click(),
+      'an assertion': () => cy.get('#f', { timeout: 20 }).should('have.class', 'two'),
+      'a callback': () => cy.then(() => { throw new Error('mine'); }),
+      'a task': () => cy.task('breaks'),
+      'a request': () => cy.request('/api/status/500'),
+      'a page': () => cy.visit('/page-status/500'),
+    'a session that cannot be made': () => cy.session('none', () => { cy.get('.none', { timeout: 20 }); }),
+    'a session that is asked for wrongly': () => cy.session('wrong', () => {}, { validate: 'text' }),
+    'a session that is never good': () => cy.session('never', () => { cy.setCookie('s', '1'); }, { validate: () => { cy.getCookie('none', { timeout: 20 }).should('exist'); } }),
+    'a session that is refused': () => cy.session('refused', () => { cy.setCookie('s', '1'); }, { validate: () => Promise.resolve(false) }),
+    'a session that a command refuses': () => cy.session('refused by a command', () => { cy.setCookie('s', '1'); }, { validate: () => { cy.wrap(false); } }),
+    })) {
+      it(title, () => {
+        show(PAGE);
+        cy.then(() => {
+          heard = listen(Cypress);
+          cy.on('fail', (error) => { note('failure', told(error)); return false; });
+          run();
+        });
       });
-    });
-  }
+    }
+  });
   describe('the fields', () => {
     let fields;
-    const keep = (given) => { if (given.name === 'get' || given.name === 'route') (fields ??= []).push(Object.fromEntries(Object.entries(given).map(([name, value]) => [name === 'name' ? 'command' : name, name === 'hookId' ? [value === given.testId, String(value).replace(/\d+/, 'N')] : value === null ? null : ['boolean', 'number'].includes(typeof value) && !/Timestamp|viewport/.test(name) ? value : typeof value]))); };
-    beforeEach(() => { fields = []; show(PAGE); cy.on('log:added', keep); cy.on('log:changed', keep); cy.get('#f'); });
-    it('of an entry', () => { cy.get('.p'); cy.intercept('/x'); cy.wait(50, { log: false }).then(() => fields.forEach((one, index) => note(`fields ${index}`, one))); });
+    const kind = (value) => (value === null || ['boolean', 'number'].includes(typeof value) ? value : typeof value);
+    const keep = (given) => {
+      if (!['get', 'route'].includes(given.name)) return;
+      const { name, ...more } = given;
+      const isHook = given.hookId !== given.testId;
+      fields[`${name}${isHook ? ' in a hook' : ''} ${given.ended ? 'after' : 'before'}`] = Object.fromEntries(Object.entries(more).map(([key, value]) => [key, key === 'hookId' ? String(value) : key === 'defaultCollapsedState' ? value : /Timestamp|viewport/.test(key) ? typeof value : kind(value)]));
+    };
+    beforeEach(() => { fields = {}; show(PAGE); cy.on('log:added', keep); cy.on('log:changed', keep); cy.get('#f'); });
+    it('of an entry', () => { cy.get('.p'); cy.intercept('/x'); cy.wait(50, { log: false }).then(() => Object.entries(fields).sort().forEach((one) => note(...one))); });
   });
   says('words of a plugin', () => {
     cy.then(() => {

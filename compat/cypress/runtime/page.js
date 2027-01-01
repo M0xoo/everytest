@@ -69,6 +69,8 @@ const page = {
   /** Is told when the server sends the first visit of a test to another origin. */
   led: null,
   hasVisited: false,
+  /** Where the server sent a visit, for the log. */
+  redirects: [],
   /** Waits until the page has drawn once more, also when a test has stopped its clock. */
   nextFrame: () => new Promise((resolve) => requestAnimationFrame(resolve)),
 
@@ -134,7 +136,10 @@ const page = {
       this.come();
     });
     win.addEventListener('hashchange', (event) => this.moved(win, 'hashchange', event));
-    win.addEventListener('popstate', (event) => this.moved(win, 'popstate', event));
+    win.addEventListener('popstate', (event) => {
+      // Another event tells of what is behind the `#`.
+      if (this.address?.split('#')[0] !== win.location.href.split('#')[0]) this.moved(win, 'popstate', event);
+    });
     win.addEventListener('submit', (event) => pageInLog.sends(event));
     for (const name of ['pushState', 'replaceState']) {
       const own = win.history[name];
@@ -150,7 +155,7 @@ const page = {
     time.enter(win);
     tell('window:before:load', win);
     this.visiting?.onBeforeLoad?.call(state.context, win);
-    this.moved(win, 'page loading');
+    this.moved(win, 'page navigation event (before:load)');
   },
 
   moved(win, by, given) {
@@ -188,7 +193,7 @@ const page = {
     }
     if (isBridge) this.hasVisited = win !== null;
     if (win) {
-      this.moved(win, 'page loading');
+      this.moved(win, 'page navigation event (load)');
       pageInLog.isThere();
       tell('window:load', win);
     }
@@ -368,6 +373,8 @@ parent('visit', async function (url, options = {}) {
   const timeout = options.timeout ?? setting('pageLoadTimeout');
   const now = win?.location.href ?? 'about:blank';
   page.visiting = { onBeforeLoad: options.onBeforeLoad, timeout };
+  page.redirects = [];
+  let isLoaded = false;
   try {
     if (target.hash && now !== 'about:blank' && now.split('#')[0] === target.href.split('#')[0] && page.hasVisited) {
       win.location.hash = target.hash;
@@ -390,6 +397,7 @@ parent('visit', async function (url, options = {}) {
       else page.frame.src = target.href;
       await page.stable();
       if (isLed) return new Promise(() => {});
+      isLoaded = true;
       await checkLoaded(target.href, url, failOnStatusCode);
       if (!isAppHere()) {
         page.hasVisited = true;
@@ -402,6 +410,13 @@ parent('visit', async function (url, options = {}) {
     page.led = null;
   }
   page.hasVisited = true;
+  const { href } = page.window.location;
+  const wasLed = page.redirects.length > 0;
+  tellLater(this, {
+    address: target.href,
+    ...(isLoaded && { visit: { 'Resolved Url': href, ...(wasLed && { 'Original Url': target.href }), Redirects: page.redirects, 'Cookies Set': [] } }),
+    ...(wasLed && { words: `${url} -> ${page.redirects.join(' -> ')}` }),
+  });
   options.onLoad?.call(state.context, page.window);
   this.keeps = page.window;
   return page.window;

@@ -194,7 +194,7 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
 
 ## Tests of components (`components/`)
 
-Seen with React 18 and with Vue 3, each with Vite and with webpack 5, in 13.17, 15.21 and 16.7.
+Seen with React 18 and with Vue 3, each with Vite and with webpack 5, in 13.17, 15.21 and 16.7. React 17 and Create React App are in 13.17 alone, as Cypress 14 took both out.
 
 - The test file and the component share one window. All tests of a file share one page: what a test leaves in `window` or in the body is there in the next one. `localStorage`, `sessionStorage`, cookies and the size of the page begin anew.
 - The page is 500 by 500 pixels, unless the config says otherwise. It is `/__cypress/iframes/index.html?specPath=…`, made from `indexHtmlFile`. `baseUrl` is the server of the bundler, and its files are below `/__cypress/src/`.
@@ -204,6 +204,8 @@ Seen with React 18 and with Vue 3, each with Vite and with webpack 5, in 13.17, 
 - React: `mount` gives `component` and `rerender`, in 13 also `unmount`. Vue: `wrapper` and `component`. Transitions are stubs there.
 - Without `[data-cy-root]` in the page `mount` fails. A root that a test has removed is missing in the tests behind it too.
 - An error while React renders fails the test as one of the application. One in the `setup` of a Vue component comes out of `mount` as it is.
+- React 17 throws an error of a first render a second time, out of `mount`. Cypress puts that on the next `afterEach` hook and skips the rest of the file. EveryTest fails the same test and runs the others.
+- With React 17 Cypress waits without an end before the test behind one that removed `[data-cy-root]`. EveryTest goes on.
 - `cy.visit`, `cy.origin` and `cy.session` fail with "cy.visit from a component spec is not allowed".
 - `cy.reload` loads the test file again, which begins anew, without an end. EveryTest stops the test instead.
 - `testIsolation` cannot be set for a test: that test fails, and no test behind it runs.

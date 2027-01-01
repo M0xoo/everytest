@@ -113,7 +113,8 @@ jobs:
           cd cloud/try
           "$EVERYTEST_UNDER_TEST" check --no-session
       - name: The live copy
-        if: steps.there.outputs.yes
+        # Not from this branch: it gets what is in main.
+        if: false
         env:
           PICTURE: ${{ steps.picture.outputs.version }}
         run: |

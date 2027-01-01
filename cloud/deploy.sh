@@ -48,7 +48,7 @@ picture() {
 
 server() {
   name=$(copy "$1") copy=$1 zip=$2 tag=$3 version=$4
-  [ "$copy" = live ] && longest=10 || longest=3
+  longest=10
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   cp "$zip" "$work/server.zip"

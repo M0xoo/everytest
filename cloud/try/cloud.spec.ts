@@ -85,10 +85,10 @@ test('a run goes on when the computer that started it is gone', async ({ begin }
   await expect.poll(async () => (await known(id)).state, { timeout: 120_000, intervals: [3000] }).toBe('passed');
 });
 
-// deploy.sh gives a run on the test copy three minutes.
+// deploy.sh gives a run on the test copy ten minutes.
 test('a run that takes too long is stopped, and says so', async ({ begin }) => {
-  test.setTimeout(480_000);
-  const run = begin(waits(400));
+  test.setTimeout(900_000);
+  const run = begin(waits(800));
   expect(await run.ended).toBe(1);
   expect(await known(await run.id())).toMatchObject({ state: 'stopped', why: expect.stringContaining('one run may take') });
   expect(run.said()).not.toMatch(/\d+ failed/);

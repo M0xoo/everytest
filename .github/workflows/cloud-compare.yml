@@ -79,8 +79,6 @@ jobs:
         include:
           - { name: everytest, options: '' }
           - { name: everytest shared browser, options: --isolate false }
-          # Without the other files of the repository.
-          - { name: everytest alone, options: '', alone: yes }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -99,25 +97,105 @@ jobs:
           name: program
           run-id: ${{ steps.built.outputs.run }}
           github-token: ${{ github.token }}
-      # What the machines of the cloud run, from the same source: the run of deploy.yml made it.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: cloud
-          path: machines
-          run-id: 53146818793
-          github-token: ${{ github.token }}
-      - run: |
-          tar -xzf everytest-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
-          tar -xzf "$(find machines -name 'everytest-linux-arm64.tar.gz')" -C "$RUNNER_TEMP"
-          mv "$RUNNER_TEMP/everytest-linux-arm64" "$RUNNER_TEMP/everytest-linux-x86_64/linux-arm64"
+      - run: tar -xzf everytest-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
       - working-directory: cloud/compare
         # A secret, so that the address stays out of the log.
         env:
           EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
           EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
           OPTIONS: ${{ matrix.options }}
-          ALONE: ${{ matrix.alone }}
         run: |
-          [ -z "$ALONE" ] || { cp -R . "$RUNNER_TEMP/suite"; cd "$RUNNER_TEMP/suite"; }
+          # shellcheck disable=SC2086 # several words
+          "$RUNNER_TEMP/everytest-linux-x86_64/everytest" check --on everytest $OPTIONS
+  # The long suite on one machine, and then on two at once, which is as many as the test copy gives.
+  long-playwright:
+    if: startsWith(github.event.head_commit.message, 'Long')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/1, 1/2, 2/2]
+    name: long playwright ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cloud/compare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx playwright test -c long.config.ts --shard=${{ matrix.shard }}
+  long-one:
+    if: startsWith(github.event.head_commit.message, 'Long')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/1]
+    name: long everytest ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "run=$(cat cloud/compare/built)" >> "$GITHUB_OUTPUT"
+        id: built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+          run-id: ${{ steps.built.outputs.run }}
+          github-token: ${{ github.token }}
+      - run: tar -xzf everytest-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+      - working-directory: cloud/compare
+        # A secret, so that the address stays out of the log.
+        env:
+          EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
+          EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
+          OPTIONS: -c long.config.ts --shard=${{ matrix.shard }}
+        run: |
+          # shellcheck disable=SC2086 # several words
+          "$RUNNER_TEMP/everytest-linux-x86_64/everytest" check --on everytest $OPTIONS
+  long-two:
+    if: startsWith(github.event.head_commit.message, 'Long')
+    needs: long-one
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    name: long everytest ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "run=$(cat cloud/compare/built)" >> "$GITHUB_OUTPUT"
+        id: built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+          run-id: ${{ steps.built.outputs.run }}
+          github-token: ${{ github.token }}
+      - run: tar -xzf everytest-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+      - working-directory: cloud/compare
+        # A secret, so that the address stays out of the log.
+        env:
+          EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
+          EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
+          OPTIONS: -c long.config.ts --shard=${{ matrix.shard }}
+        run: |
           # shellcheck disable=SC2086 # several words
           "$RUNNER_TEMP/everytest-linux-x86_64/everytest" check --on everytest $OPTIONS

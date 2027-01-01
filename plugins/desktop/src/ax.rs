@@ -59,6 +59,8 @@ const PICTURES_UNDER_POINTER: i64 = 500;
 const BEGINS_AFTER: f64 = 5.0;
 /// How long an app may take to hand something over. The slowest of 330 took 63 ms.
 const BEGINS_WITHIN: Duration = Duration::from_millis(250);
+/// How long what takes a number may need to show it.
+const MOVES_WITHIN: Duration = Duration::from_millis(200);
 /// How long an app may take until something is dropped, or has gone back to where it was.
 const DROPS_WITHIN: Duration = Duration::from_secs(3);
 
@@ -420,6 +422,11 @@ impl Node {
         unsafe { AXUIElementSetAttributeValue(self.0.as_CFTypeRef(), name.as_concrete_TypeRef(), value.as_CFTypeRef()) == 0 }
     }
 
+    /// Shows the windows of a hidden app, behind those of the app in front.
+    pub fn unhide(&self) -> bool {
+        self.set("AXHidden", &CFBoolean::false_value().as_CFType())
+    }
+
     pub fn turn_on(&self, name: &'static str) -> bool {
         self.set(name, &CFBoolean::true_value().as_CFType())
     }
@@ -455,6 +462,24 @@ impl Node {
         self.set("AXValue", &CFNumber::from(number).as_CFType())
     }
 
+    /// Whether it stands there soon: sliders of web pages take a number, say so, and stay where they are.
+    pub fn comes_to(&self, goal: f64) -> bool {
+        let is_there = |at: f64| (at - goal).abs() <= goal.abs().max(1.0) * 1e-6;
+        self.number_once(is_there).is_some_and(is_there)
+    }
+
+    /// Its number as soon as it is as wanted, or what it is when it had the time to move.
+    fn number_once(&self, is_wanted: impl Fn(f64) -> bool) -> Option<f64> {
+        let end = Instant::now() + MOVES_WITHIN;
+        loop {
+            let at = self.know()?.number?;
+            if is_wanted(at) || Instant::now() >= end {
+                return Some(at);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// For sliders that take no number, such as SwiftUI's: goes there in the steps they have, and answers where it ended.
     pub fn step_to(&self, goal: f64) -> Option<f64> {
         let mut at = self.can("AXIncrement").then(|| self.know()?.number)??;
@@ -463,7 +488,7 @@ impl Node {
             if at == goal || !self.perform(action) {
                 return Some(at);
             }
-            let next = self.know()?.number?;
+            let next = self.number_once(|next| next != at)?;
             if (next - goal).abs() >= (at - goal).abs() {
                 return Some(next);
             }

@@ -93,6 +93,10 @@ impl App {
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
         }
+        // Many apps come to the front as they start, which a hidden one cannot.
+        if start.shown {
+            app.root.unhide();
+        }
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");
         Ok(app)
@@ -338,7 +342,7 @@ fn role(known: &Known) -> &'static str {
         (_, "AXSearchField") => "searchbox",
         (_, "AXSwitch") => "switch",
         (_, "AXTabButton") => "tab",
-        (_, "AXDialog" | "AXSystemDialog") | ("AXSheet", _) => "dialog",
+        (_, "AXDialog" | "AXSystemDialog" | "AXApplicationDialog" | "AXApplicationAlertDialog") | ("AXSheet", _) => "dialog",
         ("AXButton" | "AXMenuButton", _) => "button",
         ("AXCheckBox", _) => "checkbox",
         ("AXRadioButton", _) => "radio",
@@ -390,6 +394,9 @@ impl Look {
         // The system calls every window a dialog while the app is hidden.
         let role = match role(&known) {
             "dialog" if known.can_shrink(&self.known) => "window",
+            "" if known.role == "AXGroup" && parent.is_some_and(|parent| self.screen.elements[parent].role == "list") => {
+                "listitem"
+            }
             role => role,
         };
         let is_menu = role == "menu";
@@ -454,6 +461,14 @@ impl Look {
         self.seen.push(node);
         if depth < DEEPEST {
             known.children.into_iter().for_each(|child| self.take_in(child, Some(index), Some(clip), depth + 1));
+        }
+        // Pages also call what can be clicked by the text in it, which would be found twice.
+        let (outer, inner) = self.screen.elements[index..].split_first_mut().expect("it was just put there");
+        if matches!(&*outer.role, "" | "listitem")
+            && inner.iter().any(|inner| inner.role == "text" && inner.text == outer.shown())
+        {
+            outer.label.clear();
+            outer.text.clear();
         }
     }
 
@@ -640,7 +655,7 @@ impl Driver for App {
                 return node.set_text(&text).then_some(()).ok_or_else(refused);
             }
             let goal = text.parse().ok().filter(|goal: &f64| goal.is_finite()).ok_or_else(refused)?;
-            if node.set_number(goal) {
+            if node.set_number(goal) && node.comes_to(goal) {
                 return Ok(());
             }
             match node.step_to(goal) {

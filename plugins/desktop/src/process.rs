@@ -168,8 +168,7 @@ fn opening(start: &Start<'_>, log: &Path) -> Result<Command> {
     let about = About::of(start.app).map_err(told)?;
     let mut command = Command::new("/usr/bin/open");
     command
-        .args(["-n", "-g"])
-        .args((!start.shown).then_some("-j"))
+        .args(["-n", "-g", "-j"])
         .arg("-a")
         .arg(starter(about.is("LSUIElement")).map_err(told)?)
         .arg("--stdout")

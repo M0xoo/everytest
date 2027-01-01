@@ -23,6 +23,8 @@ EveryTest starts your app hidden, and uses it through what it tells assistive te
 
 On a Mac and on Windows, several apps can be tested at once while you keep working: the mouse, the keyboard and the window in front stay yours.
 
+On a Mac, it is tested on macOS 15 with SwiftUI, AppKit and Tauri. In a web page on a Mac, what a `<select>` opens is a menu: its choices have the role `menuitem`, not `option`.
+
 ## Menus and shortcuts
 
 ```ts

@@ -402,8 +402,14 @@ impl Helper {
         message["op"] = operation.into();
         let (sender, answer) = oneshot::channel();
         self.waiting.borrow_mut().insert(call, sender);
+        let from = std::time::Instant::now();
         self.send(world, message)?;
-        let answer = answer.await.map_err(|_| Stop::error("the helper in Node stopped"))?;
+        let sent = from.elapsed();
+        let answer = answer.await;
+        if std::env::var_os("SPEED_MARKS").is_some() {
+            eprintln!("ASKED {operation} {call} sent {sent:?} answered {:?}", from.elapsed());
+        }
+        let answer = answer.map_err(|_| Stop::error("the helper in Node stopped"))?;
         if let Some(error) = answer.get("error") {
             return Err(thrown(error));
         }

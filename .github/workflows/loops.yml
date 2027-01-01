@@ -1,48 +1,40 @@
-name: Loops of a test, before and after
+name: Questions to Node on Windows
 on:
   push:
     branches: [loops-trial]
 permissions:
   contents: read
 jobs:
-  loops:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
+  questions:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --release --locked -p everytest -p everytest-chromium
       - run: |
-          cp -r trial/loops $RUNNER_TEMP/loops
-          for one in before:47cef0576342b9d10fd17665961ba875414d1477 after:2ba488040d3a97722101605025f50f71c2e8d5df; do
-            git checkout -qf "${one#*:}"
-            cargo build --release --locked
-            mkdir -p "$RUNNER_TEMP/${one%%:*}"
-            find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "$RUNNER_TEMP/${one%%:*}/" \;
-          done
-      - name: Times, in turns
-        run: |
-          lscpu | grep 'Model name'
-          cd $RUNNER_TEMP/loops && npm install --ignore-scripts --no-audit --no-fund
-          for round in 1 2 3 4 5 6 7 8 9 10; do
-            npx playwright test --reporter=line | grep -o 'TIMES.*' | sed 's/^/playwright /'
-            $RUNNER_TEMP/before/everytest check --no-session 2>&1 | tee -a out.txt | grep -o 'TIMES.*' | sed 's/^/before /'
-            $RUNNER_TEMP/after/everytest check --no-session 2>&1 | tee -a out.txt | grep -o 'TIMES.*' | sed 's/^/after /'
-          done
-          if grep -A1 'Node goes on' out.txt; then exit 1; fi
-      - if: always()
-        run: cargo fmt --check && cargo clippy -p everytest-engine --all-targets --locked -- -D warnings
-      - if: always()
-        run: cargo test --locked -p everytest-engine --lib
-      - if: always()
-        run: |
-          cd compat/playwright/conformance && npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
-          $RUNNER_TEMP/after/everytest check --no-session language.spec.ts large-buffers.spec.ts items.spec.ts arrays.spec.ts large.spec.ts
-
-          npx playwright test items.spec.ts
-          if $RUNNER_TEMP/before/everytest check --no-session items.spec.ts; then exit 1; fi
+          npm install --ignore-scripts --no-audit --no-fund
+          for round in 1 2 3; do npx playwright test | grep -o 'TIMES.*' | sed 's/^/playwright /'; done
+          for round in 1 2 3; do SPEED_MARKS=1 ../../target/release/everytest check --no-session probe.spec.ts > $round.txt 2>&1 || true; grep -E 'TIMES|Node goes on|✗' $round.txt; done
+          cat 2.txt
+        working-directory: trial/win
+      - run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+          SPEED_MARKS=1 ../../../target/release/everytest check --no-session --reporter=list items.spec.ts 2>&1 | tee out.txt | grep -v ASKED || true
+          grep ASKED out.txt | awk '{print $2}' | sort | uniq -c
+          grep ASKED out.txt | tail -60
+        working-directory: compat/playwright/conformance

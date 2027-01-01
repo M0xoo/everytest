@@ -46,7 +46,8 @@ const SETTINGS: [&str; 9] = [
 /// to images that bring more to set up, and to MariaDB.
 const IN_CONTAINER: &str = r#"
 if command -v mariadbd || [ -n "$MYSQL_DATABASE$MYSQL_USER$(ls /docker-entrypoint-initdb.d)" ]; then
-  exec docker-entrypoint.sh "$@"
+  # Percona has it in the root folder.
+  PATH=$PATH:/ exec docker-entrypoint.sh "$@"
 fi
 cat >/tmp/first.sql <<END
 ALTER USER 'root'@'localhost' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
@@ -274,7 +275,8 @@ impl Host for Mysql {
             Some(start_installed(wanted, &environment)?)
         } else {
             let server = [&["/bin/sh", "-c", IN_CONTAINER, "sh"], &SETTINGS[..]].concat();
-            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql", &environment, &server)?)
+            // The user of Percona's images is not root, and has to write there.
+            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql:mode=1777", &environment, &server)?)
         };
         let address = match &server {
             Some(server) => read_address(&format!("mysql://root:{password}@127.0.0.1:{}/", server.port))?,

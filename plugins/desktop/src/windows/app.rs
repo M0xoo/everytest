@@ -122,7 +122,7 @@ impl App {
     pub async fn stop(&self) {
         let windows = windows_of(&self.process);
         if windows.iter().all(|window| window.is_enabled()) {
-            windows.iter().for_each(|window| window.close());
+            windows.iter().filter(|window| window.can_be_used()).for_each(|window| window.close());
             let gone = async {
                 while self.process.ended().is_none() && windows_of(&self.process).iter().all(|window| window.is_enabled()) {
                     sleep(PAUSE).await;
@@ -372,6 +372,10 @@ fn find_in_menu(process: &Process, bar: &Node, path: &[String], opened: &mut Opt
 fn role(known: &Known) -> &'static str {
     /// What pages can say that is not among the kinds of Windows.
     const OF_PAGES: &[&str] = &["alert", "dialog", "heading", "listitem", "searchbox", "switch", "list", "listbox", "option"];
+    // Pages say this also of what a list that opens has to choose from.
+    if known.aria == "listitem" && known.is_selectable {
+        return "option";
+    }
     if let Some(role) = OF_PAGES.iter().find(|role| **role == known.aria) {
         return role;
     }
@@ -597,6 +601,10 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
             }
             // A name that can be changed, not yet a field: the click is for its row.
             "textbox" if window.is_kind("SYSLISTVIEW32") => false,
+            // That of a page may do something when it is clicked, such as open a calendar.
+            "textbox" | "searchbox" if !known.aria.is_empty() && window.click(point, 1).is_ok() => {
+                return Some((!node.gets_focus()).then(|| node.clone()));
+            }
             "textbox" | "searchbox" | "spinbutton" | "slider" => return Some((!focus(node)).then(|| node.clone())),
             "combobox" => node.open(!node.is_open()),
             "option" | "row" | "treeitem" | "tab" | "radio" => {
@@ -617,7 +625,8 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
             "menuitem" => node.open(true) || node.invoke() || node.toggle(),
             "checkbox" | "switch" => node.toggle() || node.invoke(),
             "button" | "link" | "columnheader" | "cell" => node.invoke() || node.toggle() || node.select() || node.open(true),
-            "document" => focus(node),
+            // A page hears of clicks anywhere in it.
+            "document" if known.aria.is_empty() => focus(node),
             _ => false,
         };
         if is_done {

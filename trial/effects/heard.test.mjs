@@ -41,6 +41,22 @@ test('a boundary may differ, the form may not', () => {
   assert.deepEqual(compare(theirs, [form('four', 'task')]).problems, []);
   assert.ok(compare(theirs, [form('four', 'tas')]).problems.length);
 });
+test('the time in a text may differ', () => {
+  const typed = (time) => [{ ...post, body: `Task ${time}` }];
+  assert.equal(compare([1798840159668, 1798840177035, 1798840197035].map(typed), typed(1798840199999)).kind, 'same');
+});
+test('tells what came at the end, and what differs by itself', () => {
+  const page = (name) => ({ ...get, url: `/${name}` });
+  const theirs = [[post, get], [post, get], [post, get]];
+  assert.equal(compare(theirs, [post, get, page('last')]).kind, 'end');
+  assert.equal(compare(theirs, [post]).kind, 'end');
+  assert.equal(compare(theirs, [get]).kind, 'different');
+  assert.equal(compare(theirs, [post, get, post]).kind, 'different');
+  const jumps = ['a', 'b', 'c'].map((name) => [get, page(name)]);
+  assert.equal(compare(jumps, [get, page('d')]).kind, 'varies');
+  assert.equal(compare(jumps, [get]).kind, 'different');
+  assert.equal(compare(jumps, [page('d')]).kind, 'different');
+});
 test('tells another router state, and not by its hash', () => {
   const page = (hash, state) => [{ ...get, url: `/en?_rsc=${hash}`, headers: { rsc: '1', 'next-router-state-tree': encodeURIComponent(state) } }];
   const theirs = [page('a', '["x"]'), page('a', '["x"]'), page('a', '["x"]')];

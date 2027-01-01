@@ -50,6 +50,7 @@ function play(tool, action) {
     const isInside = (at) => at >= test.start && at < (ran[index + 1]?.start ?? Infinity);
     test.requests = heard.filter(({ at }) => isInside(at));
     test.planted = plants.filter(isInside).length;
+    test.next = ran[index + 1];
   });
   const counts = {};
   for (const { verdict } of tests) counts[verdict] = (counts[verdict] ?? 0) + 1;
@@ -64,7 +65,29 @@ for (let round = 0; round < rounds; round++) {
   for (const isMine of round % 2 ? [true, false] : [false, true]) (isMine ? mine : theirs).push(play(isMine ? binary : 'playwright'));
 }
 const names = [...new Set([...theirs, ...mine].flatMap((round) => [...round.keys()]))];
-const count = { same: 0, different: 0, skipped: 0, silent: 0 };
+// Reports tell the start in whole milliseconds: what was heard at that moment goes to the one of the two tests that asks for it in Playwright.
+for (const round of mine) {
+  for (const test of round.values()) {
+    if (!test.next) continue;
+    const { next } = test;
+    const [before, after] = [test, next].map(({ name }) => theirs.map((each) => each.get(name)?.requests ?? []));
+    const wrong = (a, b) => compare(before, a).problems.length + compare(after, b).problems.length;
+    const isNear = (request) => request && Math.abs(request.at - next.start) <= 2;
+    const moves = [
+      [next.requests[0], () => [[...test.requests, next.requests[0]], next.requests.slice(1)]],
+      [test.requests.at(-1), () => [test.requests.slice(0, -1), [test.requests.at(-1), ...next.requests]]],
+    ];
+    for (const [request, move] of moves) {
+      if (!isNear(request)) continue;
+      const [a, b] = move();
+      if (wrong(a, b) >= wrong(test.requests, next.requests)) continue;
+      console.log(`MOVED ${request.method} ${request.url}, heard ${request.at - next.start} ms after the start of ${next.name}, to the other test`);
+      [test.requests, next.requests] = [a, b];
+      break;
+    }
+  }
+}
+const count = { same: 0, end: 0, varies: 0, different: 0, skipped: 0, silent: 0 };
 const judged = new Map();
 for (const name of names) {
   const [a, b] = [theirs, mine].map((each) => each.map((round) => round.get(name)));
@@ -81,17 +104,17 @@ for (const name of names) {
   const requests = a.map((test) => test.requests);
   judged.set(name, requests);
   const found = b.map((test) => compare(requests, test.requests));
-  const isSame = found.every(({ problems }) => !problems.length);
-  count[isSame ? 'same' : 'different']++;
+  const kind = ['different', 'varies', 'end', 'same'].find((one) => found.some((round) => round.kind === one));
+  count[kind]++;
   const [{ steady, unsteady, isOrdered }] = found;
   if (!steady) count.silent++;
-  console.log(`TEST ${isSame ? 'same' : 'DIFFERENT'} ${name}: ${steady} requests${isOrdered ? ' in order' : ''}, ${unsteady} that differ between Playwright's own rounds`);
+  console.log(`TEST ${{ same: 'same', end: 'SAME BUT FOR THE END', varies: 'VARIES BY ITSELF', different: 'DIFFERENT' }[kind]} ${name}: ${steady} requests${isOrdered ? ' in order' : ''}, ${unsteady} that differ between Playwright's own rounds`);
   found.forEach(({ problems, extras }, round) => {
     for (const problem of problems.slice(0, 5)) console.log(`  round ${round}: ${problem.slice(0, 500)}`);
     if (extras.length) console.log(`  EXTRA round ${round}: ${extras.length}, ${extras.slice(0, 3).join('; ').slice(0, 300)}`);
   });
 }
-console.log(`EFFECT the same in ${count.same} of ${names.length} tests, ${count.different} different or not compared, ${count.skipped} skipped in both, ${count.silent} without a steady request; ${rounds} rounds each`);
+console.log(`EFFECT the same in ${count.same} of ${names.length} tests, ${count.end} but for what came at the end, ${count.varies} that vary in Playwright too, ${count.different} different or not compared, ${count.skipped} skipped in both, ${count.silent} without a steady request; ${rounds} rounds each`);
 
 for (const action of ACTIONS) {
   const round = play(planted, action);
@@ -99,11 +122,12 @@ for (const action of ACTIONS) {
   for (const [name, test] of round) {
     if (!test.planted || !judged.has(name)) continue;
     seen.used++;
-    const { problems } = compare(judged.get(name), test.requests);
+    const { kind } = compare(judged.get(name), test.requests);
+    const hasEffect = kind === 'different';
     const isRed = test.verdict !== 'passed';
-    if (problems.length) seen.effect++;
+    if (hasEffect) seen.effect++;
     if (isRed) seen.verdict++;
-    if (!problems.length && !isRed) {
+    if (!hasEffect && !isRed) {
       seen.neither++;
       console.log(`UNNOTICED ${action} ${name}: left out ${test.planted}`);
     }

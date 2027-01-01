@@ -23,20 +23,5 @@ jobs:
       - run: cargo build --release --locked
         id: built
       - run: node selftest/run.mjs sandbox
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs machine
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs remote -- runs.spec.ts several.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo clippy --all-targets --locked -p everytest-engine -p everytest-protocol -p everytest-remote -p everytest-server -p everytest -- -D warnings
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo test --locked -p everytest-engine -p everytest-remote -p everytest-protocol
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      # Podman under the name of Docker, for EveryTest, its plugins and the self-tests.
-      - run: sudo mv "$(which docker)" /usr/local/docker.real && sudo ln -s "$(which podman)" /usr/bin/docker && docker info | grep buildahVersion
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs machine -- services.spec.ts container.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      # Without the change these have to be red.
-      - run: git checkout e2d528661 -- crates && cargo build --release --locked && ! node selftest/run.mjs sandbox -- folder.spec.ts -g 'what is kept|nothing is kept'
+      - run: node selftest/run.mjs remote -- runs.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

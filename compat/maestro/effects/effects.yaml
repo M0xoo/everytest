@@ -95,12 +95,81 @@
   reads: [permissions]
   proves: [setPermissions.appId]
   commands: [setPermissions: {appId: dev.everytest.effects, permissions: {camera: allow, location: deny}}]
+- name: launched-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [starts]
+  proves: [launchApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}]
+- name: stopped-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [is running]
+  proves: [stopApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, assertVisible: Tap me, stopApp: {appId: dev.everytest.effects}]
+- name: killed-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [is running]
+  proves: [killApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, pressKey: Home, killApp: {appId: dev.everytest.effects}]
+- name: cleared-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [starts]
+  proves: [clearState.appId]
+  commands:
+    - launchApp: {appId: dev.everytest.effects}
+    - clearState: {appId: dev.everytest.effects}
+    - launchApp: {appId: dev.everytest.effects}
+- name: allowed-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [permissions]
+  proves: [setPermissions.appId]
+  commands: [setPermissions: {appId: dev.everytest.effects, permissions: {camera: allow, location: never}}]
+# `url` is another word for it.
+- name: launched-by-url
+  app: com.android.settings
+  platforms: [android]
+  reads: [starts]
+  proves: [launchApp.url]
+  commands: [launchApp: {url: dev.everytest.effects}]
+- name: allowed-by-url
+  app: com.android.settings
+  platforms: [android]
+  reads: [permissions]
+  proves: [setPermissions.url]
+  commands: [setPermissions: {url: dev.everytest.effects, permissions: {camera: allow, location: deny}}]
+- name: launched-by-url
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [starts]
+  proves: [launchApp.url]
+  commands: [launchApp: {url: dev.everytest.effects}]
+- name: allowed-by-url
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [permissions]
+  proves: [setPermissions.url]
+  commands: [setPermissions: {url: dev.everytest.effects, permissions: {camera: allow, location: never}}]
 - {name: tap, platforms: [android, ios, web], reads: [taps], proves: [tapOn], commands: [launchApp, tapOn: Tap me]}
 - name: tap-often
   platforms: [android, ios, web]
   reads: [taps]
   proves: [tapOn.repeat]
   commands: [launchApp, tapOn: {text: Tap me, repeat: 3, delay: 400}]
+- name: tap-again
+  platforms: [android, ios]
+  reads: [taps]
+  proves: [tapOn.retryTapIfNoChange]
+  commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]
+- name: tap-at-leisure
+  platforms: [android, ios]
+  reads: [apart]
+  proves: [tapOn.delay]
+  like: "(1[4-9]|2[0-9])[0-9]{2}"
+  commands: [launchApp, tapOn: {text: Double me, repeat: 2, delay: 1500}]
 # The other end of the pair is empty on a phone with Android.
 - name: tap-a-point
   platforms: [android]
@@ -193,7 +262,7 @@
 - name: swipe-points
   platforms: [android, ios]
   reads: [scrolled]
-  proves: [swipe]
+  proves: [swipe, swipe.duration]
   commands: [launchApp, assertVisible: Tap me, swipe: {start: "50%,70%", end: "50%,40%", duration: 1500}]
 - name: swipe-from
   platforms: [android, ios]
@@ -205,6 +274,16 @@
   reads: [scrolled]
   proves: [scrollUntilVisible]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
+- name: scroll-to-the-middle
+  platforms: [android, ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.centerElement]
+  commands: [launchApp, scrollUntilVisible: {element: Row 20, centerElement: true, timeout: 60000}]
+- name: scroll-slowly
+  platforms: [android, ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.speed]
+  commands: [launchApp, scrollUntilVisible: {element: Row 40, speed: 5, timeout: 60000}]
 - name: scroll-back-until
   platforms: [android, ios, web]
   reads: [taps]
@@ -283,12 +362,12 @@
     - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
 - name: journey
   platforms: [android, ios]
-  reads: [place, heard from]
-  proves: [travel]
+  reads: [place, heard from, on the way, took long]
+  proves: [travel, travel.speed]
   commands:
     - launchApp
     - travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}
-    - extendedWaitUntil: {visible: Now at 52.3686 and 4.9051, timeout: 20000}
+    - extendedWaitUntil: {visible: Now at 52.3686 and 4.9051, timeout: 60000}
 - {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
 - {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
 - name: picture-of-part

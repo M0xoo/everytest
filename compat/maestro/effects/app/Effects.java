@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.location.LocationManager;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -20,7 +21,9 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.stream.Stream;
 import org.json.JSONArray;
@@ -53,6 +56,7 @@ public class Effects extends Activity {
     if (!isAllowed) return;
     LocationManager places = getSystemService(LocationManager.class);
     TreeSet<String> heard = new TreeSet<>();
+    Map<List<Double>, Long> been = new LinkedHashMap<>();
     for (String provider : places.getAllProviders()) {
       places.requestLocationUpdates(provider, 0, 0, place -> {
         // Where the phone is before every flow, and again once a tool lets go of it.
@@ -61,6 +65,9 @@ public class Effects extends Activity {
         heard.add(provider);
         tell("heard from", new JSONArray(heard));
         tell("place", new JSONArray(sides));
+        been.putIfAbsent(sides, SystemClock.elapsedRealtime());
+        tell("on the way", been.size() > 2);
+        tell("took long", SystemClock.elapsedRealtime() - been.values().iterator().next() > 15_000);
         shown.setText("Now at " + sides.get(0) + " and " + sides.get(1));
       });
     }

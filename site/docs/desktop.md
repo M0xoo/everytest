@@ -55,7 +55,7 @@ Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#
 use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
 ```
 
-Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are WebM, with up to ten pictures a second. On a Mac and on Windows they show the window in front, and on Linux the whole display of the app. They go on when a test stops the app and starts it again.
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are WebM, with up to ten pictures a second. On a Mac and on Windows they show the window in front, on a Mac with its sheet, and on Linux the whole display of the app. They go on when a test stops the app and starts it again.
 
 To film a part of a test, into `videos/adding.webm` next to your config:
 

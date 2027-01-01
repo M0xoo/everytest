@@ -161,6 +161,18 @@ fn team(state: &mut State, page: Page) {
     state.handle = handle;
 }
 
+const SIZE: (f32, f32) = (1440.0, 900.0);
+
+/// Whether the window has room on a screen. A Mac sees to that itself.
+fn fits_a_screen() -> bool {
+    let displays = rune::displays();
+    displays.is_empty()
+        || displays.iter().any(|display| {
+            let (wide, high) = display.work_area().1;
+            f64::from(wide) >= f64::from(SIZE.0) * display.scale && f64::from(high) >= f64::from(SIZE.1) * display.scale
+        })
+}
+
 fn main() {
     rune::set_app_id("dev.everytest.studio");
     #[cfg(windows)]
@@ -222,13 +234,13 @@ fn main() {
                 state.panel = Panel::Code;
             }),
         ],
-        ..AppSpec::new("EveryTest Studio", (1440.0, 900.0), State::default, view::view)
+        ..AppSpec::new("EveryTest Studio", SIZE, State::default, view::view)
     };
     let app = App::new(spec)
         .color_scheme(ColorScheme::System)
         .titlebar(Titlebar::new(view::TOP).traffic_lights(16.0, 15.0))
         .settle_ready(Duration::from_secs(20), State::has_pictures);
-    let handle = app.handle();
+    let (handle, window) = (app.handle(), app.handle());
     let given = env::args().nth(1).filter(|given| !given.starts_with('-')).map(PathBuf::from);
     app.init(move || {
         let mut state = State::default();
@@ -239,6 +251,13 @@ fn main() {
             state.open(folder);
         }
         state
+    })
+    .on_ready(move |_| {
+        window.update(|_, tx| {
+            if cfg!(not(target_os = "macos")) && !tx.window_maximized() && !fits_a_screen() {
+                tx.toggle_maximized();
+            }
+        });
     })
     .on_key_capture(keys)
     .menu_item(MenuItem::new("Open Folder…", |state: &mut State, tx: &mut Tx| state.ask_for_folder(tx)).menu("File"))

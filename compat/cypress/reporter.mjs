@@ -74,7 +74,6 @@ class Test {
   constructor({ index, title, body, isPending }, parent, known) {
     Object.assign(this, { title, body, pending: isPending });
     Object.defineProperty(this, 'parent', { value: parent, enumerable: false });
-    if (isPending) this.state = 'pending';
     known.tests.set(index, this);
   }
   titlePath() {
@@ -146,7 +145,7 @@ export class Runner extends EventEmitter {
     else if (state === 'passed') delete test.err;
     if (event === 'pending') {
       this.stats.pending++;
-      test.pending = true;
+      Object.assign(test, { pending: true, state: 'pending' });
     }
     if (event === 'pass') this.stats.passes++;
     if (event === 'fail') this.stats.failures++;
@@ -155,7 +154,7 @@ export class Runner extends EventEmitter {
       test.final = true;
     }
     const about = hook ? Object.create(test, { title: { value: `"${hook}" hook${event === 'fail' ? ` for "${test.title}"` : ''}`, enumerable: true }, hookName: { value: hook }, ...(event !== 'fail' && { type: { value: 'hook' } }) }) : test;
-    this.emit(event, about, ...(error ? [error] : []));
+    this.emit(event, about, ...(event === 'fail' ? [error] : []));
   }
 
   /** Answers what the reporter counted, once it has written what it writes. */

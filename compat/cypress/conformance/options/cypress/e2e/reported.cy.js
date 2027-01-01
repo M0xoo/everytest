@@ -23,6 +23,20 @@ describe('a beforeEach that fails', () => {
   beforeEach(() => { throw new Error('before each'); });
   it('first', () => {});
   it('second', () => {});
+  it.skip('third', () => {});
+});
+
+describe('an after behind skipped tests alone', () => {
+  after(() => { throw new Error('after all'); });
+  it.skip('only', () => {});
+});
+
+describe('an after around skipped tests', () => {
+  after(() => { throw new Error('after all'); });
+  it('first', () => {});
+  describe('all skipped', () => {
+    it.skip('inner', () => {});
+  });
 });
 
 describe('an after that fails', () => {

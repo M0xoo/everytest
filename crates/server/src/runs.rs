@@ -535,8 +535,8 @@ impl Accounts {
                 if is_finished {
                     let (newest, previous) = self.newest(&account, &mut run, &story).await?;
                     changes.extend(newest);
-                    has_ended = Some((story, previous));
                     changes.push(self.outcomes(&mut run, &story).await?);
+                    has_ended = Some((story, previous));
                 }
             }
             if is_first {

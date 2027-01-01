@@ -45,7 +45,11 @@ button { font: inherit; padding: .5rem 1rem }</style>
 
 /// What whoever runs this server is called, if they were here before.
 pub async fn name(store: &Store) -> Result<Option<String>, PluginError> {
-    accounts::name_of(store, WAY, ID).await
+    if let Some(name) = accounts::name_of(store, WAY, ID).await? {
+        return Ok(Some(name));
+    }
+    // They have a link, and did not use it yet.
+    Ok(store.read::<Link>(KEY.into()).await?.map(|found| found.value.name))
 }
 
 /// Makes the link, for the server that others reach at `address`.

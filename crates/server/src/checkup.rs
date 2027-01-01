@@ -16,16 +16,20 @@ use url::Url;
 use x509_cert::der::Decode;
 
 use crate::{
-    accounts::now,
-    api::{ABOUT, About, SIGNED_IN},
+    accounts::{Accounts, now},
+    api::{ABOUT, About, HERE, SIGNED_IN},
     backup,
-    config::{self, Chosen, Config},
+    config::{self, Chosen, Config, is_here},
+    http::Refused,
     machines::Machines,
-    setup::named,
-    store::{Opened, Store},
+    secret::{hash, random},
+    setup::{named, start},
+    store::{self, Opened, Store},
 };
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Where a check leaves what shows that two servers have the same storage.
+const MARK: &str = "check/";
 const DAY: u64 = 24 * 60 * 60;
 /// Proxies that get certificates by themselves do it about 30 days before the end.
 const SOON: u64 = 14;
@@ -50,20 +54,35 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     };
 
     let runs = match TcpListener::bind(listen).await {
-        Ok(_) => Err(format!("nothing listens on {listen}. Start it: everytest server")),
+        Ok(_) => Err(format!("nothing listens on {listen}. Start it: {}", start(&directory))),
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => answers(listen)
             .await
             .then(|| format!("listens on {listen}"))
             .ok_or_else(|| format!("another program uses {listen}. End it, or name another port as `listen` in {file}")),
         Err(error) => Err(format!("cannot listen on {listen}: {error}")),
     };
+    let store = Store::open(storage, files, &directory).await;
+    let (mut reached, certificate) = reach(&address).await;
+    if reached.is_ok() && is_another(store.as_ref().ok(), listen, &address).await {
+        reached = Err(format!("{address} leads to another server of EveryTest, not to this one"));
+    }
+    // A server that does not run, or a certificate that is not good, says nothing about the name.
+    if runs.is_ok() && !certificate.as_ref().is_some_and(Found::is_err) {
+        reached = reached.map_err(|problem| format!("{problem}. If the name is wrong, correct `address` in {file}"));
+    }
+    if is_here(&address) {
+        reached = reached.map(|found| {
+            format!(
+                "{found}, but only on this computer. For others, set `address` in {file} to the https:// address of your proxy"
+            )
+        });
+    }
     say("server", runs);
-    let (reached, certificate) = reach(&address).await;
-    say("address", reached.map_err(|problem| format!("{problem}. If the name is wrong, correct `address` in {file}")));
+    say("address", reached);
     if let Some(certificate) = certificate {
         say("certificate", certificate);
     }
-    let store = match Store::open(storage, files, &directory).await {
+    let store = match store {
         Ok(store) => {
             let known = backup::is_known(&store).await.and_then(|()| crate::setup::has_room(&directory));
             say("storage", known.map(|()| "can be read, and its disk has room".into()).map_err(|error| error.to_string()));
@@ -79,7 +98,7 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     }
     for (name, chosen) in sign_in {
         let found = enter(&name, chosen, &directory, &address).await;
-        say(&format!("sign-in with {name}"), found.map_err(|problem| format!("{problem}. Look at `{name}` in {file}")));
+        say(&format!("sign-in with {name}"), found.map_err(|problem| format!("{problem}. It is `{name}` in {file}")));
     }
     match (machines, store) {
         (None, _) => say("machines", Ok("none, so tests run where they are started".into())),
@@ -93,25 +112,54 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
 }
 
 /// Whether a server of EveryTest is there.
-async fn answers(mut listen: SocketAddr) -> bool {
-    if listen.ip().is_unspecified() {
-        listen.set_ip(if listen.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
-    }
-    let Ok(address) = Url::parse(&format!("http://{listen}")) else { return false };
+async fn answers(listen: SocketAddr) -> bool {
+    let Some(address) = local(listen) else { return false };
     reach(&address).await.0.is_ok()
 }
 
-/// Whether others get to something that is no server of EveryTest. A proxy whose server is off is not.
-pub async fn is_elsewhere(address: &Url) -> bool {
+fn local(mut listen: SocketAddr) -> Option<Url> {
+    if listen.ip().is_unspecified() {
+        listen.set_ip(if listen.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
+    }
+    Url::parse(&format!("http://{listen}")).ok()
+}
+
+/// Whether the server at `address` has another storage than the one that listens here. If that one cannot tell, nobody knows.
+async fn is_another(store: Option<&Store>, listen: SocketAddr, address: &Url) -> bool {
+    let (Some(store), Some(here), Ok(mark)) = (store, local(listen), random()) else { return false };
+    let left = store::new(format!("{MARK}{}", hash(&mark)), &true, Some(now() + 60));
+    if !store.write(vec![left]).await.unwrap_or(false) {
+        return false;
+    }
+    let path = format!("{HERE}/{mark}");
+    let knows = async |address: &Url| get(address, &path, false).await.is_ok_and(|answer| answer.status().is_success());
+    knows(&here).await && !knows(address).await
+}
+
+impl Accounts {
+    pub async fn has_mark(&self, mark: &str) -> std::result::Result<bool, Refused> {
+        Ok(self.store.read::<bool>(format!("{MARK}{}", hash(mark))).await?.is_some())
+    }
+}
+
+/// Whether others get to something that is not this server. A proxy whose server is off is not.
+pub async fn is_elsewhere(store: &Store, listen: SocketAddr, address: &Url) -> bool {
     let Ok(answer) = ask(address, false).await else { return false };
-    !answer.status().is_server_error() && answer.json::<About>().await.is_err()
+    if answer.status().is_server_error() {
+        return false;
+    }
+    answer.json::<About>().await.is_err() || is_another(Some(store), listen, address).await
 }
 
 /// `is_looking` only wants to see the certificate, also one that is not good.
 async fn ask(address: &Url, is_looking: bool) -> reqwest::Result<Response> {
+    get(address, ABOUT, is_looking).await
+}
+
+async fn get(address: &Url, path: &str, is_looking: bool) -> reqwest::Result<Response> {
     let client = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).tls_info(true);
     let client = client.tls_danger_accept_invalid_certs(is_looking).build()?;
-    client.get(format!("{}{ABOUT}", address.as_str().trim_end_matches('/'))).send().await
+    client.get(format!("{}{path}", address.as_str().trim_end_matches('/'))).send().await
 }
 
 fn certificate(answer: &Response) -> Option<Found> {
@@ -123,14 +171,23 @@ async fn reach(address: &Url) -> (Found, Option<Found>) {
     let answer = match ask(address, false).await {
         Ok(answer) => answer,
         Err(error) => {
+            let reason = reason(&error);
             let shown = ask(address, true).await.ok().and_then(|answer| certificate(&answer));
-            return (Err(format!("cannot reach {address} from here: {}", reason(&error))), shown);
+            // One that has not ended can still be of another name, or of somebody whom nobody knows.
+            let shown = shown.map(|found| found.and_then(|_| Err(format!("is not good: {reason}"))));
+            return match shown {
+                Some(_) => (Err(format!("cannot reach {address} from here, because of its certificate")), shown),
+                None => (Err(format!("cannot reach {address} from here: {reason}")), None),
+            };
         }
     };
     let certificate = certificate(&answer);
     let status = answer.status();
     let reached = match answer.json::<About>().await {
-        Ok(_) => Ok(format!("{address} leads to a server of EveryTest")),
+        Ok(_) => Ok(format!("{address} leads to this server")),
+        Err(_) if status.is_server_error() => {
+            Err(format!("{address} answers {status}: what is in front of the server does not reach it"))
+        }
         Err(_) => Err(format!("{address} leads to something else, which answers {status}. Look at the proxy and your DNS")),
     };
     (reached, certificate)
@@ -142,7 +199,9 @@ pub fn reason(error: &dyn std::error::Error) -> String {
     while let Some(source) = reason.source() {
         reason = source;
     }
-    reason.to_string()
+    let reason = reason.to_string();
+    // What follows is in seconds since 1970.
+    reason.split(": verification time").next().unwrap_or_default().to_owned()
 }
 
 fn ends(certificate: &[u8]) -> Found {
@@ -164,6 +223,15 @@ pub fn is_of_server(error: &PluginError) -> bool {
     error.code != ErrorCode::Invalid || error.message.to_lowercase().contains("client")
 }
 
+/// What whoever runs the server can do about it.
+pub fn wrong_client(error: &PluginError) -> String {
+    if error.message.to_lowercase().contains("client") {
+        format!("the client or its secret is wrong ({}). Compare both with what the service shows", error.message)
+    } else {
+        error.message.clone()
+    }
+}
+
 /// Goes as far as anybody gets without a person.
 async fn enter(name: &str, chosen: Chosen, directory: &std::path::Path, address: &Url) -> Found {
     let told = |error: Error| error.to_string();
@@ -175,7 +243,7 @@ async fn enter(name: &str, chosen: Chosen, directory: &std::path::Path, address:
     let query = [("code", "check"), ("state", "check")].map(|(name, value)| (name.to_owned(), value.to_owned()));
     let finish = Finish { back: back.clone(), kept: page.kept, query: query.into() };
     match plugin.ask::<Person>(FINISH, &finish).await {
-        Err(error) if is_of_server(&error) => Err(error.message),
+        Err(error) if is_of_server(&error) => Err(wrong_client(&error)),
         _ => Ok(format!("the service answers. It has to know the address {back}")),
     }
 }

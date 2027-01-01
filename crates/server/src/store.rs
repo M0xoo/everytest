@@ -28,7 +28,7 @@ use tokio::{
 
 #[cfg(unix)]
 use crate::service;
-use crate::{config::Chosen, secret::random};
+use crate::{config::Chosen, secret::random, setup::start};
 
 /// How many entries are asked for at once.
 const PAGE: usize = 500;
@@ -193,7 +193,12 @@ fn reveal(value: &mut Value, directory: &Path, secrets: &mut Vec<String>) -> Res
             if let (1, Some(Value::String(name))) = (fields.len(), fields.get("secret")) {
                 let secret = env::var(name).ok().or_else(|| of_service(name, directory)).filter(|secret| !secret.is_empty());
                 let secret = secret.ok_or_else(|| {
-                    Error::Setup(format!("the variable {name} is not set, which the file of the server names as a secret"))
+                    let place = if start(directory) == "everytest server" {
+                        "where the server starts, with Docker in .env"
+                    } else {
+                        "in /etc/everytest.env"
+                    };
+                    Error::Setup(format!("the variable {name} is not set, which server.yml names as a secret. Set it {place}"))
                 })?;
                 secrets.push(secret.clone());
                 *value = secret.into();

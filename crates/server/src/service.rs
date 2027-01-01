@@ -27,6 +27,11 @@ pub fn named(config: &Path) -> PathBuf {
     if is_meant { self::config() } else { config.to_owned() }
 }
 
+/// The command that starts the server whose folder this is.
+pub fn start_of(directory: &Path) -> &'static str {
+    if directory == Path::new(FOLDER) { "sudo systemctl restart everytest" } else { "everytest server" }
+}
+
 /// A variable of the service whose folder this is.
 pub fn variable(name: &str, directory: &Path) -> Option<String> {
     (directory == Path::new(FOLDER)).then(|| fs::read_to_string(VARIABLES).ok()).flatten().and_then(|text| among(&text, name))

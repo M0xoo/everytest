@@ -22,6 +22,8 @@ pub const TOKENS: &str = "/v1/tokens";
 pub const OWNER: &str = "/v1/owner";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
+/// Followed by what `everytest server check` left in the storage, it answers whether this server has that storage.
+pub const HERE: &str = "/v1/here";
 /// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
 pub const CLOCK: &str = "/v1/clock";
 

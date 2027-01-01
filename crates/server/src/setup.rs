@@ -45,7 +45,12 @@ pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
 }
 
 #[cfg(unix)]
-pub use service::named;
+pub use service::{named, start_of as start};
+
+#[cfg(not(unix))]
+pub fn start(_: &Path) -> &'static str {
+    "everytest server"
+}
 
 #[cfg(not(unix))]
 pub fn named(config: &Path) -> PathBuf {
@@ -126,10 +131,13 @@ async fn write(config: &Path, answers: Answers) -> Result<()> {
 pub async fn link(config: &Path, name: Option<String>) -> Result<()> {
     let config = named(config);
     let read = config::read(&config)?;
-    if checkup::is_elsewhere(&read.reached_at(read.listen)?).await {
+    let (listen, address) = (read.listen, read.reached_at(read.listen)?);
+    let store = Store::open(read.storage, read.files, &read.directory).await?;
+    if checkup::is_elsewhere(&store, listen, &address).await {
         let wrong = "is not where this server is, so the link does not work yet. Correct `address` in";
-        println!("  ! {} {wrong} {}, or your DNS", read.reached_at(read.listen)?, config.display());
+        println!("  ! {address} {wrong} {}, or your DNS", config.display());
     }
+    drop(store);
     show(&make_link(&config, name).await?);
     Ok(())
 }

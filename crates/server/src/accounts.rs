@@ -199,9 +199,11 @@ impl Accounts {
             Ok(person) => Ok(self.person(way, person).await?),
             Err(error) if error.code == ErrorCode::Invalid => {
                 if checkup::is_of_server(&error) {
-                    log(format!("sign-in with {way}: {}. `everytest server check` says more", error.message));
+                    log(format!("sign-in with {way}: {}", checkup::wrong_client(&error)));
+                    Err(format!("{}. Whoever runs this server has to mend that, and its log says how", error.message))
+                } else {
+                    Err(error.message)
                 }
-                Err(error.message)
             }
             Err(error) => return Err(error.into()),
         };

@@ -20,7 +20,7 @@ The link signs you in as the owner. It works once, within 15 minutes. Give it to
 everytest login --link https://tests.acme.com/v1/owner/…
 ```
 
-If the link is over, or you need to sign in on another computer, run `everytest server link` next to `server.yml`. Each new link ends the one before. Whoever can run commands there can sign in as the owner, so choose who may use that computer.
+If the link is over, or you need to sign in on another computer, run `everytest server link` next to `server.yml`. Each new link ends the one before, but nobody is signed out by it. Whoever can run commands there can sign in as the owner, so choose who may use that computer.
 
 For scripts, all answers are options: `everytest server setup --address https://tests.acme.com --listen 127.0.0.1:4300 --name Ada`.
 
@@ -39,7 +39,9 @@ docker compose up --detach
 docker compose exec server everytest server link --name Ada
 ```
 
-The last command prints the link of the owner. Open it in your browser: the page asks for the name of your project, makes its [key](#projects-and-keys), and shows the command that sends your first run. The link works once. To also sign in the command, [install EveryTest](/docs/getting-started/) on your own computer and make it another one with the last line.
+The last command prints the link of the owner. Open it in your browser and press `Sign in`. Then the page asks for the name of your project, makes its [key](#projects-and-keys), and shows the command that sends your first run.
+
+The link works once. To sign in the command on your own computer too, [install EveryTest](/docs/getting-started/) there, make a second link with `docker compose exec server everytest server link`, and give it to `everytest login --link`.
 
 To change `server.yml`, and then to use it:
 
@@ -48,7 +50,7 @@ docker compose run --rm server vi server.yml
 docker compose restart server
 ```
 
-What `server.yml` names as a `secret` goes into `.env`, as `GITHUB_SECRET=…`. After a change there, run `docker compose up --detach` again.
+What `server.yml` names as a `secret` goes into `.env`, as `GITHUB_SECRET=…`. After a change there, run `docker compose up --detach` again. `ADDRESS` is only for the first start: later, change `address` in `server.yml`, and `ADDRESS` too, as the proxy uses it.
 
 ### Without Docker
 
@@ -65,7 +67,7 @@ The server runs as a user of its own, `everytest`, and has its files in `/var/li
 sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 ```
 
-What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link` makes a new link.
+What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
 
 ## When something is wrong
 
@@ -73,16 +75,17 @@ What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB
 everytest server check
 ```
 
-It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front; for a service, `sudo`.
+It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front, which needs a server that runs; for a service, `sudo`.
 
 A server that does not start says why in its log, which is in `docker compose logs server` or `sudo journalctl -u everytest`. It is tried again every few seconds, so it goes on by itself once the port is free or the disk has room. After a change in `server.yml` or to a secret, start it again.
 
 | What you read | What to do |
 |---|---|
 | another program uses 127.0.0.1:4300 | End that program: `sudo ss -ltnp` shows which it is. Or name another port as `listen`, also in the proxy |
-| the disk is full, or only a few MB are free | Make room in the folder of the server. Under 1 GB `check` warns; under 320 MB [no new run begins](#limits) |
-| cannot reach the address, or it leads to something else | Correct `address` if the name is wrong. If it is right, look at your DNS, and whether the proxy runs |
-| the certificate ended | The proxy renews it, so look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or the certificate has to come from you |
+| address already in use, for port 80 or 443 with Docker | The proxy needs both. End the program that has them, and run `docker compose up --detach` again |
+| the disk is full, or only a few MB are free | Make room on the disk that has the folder of the server. To keep less from then on, set `keep-runs` to fewer days. Under 1 GB `check` fails; under 320 MB [no new run begins](#limits) |
+| cannot reach the address, or it leads to something else or to another server | Correct `address` if the name is wrong. If it is right, look at your DNS, and whether the proxy runs |
+| the certificate ended, or is not good | The proxy renews it, so look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or the certificate has to come from you |
 | sign-in with … : the client or its secret is wrong | Compare `client-id` and the secret with what the service shows, and start the server again |
 | the owner is signed out everywhere | Make a new link: `everytest server link` |
 
@@ -232,7 +235,7 @@ For a service of your own that speaks OpenID Connect, leave `service` out and gi
 
 A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
 
-With less than 320 MB free on its disk, the server takes no new runs and says why. Those that go on do so until 64 MB are left. Signing in and deleting still work then, and deleting runs makes room again.
+With less than 320 MB free on its disk, the server takes no new runs and says why. Those that go on do so until 64 MB are left. Signing in still works then, and so does deleting a project, which makes room again.
 
 ## Machines and limits
 

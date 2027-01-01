@@ -222,15 +222,37 @@ test('check says since when a certificate is over, and who renews it', async ({ 
     writeFileSync(config, readFileSync(config, 'utf8').replace(/address: .*/, `address: https://localhost:${port}`));
     const { stdout } = await own.run('server', 'check');
     expect(stdout).toContain('✓ server');
-    expect(stdout).toMatch(/✗ address: .*correct `address` in server\.yml/);
+    expect(stdout).toMatch(/✗ address: cannot reach .* because of its certificate\n/);
     expect(stdout).toMatch(/✗ certificate: ended (9|10) days ago\. The proxy in front renews it/);
   } finally {
     proxy.close();
   }
 });
 
+test('check and a new link notice that the address leads to another server of EveryTest', async ({ own }, info) => {
+  await own.begin();
+  expect((await own.run('server', 'check')).stdout).toMatch(/✓ address: \S+ leads to this server, but only on this computer\. For others, set `address`/);
+  const folder = info.outputPath('other');
+  mkdirSync(folder);
+  const config = join(own.folder, 'server.yml');
+  const mine = readFileSync(config, 'utf8');
+  const port = await freePort();
+  writeFileSync(join(folder, 'server.yml'), mine.replace(/listen: .*/, `listen: 127.0.0.1:${port}`).replace(/address: .*/, `address: http://localhost:${port}`));
+  const other = await started([everytest, 'server'], folder, {});
+  try {
+    writeFileSync(config, mine.replace(/address: .*/, `address: http://localhost:${port}`));
+    const { stdout, exitCode } = await own.run('server', 'check');
+    expect(stdout).toMatch(/✗ address: \S+ leads to another server of EveryTest, not to this one\. .*correct `address` in server\.yml/);
+    expect(exitCode).toBe(1);
+    expect((await own.run('server', 'link')).stdout).toContain('is not where this server is');
+  } finally {
+    await ended(other.process);
+  }
+});
+
 test('a new link keeps the name of the owner', async ({ own }) => {
-  const link = await own.begin('Ada');
+  await own.begin('Ada');
+  const link = linkIn((await own.run('server', 'link')).stdout);
   expect((await own.run('login', '--link', link)).stdout).toContain('as Ada');
   const again = await own.run('server', 'link');
   expect((await own.run('login', '--link', linkIn(again.stdout))).stdout).toContain('as Ada');

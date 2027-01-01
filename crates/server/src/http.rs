@@ -32,7 +32,7 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
+        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
         SIGNED_IN, TOKENS, Way,
     },
     backup,
@@ -246,6 +246,9 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             *answer.status_mut() = refused.status;
             answer
         }));
+    }
+    if let Some(mark) = path.strip_prefix(HERE).and_then(|rest| rest.strip_prefix('/')) {
+        return if accounts.has_mark(mark).await? { Ok(ok(&())) } else { Err(Refused::not_found("this is not known here")) };
     }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {

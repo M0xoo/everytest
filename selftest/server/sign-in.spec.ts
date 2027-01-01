@@ -113,7 +113,7 @@ test('says what is missing', async ({ server, person }) => {
   const config = readFileSync(join(server.folder, 'server.yml'), 'utf8').replace(/listen: .*/, 'listen: 127.0.0.1:0');
   writeFileSync(join(alan.home, 'server.yml'), config);
   const none = await alan.run(['server'], { ...server.env, STAND_IN_SECRET: '' });
-  expect(none.stderr).toContain('the variable STAND_IN_SECRET is not set');
+  expect(none.stderr).toMatch(/the variable STAND_IN_SECRET is not set.*with Docker in \.env/);
   expect(none.exitCode).toBe(1);
 });
 
@@ -128,7 +128,7 @@ test('the log says that the secret of the server is wrong, once', async ({ reque
       const service = await next(request, `${address}/v1/sign-in/stand-in?port=9&challenge=${hash('x')}`);
       await next(request, await next(request, service, 'rosa'));
     }
-    await expect.poll(() => log).toContain('! sign-in with stand-in: ');
+    await expect.poll(() => log).toContain('! sign-in with stand-in: the client or its secret is wrong');
     expect(log.match(/sign-in with stand-in/g)).toHaveLength(1);
     expect(log).not.toContain('another');
   } finally {

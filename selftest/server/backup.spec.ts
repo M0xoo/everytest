@@ -141,6 +141,6 @@ test('check says what works, and what does not', async ({ own, act }) => {
 test('check notices a client secret that the service refuses', async ({ own, terminal }) => {
   const { stdout, exitCode } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: { ...own.env, STAND_IN_SECRET: 'another' } });
   expect(exitCode).toBe(1);
-  expect(stdout).toMatch(/✗ sign-in with stand-in: .*Look at `stand-in` in server\.yml/);
+  expect(stdout).toMatch(/✗ sign-in with stand-in: the client or its secret is wrong \(invalid_client.*It is `stand-in` in server\.yml/);
   expect(stdout).not.toContain('another');
 });

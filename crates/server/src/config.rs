@@ -149,7 +149,7 @@ pub fn is_safe(address: &Url) -> bool {
 }
 
 /// Whether it leads to this computer.
-fn is_here(address: &Url) -> bool {
+pub fn is_here(address: &Url) -> bool {
     match address.host() {
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),

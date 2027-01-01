@@ -160,7 +160,8 @@ const hookWith = (kind) => (name, given) => {
   const called = typeof name === 'string' ? name : fn.name;
   const hook = new Runnable(`"${HOOKS[kind]}" hook${called ? `: ${called}` : ''}`, fn, current, 'hook');
   hook.hookName = HOOKS[kind];
-  current.hooks[kind].push(hook);
+  // The hooks of a suite that is skipped never run.
+  if (!current.isPending()) current.hooks[kind].push(hook);
   return hook;
 };
 
@@ -361,7 +362,8 @@ class Run {
     // It was over before the tests moved to another origin. One that was not begins again, with its hooks.
     if (tests.every((test) => resumed.isDone(test))) return;
     const isAwake = (test) => !test.isPending() && isForHere(test);
-    const first = tests.find((test) => isAwake(test) && !resumed.isDone(test));
+    // Skipped or not: the hooks in front of it run.
+    const first = tests.find((test) => !resumed.isDone(test));
     this.tellEnd();
     tellReporter('suite', { suite });
     if (first) {
@@ -593,6 +595,6 @@ const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, t
 const hookError = (error, hook) => {
   if (error instanceof Skipped) return error;
   const suite = hook.parent.title;
-  const about = `Because this error occurred during a \`${hook.hookName}\` hook we are skipping ${suite ? `the remaining tests in the current suite: \`${suite}\`` : 'all of the remaining tests.'}`;
+  const about = `Because this error occurred during a \`${hook.hookName}\` hook we are skipping ${suite ? `the remaining tests in the current suite: \`${lodash.truncate(suite)}\`` : 'all of the remaining tests.'}`;
   return reworded(error, `${error.message}\n\n${about}`);
 };

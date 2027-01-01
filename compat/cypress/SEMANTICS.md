@@ -182,6 +182,7 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
 - The last test of a suite with an `after` ends when that is over. When it fails, `fail` is told of `"after all" hook for "title"`, and there is no `pass`.
 - A test that is skipped is `pending` and then `test`, without an end. One that skips itself has both, and its hooks.
 - After a hook that fails, the tests that are left out are not told.
+- `before` and `after` run also in a suite whose tests are all skipped. A `before` that fails is the failure of the first test, also of one that is skipped or has no body. The hooks inside a `describe.skip` do not run.
 - `done` is called with 0 failures, however many there are, and the run goes on when it calls back.
 
 ## Windows, and a window (`options/`)

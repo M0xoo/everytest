@@ -56,6 +56,16 @@ describe('an after that fails', () => {
   it('last', () => {});
 });
 
+describe('hooks in front of and behind a skipped suite', () => {
+  before(() => console.log('before'));
+  after(() => { throw new Error('after all'); });
+  describe.skip('skipped', () => {
+    before(() => { throw new Error('before all'); });
+    after(() => { throw new Error('after all'); });
+    it('only', () => {});
+  });
+});
+
 describe('a before that fails', () => {
   before(() => { throw new Error('before all'); });
   it('first', () => {});

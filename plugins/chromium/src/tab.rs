@@ -139,7 +139,6 @@ impl Traffic {
     fn end(&mut self, request: &str) -> bool {
         let is_last = self.open.remove(request) && self.open.is_empty();
         if is_last {
-            eprintln!("probe ended {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
             self.quiet_since = Some(Instant::now());
         }
         let is_last_script = self.scripts.remove(request) && self.scripts.is_empty();
@@ -311,7 +310,6 @@ impl State {
         let mut due = quiet.filter(|(at, _)| *at <= now).map(|(at, id)| (at, id.clone())).collect::<Vec<_>>();
         due.sort();
         for (_, id) in due {
-            eprintln!("probe quiet {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
             if let Some(frame) = self.frames.get_mut(&id) {
                 frame.traffic.is_quiet = true;
             }

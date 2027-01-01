@@ -29,6 +29,22 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `contains` finds the deepest element with the text, but prefers a button, a link or a label around it. Of all fields only
   `input[type=submit]` is found by its value. Space is folded, case counts, `script` and `style` are left out.
 
+## By role, text and label (`getby.cy.js`)
+
+- `getByRole` came with 16.2, `getByText` and `getByLabelText` with 16.7. Before, they are no functions.
+- A role that HTML has an element for is found by that element only, unless `native: false`. The first role of the attribute that is
+  known counts; capital letters make it unknown. Every `header` is a `banner` and every `footer` a `contentinfo`, wherever it is.
+  `search`, `summary`, `label`, `legend`, `svg` and fields for dates and passwords have no role. A link with an empty `href` is none.
+- Hidden is what has `aria-hidden="true"`, `display: none` or `visibility: hidden`, itself or from above. `inert`, `opacity: 0` and a
+  closed `details` do not hide.
+- A name comes from `aria-labelledby`, `aria-label`, what the element has for it (`label`, `alt`, `legend`, `caption`), its content if the
+  role allows it, then `title`. A placeholder gives none, nor does `::before`. What is not `inline` has spaces around it, a `br` has not.
+- `getByText` looks at the text right in an element, not in its children, and below the `body` only. The text asked for is compared as it
+  is: two spaces in it are never found. Hidden elements are found too.
+- `getByLabelText` leaves out the text of fields and buttons inside a label. `aria-labelledby` puts labels aside; `aria-label` does not.
+  Several labels count together and each alone.
+- They look below the element before them, never at itself. With `includeShadowDom` what is in a shadow comes where its host is.
+
 ## Actions (`actions.cy.js`)
 
 - `select` compares values and positions first, and texts only if no value fits. A text has to fit exactly, double spaces too.

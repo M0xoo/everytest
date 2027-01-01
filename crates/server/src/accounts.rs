@@ -26,6 +26,7 @@ use crate::{
     http::Refused,
     limits::Limits,
     machines::Machines,
+    news::News,
     secret::{hash, random},
     store::{Found, Opened, Store, changed, new, removed},
 };
@@ -57,6 +58,7 @@ pub struct Accounts {
     pub keep_runs: u32,
     pub limits: Limits,
     pub machines: Option<Machines>,
+    pub news: News,
     pub clock: Clock,
 }
 

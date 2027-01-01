@@ -7,7 +7,7 @@ use regress::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::{Name, Outcome, Verdict, Went},
+    api::{Failure, Flaky, Name, Outcome, Verdict, Went},
     runs::is_picture,
 };
 
@@ -16,6 +16,10 @@ const LONGEST: usize = 8 * 1024;
 /// How long a name is told, and how many of them.
 const NAME: usize = 1024;
 const NAMES: usize = 20;
+/// The same for a message, with how many failures it has.
+const SHORT: usize = 200;
+const PARTS: usize = 5;
+const FAILURES: usize = 10;
 /// How long an error is told where each test has one line.
 const LINE: usize = 200;
 
@@ -173,6 +177,10 @@ fn names(all: &[String]) -> Vec<String> {
     all.iter().take(NAMES).map(|name| cut(name, NAME)).collect()
 }
 
+fn short_names(all: &[String]) -> Vec<String> {
+    all.iter().take(PARTS).map(|name| cut(name, SHORT)).collect()
+}
+
 /// Everything that is known about a run by now.
 #[derive(Default)]
 pub struct Story {
@@ -197,8 +205,8 @@ impl Story {
                     }
                 }
             }
-            Event::Began { test, attempt, .. } => {
-                let before = self.tries.remove(&test).filter(|before| attempt > 0 && before.is_failure);
+            Event::Began { test, attempt, carries_on, .. } => {
+                let before = self.tries.remove(&test).filter(|before| attempt > 0 && !carries_on && before.is_failure);
                 let listed = self.places.get(&test).map(|at| &self.listed[*at]);
                 let failed_before = before.zip(listed).map(|(before, listed)| before.line(listed));
                 self.tries.insert(test, Try { failed_before, ..Try::default() });
@@ -253,6 +261,29 @@ impl Story {
 
     pub fn skipped(&self) -> usize {
         self.tries.values().filter(|now| now.is_skipped).count()
+    }
+
+    /// The first tests that failed and then passed.
+    pub fn flaky(&self) -> Vec<Flaky> {
+        let is_flaky = |test: &&Listed| self.tries.get(&test.id).is_some_and(|now| now.outcome(test).verdict == Verdict::Flaky);
+        let flaky = self.listed.iter().filter(is_flaky);
+        let shown = |test: &Listed| {
+            let file = cut(&test.file.to_string_lossy(), SHORT);
+            Flaky { titles: short_names(&test.titles), file, line: test.line }
+        };
+        flaky.take(NAMES).map(shown).collect()
+    }
+
+    /// Why tests failed, in short.
+    pub fn failures(&self) -> Vec<Failure> {
+        let shown = |Reason { titles, file, line, error, tests, .. }: Reason| Failure {
+            titles: short_names(&titles),
+            file: cut(&file, SHORT),
+            line,
+            error: cut(&error, NAME),
+            tests,
+        };
+        self.reasons().into_iter().take(FAILURES).map(shown).collect()
     }
 
     /// How each test went, in their order.
@@ -414,5 +445,14 @@ mod tests {
             [found(&["a"]), began("a", 0), ended("a", "failed", Some("once")), began("a", 1), ended("a", "passed", None)];
         let story = story(events);
         assert_eq!((story.done(), story.failed(), story.reasons().len()), (1, 0, 0));
+        assert_eq!(story.flaky().len(), 1);
+    }
+
+    #[test]
+    fn a_test_that_is_mended_and_carried_on_with_is_not_flaky() {
+        let mut again = began("a", 1);
+        again["carries_on"] = true.into();
+        let story = story([found(&["a"]), began("a", 0), ended("a", "failed", Some("once")), again, ended("a", "passed", None)]);
+        assert!(story.flaky().is_empty());
     }
 }

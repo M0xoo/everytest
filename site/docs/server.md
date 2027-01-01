@@ -125,6 +125,7 @@ sign-in:
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
+| `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read. If you name none, only the owner can sign in |
 
 ## Signing in

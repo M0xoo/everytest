@@ -73,8 +73,13 @@ const enqueue = (name, args, chainer, isFirst) => {
   if (state.isAsserting) {
     stop('`cy.should()` failed because you invoked a command inside the callback. `cy.should()` retries the inner function, which would result in commands being added to the queue multiple times. Use `cy.then()` instead of `cy.should()`, or move any commands outside the callback function.\n\nThe command invoked was:\n\n  > `cy.' + name + '()`', { isFinal: true });
   }
-  const command = new Command(name, args, chainer.chainerId, isFirst);
   const inside = state.running.at(-1);
+  // A promise that is given a chain in `then` takes it for another promise, and goes on without a value.
+  if (name === 'then' && typeof args[0] === 'function' && typeof args[1] === 'function' && ['then', 'spread'].includes(inside?.name)) {
+    args[0]();
+    return chainer;
+  }
+  const command = new Command(name, args, chainer.chainerId, isFirst);
   (inside ? inside.nested : state.queue).push(command);
   tell('command:enqueued', { name, args });
   state.wake?.();
@@ -341,6 +346,7 @@ const runAction = async (command, list, at) => {
   state.running.push(command);
   let gives;
   let inner = [];
+  let isPromised = false;
   try {
     const given = [definition.subject !== false && !definition.retries ? [subject] : [], args].flat(1);
     const start = () => definition.run.apply(definition.isOwn ? command : state.context, given);
@@ -351,12 +357,10 @@ const runAction = async (command, list, at) => {
     if (journal.settled) await journal.settled.finally(() => (journal.settled = null));
     if (isAsync) result = await limited(result, command);
     const hasCommands = command.nested.length > 0;
-    if (!definition.isOwn && isAsync && hasCommands) {
-      stop(`Cypress detected that you returned a promise from a command while also invoking one or more cy commands in that promise.\n\nThe command that returned the promise was:\n\n  > \`cy.${name}()\`\n\nThe cy command you invoked inside the promise was:\n\n  > \`cy.${command.nested[0].name}()\`\n\nBecause Cypress commands are already promise-like, you don't need to wrap them or return your own promise.\n\nCypress will resolve your command with whatever the final Cypress command yields.\n\nThe reason this is an error instead of a warning is because Cypress internally queues commands serially whereas Promises execute as soon as they are invoked. Attempting to reconcile this would prevent Cypress from ever resolving.`);
-    }
     if (hasCommands && isDefined(result) && !(result instanceof Chainer) && result !== cy && !isAsync) stop(MIXED(name, result));
     inner = command.nested;
     gives = result;
+    isPromised = runsAgain && isAsync && result !== undefined;
   } finally {
     state.running.pop();
   }
@@ -366,7 +370,7 @@ const runAction = async (command, list, at) => {
     const isTaken = definition.passesOn && assertionsBehind(list, at).some(({ isDone }) => isDone);
     const from = gives instanceof Chainer && !isTaken ? gives.chainerId : last;
     // What is behind it goes on from there, and may ask again what was asked inside.
-    if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
+    if (!command.keepsChain) state.subjects.set(command.chain, command.keeps !== undefined ? [command.keeps] : isPromised && !isTaken ? [handedOn(gives)] : [...chainOf(from)]);
   } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
     else {

@@ -44,6 +44,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite or webpack of
   your project, a `devServer` function of its own or Create React App. With Vite a test that failed is carried on, and an agent tries
   steps with a component that stays.
+- The reporter of a Cypress project, its own or one from npm, hears of each test what it hears in Cypress.
 - In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
   and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
@@ -55,6 +56,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `everytest server setup --service`.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server.
+- `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
+  one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
@@ -70,7 +73,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   itself.
 - Secret options of plugins: `{ secret: 'NAME' }` takes the value from the environment, or from a plugin for your password store.
 - Reports of your own: a plugin that is told what happens in a run while it goes on.
-- `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
+- `screenshot` and `video` for terminals, desktop apps and apps on Android and iOS, with the same modes as for pages.
 - The end of a run says why tests were skipped, each reason once with the number of its tests.
 - `everytest profile` also says what would make a run faster, with the line, the evidence and about how much it saves.
 - `everytest profile` says what the time of a run went on, compares two runs, and writes a trace for Perfetto. Plugins can say it
@@ -89,6 +92,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `blob`. Reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
+- `everytest fix` has an agent of your choice repair a failed test in a copy of the project, and proves the repair. A plugin starts the
+  agent; ours, `command`, runs any command.
 - `everytest prove` says whether a repaired test still checks what it did before, whoever repaired it: it compares the code, and
   runs the tests before and after. `everytest case` says all that is known about a failure, and with `--why` which commit it is from.
 - Coding agents have both as the tools `failure` and `prove` of `everytest mcp`, and the skill says when to repair a test and when to

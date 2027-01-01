@@ -28,7 +28,9 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
+    schedule::{Group, Queue},
     selection::Listed,
+    starting,
     web_server::WebServer,
 };
 
@@ -80,6 +82,9 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
+    /// All tests are over and passed, and the worker goes on with these.
+    #[serde(skip)]
+    GoesOn(Group),
     CarriedOn(Box<CarriedOn>),
     GlobalDone {
         env: HashMap<String, String>,
@@ -182,6 +187,9 @@ pub enum ToWorker {
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
         follow: Follow,
+        /// Where one of our own workers finds what comes after these.
+        #[serde(skip)]
+        queue: Queue,
     },
     /// Runs the kept test again, from where it stopped.
     CarryOn {
@@ -270,6 +278,9 @@ pub struct Config {
     /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
     #[serde(default)]
     pub secrets: serde_json::Value,
+    /// Plugins with pages for Studio, each as a report is named.
+    #[serde(default)]
+    pub studio: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,
@@ -454,7 +465,7 @@ pub struct CarriedOn {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TestResult {
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub index: TestIndex,
     pub status: Status,
     pub duration: f64,
@@ -726,7 +737,8 @@ impl Launcher {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script(script)?;
-        let mut process = Command::new(&self.node)
+        let mut command = Command::new(&self.node);
+        command
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(runtime::script("start.cjs")?)
             .arg(script)
@@ -736,9 +748,8 @@ impl Launcher {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
+            .kill_on_drop(true);
+        let mut process = starting::start(&mut command).map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
         let ((out_ends, out_ended), (err_ends, err_ended)) = (watch::channel(0), watch::channel(0));

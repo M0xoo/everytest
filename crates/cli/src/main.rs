@@ -25,7 +25,10 @@ use everytest_engine::{
     profile::{Profile, Run, compare, trace},
     services, session, show,
 };
-use everytest_proof::prove::{Answer, Asked, TIMES};
+use everytest_proof::{
+    fix::Repairer,
+    prove::{Answer, Asked, TIMES},
+};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use everytest_server as server;
@@ -114,6 +117,11 @@ enum Command {
     Case(CaseArgs),
     /// Say whether repaired tests still prove what they did before; exits with 1 if not, and with 3 if a person has to decide
     Prove(ProveArgs),
+    /// Holds the plugins that Studio shows pages of, over stdin and stdout
+    #[command(hide = true)]
+    Pages,
+    /// Have an agent repair a failed test in a copy of the project, and prove the repair; exits as `prove` does
+    Fix(FixArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -219,7 +227,7 @@ enum ServerCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci` or `agent`
         kind: String,
         /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
@@ -275,6 +283,32 @@ struct CaseArgs {
 }
 
 #[derive(Args)]
+struct FixArgs {
+    /// Its place or a part of its title, such as `login.spec.ts:12`; the first that failed in the last run if nothing is said
+    test: Option<String>,
+    /// The agent: a plugin, by its name or where its file is. `command` runs any command
+    #[arg(long, value_name = "NAME")]
+    agent: String,
+    /// What the agent needs, such as `run=...` for `command`; can be there more than once
+    #[arg(long = "option", value_name = "NAME=VALUE", value_parser = flows::variable)]
+    options: Vec<(String, String)>,
+    /// How long the agent may work, all tries together
+    #[arg(long, default_value = "20", value_parser = minutes)]
+    minutes: Duration,
+    /// How often it may try, as it hears why a repair is refused
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+    tries: u32,
+    /// The answer and its reasons, for programs
+    #[arg(long)]
+    json: bool,
+}
+
+fn minutes(given: &str) -> std::result::Result<Duration, String> {
+    let minutes = given.parse::<f64>().ok().filter(|minutes| *minutes > 0.0);
+    minutes.and_then(|minutes| Duration::try_from_secs_f64(minutes * 60.0).ok()).ok_or_else(|| "a number of minutes".to_owned())
+}
+
+#[derive(Args)]
 struct ProveArgs {
     /// The commit before the repair; where this branch left the main one if nothing is said
     #[arg(long, value_name = "REF")]
@@ -301,6 +335,9 @@ struct CheckArgs {
     /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
+    /// Share the tests between this many of the machines that `--on` names
+    #[arg(long, value_name = "NUMBER", requires = "on", value_parser = clap::value_parser!(u16).range(1..))]
+    machines: Option<u16>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -521,6 +558,10 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Case(args) => case(&args).map(|()| true),
+        Command::Fix(args) => match fix(args).await {
+            Ok(code) => return ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         Command::Prove(args) => match prove(args) {
             Ok(code) => return ExitCode::from(code),
             Err(error) => Err(error),
@@ -550,6 +591,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
         }
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
+        Command::Pages => everytest_engine::pages::serve(directory, text_environment()).await.map(|()| true),
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
@@ -699,17 +741,31 @@ fn prove(args: ProveArgs) -> Result<u8> {
     let asked = Asked { directory, config: args.config, since: args.since, times: args.times, only_code: args.only_code };
     let proof = everytest_proof::prove::prove(&asked)?;
     print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
-    Ok(match proof.answer {
+    Ok(code_of(proof.answer))
+}
+
+fn code_of(answer: Answer) -> u8 {
+    match answer {
         Answer::Proven | Answer::Nothing => 0,
         Answer::Refused => 1,
         Answer::NeedsPerson => 3,
-    })
+    }
+}
+
+async fn fix(args: FixArgs) -> Result<u8> {
+    let directory = env::current_dir().unwrap_or_default();
+    let options = args.options.iter().map(|(name, value)| (name.clone(), remote::read_option(value))).collect();
+    let by = Repairer { agent: args.agent, options, limit: args.minutes, tries: args.tries };
+    let show = |line: &str| eprintln!("  {line}");
+    let fix = everytest_proof::fix::fix(&directory, args.test.as_deref(), &by, &show).await?;
+    print!("{}", if args.json { json!(fix).to_string() + "\n" } else { fix.to_string() });
+    Ok(code_of(fix.answer))
 }
 
 async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
-    let on = args.on.clone();
+    let (on, machines) = (args.on.clone(), args.machines);
     let proof = server::Proof::from_env();
     if let Some(missing) = missing(&args) {
         return Err(Error::Setup(missing));
@@ -729,6 +785,10 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
         let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        if machines.is_some() && (is_cloud || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
+            let with = if is_cloud { format!("--on {on}") } else { format!("`machine` in {}", sandbox::FILE) };
+            return Err(Error::Setup(format!("--machines does not go with {with} yet")));
+        }
         if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
             return Err(Error::Setup(format!(
                 "{} asks for the sandbox `{}`, which cannot start on {on}: each run has a machine of its own there. Without `machine`, \
@@ -761,7 +821,13 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         }
         let run = || async {
             let show = |output: Output| output.print();
-            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await).await
+            shown_afar(match machines {
+                Some(count) if !options.list => {
+                    remote::check_several(&on, count.into(), &directory, options.clone(), given.clone(), &show).await
+                }
+                _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
+            })
+            .await
         };
         return until_agreed(run).await;
     }
@@ -843,21 +909,19 @@ async fn run_until(
 ) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
-    let printer = tokio::spawn(async move {
+    let print = async {
         while let Some(output) = output.recv().await {
             show(output);
         }
-    });
+    };
+    let run = async { tokio::join!(engine.run(options, sender), print).0 };
     let outcome = tokio::select! {
-        outcome = Box::pin(engine.run(options, sender)) => outcome,
+        outcome = Box::pin(run) => outcome,
         () = stopped => {
             engine.abandon().await;
-            // What is left of the run may still hold the other end.
-            printer.abort();
             Err(Error::Setup(STOPPED.into()))
         }
     };
-    let _ = printer.await;
     // Windows cannot stop reading what they print, so the end of this process waits for them.
     if cfg!(windows) {
         for plugin in engine.end().await {
@@ -1033,6 +1097,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         only_changed: args.only_changed,
         changed: None,
         kept_back: Vec::new(),
+        part: None,
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),

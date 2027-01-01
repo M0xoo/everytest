@@ -301,7 +301,7 @@ async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> F
     for (name, form) in [("form", &form), ("multipart", &multipart)] {
         if let Some(remote) = form.as_host::<Remote>() {
             let encoded = remote.form(world, name).await?;
-            let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.0.clone()).unwrap_or_default();
+            let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default();
             return Ok(Some((encoded.field("type").to_text(), body)));
         }
     }
@@ -319,7 +319,7 @@ async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> F
         return Ok(Some(encode_parts(&parts.fields.borrow())));
     }
     if let Some(bytes) = data.as_host::<Bytes>() {
-        return Ok(Some((binary(), bytes.0.clone())));
+        return Ok(Some((binary(), bytes.content().clone())));
     }
     let json = |value: &Value| value.to_json().unwrap_or_default().to_string().into_bytes();
     Ok(match &data {
@@ -346,7 +346,7 @@ fn encode_parts(parts: &Fields) -> (String, Vec<u8>) {
             body.extend(
                 format!("; filename=\"{}\"\r\nContent-Type: {kind}\r\n\r\n", quoted(&value.field("name").to_text())).bytes(),
             );
-            body.extend(&content.0);
+            body.extend(content.content().iter());
         } else {
             body.extend(format!("\r\n\r\n{}", value.to_text()).bytes());
         }
@@ -733,11 +733,6 @@ pub fn cookie_pairs(header: &str) -> impl Iterator<Item = (&str, &str)> {
     header.split(';').filter_map(|pair| pair.trim().split_once('='))
 }
 
-pub fn parse_body(body: &[u8]) -> Flow<Value> {
-    let parsed = serde_json::from_slice(body).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-    Ok(Value::from_json(&parsed))
-}
-
 impl Host for ApiResponse {
     fn kind(&self) -> &'static str {
         "response"
@@ -749,7 +744,7 @@ impl Host for ApiResponse {
             "body" | "text" | "json" if self.is_disposed.get() => Err(Stop::error("the response has been disposed")),
             "body" => Ok(Bytes::value(answer.body.clone())),
             "text" => Ok(String::from_utf8_lossy(&answer.body).into_owned().into()),
-            "json" => parse_body(&answer.body),
+            "json" => Value::parse(&answer.body),
             "ok" => Ok(answer.is_ok().into()),
             "status" => Ok(f64::from(answer.status).into()),
             "statusText" => Ok(answer.reason.as_str().into()),

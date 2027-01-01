@@ -133,12 +133,17 @@ jobs:
   cypress:
     if: ${{ !github.event.pull_request.draft }}
     needs: build
-    name: cypress (${{ matrix.version }})
+    name: cypress (${{ matrix.version }}, ${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        version: [16.7.0, 15.21.2, 13.17.0]
+        part: [tests, getby, components]
+        exclude:
+          - { version: 15.21.2, part: getby }
+          - { version: 13.17.0, part: getby }
         include:
           - { version: 16.7.0, browser: chrome }
           - { version: 15.21.2, browser: chrome }
@@ -172,16 +177,18 @@ jobs:
         working-directory: ${{ runner.temp }}
       - run: xvfb-run -a node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         env:
+          PART: ${{ matrix.part }}
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           OUTPUT: ${{ runner.temp }}
-      - run: node carry.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+      - if: matrix.part == 'components'
+        run: node carry.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         env:
           EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: cypress-${{ matrix.version }}
+          name: cypress-${{ matrix.version }}-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/cypress.json
             ${{ runner.temp }}/everytest.*
@@ -226,10 +233,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # two halves that take about as long, and a new part is in one of them
+        # a new part is in the last one
         include:
-          - name: server, remote, machine
-            parts: server remote machine
+          - name: server, remote
+            parts: server remote
+          - name: machine
+            parts: machine
           - name: all others
             parts: --but server remote machine
     steps:

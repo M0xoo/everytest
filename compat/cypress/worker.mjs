@@ -34,7 +34,7 @@ const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0,
 const bundle = async (files) => {
   if (project.config.testingType === 'component') {
     components ??= await serveComponents(project, specFiles(), specFiles().map(specOf));
-    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base, ...(project.support && { supportFile: inSlashes(project.support) }) });
+    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base, ...(project.support && { supportFile: project.support }) });
     await components.add(files);
     return;
   }
@@ -318,7 +318,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     leave: ({ index }) => end(index, 'skipped'),
     reported({ tree, ...heard }) {
       try {
-        if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, inSlashes(relative(project.root, file)));
+        if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, relative(project.root, file));
         else runner?.hear(heard);
       } catch (error) {
         finish.reject(new Error(`The reporter ${typeof config.reporter === 'string' ? config.reporter : 'of the config'} failed: ${error?.stack ?? error}`));

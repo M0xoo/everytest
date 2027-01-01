@@ -29,7 +29,7 @@ use rmcp::{
     transport::stdio,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::{
     sync::{Mutex, mpsc},
     task,
@@ -64,6 +64,7 @@ macro_rules! pages {
 
 const PAGES: &[(&str, &str)] = pages![
     "getting-started",
+    "decide",
     "web",
     "api",
     "database",
@@ -86,6 +87,7 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "prove",
+    "fix",
     "carry-on",
     "everytest-yml",
     "studio",
@@ -105,6 +107,9 @@ const PAGES: &[(&str, &str)] = pages![
     "write-a-storage",
     "write-a-sign-in",
     "write-a-ci",
+    "write-a-studio-page",
+    "write-an-agent",
+    "write-a-machines-plugin",
     "protocol",
 ];
 
@@ -226,6 +231,7 @@ struct TrySteps {
 struct ReadDocs {
     /// One of:
     /// - getting-started
+    /// - decide
     /// - web
     /// - api
     /// - database
@@ -248,6 +254,7 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - prove
+    /// - fix
     /// - carry-on
     /// - everytest-yml
     /// - studio
@@ -267,6 +274,9 @@ struct ReadDocs {
     /// - write-a-storage
     /// - write-a-sign-in
     /// - write-a-ci
+    /// - write-a-studio-page
+    /// - write-an-agent
+    /// - write-a-machines-plugin
     /// - protocol
     ///
     /// Or the name of an installed plugin: what it can do. `list_plugins` has them all.
@@ -442,15 +452,18 @@ impl Server {
             let next = self.next(live.take(), &asked)?;
             let source = source(&next, &asked.code);
             *live = Some(next.clone());
+            let mut overrides = json!({
+                "quiet": false,
+                "reporter": [["list"]],
+                "use": { "actionTimeout": 5000, "screenshot": "off", "trace": "off", "video": "off" },
+            });
+            if next.component {
+                overrides["cypress"] = json!({ "component": true });
+            }
             let options = Options {
                 filters: vec![Filter { file: next.file.to_string_lossy().into_owned(), line: None }],
                 projects: next.project.iter().cloned().collect(),
-                overrides: json!({
-                    "quiet": false,
-                    "reporter": [["list"]],
-                    "use": { "actionTimeout": 5000, "screenshot": "off", "trace": "off", "video": "off" },
-                    "cypress": if next.component { json!({ "component": true }) } else { Value::Null },
-                }),
+                overrides,
                 keep_after: Some(0),
                 live: Some(next.file.clone()),
                 env: text_environment(),

@@ -52,6 +52,7 @@ export const reporterOf = ({ root, config: { reporter } }) => {
 const SLOW = 10000;
 class Suite {
   type = 'suite';
+  _timeout = 2000;
   pending = false;
   ctx = {};
   _beforeAll = [];
@@ -169,7 +170,7 @@ export class Runner extends EventEmitter {
       this.emit('suite end', ended);
       return;
     }
-    if (state) Object.assign(test, { state, attempt, duration });
+    if (state) Object.assign(test, { state, attempt, duration: Math.round(duration) });
     if (error) test.err = error;
     else if (state === 'passed') delete test.err;
     if (event === 'pending') {
@@ -189,6 +190,8 @@ export class Runner extends EventEmitter {
   /** Answers what the reporter counted, once it has written what it writes. */
   async end() {
     for (const suite of this.open.toReversed()) this.hear({ event: 'suite end', suite: this.known.suites.indexOf(suite) });
+    // A test that a failed hook left out is not pending, also one that is marked.
+    for (const test of this.known.tests.values()) if (test.state === 'skipped') test.pending = false;
     this.counted.end = new Date();
     this.counted.duration = this.counted.end - this.counted.start;
     this.emit('end');

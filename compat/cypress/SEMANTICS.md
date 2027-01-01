@@ -186,12 +186,14 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
 - `done` is called with 0 failures, however many there are, and the run goes on when it calls back.
 - A suite below the file has `file: null`. The file itself has its `type` only once the run has started. `isPending()` of a test is `true` or nothing.
 - `cypress-multi-reporters` with `mocha-junit-reporter` and `mochawesome` runs beside Mocha 12 too, though they call `Base` and `mocha/lib/stats-collector` as functions, which Mocha 12 alone does not allow.
+- In Cypress a reporter that asks for `mocha` gets 7.0.1 (Cypress 13) or 7.2.0 (15 and 16), whatever the project has. In EveryTest it gets the project's, so the version that mochawesome writes into its file differs.
 
 ## Windows, and a window (`options/`)
 
 - On Windows `Cypress.spec.relative`, `projectRoot` and the folders are written with `\`, `absolute` and `relativeToCommonRoot` with `/`.
   A page that is missing is named with `/` and without its drive.
 - `configFile` is what `--config-file` says, as it was typed.
+- With component tests `supportFile` is a whole path with `\`, and so is the file of a reporter's root suite, from the project on.
 - `--headed` and `--headless` together are an error. With `--headed`, `Cypress.browser` says `isHeaded`.
 
 ## Tests of components (`components/`)

@@ -3,6 +3,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
+    fmt::Write,
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf, is_separator},
@@ -28,6 +29,7 @@ use super::{
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
+    process,
     steps::{self, LastCall, RunningTest, record, spend, tenths},
     value::{self, Fields, Flow, Local, Place, Stop, Value},
     values::unpack,
@@ -38,10 +40,11 @@ use crate::{
     plugins::Need,
     report::{self, relative},
     run::worker_count,
+    schedule::{Group, Queue},
     worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
-        SuitePlace, TestIndex, TestResult, ToWorker, Turn,
+        SuitePlace, TestIndex, TestResult, ToWorker,
     },
 };
 
@@ -66,7 +69,7 @@ pub async fn work(
         keep_after: None,
         live: None,
     };
-    while let Some(job) = jobs.recv().await {
+    'jobs: while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(Box::new(config)))),
             ToWorker::Collect { projects, filters, grep, grep_invert, only_listed, not_listed, kept_back } => worker
@@ -80,9 +83,16 @@ pub async fn work(
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
-            ToWorker::Run { project, file, tests, keep, .. } => {
-                if worker.run(project, &file, &tests, keep, &send, &mut jobs).await.is_break() {
-                    break;
+            ToWorker::Run { project, file, tests, mut keep, queue, .. } => {
+                let mut next = Some(Group { project, file, tests });
+                while let Some(group) = next {
+                    match worker.run(group, keep, &queue, &send, &mut jobs).await {
+                        ControlFlow::Break(()) => break 'jobs,
+                        ControlFlow::Continue(after) => next = after,
+                    }
+                    keep = false;
+                    // Somebody may want to end this.
+                    tokio::task::yield_now().await;
                 }
                 Ok(())
             }
@@ -94,7 +104,9 @@ pub async fn work(
             Err(Refusal::Broken(failure)) => send(FromWorker::Broken(failure)),
         }
     }
-    for stop in worker.pool.tear_down(&worker.world).await {
+    let mut problems = worker.pool.tear_down(&worker.world).await;
+    problems.extend(process::exit(&worker.world).await);
+    for stop in problems {
         send(FromWorker::NotCleanedUp { why: stop.message() });
     }
 }
@@ -211,7 +223,7 @@ impl Worker {
                 let exports = self.world.modules.exports(&self.world, file).await?;
                 exports.get(&default).unwrap_or_default()
             }
-            None => Value::object(Fields::new()),
+            None => Value::object(Fields::default()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
         if let Some(tsconfig) = config::tsconfig(&value, root)?.filter(|_| !is_named) {
@@ -433,7 +445,7 @@ impl Worker {
 
     fn config(&self) -> Rc<Config> {
         self.config.clone().unwrap_or_else(|| {
-            let nothing = Value::object(Fields::new());
+            let nothing = Value::object(Fields::default());
             Rc::new(
                 config::settle(&nothing, &self.directory, &nothing)
                     .unwrap_or_else(|_| unreachable!("an empty config is a valid one")),
@@ -448,30 +460,31 @@ impl Worker {
 
     // --- running tests ---
 
-    /// Runs tests of one file. The answer is to stop when that was asked for in the meantime.
+    /// Runs tests of one file, and answers with those to go on with. The answer is to stop when that was asked for in the
+    /// meantime.
     async fn run(
         &mut self,
-        project: usize,
-        file: &Path,
-        tests: &[Turn],
+        Group { project: place, file, tests }: Group,
         keep: bool,
+        queue: &Queue,
         send: &Send,
         jobs: &mut mpsc::UnboundedReceiver<ToWorker>,
-    ) -> ControlFlow<()> {
-        let project = Rc::clone(&self.config().projects[project]);
+    ) -> ControlFlow<(), Option<Group>> {
+        let file = &*file;
+        let project = Rc::clone(&self.config().projects[place]);
         *self.world.project.borrow_mut() = Some(Rc::clone(&project));
         let all = match self.load(file).await {
             Ok(all) => all,
             Err(Refusal::Gaps(reasons)) if !self.world.modules.is_ours(file) => {
                 send(FromWorker::Untranslatable { reasons });
-                return ControlFlow::Continue(());
+                return ControlFlow::Continue(None);
             }
             Err(refusal) => {
                 let failure = refusal.into_failure();
                 let failed = TestResult { errors: vec![failure], ..result(tests[0].index, Status::Failed, Duration::ZERO) };
                 send(FromWorker::End(Box::new(failed)));
                 send(FromWorker::Done { remaining: tests[1..].to_vec(), failed: true, kept: false });
-                return ControlFlow::Continue(());
+                return ControlFlow::Continue(None);
             }
         };
         let mut open: Vec<Open> = Vec::new();
@@ -494,7 +507,7 @@ impl Worker {
                         ..result(turn.index, Status::Failed, Duration::ZERO)
                     })));
                     send(FromWorker::Done { remaining: tests[position + 1..].to_vec(), failed: true, kept: false });
-                    return ControlFlow::Continue(());
+                    return ControlFlow::Continue(None);
                 }
             };
             self.world.console.began(&attempt.running.id, turn.attempt, false, self.place.1);
@@ -549,7 +562,7 @@ impl Worker {
                 self.leave(&mut open, 0, &project).await;
                 self.pool.tear_down(&self.world).await;
                 send(FromWorker::Untranslatable { reasons });
-                return ControlFlow::Continue(());
+                return ControlFlow::Continue(None);
             }
             let has_failed = result.status == Status::Failed;
             if has_failed {
@@ -559,11 +572,15 @@ impl Worker {
             if has_failed {
                 self.pool.tear_down(&self.world).await;
                 send(FromWorker::Done { remaining: tests[position + 1..].to_vec(), failed: true, kept: false });
-                return ControlFlow::Continue(());
+                return ControlFlow::Continue(None);
             }
         }
-        send(FromWorker::Done { remaining: Vec::new(), failed: false, kept: false });
-        ControlFlow::Continue(())
+        let next = queue.go_on(self.world.line.worker, place);
+        send(match &next {
+            Some(group) => FromWorker::GoesOn(group.clone()),
+            None => FromWorker::Done { remaining: Vec::new(), failed: false, kept: false },
+        });
+        ControlFlow::Continue(next)
     }
 
     /// Leaves suites until `keep` are open.
@@ -811,8 +828,11 @@ fn suite_place(suite: &Suite) -> Option<SuitePlace> {
 }
 
 fn hash(text: &str) -> String {
-    let digits: String = Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect();
-    digits[..20].to_owned()
+    let mut digits = String::with_capacity(20);
+    for byte in &Sha1::digest(text)[..10] {
+        let _ = write!(digits, "{byte:02x}");
+    }
+    digits
 }
 
 /// What Playwright calls a test: the same for as long as its file, its titles and its project are.
@@ -1268,7 +1288,7 @@ impl Attempt<'_> {
         let Value::List(list) = self.running.info.field("attachments") else { return told };
         for (attachment, value) in told.iter_mut().zip(&*list.borrow()) {
             if let Some(body) = value.field("body").as_host::<Bytes>() {
-                attachment["body"] = to_base64(&body.0).into();
+                attachment["body"] = to_base64(&body.content()).into();
             }
         }
         told

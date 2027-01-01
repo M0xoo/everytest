@@ -1,16 +1,17 @@
 // Runs this suite with Cypress and keeps how every test ended and what it saw, for the comparison.
-// usage: node run.mjs <output> [spec]   (with Cypress installed here)
+// usage: node run.mjs <output> [spec]   (with Cypress installed here; PART as in parts.mjs)
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { PROJECTS } from './components.mjs';
 import { lines } from './options/lines.mjs';
+import { FILES, HAS_COMPONENTS, HAS_TESTS } from './parts.mjs';
 import { serve } from './server.mjs';
 import versions from './version.js';
-import { begin, seenIn } from './witness.mjs';
+import { begin, forget, seenIn } from './witness.mjs';
 
 const cypress = createRequire(import.meta.url)('cypress');
-const [output, spec = 'cypress/e2e/*.cy.*'] = process.argv.slice(2);
+const [output, spec = FILES.join()] = process.argv.slice(2);
 const facts = `${output}.facts`;
 rmSync(facts, { force: true });
 process.env.FACTS = facts;
@@ -40,12 +41,13 @@ const run = async (options, line = '') => {
     seen.push({ title: `${line}${title}`, ...more });
   }
 };
-await run({ spec });
-await run({ project: 'files' });
-for (const { name, folder, config } of PROJECTS) await run({ project: folder, configFile: config, testingType: 'component' }, `${name}: `);
+if (spec) await run({ spec });
+if (HAS_TESTS) await run({ project: 'files' });
+if (HAS_COMPONENTS) for (const { name, folder, config } of PROJECTS) await run({ project: folder, configFile: config, testingType: 'component' }, `${name}: `);
 // Cypress looks for reporters nowhere else.
 if (!existsSync('options/node_modules')) symlinkSync(resolve('node_modules'), 'options/node_modules', 'junction');
-for (const [index, words] of lines(versions.version).entries()) await run(await cypress.cli.parseRunArguments(['cypress', 'run', ...words]), `line ${index + 1}, `);
+forget();
+if (HAS_TESTS) for (const [index, words] of lines(versions.version).entries()) await run(await cypress.cli.parseRunArguments(['cypress', 'run', ...words]), `line ${index + 1}, `);
 close();
 writeFileSync(output, JSON.stringify({ version: versions.version, failure: failures.join('\n') || undefined, tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
 const states = Object.values(tests).map(({ state }) => state);

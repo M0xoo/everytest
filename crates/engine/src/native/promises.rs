@@ -5,7 +5,7 @@ use std::{future::poll_fn, rc::Rc, task::Poll};
 use super::{
     World,
     builtins::{argument, error, iterate},
-    interpret::{call, call_and_wait, start, wait},
+    interpret::{call, call_and_wait, finish, start},
     value::{Fields, Flow, Promise, Stop, Value},
 };
 
@@ -54,8 +54,8 @@ fn describe(outcome: &Flow<Value>) -> Value {
     Value::object(Fields::from_iter([("status".into(), status.into()), (name.into(), value)]))
 }
 
-async fn combine(combination: Combination, promises: Value) -> Flow<Value> {
-    let mut waits: Vec<_> = iterate(&promises)?.into_iter().map(|value| Box::pin(wait(value))).collect();
+async fn combine(world: &Rc<World>, combination: Combination, promises: Value) -> Flow<Value> {
+    let mut waits: Vec<_> = iterate(&promises)?.into_iter().map(|value| Box::pin(finish(world, value))).collect();
     let mut outcomes: Vec<Option<Flow<Value>>> = waits.iter().map(|_| None).collect();
     poll_fn(|context| {
         for (wait, outcome) in waits.iter_mut().zip(&mut outcomes) {
@@ -86,8 +86,17 @@ fn open() -> (Value, Value, Value) {
 
 /// `new Promise(...)`
 pub async fn construct(world: &Rc<World>, run: &Value) -> Flow<Value> {
+    settle_with(world, run, None).await
+}
+
+/// A promise for what an object with a `then` of its own stands for.
+pub async fn adopt(world: &Rc<World>, object: Value, then: &Value) -> Flow<Value> {
+    settle_with(world, then, Some(object)).await
+}
+
+async fn settle_with(world: &Rc<World>, run: &Value, this: Option<Value>) -> Flow<Value> {
     let (promise, resolve, reject) = open();
-    match call(world, run, None, vec![resolve, reject.clone()]).await {
+    match call(world, run, this, vec![resolve, reject.clone()]).await {
         Err(Stop::Thrown(error)) => drop(call(world, &reject, None, vec![error]).await?),
         other => drop(other?),
     }
@@ -104,8 +113,9 @@ fn settled(outcome: Flow<Value>) -> Value {
 pub fn members() -> Vec<(&'static str, Value)> {
     let combined = |name: &'static str, combination: Combination| {
         let run = move |world: Rc<World>, arguments: Vec<Value>| async move {
-            let work = Box::pin(combine(combination, argument(&arguments, 0)));
-            Ok(Value::Promise(start(&world, work).await))
+            let begun = Rc::clone(&world);
+            let work = Box::pin(async move { combine(&world, combination, argument(&arguments, 0)).await });
+            Ok(Value::Promise(start(&begun, work).await))
         };
         (name, Value::native(name, run))
     };

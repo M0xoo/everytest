@@ -11,8 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 806da1838c38befe09dcf320a7e20be0933449c9 }
-          - { name: before, commit: 1b7207713918daaf25be2a17c811370e3bc58471 }
+          - { name: ours, commit: 09fa2a40c865c7ebcb88f596e05f18ab1237b423 }
+          - { name: before, commit: 4991792350ddd9b60dd1e08f86e4bb2941289411 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
           ref: ${{ matrix.commit }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
       - run: |
           cargo build --release --locked
           mkdir -p built/$NAME
@@ -63,5 +65,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
-          SHARED: ${{ matrix.rounds != 1 && '1' || '' }}
+          SPEED_MARKS: ${{ runner.temp }}/asked.txt
           BEFORE: built/before/everytest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asked
+          path: ${{ runner.temp }}/asked.txt
+          retention-days: 3

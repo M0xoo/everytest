@@ -85,6 +85,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
       const last = test.results.at(-1);
       const marks = (last?.stdout ?? []).flatMap(({ text = '' }) => [...text.matchAll(/MARK (\d+) (\d+)/g)].map(([, line, at]) => [Number(line), Number(at)])).sort((a, b) => a[1] - b[1]);
       if (!marks.length) continue;
+      if (tool === 'everytest') console.log(`SEQ ${round} ${title} | ${JSON.stringify(marks)}`);
       const spent = {};
       marks.forEach(([line, at], i) => { spent[line] = (spent[line] ?? 0) + (marks[i + 1]?.[1] ?? Date.parse(last.startTime) + last.duration) - at; });
       console.log(`MARKS ${round} ${tool} ${title} | ${JSON.stringify({ start: marks[0][1] - Date.parse(last.startTime), ...spent })}`);

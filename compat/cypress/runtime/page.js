@@ -111,6 +111,7 @@ const page = {
   begin(win) {
     if (win.location.href === 'about:blank') return;
     win.Cypress = Cypress;
+    if (component) share(win);
     this.come();
     journal.loaded(win);
     // Before the page listens, as its window has the focus all along.
@@ -217,6 +218,8 @@ const page = {
 const watchErrors = (win) => {
   const judge = (thrown, promise) => {
     if (!state.runnable) return;
+    // The test file of a component loads in this page too.
+    if (component && !state.interrupt) return void loadErrors.push(thrown);
     const error = fromApplication(thrown, Boolean(promise));
     const isForgiven = () => {
       const { runnable } = state;
@@ -280,7 +283,7 @@ const isolate = async (test) => {
   mouse.over = null;
   const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
   if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));
-  page.renew();
+  if (!component) page.renew();
   localStorage.clear();
   sessionStorage.clear();
   await elsewhereStored({ clear: true });
@@ -424,7 +427,7 @@ const checkLoaded = async (url, given, failOnStatusCode) => {
   // A file is called what the test called it.
   const asked = isFile(url) ? given : url;
   if (isFile(url) && failOnStatusCode && status === 404) {
-    stop(LOAD_FAILED(asked, `We failed looking for this file at the path:\n\n${config.files.folder}${decodeURIComponent(new URL(url).pathname)}\n\nThe internal Cypress web server responded with:\n\n  > 404: Not Found`));
+    stop(LOAD_FAILED(asked, `We failed looking for this file at the path:\n\n${config.files.shown}${decodeURIComponent(new URL(url).pathname)}\n\nThe internal Cypress web server responded with:\n\n  > 404: Not Found`));
   }
   if (failOnStatusCode && status >= 400) {
     stop(LOAD_FAILED(url, `The response we received from your web server was:\n\n  > ${status}: ${STATUS_TEXTS[status] ?? ''}\n\nThis was considered a failure because the status code was not \`2xx\`.\n\nIf you do not want status codes to cause failures pass the option: \`failOnStatusCode: false\``));

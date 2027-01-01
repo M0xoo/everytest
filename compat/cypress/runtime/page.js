@@ -123,6 +123,7 @@ const page = {
     win.prompt = () => null;
     win.addEventListener('beforeunload', (event) => {
       tell('window:before:unload', event);
+      pageInLog.leaves();
       // Nobody is there to answer the question whether to stay.
       event.stopImmediatePropagation();
       delete event.returnValue;
@@ -132,13 +133,14 @@ const page = {
       tell('window:unload', event);
       this.come();
     });
-    win.addEventListener('hashchange', () => this.moved(win));
-    win.addEventListener('popstate', () => this.moved(win));
+    win.addEventListener('hashchange', (event) => this.moved(win, 'hashchange', event));
+    win.addEventListener('popstate', (event) => this.moved(win, 'popstate', event));
+    win.addEventListener('submit', (event) => pageInLog.sends(event));
     for (const name of ['pushState', 'replaceState']) {
       const own = win.history[name];
       win.history[name] = function (...given) {
         const result = own.apply(this, given);
-        page.moved(win);
+        page.moved(win, name, given);
         return result;
       };
     }
@@ -148,14 +150,15 @@ const page = {
     time.enter(win);
     tell('window:before:load', win);
     this.visiting?.onBeforeLoad?.call(state.context, win);
-    this.moved(win);
+    this.moved(win, 'page loading');
   },
 
-  moved(win) {
+  moved(win, by, given) {
     if (this.address === win.location.href) return;
     this.address = win.location.href;
     if (!this.coming) journal.loaded(win);
     tell('url:changed', this.address);
+    pageInLog.moves(this.address, by, given);
   },
 
   /** Goes to where the application wanted to lead the whole tab. */
@@ -185,7 +188,8 @@ const page = {
     }
     if (isBridge) this.hasVisited = win !== null;
     if (win) {
-      this.moved(win);
+      this.moved(win, 'page loading');
+      pageInLog.isThere();
       tell('window:load', win);
     }
     // What is visited while a page still tells that it is there takes its place in the history.

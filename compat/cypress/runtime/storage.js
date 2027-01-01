@@ -69,13 +69,46 @@ for (const [kind, store] of [['Local', localStorage], ['Session', sessionStorage
 const sessions = new Map();
 const keyed = (id) => (typeof id === 'string' ? id : JSON.stringify(id, (_, value) => (value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value)));
 const emptied = async () => {
+  pageInLog.clears();
   page.renew();
   localStorage.clear();
   sessionStorage.clear();
   await elsewhereStored({ clear: true });
   await call('clearCookies', {});
+  logCleared();
 };
+const logCleared = () => isLogHeard() && logEvent('sessions_manager', '', {
+  displayName: 'Clear cookies, localStorage and sessionStorage', type: 'system', state: 'passed', ended: true,
+  consoleProps: () => ({ Event: 'Cypress.session.clearCurrentSessionData()', Details: 'Clearing the cookies, localStorage and sessionStorage across all domains. This ensures the session is created in clean browser context.' }),
+});
 const kept = async () => ({ cookies: await call('cookies', {}), local: { ...localStorage }, session: { ...sessionStorage }, others: await elsewhereStored() });
+
+/** What a session holds, as the log lists it. */
+const heldBy = ({ cookies, local, session }) => {
+  const listed = (name, items, isPlain) => (Object.keys(items).length ? [{ name: `${name} - (${Object.keys(items).length})`, expand: true, ...(isPlain && { label: true }), items }] : []);
+  const groups = [...listed('🍪 Cookies', cookies), ...listed('📁 Local Storage', local, true), ...listed('📁 Session Storage', session, true)];
+  return groups.length ? { groups: [{ name: `${location.hostname} data:`, expand: true, label: false, groups }] } : {};
+};
+/** Tells a part of `cy.session` as an entry of its own, with what happens in it below. */
+const sessionStep = async (command, title, work, isGroup = true) => {
+  if (!command.sessionInLog) return (await work())?.problem;
+  let more = {};
+  let props = { Step: title };
+  const log = logged({ name: 'session', displayName: title === 'Validate Session' ? 'Validate session' : title, message: '', type: 'system', instrument: 'command', ...(isGroup && { groupStart: true }), consoleProps: () => props, more: () => more });
+  if (isGroup) groups.push(log);
+  try {
+    const { held, message, problem, isLast } = (await work()) ?? {};
+    if (held) {
+      more = heldBy(held);
+      props = { id: command.sessionKey, Domains: `This session captured data from ${location.hostname}.`, Step: title, ...(message && { Message: message }) };
+    }
+    if (problem && !isLast) log.error(problem);
+    else if (!problem || isVersion(16)) log.end();
+    return problem;
+  } finally {
+    endGroup(log);
+  }
+};
 
 action('session', async function (_, id, setup, options = {}) {
   this.limit = Infinity;
@@ -83,14 +116,19 @@ action('session', async function (_, id, setup, options = {}) {
   if (setup !== undefined && typeof setup !== 'function') stop('`cy.session()` was passed an invalid argument. The optional second argument `setup` must be a function.');
   const { validate, cacheAcrossSpecs = false } = options;
   const key = keyed(id);
+  this.sessionKey = key;
   const isIsolated = (settingsOf(state.test).testIsolation ?? config.values.testIsolation) !== false;
   if (!sessions.has(key) && cacheAcrossSpecs) {
     const saved = await call('sharedSession', { key });
     if (saved) sessions.set(key, saved);
   }
   /** Answers why the session is no good, if so. */
-  const check = async () => {
-    if (!validate) return null;
+  const check = (isNew) => validate ? sessionStep(this, 'Validate Session', async () => {
+    const problem = await verdictOf();
+    if (problem && isNew) return { problem, isLast: true };
+    return problem ? { problem: reworded(problem, `${problem.message}\n\nThis error occurred while validating the restored session. Because validation failed, we will try to recreate the session.`) } : { held: sessions.get(key), message: 'The following is the collected session data after the session was successfully validated:' };
+  }) : null;
+  const verdictOf = async () => {
     let verdict;
     try {
       verdict = await runNested(this, () => {
@@ -105,15 +143,23 @@ action('session', async function (_, id, setup, options = {}) {
     }
     return verdict === false ? new CypressError('Your `cy.session()` **validate** callback returned false.') : null;
   };
-  const make = async () => {
+  const status = (name) => this.sessionInLog?.set({ sessionInfo: { id: key, isGlobalSession: cacheAcrossSpecs, status: name } });
+  const make = async (isAgain = false) => {
     if (!setup) stop(`No session is defined with the name\n\n  **${key}**\n\nIn order to use \`cy.session()\`, provide a \`setup\` as the second argument:\n\n\`cy.session(id, setup)\``);
+    status(isAgain ? 'recreating' : 'creating');
     if (isIsolated) await emptied();
-    else await call('clearCookies', {});
-    await runNested(this, () => {
-      setup.call(state.context);
+    else {
+      await call('clearCookies', {});
+      logCleared();
+    }
+    await sessionStep(this, isAgain ? 'Recreate session' : 'Create new session', async () => {
+      await runNested(this, () => {
+        setup.call(state.context);
+      });
+      sessions.set(key, await kept());
+      return { held: sessions.get(key), message: 'The following is the collected session data after the session was successfully setup:' };
     });
-    sessions.set(key, await kept());
-    const problem = await check();
+    const problem = await check(true);
     if (problem) {
       sessions.delete(key);
       throw reworded(toError(problem), `${toError(problem).message}\n\nThis error occurred while validating the created session. Because validation failed immediately after creating the session, we failed the test.`);
@@ -121,15 +167,29 @@ action('session', async function (_, id, setup, options = {}) {
     sessions.set(key, await kept());
     if (cacheAcrossSpecs) await call('sharedSession', { key, session: sessions.get(key) });
   };
+  let end = 'created';
   if (sessions.has(key)) {
+    status('restoring');
+    end = 'restored';
     await emptied();
-    const { cookies, local, session, others } = sessions.get(key);
-    Object.assign(localStorage, local);
-    Object.assign(sessionStorage, session);
-    if (others) await elsewhereStored({ write: others });
-    await call('setCookies', { cookies });
-    if (await check()) await make();
+    await sessionStep(this, 'Restore saved session', async () => {
+      const { cookies, local, session, others } = sessions.get(key);
+      Object.assign(localStorage, local);
+      Object.assign(sessionStorage, session);
+      if (others) await elsewhereStored({ write: others });
+      await call('setCookies', { cookies });
+      return { held: sessions.get(key) };
+    }, false);
+    if (await check(false)) {
+      end = 'recreated';
+      this.warns = true;
+      await make(true);
+    }
   } else await make();
-  if (isIsolated) page.renew();
+  status(end);
+  if (isIsolated) {
+    pageInLog.clears();
+    page.renew();
+  }
   this.keeps = null;
 }, { subject: 'optional' });

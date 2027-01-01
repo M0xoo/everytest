@@ -7,14 +7,34 @@ let groups = [];
 const endGroup = (log) => {
   if (groups.includes(log)) groups = groups.slice(0, groups.indexOf(log));
 };
+const shownWithStack = (error) => String(error.stack ?? error);
+/** Where and when an entry is made. */
+const surroundings = () => {
+  const now = new Date();
+  const testId = state.test && attributesOf(state.test).id;
+  return {
+    alias: undefined, aliasType: undefined, referencesAlias: undefined, err: undefined, event: false, hidden: false, isCrossOriginLog: false, ...(isVersion(15) && { defaultCollapsedState: undefined }),
+    chainerId: state.current?.chain, url: page.hasVisited ? (page.address ?? '') : '', timeout: setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'),
+    testId, hookId: testId, testCurrentRetry: state.test?.attempt ?? 0, wallClockStartedAt: now.toJSON(), createdAtTimestamp: now.getTime(), updatedAtTimestamp: now.getTime(), renderProps: () => ({}),
+  };
+};
 const logged = (options = {}) => {
-  const values = { id: `log-${location.origin}-${++entries}`, state: 'pending', ...(groups.length && { group: groups.at(-1).get('id'), groupLevel: groups.length }), ...options };
+  const { consoleProps = () => ({}), more = () => ({}), ...given } = options;
+  let details = consoleProps;
+  const values = {
+    id: `log-${location.origin}-${++entries}`, state: 'pending', ...(given.instrument === 'command' && surroundings()), ...(groups.length && { group: groups.at(-1).get('id'), groupLevel: groups.length }), ...given,
+    consoleProps: () => ({ name: values.name, type: values.event ? 'event' : 'command', props: details() ?? {}, ...(values.err && { error: shownWithStack(values.err) }), ...more() }),
+  };
+  /** As listeners get it, where nothing is left to call. */
+  const shown = () => ({ ...values, consoleProps: values.consoleProps(), renderProps: values.renderProps?.() ?? {} });
   if (values.state === 'failed') failures++;
   const log = {
     get: (name) => (name ? values[name] : values),
     set(name, value) {
-      Object.assign(values, typeof name === 'object' ? name : { [name]: value });
-      tell('log:changed', values, log);
+      const { consoleProps: changed, ...others } = typeof name === 'object' ? name : { [name]: value };
+      if (changed) details = typeof changed === 'function' ? changed : () => changed;
+      Object.assign(values, others);
+      tell('log:changed', shown(), log);
       return log;
     },
     snapshot: () => log,
@@ -29,10 +49,10 @@ const logged = (options = {}) => {
       return log.end();
     },
     merge: () => log,
-    toJSON: () => values,
+    toJSON: shown,
     attributes: values,
   };
-  tell('log:added', values, log);
+  tell('log:added', shown(), log);
   return log;
 };
 
@@ -138,6 +158,138 @@ const logDouble = (double, kind) => {
   return double;
 };
 
+// --- what the page does by itself ---
+
+const LOADING = "This event initially fires when your application fires its 'beforeunload' event and completes when your application fires its 'load' event after the next page loads.";
+const logEvent = (name, message, more) => logged({ name, message, type: 'parent', event: true, instrument: 'command', ...more });
+/** Commands that lead the page somewhere, which say so themselves. */
+const isLedByTest = () => ['visit', 'reload', 'go', 'session'].includes(state.current?.name) && !state.current.isDone;
+const pageInLog = {
+  loading: null,
+  leaves() {
+    if (this.loading || isLedByTest() || !isLogHeard()) return;
+    this.loading = logEvent('page load', '--waiting for new page to load--', { timeout: setting('pageLoadTimeout'), consoleProps: () => ({ Note: LOADING }) });
+  },
+  isThere() {
+    this.loading?.set({ message: '--page loaded--', state: 'passed', ended: true });
+    this.loading = null;
+  },
+  moves(url, by, given) {
+    if (isLedByTest() || !isLogHeard()) return;
+    logEvent('new url', url, { url, state: 'passed', ended: true, consoleProps: () => ({ 'New Url': url, 'Url Updated By': by, ...(given && { Args: given }) }) });
+  },
+  sends(event) {
+    if (event.defaultPrevented || !isLogHeard()) return;
+    logEvent('form sub', '--submitting form--', { state: 'passed', ended: true, consoleProps: () => ({ 'Originated From': event.target, Args: event }) });
+  },
+  /** The empty page that a session begins and ends with. */
+  clears() {
+    if (!isLogHeard()) return;
+    const log = logEvent('page load', '--waiting for new page to load--', { timeout: setting('pageLoadTimeout'), consoleProps: () => ({ Note: LOADING }) });
+    log.set({ name: 'Clear page', message: '', type: 'system', state: 'passed', ended: true });
+  },
+};
+
+const asksInLog = {
+  isOn: false,
+  /** Whether the page may have asked for something that has not been told yet. */
+  mayAsk: false,
+  known: new Map(),
+  /** The interceptions of a request, by the browser's name for it. */
+  seen: new Map(),
+  answers: new Map(),
+
+  /** What the page has asked for is told before the next command. */
+  async catchUp() {
+    const isOn = !isBridge && isLogHeard();
+    if (isOn === this.isOn && !(isOn && this.mayAsk)) return;
+    this.isOn = isOn;
+    this.mayAsk = false;
+    await call('logRequests', { on: isOn });
+  },
+  forget() {
+    this.known.clear();
+    this.seen.clear();
+    this.answers.clear();
+  },
+
+  sent({ id, isLed, routes, request }) {
+    if (!isLogHeard() || !state.test || routes.some((route) => requests.routes.get(route)?.answer?.log === false)) return;
+    const { url, method, headers, resourceType } = request;
+    const { origin, pathname, search } = new URL(url);
+    const about = { url: origin === location.origin ? pathname + search : url, status: null };
+    const interceptions = () => this.seen.get(id) ?? [];
+    const last = () => interceptions().at(-1);
+    const isOurs = () => interceptions().some(({ isAnswered }) => isAnswered);
+    const log = logEvent('request', '', {
+      displayName: resourceType, url, method, timeout: 0,
+      renderProps: () => ({
+        indicator: about.status === null ? 'pending' : /^[23]/.test(about.status) ? 'successful' : 'bad',
+        interceptions: interceptions().map(({ route }) => ({ command: 'intercept', alias: route.alias ?? undefined, type: route.handler ? 'function' : route.answer ? 'stub' : 'spy' })),
+        message: [method, about.status, about.url].filter((one) => one !== null).join(' '),
+        status: interceptions().find(({ changed }) => changed)?.changed,
+        wentToOrigin: !isOurs(),
+      }),
+      consoleProps: () => {
+        const matched = interceptions().map(({ route, interception: { request, response } }) => ({
+          ...(route.alias && { Alias: route.alias }), Request: request, ...(response && { Response: response }), RouteMatcher: route.matcher, RouteHandler: route.handler ?? route.answer,
+          'RouteHandler Type': route.handler ? 'Function' : route.answer ? 'StaticResponse stub' : 'Spy',
+        }));
+        const { request: sent, response } = last()?.interception ?? {};
+        return {
+          'Resource Type': resourceType, Method: method, URL: url, 'Request went to origin?': isOurs() ? 'no (response was stubbed, see below)' : 'yes', 'Request Headers': headers,
+          ...(last()?.changed === 'req modified' && { 'Request modified?': 'yes' }), ...(matched.length > 1 ? { 'Matched `cy.intercept()`s': matched } : matched.length && { 'Matched `cy.intercept()`': matched[0] }), ...(sent?.body && { 'Request Body': sent.body }),
+          ...(about.status !== null && { 'Response Status Code': about.status, 'Response Headers': about.headers, ...(response && { 'Response Body': response.body }) }), ...(about.error && { Error: about.error }),
+        };
+      },
+    });
+    // Of a request that is led on the first entry gets the answer, as in Cypress.
+    if (!isLed || !this.known.has(id)) this.known.set(id, { log, about, last });
+  },
+  end(id, about, state, more) {
+    const known = this.known.get(id);
+    if (!known || known.log.get('ended')) return;
+    Object.assign(known.about, about);
+    const alias = known.last()?.route.alias;
+    known.log.set({ state, ended: true, ...(alias && { alias, aliasType: 'route' }), ...more });
+  },
+  got({ id, status, headers }) {
+    // What a route has done is known a little later.
+    if (this.seen.get(id)?.every(({ interception }) => interception.state === 'Complete') ?? true) this.end(id, { status, headers }, 'passed');
+    else this.answers.set(id, { id, status, headers });
+  },
+  completed(seen) {
+    for (const [id, all] of this.seen) {
+      if (!all.some(({ interception }) => seen.includes(interception))) continue;
+      for (const { route } of all) route.log?.set('numResponses', route.log.get('numResponses') + 1);
+      const answer = this.answers.get(id);
+      this.answers.delete(id);
+      if (answer) this.got(answer);
+    }
+  },
+  lost({ id, isGivenUp }) {
+    const known = this.known.get(id);
+    // Before 16 nobody hears of one that the page has given up.
+    if (!known || (isGivenUp && !isVersion(16))) return;
+    const error = this.seen.get(id)?.some(({ route }) => route.answer?.forceNetworkError) ? new Error('forceNetworkError called')
+      : isGivenUp ? named(new Error('The browser closed the connection before the response completed.'), 'BrowserConnectionClosedError') : new Error(`CDP Fetch response failed for ${known.log.get('url')}: Failed`);
+    this.end(id, { error }, 'failed', { err: error });
+  },
+};
+const named = (error, name) => Object.assign(error, { name });
+
+const routeInLog = (route, name) => {
+  const { matcher, answer, handler } = route;
+  const { method = '*', url } = matcher;
+  const body = answer?.body;
+  route.log = logged({
+    name: 'route', instrument: 'route', method, url, status: answer ? (answer.statusCode ?? 200) : undefined, numResponses: 0, isStubbed: Boolean(answer || handler), renderProps: () => ({}),
+    response: handler ? '< callback function >' : !answer ? '< passthrough >' : body === undefined ? '< empty body >' : typeof body === 'string' ? body : '< callback function >',
+    ...(name && { alias: name, aliasType: 'primitive' }),
+    consoleProps: () => ({ Method: method, URL: url, Status: answer ? (answer.statusCode ?? 200) : undefined, 'Route Matcher': matcher, 'Static Response': answer, Alias: name ?? undefined }),
+  });
+};
+
 /** How many elements a command was about, and whether they are seen. */
 const seenBy = ({ name, args, chain, definition, subject }) => {
   if (name === 'wrap') [subject] = args;
@@ -152,8 +304,7 @@ const logCommand = (command, next) => {
   if (!isLogHeard()) return null;
   const { name, args, definition } = command;
   if (name === 'intercept') {
-    const alias = next?.name === 'as' && next.chain === command.chain ? next.args[0] : null;
-    logged({ name: 'route', instrument: 'route', ...(alias && { alias, aliasType: 'primitive' }) });
+    command.nameInLog = next?.name === 'as' && next.chain === command.chain ? next.args[0] : null;
   }
   if (args.some((one) => isOptions(one) && one.log === false) || isAssertion(command)) return null;
   if (!(definition.isOwn || definition.isOverwritten) || UNSAID.includes(name)) {
@@ -178,11 +329,12 @@ const logCommand = (command, next) => {
   const isEach = PRESSES.includes(name) && args.some((one) => isOptions(one) && one.multiple);
   const isSaid = elements.length === 1 || isEach || !PRESSES.includes(name);
   const logs = (isEach ? elements : [elements]).map((one) => logged({ ...about, ...(elements.length && isSaid && { numElements: isEach ? 1 : elements.length, visible: isSeen($(one)) }) }));
-  if (name === 'within') groups.push(logs[0]);
+  if (name === 'within' || name === 'session') groups.push(logs[0]);
+  if (name === 'session') [command.sessionInLog] = logs;
   return {
     passed() {
       const seen = seenBy(command);
-      for (const log of logs) log.set({ ...seen, state: 'passed', ended: true });
+      for (const log of logs) log.set({ ...seen, state: command.warns ? 'warned' : 'passed', ended: true });
       endGroup(logs[0]);
     },
     failed(error) {

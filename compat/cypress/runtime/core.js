@@ -477,6 +477,7 @@ const runList = async (list, outer) => {
       command.step = step;
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
+      if (!isAssertion(command)) await asksInLog.catchUp();
       tell('command:start', command);
       const log = logCommand(command, list[at + 1]);
       try {
@@ -496,6 +497,7 @@ const runList = async (list, outer) => {
       endInLog(command);
       command.isDone = true;
       tell('command:end', command);
+      if (!command.definition.isQuery) asksInLog.mayAsk = true;
       const late = command.nested;
       if (command.definition.isQuery && late.length) await runList(late, command);
     });

@@ -48,6 +48,7 @@ const requests = {
     this.waiters = new Set();
     this.waited = new Map();
     this.gone = new Set();
+    asksInLog.forget();
   },
   wake() {
     for (const wake of this.waiters) wake();
@@ -68,7 +69,7 @@ const requests = {
   },
 
   /** A request that some routes are about. The last one added is asked first, after those that said `middleware`. */
-  async arrived({ id, routes: ids, request: raw }) {
+  async arrived({ id, networkId, routes: ids, request: raw }) {
     const run = state.run;
     const all = ids.map((one) => this.routes.get(one)).filter((route) => route && !(route.matcher.times <= route.calls.length));
     const asked = [...all.filter(({ matcher }) => matcher.middleware), ...all.filter(({ matcher }) => !matcher.middleware).toReversed()];
@@ -76,7 +77,9 @@ const requests = {
     const request = requestOf(raw);
     const seen = [];
     const listeners = { 'before:response': [], response: [], 'after:response': [] };
-    this.onTheirWay.set(id, { seen, listeners, request, run });
+    const inLog = [];
+    if (asksInLog.isOn) asksInLog.seen.set(networkId, inLog);
+    this.onTheirWay.set(id, { seen, listeners, request, run, networkId, inLog });
     let answer = null;
     try {
       for (const route of asked) {
@@ -85,6 +88,7 @@ const requests = {
         };
         seen.push(interception);
         route.calls.push(interception);
+        inLog.push({ route, interception });
         this.wake();
         if (route.answer) answer = route.answer;
         else if (route.handler) answer = await handled(route.handler, request, listeners, route);
@@ -99,10 +103,12 @@ const requests = {
     if (answer && !answer.goesOn) return this.answer(id, answer, seen, request);
     if (answer?.onResponse) listeners.response.push(answer.onResponse);
     const changes = changesOf(request, raw);
+    if (Object.keys(changes ?? {}).length) inLog.at(-1).changed = 'req modified';
     if ((await call('goOn', { id, changes, wantsResponse: true })) === false) this.left({ id });
   },
 
   async answer(id, answer, seen, request) {
+    for (const one of this.onTheirWay.get(id)?.inLog ?? []) one.isAnswered = true;
     if (answer.delay ?? answer.delayMs) await wait(answer.delay ?? answer.delayMs);
     if (answer.forceNetworkError) {
       await call('fail', { id });
@@ -121,6 +127,7 @@ const requests = {
 
   end(seen, how) {
     for (const one of seen) this.endedAt.set(Object.assign(one, how), pristine.now());
+    asksInLog.completed(seen);
     this.wake();
   },
 
@@ -165,6 +172,7 @@ const requests = {
     }
     const isChanged = sent || before !== JSON.stringify([response.headers, response.statusCode, raw.bytes ? null : response.body]);
     if (options.delay ?? sent?.delay) await wait(options.delay ?? sent.delay);
+    if (isChanged) known.inLog.at(-1).changed ??= 'res modified';
     let isThere;
     if (isChanged || options.throttleKbps) {
       const { 'content-encoding': _, 'content-length': __, 'transfer-encoding': ___, ...headers } = response.headers;
@@ -255,6 +263,7 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'response') return requests.answered(given);
   if (kind === 'failed') return requests.failed(given);
   if (kind === 'left') return requests.left(given);
+  if (kind === 'sent' || kind === 'got' || kind === 'lost') return asksInLog[kind](given);
   if (kind === 'led') return page.led?.(given.origin);
   if (kind === 'outside') return page.sendTo(given.url);
   if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;
@@ -370,6 +379,7 @@ parent('intercept', async function (...given) {
   else if (handler !== undefined) route.answer = toStatic(handler);
   requests.routes.set(route.id, route);
   this.route = route;
+  if (isLogHeard()) routeInLog(route, this.nameInLog);
   const { times: _, middleware: __, matchUrlAgainstPath: ___, ...about } = matcher;
   await call('routes', { id: route.id, matcher: sendable(about) });
   this.keeps = null;

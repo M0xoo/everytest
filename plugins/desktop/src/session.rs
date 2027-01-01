@@ -183,7 +183,8 @@ impl Plugin for Desktop {
 impl Session {
     async fn stop(&self) {
         if let Some(app) = self.app.write().await.take() {
-            self.films.point_at(None);
+            // A film that broke off says so when it ends.
+            _ = self.films.leave().await;
             app.stop().await;
         }
     }
@@ -205,7 +206,7 @@ impl Session {
             display: self.options.display,
         };
         let app = App::start(start).await?;
-        self.films.point_at(Some(app.camera()));
+        self.films.point_at(app.camera());
         *self.app.write().await = Some(app);
         Ok(())
     }

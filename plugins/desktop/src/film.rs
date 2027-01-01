@@ -4,7 +4,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -33,50 +33,76 @@ pub type Camera = Box<dyn FnMut() -> Result<Picture> + Send>;
 /// What films. It goes on when the app starts again.
 #[derive(Default)]
 pub struct Films {
-    camera: Arc<Mutex<Option<Camera>>>,
-    film: Mutex<Option<Film>>,
+    stage: Arc<Mutex<Stage>>,
+    /// Dropped when the film ends.
+    going: Mutex<Option<mpsc::Sender<()>>>,
 }
 
-struct Film {
-    end: mpsc::Sender<()>,
-    thread: JoinHandle<Filmed>,
+#[derive(Default)]
+struct Stage {
+    camera: Option<Camera>,
+    filmed: Option<Filmed>,
+}
+
+impl Stage {
+    fn take(&mut self) {
+        if let (Some(camera), Some(filmed)) = (&mut self.camera, &mut self.filmed) {
+            let taken = camera().and_then(|picture| filmed.add(picture));
+            filmed.missed = taken.err().or(filmed.missed.take());
+        }
+    }
 }
 
 impl Films {
-    /// Films this app from now on, or none while it is stopped.
-    pub fn point_at(&self, camera: Option<Camera>) {
-        *self.camera.lock().unwrap() = camera;
+    /// Films this app from now on.
+    pub fn point_at(&self, camera: Camera) {
+        self.stage.lock().unwrap().camera = Some(camera);
+    }
+
+    /// Takes a last picture of the app, which is about to stop.
+    pub async fn leave(&self) -> Result<()> {
+        self.on_stage(|stage| {
+            stage.take();
+            stage.camera = None;
+        })
+        .await
     }
 
     pub fn begin(&self) {
-        let camera = Arc::clone(&self.camera);
-        let (end, ended) = mpsc::channel();
-        let thread = thread::spawn(move || {
-            let mut filmed = Filmed::new();
+        self.stage.lock().unwrap().filmed = Some(Filmed::new());
+        let stage = Arc::clone(&self.stage);
+        let (going, ended) = mpsc::channel();
+        *self.going.lock().unwrap() = Some(going);
+        thread::spawn(move || {
             let mut pause = Duration::ZERO;
             while ended.recv_timeout(pause) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let began = Instant::now();
-                if let Some(camera) = &mut *camera.lock().unwrap() {
-                    let taken = camera().and_then(|picture| filmed.add(picture));
-                    filmed.missed = taken.err().or(filmed.missed.take());
-                }
+                stage.lock().unwrap().take();
                 // The app needs the computer more than its film does.
                 pause = PAUSE.max(began.elapsed() * 3);
             }
-            filmed
         });
-        *self.film.lock().unwrap() = Some(Film { end, thread });
     }
 
-    /// Writes what was filmed to `to`, or forgets it.
+    /// Writes what was filmed to `to`, with how the app looks now, or forgets it.
     pub async fn end(&self, to: Option<PathBuf>) -> Result<()> {
-        let Some(Film { end, thread }) = self.film.lock().unwrap().take() else { return Ok(()) };
-        drop(end);
-        let save = move || {
-            let filmed = thread.join().map_err(|_| PluginError::internal("the film broke off"))?;
-            to.map_or(Ok(()), |to| fs::write(to, filmed.end()?).map_err(PluginError::internal))
-        };
-        tokio::task::spawn_blocking(save).await.map_err(PluginError::internal)?
+        *self.going.lock().unwrap() = None;
+        self.on_stage(move |stage| {
+            if to.is_some() {
+                stage.take();
+            }
+            match (stage.filmed.take(), to) {
+                (Some(filmed), Some(to)) => fs::write(to, filmed.end()?).map_err(PluginError::internal),
+                _ => Ok(()),
+            }
+        })
+        .await?
+    }
+
+    async fn on_stage<T: Send + 'static>(&self, act: impl FnOnce(&mut Stage) -> T + Send + 'static) -> Result<T> {
+        let stage = Arc::clone(&self.stage);
+        let acted = tokio::task::spawn_blocking(move || act(&mut stage.lock().unwrap())).await;
+        acted.map_err(|_| PluginError::internal("the film broke off"))
     }
 }
 
@@ -215,12 +241,44 @@ mod tests {
         let films = Films::default();
         films.end(Some(path.clone())).await.unwrap();
         assert!(!path.exists(), "nothing was filmed");
-        films.point_at(Some(Box::new(|| Ok(plain(40, 30, [9, 9, 9, 0])))));
+        films.point_at(Box::new(|| Ok(plain(40, 30, [9, 9, 9, 0]))));
         films.begin();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        films.point_at(None);
+        films.leave().await.unwrap();
         films.end(Some(path.clone())).await.unwrap();
         assert!(fs::metadata(&path).unwrap().len() > 100);
         fs::remove_file(path).unwrap();
+    }
+
+    /// A camera that counts its pictures, each of which looks different.
+    fn counting() -> (Camera, Arc<Mutex<u8>>) {
+        let count = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&count);
+        let camera = move || {
+            let mut count = counted.lock().unwrap();
+            *count += 1;
+            Ok(plain(40, 30, [*count, 9, 9, 0]))
+        };
+        (Box::new(camera), count)
+    }
+
+    #[tokio::test]
+    async fn takes_a_last_picture_before_the_app_stops_and_when_the_film_ends() {
+        let films = Films::default();
+        // Without `begin`, no picture is taken in between.
+        films.stage.lock().unwrap().filmed = Some(Filmed::new());
+        let (camera, count) = counting();
+        films.point_at(camera);
+        films.leave().await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 1);
+        let (camera, count) = counting();
+        films.point_at(camera);
+        let path = std::env::temp_dir().join(format!("everytest-last-{}.webm", std::process::id()));
+        films.end(Some(path.clone())).await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 1);
+        fs::remove_file(path).unwrap();
+        films.stage.lock().unwrap().filmed = Some(Filmed::new());
+        films.end(None).await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 1, "nobody wants this film");
     }
 }

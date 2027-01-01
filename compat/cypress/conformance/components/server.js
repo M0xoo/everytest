@@ -48,7 +48,8 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
     base: `${route}/`,
     cacheDir: '../node_modules/.vite/own',
     logLevel: 'silent',
-    server: { port: 4610, hmr: false, watch: null, fs: { allow: [join(__dirname, '..')] } },
+    // Cypress 13 does not find a server that listens on ::1 alone.
+    server: { host: '127.0.0.1', port: 4610, hmr: false, watch: null, fs: { allow: [join(__dirname, '..')] } },
     optimizeDeps: { entries: files },
     plugins: [(await import(plugin)).default(), page],
     resolve: { alias },

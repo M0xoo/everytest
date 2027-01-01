@@ -208,6 +208,7 @@ impl Recipe {
             folder: self.folder.clone(),
             root: None,
             services,
+            known: Vec::new(),
             steps: self.setup.iter().map(step).collect(),
             servers,
             env: self.env.clone(),

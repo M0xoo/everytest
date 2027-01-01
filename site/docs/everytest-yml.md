@@ -20,7 +20,7 @@ sandbox:
   secrets: [STRIPE_TEST_KEY]
 ```
 
-`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. The record of the run in `.everytest/runs` stays there, so [studio](/docs/studio/) does not show it yet. What `setup` made stays there too, and so does what the app wrote: if tests need a fresh database each time, fill it in a step with `when: always`. Your own `node_modules` and what is running already are not touched.
+`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. So does the record of the run, and [studio](/docs/studio/) shows it like any other. What `setup` made stays there too, and so does what the app wrote: if tests need a fresh database each time, fill it in a step with `when: always`. Your own `node_modules` and what is running already are not touched.
 
 Tests find the app with the variable you named:
 
@@ -78,7 +78,7 @@ A service with `run` and `ready` is a program of the project. It starts after `s
 
 Any other service is a plugin: `db: { plugin: ./tools/db.mjs }`, with its options beside it. It needs [an action](/docs/write-a-plugin/) `address`, which answers where the server is. It ends its server when its session closes or its stdin ends.
 
-Together with `machine`, only services with `run` and `ready` start yet.
+With `machine`, they run beside it, on the computer where you start the tests. What runs in the machine reaches their ports as if they were its own, also with the network off, and no other port of that computer. With `--on` and a machine, they do not start yet.
 
 ## What tests see
 
@@ -136,7 +136,7 @@ sandbox:
   machine: { plugin: container, image: "node:24" }
 ```
 
-The image is yours to choose, and needs `sh`, `tar` and `gzip`. The setup runs in it once and is kept, as for the machine, for the last five setups; `docker image ls everytest-kept` shows them. `processors`, `memory`, `processes` and `minutes` are as above. `network` is `on` or `off`: with `on`, tests reach all that your computer reaches. A container cannot hold `disk` and `may-leave`, so it refuses them. It keeps tests from your files, but shares the kernel with your computer. Code that means harm belongs in `vm`.
+The image is yours to choose, and needs `sh`, `tar` and `gzip`. The setup runs in it once and is kept, as for the machine, for the last five setups; `docker image ls everytest-kept` shows them. `processors`, `memory`, `processes` and `minutes` are as above. `network` is `on` or `off`: with `on`, tests reach all that your computer reaches. A container cannot hold `disk` and `may-leave`, so it refuses them. With `network: on` and Docker, they reach a [service](#services) straight; with `off`, EveryTest passes on each question, which takes longer. It keeps tests from your files, but shares the kernel with your computer. Code that means harm belongs in `vm`.
 
 `plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](/docs/write-a-connection/) that also has `sandbox` among its `kinds`.
 

@@ -136,6 +136,9 @@ test('two at once do not see each other', async ({ project, check }) => {
   const both = Promise.all([check(), check()]);
   await expect.poll(() => left().length, { timeout: 30_000 }).toBe(2);
   for (const { said } of await both) expect(said).toContain('1 passed');
+  const runs = project.runs();
+  expect(runs).toHaveLength(3);
+  for (const { events } of runs) expect(events[0]).toMatchObject({ root: project.directory, place: 'container' });
 });
 
 for (const signal of ['SIGINT', 'SIGKILL'] as const) {
@@ -151,6 +154,8 @@ for (const signal of ['SIGINT', 'SIGKILL'] as const) {
     running.kill(signal);
     await ended;
     await expect.poll(left, { timeout: 20_000 }).toEqual([]);
+    // What is there of it can be read.
+    for (const { events } of project.runs()) expect(events[0].event).toBe('run');
   });
 }
 

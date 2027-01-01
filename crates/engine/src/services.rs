@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -69,13 +70,31 @@ pub async fn start(
             started.map_err(|problem| Error::Setup(format!("the service `{}` did not start: {problem}", service.name)))
         });
     }
-    let (mut served, mut known) = (Vec::new(), Vec::new());
+    let (mut served, mut known) = (Vec::new(), ground.known.clone());
+    for (_, password) in known.iter().filter(|(name, value)| name.ends_with(".password}") && !value.is_empty()) {
+        console.mask().add(password);
+    }
     while let Some(started) = starting.join_next().await {
         let (plugin, places) = started.map_err(|error| Error::Setup(error.to_string()))??;
         served.push(plugin);
         known.extend(places);
     }
     Ok((served, known))
+}
+
+/// The same for tests that run elsewhere, which get to know it as [`Ground::known`].
+pub async fn start_beside(ground: &Ground, env: &HashMap<String, String>) -> Result<(Vec<Served>, Vec<(String, String)>)> {
+    start(ground, env, &Console::default()).await
+}
+
+/// The addresses of those that are only reached from this computer.
+pub fn places(known: &[(String, String)]) -> Vec<String> {
+    let of = |name: &str| known.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
+    let hosts = known.iter().filter_map(|(name, host)| Some((name.strip_suffix(".host}")?, host)));
+    let near = hosts.filter(|(_, host)| {
+        *host == "localhost" || host.trim_matches(['[', ']']).parse().is_ok_and(|address: IpAddr| address.is_loopback())
+    });
+    near.filter_map(|(name, host)| Some(format!("{host}:{}", of(&format!("{name}.port}}"))?))).collect()
 }
 
 async fn serve(
@@ -138,7 +157,7 @@ fn parts(address: &str) -> Vec<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parts;
+    use super::{parts, places};
 
     #[test]
     fn takes_an_address_apart() {
@@ -146,5 +165,17 @@ mod tests {
         let postgres = "postgres://owner:word@127.0.0.1:5499/shop";
         assert_eq!(values(postgres), [postgres, "127.0.0.1", "5499", "owner", "word", "shop"]);
         assert_eq!(values("127.0.0.1:9092"), ["127.0.0.1:9092", "127.0.0.1", "9092", "", "", ""]);
+    }
+
+    #[test]
+    fn names_those_that_only_this_computer_reaches() {
+        let known = |address: &str| {
+            let parts = parts(address).into_iter();
+            parts.map(|(part, value)| (format!("{{db.{part}}}"), value)).collect::<Vec<_>>()
+        };
+        for host in ["127.0.0.1", "localhost", "[::1]"] {
+            assert_eq!(places(&known(&format!("postgres://owner:word@{host}:5499/shop"))), [format!("{host}:5499")]);
+        }
+        assert!(places(&known("postgres://owner:word@db.example.com:5432/shop")).is_empty());
     }
 }

@@ -50,6 +50,8 @@ next, and each answer shows what is there now. Then put the steps that worked in
 only one test ran, and took a second or more to get to the failing step, it waits there and the same call carries on \
 from it. Once the rest passes, that call also runs the whole test from the start: only such a run proves a fix. \
 `from_start` skips the carrying on.
+- run_tests may answer before the run is over, when every test in it seems stuck. That is a hint, not a failure: mend what is \
+plainly wrong, or wait for the end with `go_on`.
 - Before you repair a test, ask failure, with `why`, what broke it. Then decide whether the app or the test is wrong. If the \
 app is, leave the test as it is and report the bug. Do not loosen a check just to make it pass.
 - After a repair, call prove. If it is refused, take the repair back or do it better; if it needs a person, ask one.

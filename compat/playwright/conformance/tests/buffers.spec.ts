@@ -1,8 +1,18 @@
 import { Buffer as NodeBuffer } from 'node:buffer';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { runInThisContext } from 'node:vm';
 import { expect, test } from '@playwright/test';
+
+// A file that Node has to go on with begins anew there, and nothing else in the results tells.
+const log = () => join(test.info().project.outputDir, 'buffers-starts.txt');
+
+test.beforeAll(() => {
+  mkdirSync(test.info().project.outputDir, { recursive: true });
+  appendFileSync(log(), 'start ');
+});
 
 const inNode = (source: string) => runInThisContext(source);
 const fill = inNode('(buffer, value) => { buffer.fill(value); }') as (buffer: Buffer, value: number) => void;
@@ -90,4 +100,8 @@ test('a server of the test makes buffers of ArrayBuffers too', async ({ request 
   const { port } = server.address() as AddressInfo;
   expect(await (await request.get(`http://127.0.0.1:${port}/`)).text()).toBe('from the server');
   server.close();
+});
+
+test('none of this made Node begin anew', () => {
+  expect(readFileSync(log(), 'utf8')).toBe('start ');
 });

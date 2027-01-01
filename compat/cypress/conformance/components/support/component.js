@@ -4,6 +4,16 @@ import './commands';
 window.order ??= [];
 window.order.push('support');
 
+// Who waits for an answer, and in which order they are told. Installed `mount` functions rely on it.
+const events = [];
+for (const name of ['test:before:run', 'test:before:run:async', 'test:before:after:run:async', 'test:after:run']) {
+  Cypress.on(name, (attributes, test) => {
+    events.push([name, attributes?.title, attributes?.state ?? null, test?.title ?? null]);
+    if (name.endsWith(':async')) return new Promise((done) => setTimeout(done, 20)).then(() => void events.push([`${name} is over`]));
+  });
+}
+window.events = events;
+
 let facts = [];
 globalThis.note = (name, value) => facts.push([name, value === undefined ? '(undefined)' : JSON.parse(JSON.stringify(value))]);
 globalThis.failsWith = (...parts) => {

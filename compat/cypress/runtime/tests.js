@@ -486,6 +486,7 @@ class Run {
       applySettings(settingsOf(test));
       await isolate(test);
       tell('test:before:run', attributesOf(test), test);
+      await Promise.all(tell('test:before:run:async', attributesOf(test), test));
       if (!attempt) tellReporter('test', { test });
       let blamed = null;
       const errors = [];
@@ -544,6 +545,7 @@ class Run {
       [test.err] = errors;
       test.duration = pristine.now() - began;
       if (!isHeld) await endOfTest(test, errors);
+      await Promise.all(tell('test:before:after:run:async', attributesOf(test), test));
       tell('test:after:run', { ...attributesOf(test), state: test.state, err: test.err, duration: test.duration }, test);
       attempts.push(test.state);
       if (errors.length && attempt < retriesOf(test)) {

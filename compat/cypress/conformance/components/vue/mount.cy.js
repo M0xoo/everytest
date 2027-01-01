@@ -48,7 +48,7 @@ describe('mount', () => {
   it('takes what is global', () => {
     const Uses = { render() { return h('p', [this.$said, h(this.$.appContext.components.Inner)]); } };
     cy.mount(Uses, { global: { mocks: { $said: 'said ' }, components: { Inner: { render: () => h('i', 'inner') } }, plugins: [{ install: () => window.order.push('plugin') }] } });
-    cy.get('p').should('have.text', 'said inner').then(() => note('order', orderSince(-1)));
+    cy.get('[data-cy-root] p').should('have.text', 'said inner').then(() => note('order', orderSince(-1)));
   });
 
   it('takes a node', () => {

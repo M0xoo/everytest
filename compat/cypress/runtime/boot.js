@@ -2,7 +2,7 @@
 
 const given = window.__everytest_given;
 Object.assign(config, { values: given.config, files: given.files, major: given.major, browser: given.browser });
-Object.assign(Cypress, { version: given.version, spec: given.spec, browser: given.browser, platform: given.platform, arch: given.arch, testingType: 'e2e' });
+Object.assign(Cypress, { version: given.version, spec: given.spec, browser: given.browser, platform: given.platform, arch: given.arch, testingType: component ? 'component' : 'e2e' });
 
 /** What was done before the tests moved to another origin. */
 const resumed = {
@@ -84,7 +84,7 @@ window.__everytest_run = async (chosen) => {
     if (setting('screenshotOnRunFailure') !== false) await call('failed', { titles: ['An uncaught error was detected outside of a test'], attempt: 0, hasPicture: true }).catch(() => {});
     return say('broken', { errors: loadErrors.map((error) => told(fromTest(error, false))) });
   }
-  page.renew();
+  if (!component) page.renew();
   tell('run:start');
   try {
     await new Run(new Set(chosen), report).all();

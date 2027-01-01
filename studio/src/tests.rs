@@ -1113,7 +1113,8 @@ fn recording() -> (Runtime<State>, PathBuf) {
         "areas": [[0, 0, 400, 800], [20, 100, 80, 40], [120, 100, 80, 40]], "similar": [], "similar_areas": [] });
     let began = json!({ "event": "began", "test": "r", "attempt": 0, "carries_on": false, "at": 5, "worker": 0 });
     let step = json!({ "event": "step_began", "test": "r", "step": 1, "parent": 0, "title": "", "kind": "call", "start": 1, "file": "r.ts", "line": 3 });
-    let ended = |error: Value| json!({ "event": "step_ended", "test": "r", "step": 1, "duration": 31, "error": error, "kept": false });
+    let ended =
+        |error: Value| json!({ "event": "step_ended", "test": "r", "step": 1, "duration": 31, "error": error, "kept": false });
     let screen = json!({ "event": "screen", "test": "r", "at": 32, "shows": { "picture": picture } });
     let seen = json!({ "event": "seen", "test": "r", "view": seen });
     let finished = json!({ "event": "finished", "passed": false, "duration": 50, "problem": null });

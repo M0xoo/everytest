@@ -553,10 +553,16 @@ fn lines(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
                     paint.faint,
                 ))))
                 .child(
-                    coloured(paint, code, colours.first().map_or(&[], |line| &line[..]), if took.is_some() { 1.0 } else { 0.5 }, None)
-                        .w(wide - 40.0 - 60.0)
-                        .shrink()
-                        .wrap(),
+                    coloured(
+                        paint,
+                        code,
+                        colours.first().map_or(&[], |line| &line[..]),
+                        if took.is_some() { 1.0 } else { 0.5 },
+                        None,
+                    )
+                    .w(wide - 40.0 - 60.0)
+                    .shrink()
+                    .wrap(),
                 )
                 .child(row().w(60.0).shrink().pr(14.0).justify_end().child(label(
                     took.map_or_else(String::new, words::time),
@@ -638,9 +644,19 @@ pub fn marks(paint: Paint, recording: &Recording, seen: &Seen, screen: El, w: f3
                 .child(label(line, SMALL.mono(), paint.ink)),
         );
     };
+    // Above the element where there is no room below.
+    let below = top + high + 8.0;
+    let panel_top = if below + 130.0 > size[1] as f32 * scale { (top - 138.0).max(0.0) } else { below };
     let panel = |wide: f32| {
         let place = left.min(w - wide).max(0.0);
-        col().w(wide).radius(8.0).padding(6.0).fill(paint.panel).border(1.0, paint.line).shadow(12.0, 32.0, paint.shade).absolute(place, top + high + 8.0)
+        col()
+            .w(wide)
+            .radius(8.0)
+            .padding(6.0)
+            .fill(paint.panel)
+            .border(1.0, paint.line)
+            .shadow(12.0, 32.0, paint.shade)
+            .absolute(place, panel_top)
     };
     let field = |name: &'static str, hint: &'static str| {
         row().h(30.0).w_full().px(8.0).center_y().child(
@@ -729,15 +745,22 @@ fn item(paint: Paint, key: &str, name: String, on: impl Fn(&mut State, &mut Tx) 
 
 /// The way in, above the tests.
 pub fn entry(paint: Paint) -> El {
-    press("record", "Record a test", |state, _| state.record()).h(28.0).mx(8.0).px(8.0).shrink().radius(6.0).hover_fill(paint.up).child(
-        row()
-            .h(28.0)
-            .gap(8.0)
-            .center_y()
-            .a11y_hidden()
-            .child(icon(Icon::Record, paint.soft))
-            .child(text("Record a test").font(BODY).color(paint.soft)),
-    )
+    press("record", "Record a test", |state, _| state.record())
+        .h(28.0)
+        .mx(8.0)
+        .px(8.0)
+        .shrink()
+        .radius(6.0)
+        .hover_fill(paint.up)
+        .child(
+            row()
+                .h(28.0)
+                .gap(8.0)
+                .center_y()
+                .a11y_hidden()
+                .child(icon(Icon::Record, paint.soft))
+                .child(text("Record a test").font(BODY).color(paint.soft)),
+        )
 }
 
 #[cfg(test)]

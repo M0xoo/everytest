@@ -148,7 +148,9 @@ pub fn icon(icon: Icon, color: Color) -> El {
         Icon::Round => lines(&["M13 7A5.2 5.2 0 0 0 3.6 5.2M3 9A5.2 5.2 0 0 0 12.4 10.8", "M3.4 2.6V5.4H6.2M12.6 13.4V10.6H9.8"]),
         Icon::Tests => lines(&["M3 3H6.6V6.6H3Z", "M9.4 3H13V6.6H9.4Z", "M3 9.4H6.6V13H3Z", "M9.4 9.4H13V13H9.4Z"]),
         Icon::Clock => lines(&["M13.4 8A5.4 5.4 0 1 1 2.6 8A5.4 5.4 0 1 1 13.4 8Z", "M8 5V8.2L10 9.6"]),
-        Icon::Record => lines(&["M13.4 8A5.4 5.4 0 1 1 2.6 8A5.4 5.4 0 1 1 13.4 8Z", "M9.6 8A1.6 1.6 0 1 1 6.4 8A1.6 1.6 0 1 1 9.6 8Z"]),
+        Icon::Record => {
+            lines(&["M13.4 8A5.4 5.4 0 1 1 2.6 8A5.4 5.4 0 1 1 13.4 8Z", "M9.6 8A1.6 1.6 0 1 1 6.4 8A1.6 1.6 0 1 1 9.6 8Z"])
+        }
         Icon::Pause => lines(&["M5.8 4V12M10.2 4V12"]),
         Icon::List => lines(&["M2.8 4.2H3.2M2.8 8H3.2M2.8 11.8H3.2", "M6 4.2H13.4M6 8H13.4M6 11.8H13.4"]),
         Icon::Folder => lines(&[

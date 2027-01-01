@@ -25,7 +25,7 @@ function between(ratios) {
 }
 const STEPS = readdirSync(builds).sort();
 const ROWS = [['1 test', 1, 0], ['8 tests, 4 at once', 1, 4], ['200 tests, 1 at once', 25, 1], ['1000 tests, 4 at once', 125, 4]];
-const cases = ROWS.flatMap(([row, copies, j]) => STEPS.map((step) => [step, row, `playwright-${copies}`, join(builds, step, 'everytest'), ['check', '--no-session', ...(j ? ['-j', String(j)] : ['-g', 'answers in JSON'])]]));
+const cases = ROWS.flatMap(([row, copies, j]) => STEPS.map((step) => [step, row, `playwright-${copies}`, join(builds, step, 'everytest'), ['check', '--no-session', ...(step.endsWith('not-kept') ? ['--record', 'false'] : []), ...(j ? ['-j', String(j)] : ['-g', 'answers in JSON'])]]));
 const server = spawn('node', [join(suites, 'server.mjs')], { env, stdio: 'ignore' });
 await new Promise((done) => setTimeout(done, 700));
 const seen = new Map();

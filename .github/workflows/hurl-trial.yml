@@ -1,8 +1,7 @@
-name: Which changes made the API tests slower
-# Every merge that touches the program in the three steps that cost the most, measured in turns on one machine.
+name: What keeping a run costs
 on:
   push:
-    branches: [hurl-trial]
+    branches: [record-trial]
 permissions:
   contents: read
 jobs:
@@ -10,30 +9,25 @@ jobs:
     strategy:
       matrix:
         include:
-          - { part: 1, builds: 00-e84bf7a1c 01-88c4baa3e 02-2602a357d 03-b34d0de8e }
-          - { part: 2, builds: 04-94ec810f7 05-5ce4dd3d6 06-5a82c1ed4 07-627b62e03 }
-          - { part: 3, builds: 08-93f56b71d 09-76083af19 10-23e83e66f 11-abdc04708 }
-          - { part: 4, builds: 12-053031cb1 13-ed111d24a 14-9f19c578a 15-144750936 }
+          - { name: december, ref: 540f1ad4 }
+          - { name: main, ref: 93123d138 }
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - run: |
-          for build in $BUILDS; do
-            git checkout -q "${build#*-}"; git log -1 --format='%h %s'
-            cargo build --release --locked -p everytest
-            mkdir -p "$RUNNER_TEMP/builds/$build"; cp target/release/everytest "$RUNNER_TEMP/builds/$build/"
-          done
-          sha256sum "$RUNNER_TEMP"/builds/*/everytest
+          git checkout -q ${{ matrix.ref }}; git log -1 --format='%H %s'
+          cargo build --release --locked -p everytest
         env:
-          BUILDS: ${{ matrix.builds }}
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: part-${{ matrix.part }}
-          path: ${{ runner.temp }}/builds
+          name: ${{ matrix.name }}
+          path: target/release/everytest
           retention-days: 14
   measure:
     needs: build
@@ -52,10 +46,28 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: builds
-          merge-multiple: true
+          path: built
       - run: |
-          chmod +x builds/*/everytest
+          for name in december main; do strip -o "$name" "built/$name/everytest"; done
+          mkdir -p builds/0-december builds/1-main builds/2-main-not-kept builds/3-main-again
+          cp december builds/0-december/everytest
+          for at in 1-main 2-main-not-kept 3-main-again; do cp main "builds/$at/everytest"; done
+          chmod +x builds/*/everytest built/*/everytest
           lscpu | grep 'Model name'
           node bench/trial/ladder.mjs builds | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -qy "linux-tools-$(uname -r)" > /dev/null
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          node bench/suites/api/server.mjs & sleep 1
+          unset CI GITHUB_ACTIONS
+          main="$PWD/built/main/everytest"; december="$PWD/built/december/everytest"
+          cd playwright-125
+          for which in "$main check" "$main check --record false" "$december check"; do
+            echo "==== $which"
+            perf record -q -F 4999 -g -o /tmp/perf -- sh -c "for i in 1 2 3 4 5 6 7 8; do $which --no-session -j 4 > /dev/null; done"
+            perf report -i /tmp/perf --no-children --sort comm,symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 60 { print substr($0, 1, 170) }'
+            echo "---- with what it calls"; perf report -i /tmp/perf --children --sort symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 160 { print substr($0, 1, 200) }'
+          done
+        env:
+          EFFECTS: ${{ github.workspace }}/fx

@@ -83,6 +83,8 @@ struct Helper {
     next: Cell<u64>,
     /// How often Node was given something to do. Until the next time, nothing changes there.
     turn: Cell<u64>,
+    /// Whether Node does nothing until it is asked again.
+    is_still: Cell<bool>,
     waiting: RefCell<HashMap<u64, oneshot::Sender<Json>>>,
     /// Nothing more will come from Node.
     is_gone: Cell<bool>,
@@ -113,15 +115,38 @@ pub struct Remote {
     /// How often the helper told of it. It is kept there until all of them are taken back.
     received: Cell<u64>,
     part: RefCell<Option<Part>>,
+    /// How many numbers an array has, and the turn of the helper that is from.
+    length: RefCell<Option<(u64, Value)>>,
+    /// What `Number(…)` makes of it, if that never changes.
+    number: Cell<Option<f64>>,
 }
 
 /// Some numbers of an array, as they are in one turn of the helper.
 struct Part {
     turn: u64,
-    /// Of the whole array.
-    length: Value,
     from: usize,
-    items: Vec<Value>,
+    items: Items,
+}
+
+enum Items {
+    Bytes(Vec<u8>),
+    Values(Vec<Value>),
+}
+
+impl Items {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Values(values) => values.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<Value> {
+        match self {
+            Self::Bytes(bytes) => bytes.get(index).map(|byte| f64::from(*byte).into()),
+            Self::Values(values) => values.get(index).cloned(),
+        }
+    }
 }
 
 /// Arrays of numbers, whose items are asked for many at once.
@@ -273,6 +298,7 @@ impl Helper {
             outgoing,
             next: Cell::default(),
             turn: Cell::default(),
+            is_still: Cell::default(),
             waiting: RefCell::default(),
             is_gone: Cell::default(),
             remotes: RefCell::default(),
@@ -312,7 +338,12 @@ impl Helper {
             message["env"] = changed.into();
             *known = environment;
         }
-        self.turn.set(self.turn.get() + 1);
+        // To look at the numbers of one array changes none of another.
+        let only_looks = message["op"] == "part" && message.get("shared").is_none();
+        if !(only_looks && self.is_still.get()) {
+            self.is_still.set(false);
+            self.turn.set(self.turn.get() + 1);
+        }
         self.outgoing.send(message).map_err(|_| Stop::error("the helper in Node is gone"))
     }
 
@@ -356,7 +387,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "content" | "get" | "list" | "number" | "part" | "text");
+        let is_read = matches!(operation, "content" | "count" | "get" | "list" | "number" | "part" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -491,6 +522,8 @@ impl Helper {
             is_error: false,
             is_pending: false,
             part: RefCell::default(),
+            length: RefCell::default(),
+            number: Cell::default(),
         }));
         self.buffers.borrow_mut().insert(id, Rc::downgrade(buffer));
     }
@@ -540,6 +573,8 @@ impl Helper {
             is_error: holds("error"),
             is_pending: holds("thenable"),
             part: RefCell::default(),
+            length: RefCell::default(),
+            number: Cell::new(packed.get("number").and_then(Json::as_f64)),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
         Ok(Value::Host(remote))
@@ -590,6 +625,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
         }
         if let Some(call) = message["reply"].as_u64() {
             let stands_still = message["stands_still"] == true;
+            helper.is_still.set(stands_still);
             if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
                 let _ = waiting.send(message);
             }
@@ -600,6 +636,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
             let asked = helper.next.get();
             tokio::task::spawn_local(async move {
                 if helper.next.get() == asked {
+                    helper.is_still.set(false);
                     helper.turn.set(helper.turn.get() + 1);
                     let _ = helper.outgoing.send(json!({ "go_on": true }));
                 }
@@ -666,7 +703,7 @@ impl Remote {
 
     pub async fn member(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
         let helper = self.helper()?;
-        if TYPED_ARRAYS.contains(&&*self.kind) {
+        if self.has_numbers() {
             let index = builtins::index(&name.into());
             if let Some(found) = self.known(helper.turn.get(), name, index) {
                 return Ok(found);
@@ -674,38 +711,67 @@ impl Remote {
             if let Some(index) = index {
                 return self.item(world, &helper, index).await;
             }
+            if name == "length" {
+                self.look(world, &helper, 0, 0).await?;
+                return Ok(self.length.borrow().as_ref().map(|(_, length)| length.clone()).unwrap_or_default());
+            }
         }
         helper.ask(world, "get", json!({ "id": self.id, "name": name })).await
     }
 
+    /// Whether it is an array of numbers.
+    pub fn has_numbers(&self) -> bool {
+        TYPED_ARRAYS.contains(&&*self.kind)
+    }
+
+    /// What `member` answers, if that takes no question to Node.
+    pub fn at_hand(&self, name: &str, index: Option<usize>) -> Option<Value> {
+        self.known(self.helper.upgrade()?.turn.get(), name, index)
+    }
+
     /// An item or the length, if it came along with another item and Node did nothing since.
     fn known(&self, turn: u64, name: &str, index: Option<usize>) -> Option<Value> {
+        if name == "length" {
+            return self.length.borrow().as_ref().filter(|(then, _)| *then == turn).map(|(_, length)| length.clone());
+        }
         let part = self.part.borrow();
         let part = part.as_ref().filter(|part| part.turn == turn)?;
-        if name == "length" {
-            return Some(part.length.clone());
-        }
-        part.items.get(index?.checked_sub(part.from)?).cloned()
+        part.items.get(index?.checked_sub(part.from)?)
     }
 
     /// An item, for which those after it come along: a loop over a picture reads millions.
     async fn item(&self, world: &Rc<World>, helper: &Rc<Helper>, index: usize) -> Flow<Value> {
-        const COUNT: usize = 1024;
-        // How often it has to ask depends on what else goes on.
-        helper.cannot_repeat(world);
-        let turn = helper.turn.get() + 1;
-        let found = helper.ask(world, "part", json!({ "id": self.id, "from": index, "count": COUNT })).await?;
-        let Value::List(found) = found else { return Ok(Value::Undefined) };
-        let (length, items) = match &found.borrow()[..] {
-            [length, items @ ..] => (length.clone(), items.to_vec()),
-            [] => return Ok(Value::Undefined),
-        };
-        let item = items.first().cloned().unwrap_or_default();
-        *self.part.borrow_mut() = Some(Part { turn, length, from: index, items });
+        const FEWEST: usize = 1 << 10;
+        const MOST: usize = 1 << 18;
+        // Who walks on behind the last ones gets more each time.
+        let count = self.part.borrow().as_ref().map_or(FEWEST, |part| match index.checked_sub(part.from + part.items.len()) {
+            Some(0..FEWEST) => (part.items.len() * 4).clamp(FEWEST, MOST),
+            _ => FEWEST,
+        });
+        let (turn, items) = self.look(world, helper, index, count).await?;
+        let item = items.get(0).unwrap_or_default();
+        *self.part.borrow_mut() = Some(Part { turn, from: index, items });
         Ok(item)
     }
 
+    /// Some numbers of an array, and the turn of the helper they are from. Its length comes along.
+    async fn look(&self, world: &Rc<World>, helper: &Rc<Helper>, from: usize, count: usize) -> Flow<(u64, Items)> {
+        // How often it has to ask depends on what else goes on.
+        helper.cannot_repeat(world);
+        let turn = helper.turn.get() + u64::from(!helper.is_still.get());
+        let found = helper.ask(world, "part", json!({ "id": self.id, "from": from, "count": count })).await?;
+        let Value::List(found) = found else { return Ok((turn, Items::Values(Vec::new()))) };
+        let (length, items) = match &found.borrow()[..] {
+            [length, Value::Text(bytes)] => (length.clone(), Items::Bytes(web::from_base64(bytes))),
+            [length, items @ ..] => (length.clone(), Items::Values(items.to_vec())),
+            [] => (Value::Undefined, Items::Values(Vec::new())),
+        };
+        *self.length.borrow_mut() = Some((turn, length));
+        Ok((turn, items))
+    }
+
     pub async fn set(&self, world: &Rc<World>, name: &str, value: &Value) -> Flow<()> {
+        self.number.set(None);
         let helper = self.helper()?;
         let value = helper.pack(value)?;
         helper.ask(world, "set", json!({ "id": self.id, "name": name, "value": value })).await.map(drop)
@@ -783,9 +849,22 @@ pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
 /// The number that a value stands for, as `Number(…)` makes it.
 pub async fn number(world: &Rc<World>, value: &Value) -> Flow<f64> {
     match value.as_host::<Remote>() {
-        Some(remote) => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        Some(remote) => match remote.number.get() {
+            Some(number) => Ok(number),
+            None => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        },
         None => Ok(super::builtins::to_number(value)),
     }
+}
+
+/// Runs a function that only looks at its arguments in Node, and answers what it returns if that is a plain value.
+pub async fn count(world: &Rc<World>, code: &str, arguments: &[Value]) -> Flow<Option<Value>> {
+    let helper = world.bridge.helper(world).await?;
+    let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
+    let Value::List(answer) = helper.ask(world, "count", json!({ "code": code, "args": arguments })).await? else {
+        return Ok(None);
+    };
+    Ok(answer.borrow().first().cloned())
 }
 
 /// Waits for a value that is still to come, wherever that is.

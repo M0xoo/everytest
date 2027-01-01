@@ -9,6 +9,7 @@ mod builtins;
 mod cdp;
 mod clock;
 mod config;
+mod counting;
 mod coverage;
 mod date;
 mod declare;

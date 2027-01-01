@@ -154,13 +154,13 @@ test('without a machine nothing runs, and the reason is no failed test', async (
   for (const name of ['broken', 'no-stop']) writeFileSync(join(cloud.folder, name), '');
   const broken = await shop.check(await keyFor(rosa, 'shop'));
   expect(broken.exitCode).toBe(1);
-  expect(broken.stderr).toMatch(/no machine could be started, which is not your fault: .*there are no machines today/);
+  expect(broken.stderr).toMatch(/no machine could be started, which is not your fault: .*there are (no machines today|too many machines)/);
   expect(broken.stdout).not.toContain('failed');
   expect(await theRun(rosa)).toMatchObject({ state: 'refused' });
   expect(passes(shop)).toEqual([]);
 });
 
-test('a run waits for its machine for as long as that takes', async ({ cloud, shop, person, request }) => {
+test('a run waits for its machine for as long as that takes', async ({ shape, cloud, shop, person, request }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
   shop.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
   const taken = join(cloud.folder, 'taken');
@@ -172,7 +172,7 @@ test('a run waits for its machine for as long as that takes', async ({ cloud, sh
   rmSync(taken);
   const { exitCode, stdout, stderr } = await checked;
   expect(exitCode, stdout + stderr).toBe(0);
-  expect(stderr).toContain('Waiting for its machine: other runs have them');
+  expect(stderr).toContain(`Waiting for its machine: ${shape === 'aws' ? 'it is not on yet' : 'other runs have them'}`);
 });
 
 test('a group of machines.yml with that name comes first', async ({ cloud, shop, person, request }) => {

@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use super::{
-    display::{Button, Display, Window},
+    display::{Button, Display, SIZE, Window},
     home::Home,
     keys::Key,
     look::{Look, Meant, around},
@@ -22,7 +22,10 @@ use super::{
     picture,
     process::Process,
 };
-use crate::start::Start;
+use crate::{
+    film::{Camera, Picture},
+    start::Start,
+};
 
 /// How long an app may take until it shows a window.
 const STARTS_WITHIN: Duration = Duration::from_secs(30);
@@ -112,6 +115,15 @@ impl App {
     pub async fn set_clipboard(&self, text: &str) -> Result<()> {
         let text = text.to_owned();
         self.on_display(move |display| display.set_clipboard(text)).await
+    }
+
+    /// Films the whole display, which is there for this app only.
+    pub fn camera(&self) -> Camera {
+        let display = self.home.display.clone();
+        Box::new(move || {
+            let (width, height) = (SIZE.0.into(), SIZE.1.into());
+            Ok(Picture { width, height, colors: display.picture()? })
+        })
     }
 
     async fn on_display<T: Send + 'static>(&self, act: impl FnOnce(&Display) -> Result<T> + Send + 'static) -> Result<T> {

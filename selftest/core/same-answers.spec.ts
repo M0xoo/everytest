@@ -109,6 +109,40 @@ test('answers', () => {
   for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
 });`;
 
+const LANGUAGE = `import { test } from '@playwright/test';
+const answers: Record<string, unknown> = {};
+const thrown = (work: () => unknown) => {
+  try { return work(); } catch (error) { return 'threw ' + error.message; }
+};
+
+test('answers', () => {
+  let text: any = '1', known: any = '5';
+  answers['counts'] = [text++, text, --known, known];
+  const { 0: first, length, 7: none } = ['a', 'b'];
+  const [...{ 1: second }] = ['c', 'd'];
+  answers['places'] = [first, length, none, second];
+  const said: string[] = [];
+  const steps = (end: number) => ({
+    [Symbol.iterator]: () => ({ next: () => ({ done: end-- < 1, value: end }), return: () => { said.push('closed'); return {}; } }),
+  });
+  const [a, b] = steps(1);
+  const [c] = steps(3);
+  answers['closed'] = [a, b, c, said.length];
+  answers['error'] = [thrown(() => { const [x = (() => { throw new Error('no default'); })()] = []; }), thrown(() => { for (const one of steps(3)) throw new Error('mine'); }), said.length];
+  function* given(value: any = (() => { throw new Error('at once'); })()) { yield value; }
+  answers['generator'] = [thrown(() => { given(); return 'nothing'; }), [...given(4)]];
+  var seen = 'outside';
+  const scoped = (look = () => seen) => { var seen = 'inside'; return [look(), seen]; };
+  answers['defaults'] = scoped();
+  class Made { static get twice() { return (one: number) => one * 2; } }
+  answers['static'] = [Made.twice(4)];
+  function* inner() { yield 1; return 2; }
+  function* outer(): Generator<number> { const last: number = yield* inner(); yield last * 10; }
+  answers['yield all'] = [...outer()];
+  answers['big'] = [2n ** 53n + 1n > 2 ** 53, 2n ** 53n + 1n == (2 ** 53 as any), 5n == (5 as any), 5n < 5.5];
+  for (const [name, answer] of Object.entries(answers)) console.log('= ' + name + ' ' + JSON.stringify(answer, (_, one) => one === undefined ? 'undefined' : one));
+});`;
+
 const NAMED = `import { test } from '@playwright/test';
 const visit = (left: number): unknown => 'outside ' + left;
 const shops = () => {
@@ -237,6 +271,7 @@ for (const [title, spec, count] of [
   ['texts and lists are searched from where the test says', SPEC, 10],
   ['numbers, texts and patterns give the same answers', MORE, 10],
   ['a var is there in the whole function, and a method belongs to no object', WHOLE, 7],
+  ['taking apart, counting and generators', LANGUAGE, 9],
   ['labels, names of functions and this of classes', NAMED, 13],
 ] as const) {
   test(`${title}, in Rust as in Node`, async ({ project }) => {
@@ -246,6 +281,38 @@ for (const [title, spec, count] of [
     expect(await answers(project, 'native')).toEqual(node);
   });
 }
+
+const LEFT: Record<string, string> = {
+  'a constant': `const one = 1; one++; return [one];`,
+  'a constant in a loop': `const seen: number[] = []; for (const one of [1, 2]) { one += 1; seen.push(one); } return seen;`,
+  'a constant taken apart': `const one = 1; [one] = [5]; return [one];`,
+  'a constant by its name': `const one = 1; ({ one } = { one: 5 }); return [one];`,
+  'an object and a number': `return [({ valueOf: () => 1 } as any) == 1, new Date(5) == (5 as any)];`,
+  'a big number and a text': `return [5n == ('5' as any), 5n < ('6' as any)];`,
+};
+
+test('what Rust would answer differently, Node runs', async ({ project }) => {
+  const files = Object.entries(LEFT).map(([name, body], at) => [
+    `${at}.spec.ts`,
+    `import { test } from '@playwright/test';
+const answer = () => { ${body} };
+test('one', () => { let said; try { said = answer(); } catch (error) { said = [error.message]; } console.log('= ${name} ' + JSON.stringify(said)); });`,
+  ]);
+  project.write(Object.fromEntries(files));
+  const found = async (runtime: string) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { said, exitCode } = await project.check();
+    expect(exitCode, said).toBe(0);
+    if (!runtime) expect(said).toContain('a new value for a constant');
+    const lines = said.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('= '));
+    // What Node goes on with has said something in Rust before.
+    return Object.fromEntries(lines.map((line) => line.slice(2).split(/ (?=\[)/)));
+  };
+  const node = await found('node');
+  expect(Object.keys(node)).toHaveLength(files.length);
+  expect(node['a constant']).toBe('["Assignment to constant variable."]');
+  expect(await found('')).toEqual(node);
+});
 
 const TAGGED = `import { test } from 'everytest';
 test.describe('a group @in', { tag: '@slow', annotation: { type: 'issue', description: 'of the group' } }, () => {

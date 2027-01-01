@@ -154,14 +154,23 @@ mod tests {
 
     use super::*;
 
+    /// The app of the next test, which runs a copy of this program.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "it only ends when it is ended"]
+    fn sleeps() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn kills_only_what_runs_in_the_simulator() {
         let folder = env::temp_dir().join(format!("everytest-kill-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("PHONE")).unwrap();
         let app = folder.join("PHONE/app");
-        std::fs::copy("/bin/sleep", &app).unwrap();
-        let mut running = std::process::Command::new(&app).arg("60").spawn().unwrap();
+        std::fs::copy(env::current_exe().unwrap(), &app).unwrap();
+        let mut running =
+            std::process::Command::new(&app).args(["--exact", "simctl::tests::sleeps", "--ignored"]).spawn().unwrap();
         let pid = running.id().into();
         kill("OTHER", pid);
         std::thread::sleep(Duration::from_millis(100));

@@ -103,7 +103,8 @@ start)
   clear_old
   claim=$2:$3:$(($(date +%s) + $4))
   if ln -s "$claim" "$link" 2>/dev/null; then
-    nohup sh "$0" watch "$claim" >/dev/null 2>&1 </dev/null &
+    # `nohup` refuses to start anything on a Mac over SSH.
+    (trap '' HUP; exec sh "$0" watch "$claim") >/dev/null 2>&1 </dev/null &
   fi
   case $(claimed) in
   "$2:$3:"*)

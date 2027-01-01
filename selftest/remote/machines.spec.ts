@@ -52,12 +52,13 @@ const test = base.extend<{ rack: Rack }>({
           const message = JSON.parse(line);
           if (message.id === undefined) return void told.push(message);
           const { resolve, reject } = waiting.get(message.id)!;
-          message.error ? reject(Object.assign(new Error(message.error.message), message.error)) : resolve(message.result);
+          message.error ? reject(new Error(`${message.error.code}: ${message.error.message}`)) : resolve(message.result);
         });
         let last = 0;
         const ask = (method: string, more: object) => new Promise<any>((resolve, reject) => {
-          waiting.set(++last, { resolve, reject });
-          plugin.stdin!.write(`${JSON.stringify({ id: last, method, ...more })}\n`);
+          const id = ++last;
+          waiting.set(id, { resolve, reject });
+          plugin.stdin!.write(`${JSON.stringify({ id, method, ...more })}\n`);
         });
         const open = (options: object) => ask('open', { params: { directory: all, options: { hosts, ...options } } });
         const place = ask('hello', { params: { protocol: 1 } }).then(() => open({}));
@@ -99,7 +100,7 @@ test('a run finds nothing of the one before, and nothing of it goes on', async (
   expect(await server.call('start', run('first'))).toEqual({ is_on: true });
   const left = `${rack.home('one')}/still`;
   const begun = await server.on('first', `echo secret > ~/kept; mkdir ~/closed; touch ~/closed/x; chmod -w ~/closed
-    nohup perl -e 'while (1) { open F, ">>", "${left}"; print F "."; close F; select undef, undef, undef, 0.05 }' >/dev/null 2>&1 & echo "$HOME"`);
+    trap '' HUP; perl -e 'while (1) { open F, ">>", "${left}"; print F "."; close F; select undef, undef, undef, 0.05 }' >/dev/null 2>&1 & echo "$HOME"`);
   expect(begun).toEqual({ said: `${rack.home('one')}/everytest-run`, code: 0 });
   await expect.poll(() => existsSync(left)).toBe(true);
   await server.call('stop', { owner: 'server', name: 'first' });
@@ -111,6 +112,16 @@ test('a run finds nothing of the one before, and nothing of it goes on', async (
   expect(readdirSync(rack.home('one')).filter(name => name.includes('everytest'))).toEqual(['.everytest-machine.sh']);
   expect(await server.call('start', run('second'))).toEqual({ is_on: true });
   expect((await server.on('second', 'ls ~')).said).toBe('tmp');
+});
+
+test('a run that nobody stops ends when its time is over', async ({ rack }) => {
+  const server = rack.begin(['one']);
+  expect(await server.call('start', run('first', { seconds: 8 }))).toEqual({ is_on: true });
+  await server.on('first', "trap '' HUP; sleep 600 >/dev/null 2>&1 &");
+  const left = () => readdirSync(rack.home('one')).filter(name => name.includes('everytest'));
+  expect(left()).toContain('everytest-run');
+  // Nobody asks the computer for anything in the meantime.
+  await expect.poll(left).toEqual(['.everytest-machine.sh']);
 });
 
 test('a computer is only there for the run that has it', async ({ rack }) => {
@@ -149,8 +160,8 @@ test('runs that come at once get computers of their own', async ({ rack }) => {
 test('says what cannot be, and goes on without a computer that is off', async ({ rack }) => {
   const server = rack.begin(['nobody', 'one']);
   await expect(server.call('start', run('a', { wants: { system: 'windows' } }))).rejects.toThrow('nobody');
-  await expect(rack.begin(['one']).call('start', run('a', { wants: { system: 'windows' } }))).rejects.toMatchObject({ code: 'invalid' });
-  await expect(server.call('start', run('a; touch x'))).rejects.toMatchObject({ code: 'invalid' });
+  await expect(rack.begin(['one']).call('start', run('a', { wants: { system: 'windows' } }))).rejects.toThrow('invalid: ');
+  await expect(server.call('start', run('a; touch x'))).rejects.toThrow('invalid: ');
   const { memory } = await server.call('offer');
   expect(memory).toBeGreaterThan(1);
   expect(await server.call('start', run('a', { wants: { memory: 1 } }))).toEqual({ is_on: true });
@@ -169,6 +180,8 @@ import { homedir } from 'node:os';
 test('is there', () => console.log('at ' + homedir()));
 test('adds up', () => expect(1 + 1).toBe(3));
 `);
+    // The folder of results is one that git ignores, and what git ignores is not sent.
+    await terminal.exec(['git', 'init', '-q'], { cwd: project });
     const env = { ...rack.env, HOME: info.outputPath('home'), EVERYTEST_SERVER: address, EVERYTEST_KEY: server.key };
     mkdirSync(env.HOME);
     const { stdout, stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: project, env });

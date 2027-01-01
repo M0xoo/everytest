@@ -77,6 +77,8 @@ test('is alone', async () => {
   expect([...seen]).toEqual(['${name}']);
 });
 `);
+      // The folder of results is one that git ignores, and what git ignores is not sent.
+      await terminal.exec(['git', 'init', '-q'], { cwd: project });
       const { stdout, stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: project, env: { ...env, EVERYTEST_SERVER: address, EVERYTEST_KEY: server.key } });
       return { said: stdout + stderr, exitCode };
     };

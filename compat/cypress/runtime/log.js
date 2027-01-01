@@ -166,12 +166,14 @@ const logCommand = (command, next) => {
   const about = {
     name, message: messageFor(command), type: typeFor(command), instrument: 'command', event: false, hidden: false, chainerId: command.chain, url: page.window?.location.href ?? '',
     timeout: command.extra.timeout ?? setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'), wallClockStartedAt: begun.toJSON(), createdAtTimestamp: begun.getTime(),
-    testId: state.test?.id, testCurrentRetry: state.test?._currentRetry ?? 0, updatedAtTimestamp: begun.getTime(), renderProps: () => ({}), consoleProps: () => ({ name, type: 'command', props: {} }),
+    ...(name === 'wait' && typeof args[0] !== 'number' && { aliasType: 'route' }),
+    testId: state.test && attributesOf(state.test).id, testCurrentRetry: state.test?.attempt ?? 0, updatedAtTimestamp: begun.getTime(), renderProps: () => ({}), consoleProps: () => ({ name, type: 'command', props: {} }),
   };
   const before = about.type === 'child' && !definition.isQuery && !command.isFirst ? subjectOf(chainOf(command.chain)) : null;
   const elements = isElements(before) ? $(before).toArray() : [];
   const isEach = PRESSES.includes(name) && args.some((one) => isOptions(one) && one.multiple);
-  const logs = (isEach ? elements : [null]).map(() => logged({ ...about, ...(elements.length && { numElements: isEach ? 1 : elements.length }) }));
+  const isSaid = elements.length === 1 || isEach || !PRESSES.includes(name);
+  const logs = (isEach ? elements : [elements]).map((one) => logged({ ...about, ...(elements.length && isSaid && { numElements: isEach ? 1 : elements.length, visible: isSeen($(one)) }) }));
   if (name === 'within') groups.push(logs[0]);
   return {
     passed() {

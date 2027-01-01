@@ -37,11 +37,21 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME_17_X64/bin:$PATH"
           pip install --quiet --break-system-packages pyyaml==6.0.3
           compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
-          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+          check() {
+            python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
+              --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$1" --only "$2"
+          }
+          for round in 1 2 3; do echo "ROUND $round"; check "$PWD/target/release/everytest" film-ends || true; done
+          echo "WITHOUT THE PAUSE"
+          sed -i '/await pause(100);/d' crates/engine/src/native/maestro.ts
+          ! grep -n 'pause(100)' crates/engine/src/native/maestro.ts
+          cargo build --release --locked
+          check "$PWD/target/release/everytest" 'waits-for-' || true
+          grep -rlE 'Unknown error|Exception' ~/.maestro/tests --include=maestro.log || true
+          mkdir logs && cp -r ~/.maestro/tests logs/
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: effects-android
-          path: effects.json
+          name: maestro-logs
+          path: logs

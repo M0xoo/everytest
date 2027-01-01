@@ -1,7 +1,7 @@
-name: The record of a run, before and after
+name: What a worker is busy with, before and after
 on:
   push:
-    branches: [record-trial]
+    branches: [busy-trial]
 permissions:
   contents: read
 jobs:
@@ -10,7 +10,9 @@ jobs:
       matrix:
         include:
           - { name: main, ref: 93123d138 }
-          - { name: together, ref: record-together }
+          - { name: busy, ref: busy-in-place }
+          - { name: both, ref: busy-in-place, with: origin/record-together }
+          - { name: december, ref: 540f1ad4 }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -20,6 +22,7 @@ jobs:
           fetch-depth: 0
       - run: |
           git checkout -q "$(git rev-parse --verify -q origin/${{ matrix.ref }} || echo ${{ matrix.ref }})"; git log -1 --format='%H %s'
+          ${{ matrix.with && format('git -c user.name=trial -c user.email=trial@users.noreply.github.com merge -q --no-edit {0}', matrix.with) || '' }}
           cargo build --release --locked -p everytest
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -48,25 +51,9 @@ jobs:
         with:
           path: built
       - run: |
-          mkdir -p builds/0-main builds/1-together builds/2-main-not-kept builds/3-together-not-kept
-          for at in 0-main 2-main-not-kept; do strip -o "builds/$at/everytest" built/main/everytest; done
-          for at in 1-together 3-together-not-kept; do strip -o "builds/$at/everytest" built/together/everytest; done
-          chmod +x builds/*/everytest built/*/everytest
+          at=0
+          for name in main busy both december; do mkdir -p "builds/$at-$name"; strip -o "builds/$at-$name/everytest" "built/$name/everytest"; at=$((at + 1)); done
+          chmod +x builds/*/everytest
           lscpu | grep 'Model name'
           node bench/trial/ladder.mjs builds | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -qy "linux-tools-$(uname -r)" > /dev/null
-          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          node bench/suites/api/server.mjs & sleep 1
-          unset CI GITHUB_ACTIONS
-          main="$PWD/built/main/everytest"; together="$PWD/built/together/everytest"
-          cd playwright-125
-          for which in "$together check" "$together check --record false"; do
-            echo "==== $which"
-            perf record -q -F 4999 -g -o /tmp/perf -- sh -c "for i in 1 2 3 4 5 6 7 8; do $which --no-session -j 4 > /dev/null; done"
-            perf report -i /tmp/perf --no-children --sort comm,symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 60 { print substr($0, 1, 170) }'
-            echo "---- with what it calls"; perf report -i /tmp/perf --children --sort symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 160 { print substr($0, 1, 200) }'
-          done
-        env:
-          EFFECTS: ${{ github.workspace }}/fx

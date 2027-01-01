@@ -36,7 +36,7 @@ const test = base.extend<{ begin: (text: string) => { child: ChildProcess; said:
 });
 
 /** What the cloud knows of a run, asked by this job. */
-async function known(id: string): Promise<{ state: string; why?: string; done: number }> {
+async function known(id: string): Promise<{ state: string; why?: string; tests: number; done: number }> {
   const proof = await fetch(`${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${encodeURIComponent(cloud)}`, { headers: { authorization: `Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
   const { value: token } = await proof.json();
   const job = await fetch(`${cloud}/v1/jobs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, project: CLOUD_PROJECT }) });
@@ -80,7 +80,8 @@ test('a run goes on when the computer that started it is gone', async ({ begin }
   test.setTimeout(240_000);
   const run = begin(waits(40));
   const id = await run.id();
-  await expect.poll(async () => (await known(id)).state, { timeout: 90_000, intervals: [2000] }).toBe('running');
+  // A run has a machine a moment before its tests begin there.
+  await expect.poll(async () => (await known(id)).tests, { timeout: 90_000, intervals: [2000] }).toBe(1);
   run.child.kill('SIGKILL');
   await expect.poll(async () => (await known(id)).state, { timeout: 120_000, intervals: [3000] }).toBe('passed');
 });

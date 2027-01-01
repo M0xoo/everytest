@@ -717,7 +717,7 @@ impl Expectation {
         let timeout = argument(arguments, 1).field("timeout").as_number().or(self.settings.timeout);
         let timeout = timeout.or_else(|| world.expect_timeout());
         let accepts = argument(arguments, 0);
-        let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
+        let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0]);
         let work = retry(world, world.time_left(timeout), &pauses, async || {
             let url = page.url();
             if super::network::is_meant(world, &accepts, &url).await? != self.not {

@@ -4,6 +4,7 @@ import { mount } from 'cypress/react';
 declare global {
   const note: (name: string, value?: unknown) => void;
   const __BUILT__: unknown;
+  const __GIVEN__: unknown;
   namespace Cypress {
     interface Chainable { mount: typeof mount }
   }

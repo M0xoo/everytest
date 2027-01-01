@@ -1,5 +1,8 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
+// Each function such a future is handed on to copies all of it.
+#![warn(clippy::large_futures)]
+
 mod aside;
 mod disk;
 mod door;

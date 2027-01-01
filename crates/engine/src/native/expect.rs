@@ -3,15 +3,15 @@
 use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use everytest_language::Name;
-use everytest_protocol::phase;
+use everytest_protocol::{mask::HIDDEN, phase};
 use tokio::time::{Instant, sleep};
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
-    interpret::{call, call_and_wait, wait},
+    interpret::{call, call_and_wait, finish, wait},
     plugin::Subject,
     request::ApiResponse,
     snapshots,
@@ -291,6 +291,9 @@ pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
         (Value::Native(maker), Value::List(_)) => matches!(maker.name, "Array" | "Object"),
         (Value::Native(maker), Value::Regex(_)) => matches!(maker.name, "RegExp" | "Object"),
         (Value::Native(maker), Value::Promise(_)) => matches!(maker.name, "Promise" | "Object"),
+        (Value::Native(maker), Value::Host(_)) if let Some(remote) = value.as_host::<Remote>() => {
+            remote.kind == maker.name || maker.name == "Object" || remote.is_error && maker.name == "Error"
+        }
         (Value::Native(maker), Value::Host(host)) => host.kind() == maker.name || maker.name == "Object",
         (Value::Native(maker), value) if value.is_function() => matches!(maker.name, "Function" | "Object"),
         (Value::Native(maker), Value::Object(_)) => maker.name == "Object",
@@ -443,6 +446,10 @@ impl Host for Expect {
         "expect"
     }
 
+    fn type_name(&self) -> &'static str {
+        "function"
+    }
+
     fn get(&self, name: &str) -> Option<Value> {
         let not = || Self { settings: self.settings.clone(), matchers: Rc::clone(&self.matchers), not: true };
         (name == "not").then(|| Value::Host(Rc::new(not())))
@@ -562,7 +569,7 @@ impl Expectation {
                 let received = if received.is_function() {
                     call_and_wait(world, received, Vec::new()).await
                 } else {
-                    wait(received.clone()).await
+                    finish(world, received.clone()).await
                 };
                 match (received, is_rejection) {
                     (Ok(value), false) => value,
@@ -616,6 +623,11 @@ impl Expectation {
         if let ("toHaveJSProperty", Some(locator)) = (&**method, received.as_host::<Locator>()) {
             return self.check_property(world, &locator, arguments).await;
         }
+        if let ("toHaveURL", Some(page)) = (&**method, received.as_host::<Page>())
+            && argument(arguments, 0).is_function()
+        {
+            return self.check_address(world, &page, arguments).await;
+        }
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
             let timeout = asked.options.get("timeout").and_then(Value::as_number);
             let timeout = timeout.or(self.settings.timeout).or_else(|| world.expect_timeout());
@@ -629,10 +641,14 @@ impl Expectation {
             let work = async {
                 let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
                 let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
+                let show = |value: &Value| {
+                    let is_hidden = mismatch.is_secret && value.as_text().is_none_or(|text| !text.is_empty());
+                    if is_hidden { Value::from(HIDDEN).show() } else { value.show() }
+                };
                 if let Some(expected) = &mismatch.expected {
-                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, expected.show()));
+                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, show(expected)));
                 }
-                lines.push(format!("Received: {}", mismatch.received.show()));
+                lines.push(format!("Received: {}", show(&mismatch.received)));
                 let limit = timeout.unwrap_or(0.0);
                 #[expect(clippy::cast_precision_loss, reason = "milliseconds of a test")]
                 let is_cut = (world.time_left(Some(limit)) as f64) < limit;
@@ -693,6 +709,25 @@ impl Expectation {
             Err(with_result(&message.to_text(), told))
         };
         record(world, title, "call", work).await
+    }
+
+    /// Waits until the page is at an address that a function of the test accepts.
+    async fn check_address(&self, world: &Rc<World>, page: &Page, arguments: &[Value]) -> Flow<()> {
+        let title = format!("expect(page){}.toHaveURL()", if self.not { ".not" } else { "" });
+        let timeout = argument(arguments, 1).field("timeout").as_number().or(self.settings.timeout);
+        let timeout = timeout.or_else(|| world.expect_timeout());
+        let accepts = argument(arguments, 0);
+        let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0]);
+        let work = retry(world, world.time_left(timeout), &pauses, async || {
+            let url = page.url();
+            if super::network::is_meant(world, &accepts, &url).await? != self.not {
+                return Ok(());
+            }
+            let not = if self.not { "not " } else { "" };
+            let shown = [accepts.show(), Value::from(url.as_str()).show()];
+            Err(Stop::error(format!("{title} failed\n\nExpected: {not}{}\nReceived: {}", shown[0], shown[1])))
+        });
+        record(world, || title.clone(), "call", work).await
     }
 
     async fn check_property(&self, world: &Rc<World>, locator: &Locator, arguments: &[Value]) -> Flow<()> {

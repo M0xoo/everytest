@@ -90,9 +90,22 @@ const givenFor = (file, resumed = null) => {
 };
 
 const openTab = async (heard) => {
-  tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
+  tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed }, heard);
   if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
 };
+
+// --- secrets ---
+
+const hidden = new Set();
+const hide = (values) => {
+  const more = values.filter((value) => !hidden.has(value));
+  for (const value of more) hidden.add(value);
+  if (more.length) connection.send({ secrets: more });
+};
+/** Every text and number in a value, with its name. */
+const textsIn = (value, name = '') =>
+  value && typeof value === 'object' ? Object.entries(value).flatMap(([key, one]) => textsIn(one, Array.isArray(value) ? name : key)) : ['string', 'number'].includes(typeof value) ? [[name, String(value)]] : [];
+const isSecret = (name) => /(password|passwd|passphrase|secret|token|(api|access|private)[_-]?key)$/i.test(name);
 
 // --- errors ---
 
@@ -203,12 +216,23 @@ const runFile = async ({ file, tests }) => {
     begun.set(index, performance.now());
     connection.send({ begin: { index } });
   };
+  const tell = (index, status, errors, steps, isTriedAgain) => {
+    begin(index);
+    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null, tries_again: isTriedAgain } });
+    shown = null;
+  };
   const end = (index, status, errors = [], state = status, steps = []) => {
     if (!left.delete(index)) return;
-    begin(index);
+    tell(index, status, errors, steps, false);
     seen.push({ index, state });
-    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null } });
-    shown = null;
+  };
+  /** How often each test has failed and was tried again. */
+  const failures = new Map();
+  const again = ({ index, errors, steps }) => {
+    tell(index, 'failed', errors, steps, true);
+    failures.set(index, (failures.get(index) ?? 0) + 1);
+    begun.delete(index);
+    begin(index);
   };
   const load = async (origin, resumed) => {
     await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
@@ -217,7 +241,8 @@ const runFile = async ({ file, tests }) => {
   const says = {
     begin: ({ index }) => begin(index),
     end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
-    again: ({ titles, errors }) => console.error(`  ! ${file} › ${titles.join(' › ')} is tried again, as it failed: ${errors[0]?.message.split('\n')[0]}`),
+    again,
+    secrets: ({ values }) => hide(values),
     skip: ({ index }) => end(index, 'skipped', [], 'pending'),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {
@@ -255,7 +280,12 @@ const runFile = async ({ file, tests }) => {
     writeFile: (given) => writeForTest(project, given),
     fixture: (given) => readFixture(project, given),
     request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major }),
-    env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
+    env: ({ names }) => {
+      const values = Object.fromEntries(names.map((name) => [name, config.env[name]]));
+      // They are meant to stay private, but an address alone tells a reader where the test was.
+      hide(textsIn(values).map(([, text]) => text).filter((text) => !/^https?:\/\/[^@?]*$/.test(text)));
+      return values;
+    },
     screenshot: picture,
     failed: async ({ titles, attempt, view, hasPicture }) => {
       if (view) shown = await tab.view(view.missing);
@@ -298,7 +328,7 @@ const runFile = async ({ file, tests }) => {
   const count = (state) => seen.filter((one) => one.state === state).length;
   const endedAt = new Date();
   const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
-  const results = { stats, spec, tests: seen.map(({ state }) => ({ state, attempts: [{ state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+  const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
   await told('after:spec', spec, results);
   totals.runs.push(results);
   totals.totalTests += stats.tests;
@@ -327,6 +357,7 @@ const HANDLERS = {
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
     project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
     project.headed = use?.headless === false;
+    hide(textsIn(project.config.env).filter(([name]) => isSecret(name)).map(([, text]) => text));
     connection.send({
       ready: {
         root: project.root, workers: String(workers), forbid_only: forbidOnly, max_failures: maxFailures, shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet, test_root: project.root, reporter, described: {},

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { type Server, type Somebody, enter, expect, serve, test as base } from './team';
+import { type Server, type Somebody, enter, expect, onlyWithFile, serve, test as base } from './team';
 
 const PLUGIN = JSON.stringify(join(__dirname, 'machines.mjs'));
 
@@ -79,22 +79,24 @@ const starts = (server: Server) => log(server).filter(line => line.startsWith('s
 
 /** Makes this month the last one in all that a server keeps, as if it was midnight before the first. The server has to be stopped. */
 function nextMonth(server: Server): { last: string; now: string } {
+  onlyWithFile(server.folder);
   const [now, last] = [0, -1].map(more => {
     const today = new Date();
     return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + more, 1)).toISOString().slice(0, 7);
   });
   const change = `const { DatabaseSync } = require('node:sqlite');
     const [file, now, last] = process.argv.slice(1);
-    new DatabaseSync(file).prepare("UPDATE entries SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2) WHERE key LIKE 'spent/%' OR key LIKE 'minutes/%'").run(now, last);`;
+    new DatabaseSync(file, { timeout: 5000 }).prepare("UPDATE entries SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2) WHERE key LIKE 'spent/%' OR key LIKE 'minutes/%'").run(now, last);`;
   execFileSync('node', ['-e', change, join(server.folder, 'everytest.db'), now, last]);
   return { last, now };
 }
 
 /** What the store has under a name that begins like this, read past the server. */
 function kept(server: Server, prefix: string): any[] {
+  onlyWithFile(server.folder);
   const read = `const { DatabaseSync } = require('node:sqlite');
     const [file, prefix] = process.argv.slice(1);
-    console.log(JSON.stringify(new DatabaseSync(file, { readOnly: true }).prepare("SELECT value FROM entries WHERE key LIKE ? || '%'").all(prefix).map(row => JSON.parse(row.value))));`;
+    console.log(JSON.stringify(new DatabaseSync(file, { readOnly: true, timeout: 5000 }).prepare("SELECT value FROM entries WHERE key LIKE ? || '%'").all(prefix).map(row => JSON.parse(row.value))));`;
   return JSON.parse(execFileSync('node', ['-e', read, join(server.folder, 'everytest.db'), prefix], { encoding: 'utf8' }));
 }
 
@@ -259,6 +261,21 @@ test('what is exactly at a limit still runs, and nothing after it', async ({ lim
   }
 });
 
+test('short runs count their seconds, not a minute each', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 3, longest: 1', ', least: 0');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  for (const name of ['a', 'b', 'c']) {
+    const run = await Run.begin(server, key, name, 2);
+    await run.is('running');
+    await run.finish();
+    await expect.poll(() => Object.keys(kept(server, 'spent/')[0].going)).toEqual([]);
+  }
+  // Six machines were on, each for a moment.
+  expect(starts(server)).toHaveLength(6);
+  expect(await usage(rosa, 'rosa')).toMatchObject({ used: 1, of: 3 });
+});
+
 test('runs of different people that come at the same moment do not pass the budget or the number of machines', async ({ limited, person, request }) => {
   const budget = await limited('budget: 8, longest: 1', ', start: 3, minute: 1');
   const machines = await limited('machines: 2');
@@ -349,7 +366,7 @@ test('somebody who is new gets less, and whoever loses their old account gets no
   const run = await Run.begin(server, key, 'a');
   await run.is('running');
   await run.finish();
-  await (await Run.begin(server, key, 'b')).is('refused', 'With an account at The stand-in that is at least 30 days old it is 5 minutes');
+  await (await Run.begin(server, key, 'b')).is('refused', 'With an account at The stand-in that is at least 30 days old, or 30 days after you first came here, it is 5 minutes');
 
   await came('nia', new Date(Date.now() - 32 * day));
   await enter(server, person, request, 'nia');
@@ -409,10 +426,25 @@ test('no machine is left on, and one that does not start costs no minutes', asyn
   const [owner] = readdirSync(join(server.folder, 'on'));
   writeFileSync(join(server.folder, 'on', owner, 'lost'), '');
   await server.start();
-  await expect.poll(() => log(server)).toContain('stop lost');
+  // A clock outside may have had it look a moment ago.
+  await expect.poll(() => log(server), { timeout: 20_000 }).toContain('stop lost');
   await run.is('running');
   await run.finish();
   await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1 });
+});
+
+test('who signs in where nobody says since when they are there is new for 30 days', async ({ shape, limited, person, request }) => {
+  test.skip(shape === 'aws', 'it changes the file of SQLite');
+  const server = await limited('minutes: 5, start-minutes: 1, longest: 1');
+  await fetch(`${server.service}/came?person=gil`);
+  const gil = await enter(server, person, request, 'gil');
+  const of = async () => (await usage(gil, 'gil')).of;
+  expect(await of()).toBe(1);
+  const change = `const { DatabaseSync } = require('node:sqlite');
+    const store = new DatabaseSync(process.argv[1]);
+    store.exec("PRAGMA busy_timeout = 5000; UPDATE entries SET value = json_set(value, '$.since', json_extract(value, '$.since') - 31 * 86400) WHERE key LIKE 'person/%'");`;
+  execFileSync('node', ['-e', change, join(server.folder, 'everytest.db')]);
+  expect(await of()).toBe(5);
 });
 
 test('a run gets several machines, and each counts for itself', async ({ limited, person, request }) => {
@@ -439,7 +471,7 @@ test('several machines share the last minutes and the rest of the budget', async
   const rosa = await enter(minutes, person, request, 'rosa');
   const run = await Run.begin(minutes, await keyFor(rosa, 'rosa'), 'a', 2);
   await run.is('running');
-  expect(starts(minutes).map(line => line.split(' ')[2])).toEqual(['2', '2']);
+  expect(starts(minutes).map(line => line.split(' ')[2])).toEqual(['2.5', '2.5']);
   const few = await limited('minutes: 2, longest: 10');
   const ben = await enter(few, person, request, 'ben');
   await (await Run.begin(few, await keyFor(ben, 'ben'), 'a', 4)).is('running', 'it has 2 of the 4 machines it wanted: only 2 min were left');
@@ -453,11 +485,49 @@ test('a wish that cannot be met is refused, and never something else given', asy
   const rosa = await enter(server, person, request, 'rosa');
   const key = await keyFor(rosa, 'rosa');
   await (await Run.begin(server, key, 'a', 1, { region: 'north' })).is('running');
-  await (await Run.begin(server, key, 'b', 2, { region: 'south' })).is('refused', 'there is no region south');
+  await (await Run.begin(server, key, 'b', 2, { region: 'south' })).is('refused', 'there is no such machine. The plugin machines says: there is no region south');
   await (await Run.begin(server, key, 'c', 1, { system: 'macos' })).is('refused', 'nobody can choose the system here');
   const unknown = await send(server, key, '/runs', JSON.stringify({ id: 'd', machines: 1, wants: { colour: 'red' } }));
   expect(unknown).toMatchObject({ status: 400, body: { error: expect.stringContaining('colour') } });
   expect(starts(server)).toHaveLength(1);
+});
+
+test('a wish that cannot be met costs nothing', async ({ limited, person, request }) => {
+  const server = await limited('budget: 10, longest: 1', ', start: 6, minute: 0');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  for (const name of ['a', 'b']) await (await Run.begin(server, key, name, 1, { region: 'south' })).is('refused', 'there is no region south');
+  await (await Run.begin(server, key, 'c')).is('running');
+});
+
+test('nobody can ask for more machines than anybody needs', async ({ limited, person, request }) => {
+  const server = await limited('budget: 10, longest: 1', ', start: 1, minute: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  const asked = await send(server, key, '/runs', JSON.stringify({ id: 'a', machines: 4_000_000_000 }));
+  expect(asked).toMatchObject({ status: 400, body: { error: 'a run can have 100 machines, not 4000000000' } });
+  await (await Run.begin(server, key, 'b', 100)).is('running', 'it has 5 of the 100 machines it wanted');
+});
+
+test('a run that the rest of the budget is too little for gets less time', async ({ limited, person, request }) => {
+  const server = await limited('budget: 5, longest: 60', ', start: 1, minute: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const run = await Run.begin(server, await keyFor(rosa, 'rosa'), 'a');
+  await run.is('running');
+  expect(starts(server)).toEqual([`start ${run.id}-1 4`]);
+});
+
+test('a machine costs until it is given back, and its account only until the tests ended', async ({ limited, person, request }) => {
+  const server = await limited('budget: 100, longest: 1, minutes: 5', ', start: 0, minute: 60, least: 0');
+  const rosa = await enter(server, person, request, 'rosa');
+  const run = await Run.begin(server, await keyFor(rosa, 'rosa'), 'a');
+  await run.is('running');
+  expect((await send(server, run.key, `/runs/${run.id}/events?from=0`, FINISHED)).status).toBe(200);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  expect((await send(server, run.key, `/runs/${run.id}/stop`)).status).toBe(200);
+  await expect.poll(() => kept(server, 'spent/')[0].going).toEqual({});
+  expect(kept(server, 'spent/')[0].cost).toBeGreaterThanOrEqual(5_000_000);
+  expect(kept(server, 'minutes/')[0].seconds).toBeLessThan(5);
 });
 
 test('a machine that needs a while to start is asked for again, and is one', async ({ limited, person, request }) => {
@@ -510,5 +580,40 @@ test('a server without machines says so, and one with a wrong limit does not sta
   expect(asked).toMatchObject({ status: 400, body: { error: expect.stringContaining('machines') } });
   const plain = await usage(rosa, 'rosa-plain');
   expect([plain.used, plain.of, plain.limits]).toEqual([0, undefined, undefined]);
-  for (const wrong of ['longest: 0', 'minuts: 3', 'tell: "http://example.com/"']) await expect(limited(wrong), wrong).rejects.toThrow(wrong.split(':')[0]);
+  for (const wrong of ['longest: 0', 'runs: 0', 'minuts: 3', 'tell: "http://example.com/"']) await expect(limited(wrong), wrong).rejects.toThrow(wrong.split(':')[0]);
+});
+
+test('a run that is deleted still counts for its project and its key', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 5, longest: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa', 'shop', 1);
+  const run = await Run.begin(server, key, 'a');
+  await run.is('running');
+  expect((await rosa.ask('DELETE', `/runs/${run.id}`)).status).toBe(200);
+  await expect.poll(() => log(server)).toContain(`stop ${run.id}-1`);
+  await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1, by: [{ projects: { shop: 1 } }] });
+  await (await Run.begin(server, key, 'b')).is('refused', 'this key has used 1 of 1 minutes');
+});
+
+test('whoever plays the clock does not make the server ask for its machines each time', async () => {
+  const server = await serve('server', `machines: { plugin: ${PLUGIN} }\nclock: outside\n`);
+  try {
+    for (let times = 0; times < 5; times++) expect((await fetch(`${server.address}/v1/clock`, { method: 'POST' })).status).toBe(200);
+    expect(readFileSync(join(server.folder, 'looks.log'), 'utf8')).toBe('look\n');
+  } finally {
+    await server.end();
+  }
+});
+
+test('an answer names the plugin that refuses a machine, but not why one cannot be reached, and nowhere a secret', async ({ limited, person, request }) => {
+  const server = await limited('longest: 1', ', token: { secret: STAND_IN_SECRET }');
+  const key = await keyFor(await enter(server, person, request, 'rosa'), 'rosa');
+  const run = await Run.begin(server, key, 'a');
+  await run.is('running');
+  writeFileSync(join(server.folder, 'cut-off'), '');
+  const refused = await send(server, key, `/runs/${run.id}/shells`, JSON.stringify({ command: 'true' }));
+  expect(refused).toEqual({ status: 503, body: { error: 'the machine cannot be reached, and the log of the server says why' } });
+  rmSync(join(server.folder, 'on'), { recursive: true });
+  const gone = await send(server, key, `/runs/${run.id}/shells`, JSON.stringify({ command: 'true' }));
+  expect(gone).toEqual({ status: 400, body: { error: 'the plugin machines says: there is no such machine' } });
 });

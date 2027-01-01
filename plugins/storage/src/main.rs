@@ -8,15 +8,18 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json, serve,
-    storage::{self, Change, Entry, LIST, List, READ, Read, WRITE, Write},
+    storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, ROOM, Read, Restore, WRITE, Write},
     to_json,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::value::RawValue;
+
+/// What the tables look like. An older version does not open a newer file, as it could lose what it does not know.
+const FORMAT: u32 = 1;
 
 const TABLES: &str = "
     PRAGMA journal_mode = WAL;
@@ -48,7 +51,11 @@ impl Entries {
     fn open(file: &Path) -> rusqlite::Result<Self> {
         let connection = Connection::open(file)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        is_known(&connection, "main")?;
+        // Only does something in a new file.
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         connection.execute_batch(TABLES)?;
+        connection.pragma_update(None, "user_version", FORMAT)?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -109,12 +116,81 @@ impl Entries {
         connection.prepare_cached(sql)?.query_row(params![name, now()], |row| row.get(0)).optional()
     }
 
+    fn copy(&self, file: &Path) -> rusqlite::Result<()> {
+        self.0.lock().unwrap().execute("VACUUM INTO ?1", [file.to_string_lossy()]).map(|_| ())
+    }
+
+    fn restore(&self, file: &Path, replace: bool) -> rusqlite::Result<()> {
+        if !file.is_file() {
+            return Err(wrong(&format!("there is no {}", file.display())));
+        }
+        let mut connection = self.0.lock().unwrap();
+        connection.execute("ATTACH ?1 AS old", [file.to_string_lossy()])?;
+        let restored = bring_back(&mut connection, replace);
+        connection.execute("DETACH old", [])?;
+        restored
+    }
+
     fn drop(&self, prefix: &str) -> rusqlite::Result<()> {
         let connection = self.0.lock().unwrap();
-        connection.execute("DELETE FROM files WHERE name >= ?1 AND substr(name, 1, length(?1)) = ?1", [prefix])?;
+        connection.execute(
+            "DELETE FROM files WHERE name >= ?1 AND name < ?1 || char(0x10ffff) AND substr(name, 1, length(?1)) = ?1",
+            [prefix],
+        )?;
+        // Gives the room back to the disk, one page with each step.
+        let mut giving = connection.prepare("PRAGMA incremental_vacuum")?;
+        let mut pages = giving.query([])?;
+        while pages.next()?.is_some() {}
         // Until then the file beside the database still has what was removed.
         connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
+}
+
+/// How many bytes the disk of this file still takes.
+#[cfg(unix)]
+fn room(entries: &Entries) -> Option<u64> {
+    let file = entries.0.lock().unwrap().path().filter(|file| !file.is_empty())?.to_owned();
+    let disk = rustix::fs::statvfs(file).ok()?;
+    Some(disk.f_bavail * disk.f_frsize)
+}
+
+#[cfg(not(unix))]
+fn room(_: &Entries) -> Option<u64> {
+    None
+}
+
+fn bring_back(connection: &mut Connection, replace: bool) -> rusqlite::Result<()> {
+    is_known(connection, "old")?;
+    let state: String = connection.query_row("PRAGMA old.quick_check(1)", [], |row| row.get(0))?;
+    if state != "ok" {
+        return Err(wrong(&format!("the backup is damaged: {state}")));
+    }
+    let writing = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let sql = "SELECT EXISTS (SELECT 1 FROM main.entries) OR EXISTS (SELECT 1 FROM main.files)";
+    if !replace && writing.query_row(sql, [], |row| row.get(0))? {
+        return Err(wrong("there is something already. --replace puts the backup in its place"));
+    }
+    // Names the columns, as a later version may have more.
+    writing.execute_batch(
+        "DELETE FROM main.entries; DELETE FROM main.files;
+         INSERT INTO main.entries (key, value, version, expires) SELECT key, value, version, expires FROM old.entries;
+         INSERT INTO main.files (name, bytes, expires) SELECT name, bytes, expires FROM old.files;
+         UPDATE main.versions SET last = max(last, (SELECT last FROM old.versions));",
+    )?;
+    writing.commit()
+}
+
+/// Says no to a file of a newer version.
+fn is_known(connection: &Connection, schema: &str) -> rusqlite::Result<()> {
+    let format: u32 = connection.query_row(&format!("PRAGMA {schema}.user_version"), [], |row| row.get(0))?;
+    if format <= FORMAT {
+        return Ok(());
+    }
+    Err(wrong("a newer version of EveryTest wrote it. Install that one, or go back to a backup"))
+}
+
+fn wrong(problem: &str) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(problem.into())
 }
 
 fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
@@ -136,7 +212,21 @@ impl Plugin for Storage {
     }
 
     fn actions(&self) -> Vec<Action> {
-        Vec::new()
+        let action = |name: &str, kind, description: &str| Action { name: name.into(), description: description.into(), kind };
+        vec![
+            action(READ, ActionKind::Read, "An entry"),
+            action(LIST, ActionKind::Read, "The entries whose keys begin alike"),
+            action(WRITE, ActionKind::Act, "Changes entries, all or none"),
+            action(KEEP, ActionKind::Act, "Keeps a file"),
+            action(FETCH, ActionKind::Read, "What is in a file"),
+            action(DROP, ActionKind::Act, "Removes the files whose names begin alike"),
+            action(COPY, ActionKind::Read, "Writes a copy of everything to a new file"),
+            action(RESTORE, ActionKind::Act, "Brings back what a copy has"),
+        ]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "file".into(), description: "The database, from the folder of server.yml".into() }])
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -146,7 +236,7 @@ impl Plugin for Storage {
     async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Entries> {
         let Target { directory, options } = from_json(config)?;
         let file = options.get("file").and_then(|file| file.as_str());
-        let file = directory.join(file.ok_or_else(|| PluginError::invalid("store needs a `file`"))?);
+        let file = directory.join(file.ok_or_else(|| PluginError::invalid("storage needs a `file`"))?);
         Entries::open(&file).map_err(|error| PluginError::invalid(format!("cannot open {}: {error}", file.display())))
     }
 
@@ -168,6 +258,12 @@ impl Plugin for Storage {
                 to_json(&bytes.map(|bytes| BASE64_STANDARD.encode(bytes)))
             }
             DROP => to_json(&entries.drop(&from_json::<Drop>(params)?.prefix).map_err(told)?),
+            COPY => to_json(&entries.copy(&from_json::<Copy>(params)?.file).map_err(told)?),
+            ROOM => to_json(&room(entries)),
+            RESTORE => {
+                let Restore { file, replace } = from_json(params)?;
+                to_json(&entries.restore(&file, replace).map_err(|error| PluginError::invalid(error.to_string()))?)
+            }
             _ => Err(PluginError::unsupported(action)),
         }
     }
@@ -253,5 +349,16 @@ mod tests {
         entries.drop("run/a/").unwrap();
         assert!(entries.fetch("run/a/1.png").unwrap().is_none());
         assert_eq!(entries.fetch("run/ab/1.png").unwrap().unwrap(), b"other");
+    }
+
+    #[test]
+    fn a_newer_file_stays_closed() {
+        let folder = std::env::temp_dir().join(format!("everytest-storage-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("newer.db");
+        Connection::open(&file).unwrap().pragma_update(None, "user_version", FORMAT + 1).unwrap();
+        let problem = Entries::open(&file).err().unwrap().to_string();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(problem.contains("newer version"), "{problem}");
     }
 }

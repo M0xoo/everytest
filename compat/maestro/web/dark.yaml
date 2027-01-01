@@ -1,0 +1,9 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- setDarkMode: enabled
+- assertDarkMode
+- assertVisible: "It is dark"
+- setDarkMode: disabled
+- assertLightMode
+- assertVisible: "It is light"

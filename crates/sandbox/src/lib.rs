@@ -4,4 +4,4 @@ mod plan;
 mod recipe;
 
 pub use plan::plan;
-pub use recipe::{App, FILE, Need, Recipe, Service, Setup, System, When, find};
+pub use recipe::{App, FILE, Machine, Need, Recipe, Service, Setup, System, When, find};

@@ -10,8 +10,8 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Frame, Incoming},
     header::{
-        AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE,
-        X_CONTENT_TYPE_OPTIONS,
+        AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN,
+        REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -19,20 +19,24 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::net::TcpListener;
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS,
-        Way,
+        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
+        SIGNED_IN, TOKENS, Way,
     },
+    backup,
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
+    owner,
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    versions::{self, OLDEST, OWN, VERSION},
+    web,
 };
 
 /// How large a request may be that has no events and no picture.
@@ -43,8 +47,8 @@ const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl Refused {
@@ -92,22 +96,17 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
+pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
-/// Runs the server that the file `config` describes, until it is interrupted.
-pub async fn serve(config: &Path) -> Result<()> {
-    let config = config::read(config)?;
+/// Runs the server that `file` describes, until it is interrupted.
+pub async fn serve(file: &Path) -> Result<()> {
+    let config = config::read(file)?;
     let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
-    let here = format!("http://{}", listener.local_addr().map_err(listening)?);
-    let address = match config.address {
-        Some(address) => address,
-        None if config.listen.ip().is_loopback() => Url::parse(&here).map_err(|error| Error::Setup(error.to_string()))?,
-        None => {
-            return Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into()));
-        }
-    };
+    let here = listener.local_addr().map_err(listening)?;
+    let address = config.reached_at(here)?;
     let store = Store::open(config.storage, config.files, &config.directory).await?;
+    backup::ready(&store, &config.directory, file).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
@@ -124,9 +123,18 @@ pub async fn serve(config: &Path) -> Result<()> {
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
     let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
     if config.clock == Clock::Own {
+        let clearing = Arc::clone(&accounts);
+        tokio::spawn(async move {
+            if let Err(error) = clearing.clear_rest().await {
+                eprintln!("  ! what is left of removed runs is still there: {error}");
+            }
+        });
         tokio::spawn(Arc::clone(&accounts).tend());
     }
-    println!("  listening on {here}");
+    if accounts.ways.is_empty() {
+        println!("  only the owner can sign in so far, by the link of `everytest server link`");
+    }
+    println!("  listening on http://{here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
         () = stopped() => Ok(()),
@@ -174,7 +182,8 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
-    answer.headers_mut().insert(CACHE_CONTROL, "no-store".parse().expect("is a header"));
+    answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
+    answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
 }
@@ -192,8 +201,25 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             });
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
-            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
+            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, &accounts.cookie_name(LEFT))).await?);
         }
+        if path != ABOUT
+            && !path.starts_with("/v1/")
+            && let Some(page) = web::answer(&path)
+        {
+            return Ok(page);
+        }
+    }
+    if path != ABOUT {
+        versions::check(request.headers().get(USER_AGENT).and_then(|agent| agent.to_str().ok()))?;
+    }
+    if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
+        return Ok(by_link(accounts, request.method(), secret).await.unwrap_or_else(|refused| {
+            // A person reads it, and not a program.
+            let mut answer = typed("text/plain; charset=utf-8", whole(refused.message));
+            *answer.status_mut() = refused.status;
+            answer
+        }));
     }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {
@@ -201,19 +227,21 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             let on = accounts.on.clone();
             let minutes =
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
+            Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
-            accounts.tick(true).await?;
+            accounts.clear_rest().await?;
+            accounts.tick_from_outside().await?;
             Ok(json(StatusCode::OK, &()))
         }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
             let mut answer = json(StatusCode::OK, &());
-            if cookie(&request, SESSION).is_some() {
-                take(&mut answer, &accounts.cookie(SESSION, "", "/", 0))?;
+            if cookie(&request, &accounts.cookie_name(SESSION)).is_some() {
+                take(&mut answer, &accounts.cookie(SESSION, "", 0))?;
             }
             Ok(answer)
         }
@@ -291,6 +319,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
             }
             ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+            ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
             ("POST", ["runs", id, "shells"]) => {
                 let Start { command } = body(request).await?;
                 Ok(lines(accounts.shell(&key, id, command).await?))
@@ -299,7 +328,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
             ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-                reading(accounts, Reader::Project(key), &parts, &request).await
+                reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await
             }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
@@ -369,8 +398,28 @@ fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
 }
 
 /// A body that is there already.
-fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+pub fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
     Full::new(bytes.into()).boxed_unsync()
+}
+
+/// The page that a link for the owner opens, and what its button does.
+async fn by_link(accounts: &Accounts, method: &Method, secret: &str) -> std::result::Result<Answer, Refused> {
+    match *method {
+        Method::GET => {
+            accounts.is_link(secret).await?;
+            let mut answer = typed("text/html; charset=utf-8", whole(owner::PAGE));
+            // Nobody can show it in a page of their own, to have the button pressed.
+            let policy =
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+            answer.headers_mut().insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+            Ok(answer)
+        }
+        Method::POST => {
+            let cookie = accounts.browser_by_link(secret).await?;
+            sent_to(&Going { url: accounts.page("/").into(), cookie: Some(cookie) })
+        }
+        _ => Err(Refused::not_found("a link is only to be opened")),
+    }
 }
 
 fn sent_to(going: &Going) -> std::result::Result<Answer, Refused> {
@@ -420,8 +469,8 @@ fn token<'a>(accounts: &Accounts, request: &'a Request<Incoming>) -> std::result
     if let Some(token) = header(AUTHORIZATION).and_then(|header| header.strip_prefix("Bearer ")) {
         return Ok(token);
     }
-    let session =
-        cookie(request, SESSION).ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
+    let session = cookie(request, &accounts.cookie_name(SESSION))
+        .ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
     if request.method() != Method::GET && header(ORIGIN) != Some(&*accounts.address.origin().ascii_serialization()) {
         return Err(Refused::forbidden("this came from a page of somebody else"));
     }

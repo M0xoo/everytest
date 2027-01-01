@@ -1,14 +1,17 @@
 //! EveryTest Studio: the tests of a project, and what each of them does.
 //! `cargo run -- <folder>` opens the window; `cargo run -- --snap a.png --scene steps` draws it without one.
 
+mod board;
 mod code;
 mod model;
 mod panel;
 mod past;
 mod runner;
 mod saves;
+mod server;
 mod stage;
 mod state;
+mod team;
 #[cfg(all(test, unix))]
 mod tests;
 mod timeline;
@@ -20,9 +23,13 @@ use std::{env, path::PathBuf, time::Duration};
 
 use rune::{App, AppSpec, ColorScheme, ImageCache, Key, KeyEvent, MenuItem, Titlebar, Tx};
 
-use state::{Goal, State};
+use state::{Goal, Panel, State};
+use team::Page;
 
 fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if state.team.is_shown {
+        return team_keys(state, event, tx);
+    }
     let is = |key: char| event.is_command(key);
     match &event.key {
         _ if is('r') && event.mods.shift => state.start(&Goal::All),
@@ -33,8 +40,8 @@ fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus("find", false);
         }
         _ if is('e') => {
-            state.shows_code = !state.shows_code;
-            if state.shows_code {
+            state.panel = if state.panel == Panel::Code { Panel::Steps } else { Panel::Code };
+            if state.panel == Panel::Code {
                 tx.scroll_into_view("code-here");
             }
         }
@@ -57,6 +64,29 @@ fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+fn team_keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let is = |key: char| event.is_command(key);
+    match &event.key {
+        _ if is('k') => {
+            state.hides_side = false;
+            tx.focus("find", false);
+        }
+        _ if is('b') => state.hides_side = !state.hides_side,
+        _ if is('o') => state.ask_for_folder(tx),
+        Key::Escape if state.team.menu.is_some() => state.team.menu = None,
+        Key::Escape if tx.focused() == Some("find") => {
+            state.team.find = rune::TextEdit::new("");
+            tx.blur();
+        }
+        Key::Up | Key::Down if matches!(tx.focused(), None | Some("find")) => {
+            state.step_through_team(event.key == Key::Down);
+        }
+        Key::Enter if tx.focused().is_none() => state.open_team_run(),
+        _ => return false,
+    }
+    true
+}
+
 /// The folder that `EVERYTEST_SCENE` names, after a run of its tests.
 fn ran(state: &mut State) {
     let Some(folder) = env::var_os("EVERYTEST_SCENE") else { return };
@@ -64,7 +94,7 @@ fn ran(state: &mut State) {
     state.wait();
     state.start(&Goal::All);
     state.wait();
-    let failed = state.tests.iter().find(|test| test.status == model::Status::Failed).map(|test| test.listed.id.clone());
+    let failed = state.tests.iter().find(|test| test.status.is_bad()).map(|test| test.listed.id.clone());
     if let Some(failed) = failed {
         state.select(&failed);
     }
@@ -82,6 +112,14 @@ fn opened(state: &mut State) {
         state.open_run(first);
         state.wait_for_opened();
     }
+}
+
+/// What the server says to whoever is signed in.
+fn team(state: &mut State, page: Page) {
+    let handle = state.handle.take();
+    state.team.page = page;
+    state.show_team();
+    state.handle = handle;
 }
 
 fn main() {
@@ -104,9 +142,11 @@ fn main() {
                 state.toggle_runs();
             }),
             ("earlier", opened),
+            ("team", |state| team(state, Page::Runs)),
+            ("fixes", |state| team(state, Page::Fixes)),
             ("code", |state| {
                 ran(state);
-                state.shows_code = true;
+                state.panel = Panel::Code;
             }),
         ],
         ..AppSpec::new("EveryTest Studio", (1440.0, 900.0), State::default, view::view)

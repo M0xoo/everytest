@@ -22,6 +22,31 @@ fn argument(arguments: &[Value], at: usize) -> Value {
 /// A `Buffer`.
 pub struct Bytes(pub Vec<u8>);
 
+/// An `ArrayBuffer`: what a `Buffer` keeps its bytes in.
+pub struct Memory(pub Vec<u8>);
+
+impl Host for Memory {
+    fn kind(&self) -> &'static str {
+        "ArrayBuffer"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        (name == "byteLength").then(|| self.0.len().into())
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(std::future::ready(Err(Stop::gap(format_args!("{method}() of an ArrayBuffer")))))
+    }
+
+    fn describe(&self) -> String {
+        "[object ArrayBuffer]".into()
+    }
+
+    fn is_equal(&self, other: &Value) -> bool {
+        other.as_host::<Self>().is_some_and(|other| other.0 == self.0)
+    }
+}
+
 const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
 const BASE64: GeneralPurpose = GeneralPurpose::new(&STANDARD, LENIENT);
 const BASE64_URL: GeneralPurpose = GeneralPurpose::new(&URL_SAFE, LENIENT.with_encode_padding(false));
@@ -52,6 +77,9 @@ impl Bytes {
     fn from(value: &Value, encoding: &Value) -> Flow<Vec<u8>> {
         if let Some(bytes) = value.as_host::<Self>() {
             return Ok(bytes.0.clone());
+        }
+        if let Some(memory) = value.as_host::<Memory>() {
+            return Ok(memory.0.clone());
         }
         match value {
             Value::Text(text) => decode(text, encoding.as_text().map_or("utf8", |encoding| encoding)),
@@ -134,6 +162,9 @@ impl Host for Bytes {
         if matches!(name, "length" | "byteLength") {
             return Some(self.0.len().into());
         }
+        if name == "buffer" {
+            return Some(Value::Host(Rc::new(Memory(self.0.clone()))));
+        }
         let at: usize = name.parse().ok()?;
         Some(self.0.get(at).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
     }
@@ -172,6 +203,7 @@ impl Host for Bytes {
         let outcome = match &*method {
             "toString" => encode(&self.0, first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),
             "equals" => Ok(first.as_host::<Self>().is_some_and(|other| other.0 == self.0).into()),
+            "includes" if arguments.len() > 1 => Err(Stop::gap("includes() of a buffer with a second argument")),
             "includes" => Self::from(&first, &Value::Undefined)
                 .map(|part| (part.is_empty() || self.0.windows(part.len()).any(|here| here == part)).into()),
             "slice" | "subarray" => {

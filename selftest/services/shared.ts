@@ -31,6 +31,18 @@ export async function containers(project) {
   return (await project.run(['docker', 'ps', '-aq', '--filter', 'label=everytest'])).stdout.trim();
 }
 
+/** Waits until `there` finds nothing any more. A container that stays tells what it is doing. */
+export async function gone(project, there: () => string | Promise<string>, timeout: number) {
+  try {
+    await expect.poll(there, { timeout }).toBe('');
+  } catch (error) {
+    const { stdout } = await project.run(['sh', '-c', `for id in $(docker ps -aq --filter label=everytest); do
+      docker inspect -f '{{.Name}} {{json .State}}' $id; docker top $id -eo pid,ppid,stat,args; docker logs --tail 12 $id
+    done 2>&1; ps -eo pid,ppid,stat,comm | grep -E 'docker|everytest'`]);
+    throw new Error(`${error.message}\n\n${stdout}`);
+  }
+}
+
 /** Kills the plugin of a run in which a test is open. */
 export async function killed(project, plugin = 'everytest-database') {
   const run = project.check();

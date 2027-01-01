@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    process::{Child, Command},
+    process::Command,
     sync::watch,
     time::timeout,
 };
@@ -23,6 +23,7 @@ use crate::{
     browser::{Launch, PLATFORM_FLAGS},
     cdp::{Cdp, LET_GO},
     page::Page,
+    process::{self, Process},
     socket::Remote,
     tab::World,
 };
@@ -69,7 +70,7 @@ impl Electron {
     }
 
     /// Starts an app and stops it before its first line, to get ready for what it does.
-    pub async fn start(&self, launch: &Launch) -> Result<(Arc<Cdp>, Main, Child)> {
+    pub async fn start(&self, launch: &Launch) -> Result<(Arc<Cdp>, Main, Process)> {
         let executable = launch.executable.clone().map_or_else(|| self.executable(), Ok)?;
         let mut command = Command::new(&executable);
         command
@@ -87,8 +88,8 @@ impl Electron {
         // Editors made with Electron leave this to the programs they start.
         command.env_remove("ELECTRON_RUN_AS_NODE");
         let failed = |error: io::Error| PluginError::internal(format!("{}: {error}", executable.display()));
-        let mut child = command.spawn().map_err(failed)?;
-        let errors = child.stderr.take().ok_or_else(|| PluginError::internal("the app has no stderr"))?;
+        let (process, errors) = process::spawn(&mut command).map_err(failed)?;
+        let errors = errors.ok_or_else(|| PluginError::internal("the app has no stderr"))?;
         let node = Arc::default();
         let (say, mut said) = watch::channel(Said::default());
         tokio::spawn(listen(errors, say, Arc::clone(&node)));
@@ -105,7 +106,7 @@ impl Electron {
             let heard = quote(&said.borrow().last);
             PluginError::timeout(format!("the app did not say within {} ms where it can be reached{heard}", self.timeout))
         })??;
-        Ok((cdp, main, child))
+        Ok((cdp, main, process))
     }
 }
 

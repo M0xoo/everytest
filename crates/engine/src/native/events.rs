@@ -435,9 +435,19 @@ impl Host for FileChooser {
         "fileChooser"
     }
 
+    fn takes_time(&self, method: &str) -> bool {
+        method == "setFiles"
+    }
+
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             Ok(match &*method {
+                "element" => {
+                    let page = self.page.upgrade().ok_or_else(|| Stop::error("fileChooser.element(): the page is closed"))?;
+                    let place = json!({ "node": self.sent["backendNodeId"], "frame": self.sent["frameId"] });
+                    let element = page.tell_plugin(&world, "node_element", place).await?;
+                    Value::Host(JsHandle::read(&world, &page, element.as_ref())?)
+                }
                 "isMultiple" => (self.sent["mode"] == "selectMultiple").into(),
                 "page" => page_value(&self.page),
                 "setFiles" => {

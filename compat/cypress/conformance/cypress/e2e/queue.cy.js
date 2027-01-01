@@ -286,7 +286,7 @@ describe('a promise that waits for commands', () => {
   const isStuck = ['for the last', 'and gives something else', 'of several'];
   for (const [what, work] of Object.entries(works))
     it(what, () => {
-      if (isStuck.includes(what)) failsWith('`cy.then()` timed out after waiting `200ms`');
+      if (isStuck.includes(what)) cy.on('fail', (error) => note('failure', error.message.split('\n')[0]));
       cy.wrap('subject').then({ timeout: 200 }, work).then((value) => note('behind', value));
     });
 });

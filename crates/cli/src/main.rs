@@ -2,6 +2,7 @@ mod appium;
 mod cypress;
 mod flows;
 mod mcp;
+mod recorder;
 
 use std::{
     collections::HashMap,
@@ -117,6 +118,9 @@ enum Command {
     /// Holds the plugins that Studio shows pages of, over stdin and stdout
     #[command(hide = true)]
     Pages,
+    /// Does the steps of a test that somebody records in Studio, over stdin and stdout
+    #[command(hide = true)]
+    Recorder,
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -557,6 +561,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
         Command::Pages => everytest_engine::pages::serve(directory, text_environment()).await.map(|()| true),
+        Command::Recorder => recorder::serve(directory).await.map(|()| true),
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),

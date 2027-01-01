@@ -598,10 +598,10 @@ fn source(live: &Live, code: &str) -> String {
 }
 
 /// A file that is there while it is run.
-struct Draft(PathBuf);
+pub struct Draft(PathBuf);
 
 impl Draft {
-    fn write(file: PathBuf, text: &str) -> Outcome<Self> {
+    pub fn write(file: PathBuf, text: &str) -> Outcome<Self> {
         let folder = file.parent().unwrap_or(Path::new("."));
         let written = fs::create_dir_all(folder).and_then(|()| fs::write(&file, text));
         written.map_err(|error| Error::Setup(format!("cannot write {}: {error}", file.display())))?;

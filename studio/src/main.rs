@@ -10,6 +10,7 @@ mod model;
 mod pages;
 mod panel;
 mod past;
+mod recorder;
 mod runner;
 mod saves;
 mod server;
@@ -33,6 +34,9 @@ use team::Page;
 fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if state.team.is_shown {
         return team_keys(state, event, tx);
+    }
+    if state.recording.is_some() {
+        return recorder::keys(state, event, tx);
     }
     let is = |key: char| event.is_command(key);
     match &event.key {

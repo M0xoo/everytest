@@ -77,14 +77,15 @@ fn command(root: &Path) -> Option<Command> {
     Some(command)
 }
 
-/// Holds the plugins of a project that have pages. What is sent here goes to them, and they end when this is gone.
+/// Starts a command of the engine that answers lines: `pages` for the plugins of a project that have pages, and `recorder`.
+/// What is sent here goes to it, and it ends when this is gone.
 /// `tell` hears each line of the answers on another thread, and nothing at the end.
-pub fn pages(root: &Path, tell: impl Fn(Option<String>) + Send + 'static) -> Sender<String> {
+pub fn talk(root: &Path, with: &'static str, tell: impl Fn(Option<String>) + Send + 'static) -> Sender<String> {
     let (wishes, to_send) = channel::<String>();
     let root = root.to_owned();
     thread::spawn(move || {
         let started = command(&root).and_then(|mut command| {
-            command.arg("pages").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            command.arg(with).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             command.spawn().ok()
         });
         if let Some(mut child) = started {

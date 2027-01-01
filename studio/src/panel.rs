@@ -319,7 +319,7 @@ fn failure(state: &State, paint: Paint, test: &Test, step: &Step) -> El {
 }
 
 /// A line of code; `wrong` is the part of it to underline.
-fn coloured(paint: Paint, code: &str, parts: &[(usize, usize, Part)], opacity: f32, wrong: Option<Range<usize>>) -> El {
+pub fn coloured(paint: Paint, code: &str, parts: &[(usize, usize, Part)], opacity: f32, wrong: Option<Range<usize>>) -> El {
     let mut spans: Vec<_> = parts
         .iter()
         .map(|(start, end, part)| {

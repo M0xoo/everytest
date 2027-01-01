@@ -5,7 +5,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.location.LocationManager;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -190,23 +191,33 @@ public class Effects extends Activity {
       setContentView(page);
       return;
     }
-    FrameLayout all = new FrameLayout(this);
+    // A bar that grows with every frame, as colours soon come back to what they were.
+    Paint paint = new Paint();
+    paint.setColor(0xff3366cc);
+    FrameLayout all =
+        new FrameLayout(this) {
+          private int grown;
+
+          @Override
+          protected void dispatchDraw(Canvas canvas) {
+            grown = (grown + 1) % getWidth();
+            canvas.drawRect(0, 0, grown, getHeight(), paint);
+            super.dispatchDraw(canvas);
+            postInvalidateOnAnimation();
+          }
+        };
     all.addView(page);
     TextView clock = new TextView(this);
     clock.setPadding((int) (200 * dp), (int) (36 * dp), 0, 0);
     all.addView(clock, new FrameLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     setContentView(all);
-    all.post(
+    if (!ticks) return;
+    clock.post(
         new Runnable() {
-          private int ticked;
-
           @Override
           public void run() {
-            ticked++;
-            if (ticks) clock.setText("Tick " + SystemClock.uptimeMillis() / 100);
-            all.setBackgroundColor(Color.HSVToColor(new float[] {ticked * 49 % 360, 0.5f, 1}));
-            // With every frame, as two pictures can be taken within a tenth of a second.
-            all.postOnAnimation(this);
+            clock.setText("Tick " + SystemClock.uptimeMillis() / 100);
+            clock.postDelayed(this, 100);
           }
         });
   }

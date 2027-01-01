@@ -173,7 +173,7 @@ for (const every of [20, 90]) test(`waits for an animation that changes no eleme
     const began = Date.now();
     let step = 0;
     const timer = setInterval(() => {
-      document.body.style.background = 'hsl(' + (step++ * 50) + ' 80% 50%)';
+      document.body.style.background = 'linear-gradient(90deg, #36c ' + step++ + 'px, #fff 0)';
       if (Date.now() - began > 4000) clearInterval(timer);
     }, ${every});</script>`;
   await on(page, '- waitForAnimationToEnd\n- tapOn: Press\n- assertVisible: After it\n', info, check);

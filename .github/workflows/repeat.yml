@@ -11,7 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 627db3bb98adb1156b92cdcbc2df6afec5a6e93b }
+          - { name: ours, commit: 3fa28a45fcf79e40c648cdca6f3aaad1b85b5336 }
+          - { name: before, commit: 627db3bb98adb1156b92cdcbc2df6afec5a6e93b }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +43,7 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: documenso-ui, node: 24, shard: '', rounds: 1, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
+          - { project: documenso-ui, node: 24, shard: '', rounds: 10, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
     name: ${{ matrix.rounds }} ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,5 +66,4 @@ jobs:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
-          SPEED_GC: '1'
           BEFORE: ${{ matrix.rounds != 1 && 'built/before/everytest' || '' }}

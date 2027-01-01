@@ -1056,7 +1056,14 @@ fn again(given: &ArgMatches) -> Again {
             | "shuffle" => {}
             "config" | "tsconfig" | "project" | "browser" => again.finds.extend(typed(option, given).unwrap_or_default()),
             // One test is in another part than it was among all, and a variable may be a secret.
-            "shard" | "env" | "cypress" => again.others = None,
+            "shard" | "env" => again.others = None,
+            "cypress" => {
+                again.others = None;
+                // A file of component tests is none of the others.
+                if given.get_one::<String>("cypress").is_some_and(|said| said.contains(r#""component":true"#)) {
+                    again.finds.push("--component".into());
+                }
+            }
             _ => {
                 again.others = again.others.zip(typed(option, given)).map(|(mut others, words)| {
                     others.extend(words);

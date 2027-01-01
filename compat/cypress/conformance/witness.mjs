@@ -79,6 +79,9 @@ export function watched(test) {
   return `<script>(${recorder})(${JSON.stringify(test)}, ${page})</script>`;
 }
 
+/** What the reporters in `options/` write, for a later run there to read. */
+export const forget = () => rmSync(join(directory, 'options/cypress/written'), { recursive: true, force: true });
+
 export function begin(path) {
   for (const old of [path, WRITTEN, PICTURES]) rmSync(old, { recursive: true, force: true });
   pages.clear();

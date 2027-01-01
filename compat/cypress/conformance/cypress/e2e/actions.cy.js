@@ -358,6 +358,19 @@ describe('choices', () => {
     cy.get('#m').select(['1', 'Three']).invoke('val').should('deep.equal', ['1', '3']);
     cy.get('#m').select([]).invoke('val').should('deep.equal', []);
   });
+  it('picks one from a list of one', () => {
+    show(menu);
+    cy.get('#s').select(['2']).should('have.value', '2');
+  });
+  it('picks from a list of none', () => {
+    show(menu);
+    cy.get('#s').select([]).invoke('val').should('be.null');
+  });
+  it('refuses a list of two where one can be picked', () => {
+    failsWith('multiple');
+    show(menu);
+    cy.get('#s').select(['1', '2']);
+  });
   it('refuses a choice that is not there', () => {
     failsWith('failed because it could not find');
     show(menu);

@@ -199,6 +199,14 @@ const numbered = () => {
   if (hasOnly) isChosen(root);
   const all = [...root.allTests()];
   all.forEach((test, index) => (test.index = index));
+  // Cypress counts the suites too.
+  let count = 0;
+  const number = (suite) => {
+    count++;
+    for (const test of suite.tests) test.number = ++count;
+    suite.suites.forEach(number);
+  };
+  number(root);
   return all;
 };
 
@@ -457,7 +465,8 @@ class Run {
     try {
       await noted(steps, `"${hook.hookName}" hook`, 'hook', async (step) => {
         state.steps = step.steps;
-        const error = await run(hook, context);
+        state.hook = hookNumber(hook);
+        const error = await run(hook, context).finally(() => (state.hook = null));
         if (error) throw hookError(error, hook);
       });
       tellReporter('hook end', { test, hook });
@@ -598,8 +607,11 @@ const isLastIn = (outer, inner, { chosen }) => {
   return [...inner.allTests()].includes(last);
 };
 
-const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
+const attributesOf = (test) => ({ id: `r${test.number}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
 
+const hooksKnown = [];
+/** Hooks are counted in the order in which they run first. */
+const hookNumber = (hook) => (hooksKnown.includes(hook) ? 0 : hooksKnown.push(hook), hooksKnown.indexOf(hook) + 1);
 const hookError = (error, hook) => {
   if (error instanceof Skipped) return error;
   const suite = hook.parent.title;

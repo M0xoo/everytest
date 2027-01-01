@@ -99,7 +99,7 @@ const change = (element, kind, data, edit) => {
   if (!element.readOnly && kind.startsWith('insert')) {
     const event = doc.createEvent('TextEvent');
     event.initTextEvent('textInput', true, true, doc.defaultView, data ?? '↵');
-    if (!element.dispatchEvent(event)) return false;
+    if (!dispatched(element, event)) return false;
   }
   if (element.isContentEditable) {
     const ways = { insertText: ['insertText', data], insertLineBreak: ['insertLineBreak'], insertParagraph: ['insertText', '\n'], deleteContentBackward: ['delete'], deleteContentForward: ['forwardDelete'] };
@@ -219,7 +219,7 @@ class Typist {
     const win = target.ownerDocument.defaultView;
     const hear = (click) => (this.isClicked ||= click.target === target);
     win.addEventListener('click', hear, true);
-    const isAllowed = target.dispatchEvent(event);
+    const isAllowed = dispatched(target, event);
     win.removeEventListener('click', hear, true);
     return isAllowed;
   }
@@ -239,7 +239,10 @@ class Typist {
   /** Keys pressed together, as `{ctrl+a}`, are a shortcut and type nothing. */
   down(key, isShortcut) {
     this.isClicked = false;
+    const shown = { Typed: key.text?.length === 1 && key.key !== 'Enter' ? key.text : `{${key.key.toLowerCase()}}`, 'Target Element': this.target, 'Active Modifiers': modifiersInLog(), Details: `{ code: ${key.code}, which: ${key.keyCode} }`, 'Prevented Default': null, fired: [] };
+    state.current?.events?.keys.push(shown);
     const isAllowed = this.event('keydown', key);
+    if (!isAllowed) shown['Prevented Default'] = true;
     if (!isAllowed) return;
     if (key.text && !isShortcut) {
       const charCode = key.key === 'Enter' ? 13 : key.text.charCodeAt(0);
@@ -346,7 +349,9 @@ const typed = async (command, subject, text, options) => {
   const isFocused = (element) => activeOf(doc) === element || Boolean(editableHost(element)?.contains(activeOf(doc)));
   // A page may give it the focus while it is waited for.
   const { element, target, point } = isWhole ? {} : await ready(command, options, undefined, { mayBeReadonly: false });
-  if (element && !isFocused(element) && !isFocused(target)) {
+  const hasFocus = element && (isFocused(element) || isFocused(target));
+  if (hasFocus) command.left = { ...command.left, point: undefined, isThere: true };
+  if (element && !hasFocus) {
     moveTo(options.force ? element : target, point);
     let isTold = false;
     press(options.force ? element : target, point, { isForced: Boolean(options.force), onFocus: (hasFocus) => { isTold = hasFocus; } });

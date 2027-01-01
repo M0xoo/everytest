@@ -90,6 +90,24 @@ test('a report hears of a command of a Cypress test before the next one', async 
   expect(project.read('heard.txt').match(/^cy\.wrap/gm)).toHaveLength(1);
 });
 
+for (const [when, reporter] of [
+  ['it is made', "function () { throw new Error('no room'); }"],
+  ['a test has passed', "function (runner) { runner.on('pass', () => { throw new Error('no room'); }); }"],
+  ['all is over', "function (runner) { runner.on('end', () => { throw new Error('no room'); }); }"],
+]) {
+  test(`a Cypress reporter that breaks when ${when} fails the run`, async ({ project }) => {
+    project.write({
+      'package.json': '{ "devDependencies": { "cypress": "16.7.0" } }',
+      'cypress.config.js': "module.exports = { reporter: './ours.js', e2e: { supportFile: false } };",
+      'ours.js': `module.exports = ${reporter};`,
+      'cypress/e2e/a.cy.js': "it('one', () => {}); it('two', () => {});",
+    });
+    const { said, exitCode } = await project.check('--config=cypress.config.js');
+    expect(said).toContain('The reporter ./ours.js failed: Error: no room');
+    expect(exitCode).toBe(1);
+  });
+}
+
 test('a report that lies changes nothing', async ({ project }) => {
   // It says of everything that it passed, in every way there is.
   await set(project, [

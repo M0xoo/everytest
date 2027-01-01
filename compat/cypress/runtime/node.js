@@ -36,6 +36,7 @@ parent('readFile', async function (path, ...rest) {
   if (typeof path !== 'string' || !path) stop('`cy.readFile()` must be passed a non-empty string as its 1st argument. You passed: `' + (path ?? '') + '`.');
   await refetch(this, async (mayBeNothing) => {
     const read = await call('readFile', { path, encoding, isGiven: encoding !== undefined });
+    tellLater(this, { path: read.path });
     if (!read.isMissing) {
       if (read.problem) stop(`\`cy.readFile("${path}")\` failed while trying to read the file at the following path:\n\n\`${read.path}\`\n\nThe following error occurred:\n\n  > "${read.problem}"`);
       return received(read);
@@ -53,6 +54,7 @@ parent('writeFile', async function (path, contents, ...rest) {
   if (!isWritable) stop(`\`cy.writeFile()\` must be passed a non-empty string, an object, or an array as its 2nd argument. You passed: \`${contents}\`.`);
   const what = isBytes(contents) ? { bytes: Buffer.from(contents).toString('base64') } : { text: typeof contents === 'string' ? contents : JSON.stringify(contents, null, 2) };
   const { problem, path: whole } = await call('writeFile', { path, encoding, flag: options.flag ?? 'w', ...what });
+  tellLater(this, { path: whole });
   if (problem) stop(`\`cy.writeFile("${path}")\` failed while trying to write the file at the following path:\n\n\`${whole}\`\n\nThe following error occurred:\n\n  > "${problem}"`);
   this.keeps = null;
 });
@@ -82,6 +84,7 @@ parent('fixture', async function (path, encoding, options) {
   this.keeps = await loadFixture(path, encoding);
 });
 
+const inBytes = (size) => (size < 1024 ? `${size} B` : size < 1024 ** 2 ? `${Number((size / 1024).toFixed(2))} KB` : `${Number((size / 1024 ** 2).toFixed(2))} MB`);
 const pictureDefaults = { scale: false, disableTimersAndAnimations: true, screenshotOnRunFailure: true, blackout: [], overwrite: false, onBeforeScreenshot() {}, onAfterScreenshot() {}, capture: 'fullPage' };
 let pictures = 0;
 action('screenshot', async function (subject, name, options) {
@@ -113,6 +116,7 @@ action('screenshot', async function (subject, name, options) {
     const area = rect ? { x: rect.left - left, y: rect.top - up, width: rect.width + left + right, height: rect.height + up + down } : { x: 0, y: 0, width: isWhole ? Math.max(width, scrollWidth) : width, height: isWhole ? Math.max(height, scrollHeight) : height };
     const cut = clip ? { x: area.x + clip.x, y: area.y + clip.y, width: clip.width, height: clip.height } : area;
     const details = await call('screenshot', { name: name ?? null, titles: state.test.titlePath(), clip: cut, blackout: [all.blackout].flat(), overwrite: all.overwrite, attempt: state.test.attempt ?? 0, count: ++pictures });
+    tellLater(this, { picture: { ...lodash.omit(details, ['blackout']), blackout: [all.blackout].flat(), capture: all.capture, disableTimersAndAnimations: all.disableTimersAndAnimations, overwrite: all.overwrite, dimensions: `${details.dimensions.width}px x ${details.dimensions.height}px`, size: inBytes(details.size), duration: `${details.duration}ms` } });
     all.onAfterScreenshot($shown, details);
     tell('after:screenshot', $shown, details);
   } finally {

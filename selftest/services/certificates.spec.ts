@@ -8,12 +8,11 @@ import { everytest, expect, test } from '../project';
 
 /** What a MySQL server says first. Its client then asks for an encrypted connection, in 36 bytes. */
 const MYSQL = (() => {
-  const flags = 0x0008_8a08; // Encryption, a database, protocol 4.1, and how to sign in.
-  const [low, high] = [Buffer.alloc(2), Buffer.alloc(2)];
-  low.writeUInt16LE(flags & 0xffff);
-  high.writeUInt16LE(flags >>> 16);
+  // Encryption, a database, protocol 4.1, and how to sign in.
+  const [low, high] = [[0x08, 0x8a], [0x08, 0x00]];
   const body = Buffer.concat([
-    Buffer.from('\x0a9.0.0\0\x01\0\0\0saltsalt\0', 'latin1'), low, Buffer.from([45, 2, 0]), high, Buffer.from([21]), Buffer.alloc(10),
+    Buffer.from('\x0a9.0.0\0\x01\0\0\0saltsalt\0', 'latin1'),
+    Buffer.from([...low, 45, 2, 0, ...high, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
     Buffer.from('saltsaltsalt\0caching_sha2_password\0', 'latin1'),
   ]);
   return Buffer.concat([Buffer.from([body.length, 0, 0, 0]), body]);

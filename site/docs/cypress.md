@@ -64,11 +64,12 @@ More comes with it:
 | Our own suite, Cypress 16.7.0 | 955 of 957 tests | 40 of 41 commands |
 | Our own suite, Cypress 15.21.2 | 959 of 961 tests | 40 of 42 commands |
 | Our own suite, Cypress 13.17.0 | 956 of 959 tests | 40 of 41 commands |
+| The same on Windows, Cypress 16.7.0 | 990 of 993 tests | 40 of 41 commands |
 | A payments app, Cypress 16.7.0 | 119 of 119 tests | 90 of 91 pages |
 | A parts library, Cypress 14.5.4 | 521 of 521 tests | 96 of 101 pages |
 | An editor, Cypress 16.4.0 | 120 of 120 tests | all 165 requests |
 
-Each pair ran on one machine with Ubuntu 24.04 in December 2026: [our suite](https://github.com/M0xoo/everytest/actions/runs/53028326507), [the payments app](https://github.com/M0xoo/everytest/actions/runs/52921137867), [the parts library](https://github.com/M0xoo/everytest/actions/runs/52848848835) and [the editor](https://github.com/M0xoo/everytest/actions/runs/52962479046). Our suite runs again on every change.
+Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in December 2026 and January 2027: [our suite](https://github.com/M0xoo/everytest/actions/runs/53028326507), [on Windows](https://github.com/M0xoo/everytest/actions/runs/53078966175), [the payments app](https://github.com/M0xoo/everytest/actions/runs/52921137867), [the parts library](https://github.com/M0xoo/everytest/actions/runs/52848848835) and [the editor](https://github.com/M0xoo/everytest/actions/runs/52962479046). Our suite runs again on every change.
 
 - **Same result:** passed, failed or left out, as Cypress says.
 - **Same effect:** for a command, what a server and the page saw of it, once and twice. For a page, the events it got, in their order. For the editor, what its server was asked.
@@ -76,12 +77,13 @@ Each pair ran on one machine with Ubuntu 24.04 in December 2026: [our suite](htt
 
 ## What does not run yet
 
-- **Component tests:** they are an error. End-to-end tests run.
+- **Component tests:** `everytest check --component` runs those of React 18 and newer and of Vue 3 with the Vite or the webpack 5 that your project has installed, or with a `devServer` function of your own. With Cypress 13 they may also use React 17 or Create React App. Those with Next.js, with an older React or Vue, with Angular or with Svelte are an error. With Vite a test that failed is [carried on](/docs/carry-on/) next to the component that is there; when the component itself changed, or with webpack or a server of your own, it starts over.
 - **Browsers:** only Chrome and Chromium. Edge, Firefox and WebKit are an error.
 - **`cy.prompt`:** an error with its line. In Cypress it needs a [Cypress Cloud account](https://docs.cypress.io/cloud/features/cypress-ai-features).
-- **Mocha's reporters:** `reporter` in the config does nothing. For a JUnit file add `--reporter junit`. See [what there is](/docs/reports/).
+- **Reporters that come with Cypress:** of `dot`, `json`, `junit` and the like in the config nothing is used. EveryTest prints its own list, and `--reporter junit` writes its own file. See [what there is](/docs/reports/). A reporter of your project or from npm runs as it is.
 - **Cypress Cloud:** nothing is recorded there. A run with `--record`, `--key`, `--parallel`, `--group`, `--tag`, `--ci-build-id` or `--auto-cancel-after-failures` goes on and says so. `--shard 1/4` gives each machine a part.
-- **Other options:** `--port`, `--runner-ui` and `--reporter-options` do nothing, and the run says so. `--component` and `--no-exit` are an error.
+- **Other options:** `--port` and `--runner-ui` do nothing, and the run says so. `--no-exit` is an error.
+- **Plugins that print the log:** `log:added` and `log:changed` tell of commands and assertions, but not of page loads, of the page's own requests or of what is inside `cy.session`.
 - **Carrying on:** a test starts over when one of its callbacks changes the page itself, or when it is inside `cy.origin`.
 
 ## Go further

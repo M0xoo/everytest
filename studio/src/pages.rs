@@ -179,7 +179,7 @@ impl State {
             self.pages.taken = known.and_then(|known| serde_json::from_slice(&known).ok()).unwrap_or_default();
         }
         let (heard, handle) = (self.pages.heard.0.clone(), self.handle.clone());
-        self.pages.wishes = Some(runner::pages(&root, move |line| {
+        self.pages.wishes = Some(runner::talk(&root, "pages", move |line| {
             let _ = heard.send((number, line));
             if let Some(handle) = &handle {
                 handle.update(|state: &mut State, tx| {

@@ -433,7 +433,7 @@ action('select', async function (subject, wanted, options = {}) {
   if (!subject.is('select')) stop(`\`cy.select()\` can only be called on a \`<select>\`. Your subject is a: \`${shortHtml(subject[0])}\``);
   if (subject.length > 1) stop(`\`cy.select()\` can only be called on a single \`<select>\`. Your subject contained ${subject.length} elements.`);
   const all = [wanted].flat();
-  if (!subject[0].multiple && Array.isArray(wanted)) stop('`cy.select()` was called with an array of arguments but does not have a `multiple` attribute set.');
+  if (!subject[0].multiple && all.length > 1) stop('`cy.select()` was called with an array of arguments but does not have a `multiple` attribute set.');
   const { element, options: found, point } = await retry(async () => {
     const menu = this.ask()[0];
     const { element: now, point: at } = await ready(this, { ...options, timeout: 0 }, undefined, { mayBeCovered: true });
@@ -457,7 +457,8 @@ action('select', async function (subject, wanted, options = {}) {
   else {
     const [option] = found;
     press(element, point, { isForced: true });
-    option.selected = true;
+    if (option) option.selected = true;
+    else element.selectedIndex = -1;
   }
   const isNew = before.length !== element.selectedOptions.length || before.some((option, index) => element.selectedOptions[index] !== option);
   if (isNew || element.multiple) {

@@ -115,8 +115,13 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - run: cargo build --release --locked
         working-directory: examples/desktop/linux/board
-      - run: ../../../../target/release/everytest check --repeat-each=3
+      # in two workers, as two copies of the app would share what their browser keeps
+      - run: ../../../../target/release/everytest check --workers=2 --repeat-each=3
         working-directory: examples/desktop/linux/board
+      - name: Nothing of their browsers is left
+        run: |
+          $left = Get-ChildItem $env:TEMP -Directory | Where-Object Name -Match '^everytest-\d+-\d+$'
+          $left; exit @($left).Count
   pages:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025

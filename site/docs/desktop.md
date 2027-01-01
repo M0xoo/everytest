@@ -65,7 +65,7 @@ To build only what works on Windows so far:
 cargo build --release -p everytest -p everytest-chromium -p everytest-desktop
 ```
 
-An app that shows its pages with WebView2, such as one made with Tauri, gets the rights of a normal user, also where the tests have those of an administrator. Its browser would not start on that desktop otherwise.
+An app that shows its pages with WebView2, such as one made with Tauri, gets the rights of a normal user, also where the tests have those of an administrator. Its browser would not start on that desktop otherwise. What the browser keeps, such as cookies, is not that of the app you use yourself: tests that run side by side each have their own, empty at the start of a run. Set `WEBVIEW2_USER_DATA_FOLDER` in `env` to choose the folder.
 
 It is tested on Windows Server 2025, with Windows Forms, WPF, Notepad and Tauri. Other kinds of apps are not tested yet.
 

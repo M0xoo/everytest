@@ -121,9 +121,9 @@ impl App {
     pub async fn stop(&self) {
         let windows = windows_of(&self.process);
         if windows.iter().all(|window| window.is_enabled()) {
-            windows.iter().for_each(|window| window.close());
+            windows.iter().filter(|window| window.can_be_used()).for_each(|window| window.close());
             let gone = async {
-                while !self.process.is_done() && windows_of(&self.process).iter().all(|window| window.is_enabled()) {
+                while self.process.ended().is_none() && windows_of(&self.process).iter().all(|window| window.is_enabled()) {
                     sleep(PAUSE).await;
                 }
             };

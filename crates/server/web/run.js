@@ -98,7 +98,7 @@ export async function run(server, me, id) {
     const passed = done.filter(test => test.status === 'passed').length;
     const skipped = done.filter(test => test.status === 'skipped').length;
     const total = recording.tests.size;
-    const { project = '', pull } = recording.about;
+    const { project = '', pull = about.pull } = recording.about;
     const [host, owner, repository] = project.split('/');
     const commit = about.commit?.slice(0, 7);
     const home = ['github.com', 'gitlab.com'].includes(host) && `https://${host}/${owner}/${repository}/${host === 'gitlab.com' ? '-/' : ''}commit/${encodeURIComponent(about.commit)}`;

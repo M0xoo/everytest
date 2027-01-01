@@ -18,7 +18,6 @@ mod settings;
 mod socket;
 mod tab;
 mod trace;
-mod webm;
 mod windows;
 
 use std::{

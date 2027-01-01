@@ -19,7 +19,9 @@ use tokio::{
 use crate::{
     ax::{self, Known, Mouse, Node},
     crash,
+    film::Camera,
     keys::Key,
+    picture,
     process::Process,
     seen::{Seen, meet},
     start::Start,
@@ -116,6 +118,11 @@ impl App {
     /// What it was doing when it crashed.
     pub async fn last_calls(&self) -> Vec<String> {
         crash::told_of(self.pid).await
+    }
+
+    pub fn camera(&self) -> Camera {
+        let pid = self.pid;
+        Box::new(move || picture::take(pid))
     }
 
     pub fn logs(&self) -> String {

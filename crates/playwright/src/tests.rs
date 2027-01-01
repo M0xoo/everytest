@@ -2,7 +2,7 @@ use std::path::Path;
 
 use everytest_language::{Expr, ExprKind, Item, StmtKind};
 
-use crate::{Translation, translate};
+use crate::{OF_PROCESS, Translation, translate};
 
 fn typescript(source: &str) -> Translation {
     translate(source, Path::new("a.spec.ts")).unwrap()
@@ -166,4 +166,13 @@ fn imports_of_types_are_gone() {
     assert!(lines[0].ends_with("import a, { d as e } from './x';"), "{}", lines[0]);
     assert_eq!(lines[1..5], ["; // f", "import * as g from 'z';", "import './w';", "export { h } from './v';"]);
     assert_eq!(written.imports, ["./x", "./y", "z", "./w", "./v"]);
+}
+
+#[test]
+fn only_the_exit_of_the_process_can_be_listened_to_here() {
+    let methods =
+        typescript("process.once('exit', end); process.off('exit', end); process.on('SIGINT', end); process.once(event, end);")
+            .methods;
+    let of_process: Vec<_> = methods.iter().map(|(name, _)| &**name).filter(|name| name.starts_with(OF_PROCESS)).collect();
+    assert_eq!(of_process, ["process.on", "process.once"]);
 }

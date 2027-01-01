@@ -11,7 +11,7 @@ use tokio::{
 
 use super::{
     World,
-    interpret::call_and_wait,
+    interpret::call_on_and_wait,
     value::{Flow, Host, Local, Stop, Value},
 };
 
@@ -47,6 +47,17 @@ impl Host for Timer {
     }
 }
 
+/// A loop lets others go on, also in the middle of what a program does at once. A timer comes after all of that, and after
+/// what was asked to be next.
+async fn finished(world: &World) {
+    while world.is_looping.get() {
+        while world.is_looping.get() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Calls a function later: once, or again and again.
 fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str, Value) {
     let start = move |world: Rc<World>, mut arguments: Vec<Value>| {
@@ -56,12 +67,17 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
         let delay = Duration::try_from_secs_f64(delay / 1000.0).unwrap_or_default();
         let delay = if repeats { delay.max(Duration::from_millis(1)) } else { delay };
         let running = Rc::clone(&timer);
+        let this = (name != "nextTick").then(|| Value::Host(Rc::clone(&timer) as _));
         let began = Instant::now();
         super::steps::spawn(async move {
             loop {
-                tokio::select! {
-                    () = sleep(delay) => {}
-                    () = running.ended.notified() => {}
+                // Without a delay it is next, also before a timer whose time was up meanwhile.
+                if has_delay {
+                    tokio::select! {
+                        () = sleep(delay) => {}
+                        () = running.ended.notified() => {}
+                    }
+                    finished(&world).await;
                 }
                 if running.is_over.get() {
                     return;
@@ -70,7 +86,7 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
                 if !repeats && has_delay {
                     super::steps::note(&world, phase::SLEEP, began);
                 }
-                if let Err(stop) = call_and_wait(&world, &body, arguments.clone()).await {
+                if let Err(stop) = call_on_and_wait(&world, &body, this.clone(), arguments.clone()).await {
                     world.blame(stop);
                 }
                 if running.is_over.get() {

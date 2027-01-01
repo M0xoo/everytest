@@ -107,6 +107,18 @@ office:
     linux: [{ ssh: build-box }, { ssh: old-box }]
 ```
 
+With `--machines`, the tests are shared between as many of them as you say, the first that answer:
+
+```sh
+everytest check --on office --machines 2
+```
+
+There is one output, one report and one result, as from one machine. A machine that is done early takes over tests from the others, so you do not cut the tests into parts yourself. Tests that run in order in one worker stay together. Projects that others depend on, the global setup and `webServer` run on every machine, as each has an app and data of its own.
+
+If a machine is lost and does not come back within 30 seconds, the others run all its tests again, as the files that those left are lost with it. The output says how many. Such a test may have done something twice, for example in a database that all machines use.
+
+What tests write comes back from every machine. A file that several of them changed in different ways, such as the log of your app, comes from the first one, and the output names it for the others.
+
 ## Other ways to connect
 
 Any command that takes a line for the shell of the machine as its last argument is a connection. `{name}` is the name of the machine:

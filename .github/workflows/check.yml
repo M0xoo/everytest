@@ -219,10 +219,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # two halves that take about as long, and a new part is in one of them
+        # a new part is in the last one
         include:
-          - name: server, remote, machine
-            parts: server remote machine
+          - name: server, remote
+            parts: server remote
+          - name: machine
+            parts: machine
           - name: all others
             parts: --but server remote machine
     steps:

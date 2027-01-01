@@ -39,6 +39,8 @@ After `everytest login`, `Team` shows the runs on your [server](/docs/server/): 
 
 `To fix` lists what the newest run of each branch failed for, one line for each reason. At the left and at the top you limit the runs to a project, a branch, a result, or to people, agents or CI.
 
+`Tests` shows how each test of a project went in its last runs, 50 at most: a mark for each run, and how long it takes. Choose a test, and Studio says since which run it fails, why, and what each run made of it. Press a run to open the test there.
+
 ## Fix a failure
 
 1. Studio says what the failed step looked for, and what is closest to it on the screen.

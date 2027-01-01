@@ -44,6 +44,8 @@ pub struct Page {
     has_binding: AtomicBool,
     /// It was opened by somebody else, who may have it load something.
     is_opened: AtomicBool,
+    /// The test ran a script of its own, which may have begun something.
+    pub has_run_script: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +113,7 @@ impl Page {
             guessed: Mutex::default(),
             has_binding: AtomicBool::default(),
             is_opened: AtomicBool::default(),
+            has_run_script: AtomicBool::default(),
         }
     }
 

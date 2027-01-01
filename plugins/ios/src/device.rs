@@ -24,7 +24,7 @@ use crate::{ahead, keys, permissions, screen, simctl};
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
 
-/// What would change the text that a test types, or make it wait.
+/// What would change the text that a test types, make it wait, or cover the page that it opens in Safari.
 const SETTINGS: &[(&str, &str, bool)] = &[
     ("com.apple.keyboard.preferences", "KeyboardAutocorrection", false),
     ("com.apple.keyboard.preferences", "KeyboardAutocapitalization", false),
@@ -35,6 +35,8 @@ const SETTINGS: &[(&str, &str, bool)] = &[
     ("com.apple.keyboard.preferences", "KeyboardPeriodShortcut", false),
     ("com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", true),
     ("com.apple.Accessibility", "ReduceMotionEnabled", true),
+    // For Safari alone: an app that is tested keeps its tips.
+    ("com.apple.mobilesafari", "com.apple.TipKit.HideAllTips", true),
 ];
 
 /// A swipe or a long text takes a while.

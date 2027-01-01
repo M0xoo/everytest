@@ -408,14 +408,15 @@ const askAgain = async (ask, options = {}) => {
   const command = state.running.at(-1);
   const { run } = state;
   const now = pristine.now();
-  options.timeout ??= command?.timeout ?? setting('defaultCommandTimeout');
+  const timeout = options.timeout ?? setting('defaultCommandTimeout');
   options._start ??= now;
-  if (now - options._start >= options.timeout) {
+  options.total = now - options._start;
+  if (options.total >= timeout) {
     const error = toError(options.error ?? '');
-    throw reworded(error, `Timed out retrying after ${options.timeout}ms: ${error.message}`);
+    throw reworded(error, `Timed out retrying after ${timeout}ms: ${error.message}`);
   }
   // From here on it is the plugin that counts the time.
-  if (command) command.until = options._start + options.timeout + command.timeout;
+  if (command) command.until = options._start + timeout + command.timeout;
   await wait(options.interval ?? REPEATS.at(-1));
   await page.stable();
   return state.run === run ? ask() : new Promise(() => {});
@@ -424,7 +425,9 @@ const askAgain = async (ask, options = {}) => {
 /** `cy.verifyUpcomingAssertions`: holds what is said behind a command of a plugin against `subject`, and lets the plugin find another one until it holds. */
 const verifyUpcoming = async (subject, options = {}, { onRetry, onFail, ensureExistenceFor = 'dom' } = {}) => {
   const command = state.running.at(-1);
-  const assertions = command.assertions ?? [];
+  // Commands that it has put in line stand between it and what is said behind.
+  const assertions = command.nested.length ? [] : command.assertions;
+  await null;
   try {
     if (ensureExistenceFor === 'dom' && !asksForExistence(assertions) && isJQuery(subject)) {
       if (!subject.length) stop(`Expected to find element: \`${subject.selector ?? ''}\`, but never found it.`, { name: 'AssertionError' });

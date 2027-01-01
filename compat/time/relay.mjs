@@ -69,12 +69,21 @@ function messages(stream, take, end) {
 
 let count = 0;
 
+/** The wall clock and ours at the same moment. Over minutes the two drift apart, and what Node adds up from its start with them. */
+function clocks() {
+  const before = Date.now();
+  let wall;
+  do wall = Date.now();
+  while (wall === before);
+  return { wall, at: now() };
+}
+
 function relay(folder, program, args, fromTool, toTool, ended) {
   const name = join(folder, `${Date.now()}-${process.pid}-${count++}`);
   const said = createWriteStream(`${name}.said`);
   const trace = createWriteStream(`${name}.trace`);
   const write = (stream, value) => stream.write(`${JSON.stringify(value)}\n`);
-  write(said, { wall: performance.timeOrigin + performance.now(), at: now() });
+  write(said, clocks());
 
   const browser = spawn(program, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const [, , , toBrowser, fromBrowser] = browser.stdio;

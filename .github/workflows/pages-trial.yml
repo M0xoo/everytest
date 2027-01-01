@@ -40,7 +40,7 @@ jobs:
         os: [windows-2025, ubuntu-24.04]
     name: app time, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +53,19 @@ jobs:
           name: programs-${{ matrix.os }}
           path: target/release
       - run: chmod +x target/release/*
+      - name: Totals, on the same machine and before the recorder is there
+        run: |
+          everytest=target/release/everytest$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          node bench/measure.mjs web "$everytest" --rounds 10 --tools playwright --out results
+          node bench/measure.mjs web-long "$everytest" --rounds 5 --tools playwright --out results
+          node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          MACHINE: ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: totals-${{ matrix.os }}
+          path: results
       - name: Record both tools in turns
         run: |
           set -euo pipefail

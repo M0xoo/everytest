@@ -66,6 +66,7 @@ This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://
 
 ## What does not run yet
 
+- **`retryTapIfNoChange` on an iPhone:** it never taps again, as with Maestro 2.14.0, which takes every screen that stands still for a changed one there.
 - **Maestro's cloud:** `assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` are an error. EveryTest sends your screens nowhere.
 - **On the web:** commands that only phones know are skipped with a warning. `startRecording` writes WebM instead of MP4.
 - **`enabled` on the web:** Maestro 2.14.0 does not know whether something on a page is enabled, so `enabled: false` never finds anything there. In EveryTest it does.

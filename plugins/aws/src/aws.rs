@@ -6,7 +6,7 @@ use aws_lc_rs::{
     digest::{SHA256, digest},
     hmac::{self, HMAC_SHA256},
 };
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, is_here};
 use jiff::Timestamp;
 use reqwest::{Method, StatusCode, header::HeaderMap};
 use tokio::time::sleep;
@@ -63,11 +63,15 @@ impl Aws {
             let url = Url::parse(&endpoint).ok().filter(|url| url.has_host() && matches!(url.scheme(), "http" | "https"));
             url.ok_or_else(|| PluginError::invalid("`endpoint` begins with http:// or https://"))
         });
-        let http = reqwest::Client::builder().connect_timeout(CONNECTS_WITHIN).timeout(ANSWERS_WITHIN);
+        let endpoint = endpoint.transpose()?;
+        let mut http = reqwest::Client::builder().connect_timeout(CONNECTS_WITHIN).timeout(ANSWERS_WITHIN);
+        if endpoint.as_ref().and_then(Url::host_str).is_some_and(is_here) {
+            http = http.no_proxy();
+        }
         Ok(Self {
             http: http.build().map_err(PluginError::internal)?,
             region: region.ok_or_else(|| PluginError::invalid("aws needs a `region`"))?,
-            endpoint: endpoint.transpose()?,
+            endpoint,
             who: Who {
                 id: needed("AWS_ACCESS_KEY_ID")?,
                 secret: needed("AWS_SECRET_ACCESS_KEY")?,

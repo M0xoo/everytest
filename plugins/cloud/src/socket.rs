@@ -11,14 +11,14 @@ use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
-use reqwest::{Client, StatusCode, Upgraded, redirect::Policy};
+use reqwest::{StatusCode, Upgraded, redirect::Policy};
 use tokio::{sync::mpsc, time::timeout};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
 };
 
-use crate::{PATIENCE, SILENCE, tell_lost};
+use crate::{PATIENCE, SILENCE, client, tell_lost};
 
 type Socket = WebSocketStream<Upgraded>;
 
@@ -27,7 +27,7 @@ fn lost(error: impl std::fmt::Display) -> PluginError {
 }
 
 pub async fn open(reach: Reach, start: &Start) -> Result<Socket> {
-    let http = Client::builder().connect_timeout(PATIENCE).redirect(Policy::none()).http1_only().build();
+    let http = client(&reach.url).connect_timeout(PATIENCE).redirect(Policy::none()).http1_only().build();
     let mut key = [0; 16];
     getrandom::fill(&mut key).map_err(PluginError::internal)?;
     let mut request = http.map_err(PluginError::internal)?.get(reach.url);

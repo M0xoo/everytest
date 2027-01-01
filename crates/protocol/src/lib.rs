@@ -363,6 +363,12 @@ pub const FILM: &str = "film";
 /// Ends that. With a path that lacks an extension it writes the video there, and answers the path with one.
 pub const END_FILM: &str = "endFilm";
 
+/// Whether a host, as addresses have it, is this computer. No proxy can lead there.
+pub fn is_here(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+    bare.eq_ignore_ascii_case("localhost") || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Only EveryTest calls these, and not a test.
 pub fn is_internal(action: &str) -> bool {
     [VIEW, FILM, END_FILM].contains(&action)

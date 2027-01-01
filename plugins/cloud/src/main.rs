@@ -10,12 +10,12 @@ use std::{env, fs, io::ErrorKind, path::PathBuf, sync::Mutex as Held, time::Dura
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
-    from_json,
+    from_json, is_here,
     machines::Reach,
     serve, to_json,
 };
 use futures_util::StreamExt;
-use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use tokio::{
@@ -106,13 +106,14 @@ impl Plugin for Cloud {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
         let Target { options, .. } = from_json(config)?;
         let run = options.get("host").and_then(|host| host.as_str()).unwrap_or_default().to_owned();
-        let http = Client::builder()
+        let pass = pass(&run)?;
+        let http = client(&pass.server)
             .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(PATIENCE)
             .redirect(Policy::none())
             .build()
             .map_err(PluginError::internal)?;
-        let machine = Machine { http, pass: pass(&run)?, run, events, input: Mutex::default(), running: Held::default() };
+        let machine = Machine { http, pass, run, events, input: Mutex::default(), running: Held::default() };
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;
         let Heard { state, why } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
@@ -143,6 +144,12 @@ impl Plugin for Cloud {
         machine.running.lock().unwrap().drain(..).for_each(|task| task.abort());
         Ok(())
     }
+}
+
+/// What asks `address`. On this computer it does not go through a proxy.
+fn client(address: &str) -> ClientBuilder {
+    let is_here = Url::parse(address).is_ok_and(|url| url.host_str().is_some_and(is_here));
+    if is_here { Client::builder().no_proxy() } else { Client::builder() }
 }
 
 /// How to get to the machine of `run`.

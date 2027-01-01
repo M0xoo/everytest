@@ -43,7 +43,7 @@ jobs:
             done
             rm -f "$temp/looklog.txt"
             $everytest check --no-session > said 2>&1 || true
-            echo "=== round $round, turns $turns, all examples: $(grep -E '[0-9]+ passed' said)"; grep -E '[✓✗] ' said | sort -u
-            looks
+            echo "=== round $round, turns $turns, all examples: $(grep -E '[0-9]+ passed' said)"; grep -E '[✓✗] ' said | sort -u; grep -A4 '✗.*[a-z]$' said || true
+            looks; grep -E 'waited|held' "$temp/looklog.txt" || true
           done; done
           test $ran = 1

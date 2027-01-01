@@ -156,7 +156,7 @@ pub fn log(line: &str) {
 }
 
 /// The looks of all tests of this session go one after the other.
-struct Turn(HANDLE);
+struct Turn(HANDLE, std::time::Instant);
 
 impl Turn {
     fn wait() -> Option<Self> {
@@ -171,7 +171,7 @@ impl Turn {
         let mutex = HANDLE(LOOKS.as_ref().copied()? as _);
         // SAFETY: the handle stays open. An app that does not answer holds up the others only for this long.
         let got = unsafe { WaitForSingleObject(mutex, 2_000) };
-        (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED).then(|| Self(mutex))
+        (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED).then(|| Self(mutex, std::time::Instant::now()))
     }
 }
 
@@ -179,6 +179,9 @@ impl Drop for Turn {
     fn drop(&mut self) {
         // SAFETY: this thread has it.
         let _ = unsafe { ReleaseMutex(self.0) };
+        if self.1.elapsed() > Duration::from_millis(500) {
+            log(&format!("held {} ms", self.1.elapsed().as_millis()));
+        }
     }
 }
 
@@ -186,7 +189,14 @@ impl Node {
     /// A window with all that is in it.
     pub fn of(window: Window) -> Result<Option<Self>> {
         let Automation { client, everything } = automation()?;
+        // One that is busy is waited for before, so that it does not hold up the others.
+        let _ = std::env::temp_dir().join("turns").exists() && window.answers();
+        let begin = std::time::Instant::now();
         let _turn = Turn::wait();
+        let waited = begin.elapsed().as_millis();
+        if waited > 300 {
+            log(&format!("waited {waited} ms, got a turn {}", _turn.is_some()));
+        }
         // A window can go away at any time.
         Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self))
     }
@@ -204,7 +214,6 @@ impl Node {
     /// Itself with all that is in it by now.
     pub fn again(&self) -> Option<Self> {
         let everything = &automation().ok()?.everything;
-        let _turn = Turn::wait();
         element!(self.0.BuildUpdatedCache(everything)).ok().map(Self)
     }
 

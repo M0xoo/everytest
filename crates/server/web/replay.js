@@ -67,7 +67,7 @@ export function replay(run, test, one, goesOn) {
   const text = h('pre', { class: 'terminal', tabindex: 0 });
   /** The frames whose picture the server does not have any more. */
   const lost = new Set();
-  const gone = h('p', { class: 'soft', hidden: true }, 'This picture is not there any more.');
+  const gone = h('p', { class: 'soft', hidden: true }, 'The server does not have this picture. It was over 4 MB, or is removed by now.');
   image.addEventListener('error', () => {
     lost.add(shown);
     shot.hidden = true;

@@ -229,7 +229,7 @@ test('check says since when a certificate is over, and who renews it', async ({ 
     const { stdout } = await own.run('server', 'check');
     expect(stdout).toContain('✓ server');
     expect(stdout).toMatch(/✗ address: cannot reach .* because of its certificate\n/);
-    expect(stdout).toMatch(/✗ certificate: ended (9|10) days ago\. The proxy in front renews it/);
+    expect(stdout).toMatch(/✗ certificate: ended (9|10) days ago\. If the proxy in front gets it by itself.*If it is your own, put a new one there and start the proxy again/);
   } finally {
     proxy.close();
   }

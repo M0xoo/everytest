@@ -8,9 +8,11 @@ use std::{
 use everytest_engine::{Error, Result};
 use everytest_protocol::{
     ErrorCode, PluginError,
+    ci::{self, READY},
     sign_in::{self, BEGIN, Begin, FINISH, Finish, Page, Person},
 };
 use reqwest::{Client, Response, tls::TlsInfo};
+use serde::de::IgnoredAny;
 use tokio::net::TcpListener;
 use url::Url;
 use x509_cert::der::Decode;
@@ -46,7 +48,7 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     let read = config::read(config)?;
     let file = config.display();
     let address = read.reached_at(read.listen)?;
-    let Config { listen, directory, storage, files, sign_in, machines, .. } = read;
+    let Config { listen, directory, storage, files, sign_in, ci, machines, .. } = read;
     let mut is_well = true;
     let mut say = |what: &str, found: Found| {
         is_well &= found.is_ok();
@@ -109,6 +111,10 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     for (name, chosen) in sign_in {
         let found = enter(&name, chosen, &directory, &address).await;
         say(&format!("sign-in with {name}"), found.map_err(|problem| format!("{problem}. It is `{name}` in {file}")));
+    }
+    for (name, chosen) in ci {
+        let found = proves(chosen, &directory).await;
+        say(&format!("ci with {name}"), found.map_err(|problem| format!("{problem}. It is `{name}` below `ci` in {file}")));
     }
     match (machines, store) {
         (None, _) => say("machines", Ok("none, so tests run where they are started".into())),
@@ -224,6 +230,9 @@ pub fn reason(error: &dyn std::error::Error) -> String {
         reason = source;
     }
     let reason = reason.to_string();
+    if reason.contains("UnknownIssuer") {
+        return "this computer does not know the authority that made its certificate. Add that to those it trusts".into();
+    }
     // What follows is in seconds since 1970.
     reason.split(": verification time").next().unwrap_or_default().to_owned()
 }
@@ -232,7 +241,8 @@ fn ends(certificate: &[u8]) -> Found {
     let certificate = x509_cert::Certificate::from_der(certificate).map_err(|error| format!("cannot be read: {error}"))?;
     let end = certificate.tbs_certificate.validity.not_after.to_unix_duration().as_secs();
     let left = end.saturating_sub(now()) / DAY;
-    let renew = "The proxy in front renews it: look at its log, and whether ports 80 and 443 lead to it";
+    let renew = "If the proxy in front gets it by itself, look at its log, and whether ports 80 and 443 lead to it. If it is \
+                 your own, put a new one there and start the proxy again";
     if end < now() {
         Err(format!("ended {} days ago. {renew}", (now() - end) / DAY))
     } else if left < SOON {
@@ -257,6 +267,16 @@ pub fn wrong_client(error: &PluginError) -> String {
 }
 
 /// Goes as far as anybody gets without a person.
+/// Whether the tokens of a CI service can be checked.
+async fn proves(chosen: Chosen, directory: &std::path::Path) -> Found {
+    let plugin = Opened::open(chosen, ci::KIND, directory).await.map_err(|error| error.to_string())?;
+    match plugin.ask::<IgnoredAny>(READY, &()).await {
+        Ok(_) => Ok("the service answers, so its jobs need no key".into()),
+        Err(error) if error.code == ErrorCode::Unsupported => Ok("the plugin starts".into()),
+        Err(error) => Err(error.message),
+    }
+}
+
 async fn enter(name: &str, chosen: Chosen, directory: &std::path::Path, address: &Url) -> Found {
     let told = |error: Error| error.to_string();
     let plugin = Opened::open(chosen, sign_in::KIND, directory).await.map_err(told)?;
@@ -269,5 +289,17 @@ async fn enter(name: &str, chosen: Chosen, directory: &std::path::Path, address:
     match plugin.ask::<Person>(FINISH, &finish).await {
         Err(error) if is_of_server(&error) => Err(wrong_client(&error)),
         _ => Ok(format!("the service answers. It has to know the address {back}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_authority_that_nobody_knows_is_said_in_plain_words() {
+        let error = std::io::Error::other("invalid peer certificate: UnknownIssuer");
+        let said = reason(&error);
+        assert!(said.contains("does not know the authority") && said.contains("certificate"), "{said}");
     }
 }

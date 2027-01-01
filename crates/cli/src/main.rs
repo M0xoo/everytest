@@ -155,6 +155,24 @@ enum CloudCommand {
         #[command(flatten)]
         server: ServerArgs,
     },
+    /// Take that back: its jobs stop sending at once
+    Disallow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that got the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Show the repositories whose CI jobs can send runs
+    Allowed {
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -536,6 +554,12 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Disallow { repository, to, server }) => {
+            server::disallow(server.server.as_deref(), &repository, to).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Allowed { to, server }) => {
+            server::allowed(server.server.as_deref(), to).await.map(|()| true)
         }
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
         Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {

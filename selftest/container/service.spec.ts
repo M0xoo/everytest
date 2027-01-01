@@ -1,5 +1,7 @@
 // The plain program as a service of the computer. It adds a user and a service, so it only runs where it is asked to.
-import { dirname } from 'node:path';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { expect, test } from 'everytest';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -62,6 +64,19 @@ test('one command makes a service that its owner is signed in to, and that comes
   expect((await run('sudo', 'everytest', 'server', 'check')).said).toContain('✗ machines: the image nobody-has-this:1 is not on this computer yet');
   expect((await run('everytest', 'server', 'check')).said).toContain('cannot read /var/lib/everytest/server.yml without sudo in front');
   expect(await works('systemctl', 'show', '--property', 'StartLimitIntervalUSec', '--value', 'everytest')).toBe('0');
+
+  // A preview has the name of its commit in what it writes, so that the next one is an update.
+  const kept = join(mkdtempSync(join(tmpdir(), 'kept-')), 'monday');
+  await works('sudo', 'everytest', 'server', 'backup', '--to', kept);
+  expect(JSON.parse(await works('sudo', 'cat', join(kept, 'about.json'))).by).toBe((await works('everytest', '--version')).split(' ')[1]);
+  // Restored from any folder, it is the service that gets it.
+  await works('sudo', 'systemctl', 'stop', 'everytest');
+  expect(await works('sudo', 'everytest', 'server', 'restore', '--from', kept, '--replace')).toContain('brought back');
+  expect(await works('sudo', 'stat', '-c', '%U', '/var/lib/everytest/everytest.db')).toBe('everytest');
+  expect(existsSync('everytest.db')).toBe(false);
+  await works('sudo', 'systemctl', 'start', 'everytest');
+  await expect.poll(status, { timeout: 30_000 }).toBe(200);
+  expect((await request.get(`${address}/v1/me`, { headers })).status()).toBe(200);
 
   const twice = await run('sudo', 'everytest', ...setup);
   expect(twice.exitCode).toBe(1);

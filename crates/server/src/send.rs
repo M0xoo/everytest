@@ -78,7 +78,10 @@ const KEYS: &str = "the page `Projects and keys` of the server makes one";
 /// Says so if a server is named for a run that has nothing to get in with.
 pub fn tell_if_kept_back() {
     if let (Some(server), None) = (variable("EVERYTEST_SERVER"), Proof::from_env()) {
-        eprintln!("  ! this run is not sent to {server}, as EVERYTEST_KEY is not set: {KEYS}");
+        let asks = ["EVERYTEST_ID_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"].into_iter().any(|name| variable(name).is_some());
+        let (name, how) =
+            if asks { ("EVERYTEST_PROJECT", "the project that gets it, such as acme/shop") } else { ("EVERYTEST_KEY", KEYS) };
+        eprintln!("  ! this run is not sent to {server}, as {name} is not set: {how}");
     }
 }
 
@@ -229,7 +232,12 @@ pub async fn send(sending: &mut Sending, mut over: watch::Receiver<bool>) -> Res
             late = Some(Instant::now() + PATIENCE);
         }
         match sending.go_on(is_over).await {
-            Ok(()) if is_over || sending.is_stopped => return Ok(sending.page.clone()),
+            Ok(()) if is_over || sending.is_stopped => {
+                for file in &sending.large {
+                    eprintln!("  ! a picture is over {} MB, so the server does not have it: {}", LARGEST >> 20, file.display());
+                }
+                return Ok(sending.page.clone());
+            }
             Err(Failed::Refused(reason)) => return Err(reason),
             Err(Failed::Unreachable(reason)) if late.is_some_and(|late| Instant::now() > late) => return Err(reason),
             Err(Failed::Unreachable(reason)) if is_over && !is_told => {
@@ -263,6 +271,8 @@ pub struct Sending {
     /// How many it has.
     sent: usize,
     pictures: HashSet<String>,
+    /// Those that are too large to be sent.
+    large: Vec<PathBuf>,
     said: Instant,
 }
 
@@ -280,6 +290,7 @@ impl Sending {
             waiting: Vec::new(),
             sent: 0,
             pictures: HashSet::new(),
+            large: Vec::new(),
             said: Instant::now(),
         }
     }
@@ -398,7 +409,11 @@ impl Sending {
         }
         let (Some(url), Some(secret)) = (variable("ACTIONS_ID_TOKEN_REQUEST_URL"), variable("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
         else {
-            let how = "GitHub does it for jobs with `permissions: id-token: write`, and not for pull requests from forks";
+            let how = if variable("GITLAB_CI").is_some() {
+                "GitLab does it for jobs that have EVERYTEST_ID_TOKEN below `id_tokens`"
+            } else {
+                "GitHub does it for jobs with `permissions: id-token: write`, and not for pull requests from forks"
+            };
             return Err(Failed::Refused(format!(
                 "nothing proves which repository this is. {how}. Elsewhere, set EVERYTEST_KEY: {KEYS}"
             )));
@@ -435,12 +450,15 @@ impl Sending {
         if self.pictures.contains(&name) {
             return Ok(());
         }
-        // Those of tests that passed may be gone already to make room. One that is too large is missing there, and the rest is not.
-        if let Ok(bytes) = fs::read(self.folder.join(PICTURES).join(&name)).await
-            && bytes.len() <= LARGEST
-        {
-            let path = format!("/v1/runs/{id}/pictures/{name}");
-            self.ask::<()>(self.server.request(Method::PUT, &path).body(bytes)).await?;
+        let file = self.folder.join(PICTURES).join(&name);
+        // Those of tests that passed may be gone already to make room.
+        match fs::read(&file).await {
+            Ok(bytes) if bytes.len() > LARGEST => self.large.push(file),
+            Ok(bytes) => {
+                let path = format!("/v1/runs/{id}/pictures/{name}");
+                self.ask::<()>(self.server.request(Method::PUT, &path).body(bytes)).await?;
+            }
+            Err(_) => {}
         }
         self.pictures.insert(name);
         Ok(())

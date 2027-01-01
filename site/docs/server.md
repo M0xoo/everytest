@@ -67,7 +67,7 @@ The server runs as a user of its own, `everytest`, and has its files in `/var/li
 sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 ```
 
-What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. Only root can read that file. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check` and `backup` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
+What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. Only root can read that file. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check`, `backup` and `restore` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
 
 ### With your own certificate, or without the internet
 
@@ -98,6 +98,10 @@ sudo cp acme.crt /usr/local/share/ca-certificates/
 sudo update-ca-certificates
 ```
 
+Chrome on Linux has a list for each user: `certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n acme -i acme.crt` adds to it, from the package `libnss3-tools`.
+
+Nothing renews a certificate of your own. Put the new files in the place of the old ones, and then `docker compose restart proxy`, or `sudo systemctl reload nginx`. Until then the proxy shows the old one. `everytest server check` warns in the last 14 days.
+
 Behind nginx, also set `client_max_body_size 0;`. It refuses everything over 1 MB otherwise, and pictures can be larger.
 
 To install without the internet, take `install.sh` and the files of a [release](https://github.com/M0xoo/everytest/releases) there yourself. `EVERYTEST_DOWNLOADS=/srv/everytest` names the folder in which they are in `download/preview/`, or in `download/v0.1.0/` for a version. `docker save` and `docker load` carry the two images of `compose.yml`.
@@ -110,7 +114,7 @@ The tests of a team are another matter: Chrome, for one, asks for addresses of G
 everytest server check
 ```
 
-It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front, which needs a server that runs; for a service, `sudo`.
+It has a line for each thing that a server needs: that it runs, its address, the certificate, the storage, each way to sign in, each CI service, and the machines. A line that begins with ✗ says what is wrong. With Docker, put `docker compose exec server` in front, which needs a server that runs; for a service, `sudo`.
 
 A server that does not start says why in its log, which is in `docker compose logs server` or `sudo journalctl -u everytest`. It is tried again every few seconds, so it goes on by itself once the port is free or the disk has room. After a change in `server.yml` or to a secret, start it again.
 
@@ -120,10 +124,10 @@ A server that does not start says why in its log, which is in `docker compose lo
 | address already in use, for port 80 or 443 with Docker | The proxy needs both. End the program that has them, and run `docker compose up --detach` again |
 | the disk is full, or only a few MB are free | Make room on the disk that has the folder of the server. To keep less from then on, set `keep-runs` to fewer days. Under 1 GB `check` fails; under 320 MB [no new run begins](#limits) |
 | cannot reach the address, or it leads to something else or to another server | Correct `address` if the name is wrong. If it is right, look at your DNS, and whether the proxy runs |
-| the certificate ended, or is not good | The proxy renews it, so look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or you give it [a certificate of your own](#with-your-own-certificate-or-without-the-internet), whose authority has to be known here |
+| the certificate ended, or is not good | If the proxy gets it by itself, look at the log of the proxy. Ports 80 and 443 have to reach it from the internet, or you give it [a certificate of your own](#with-your-own-certificate-or-without-the-internet), whose authority has to be known here |
 | sign-in with … : the client or its secret is wrong | Compare `client-id` and the secret with what the service shows, and start the server again |
 | the owner is signed out everywhere | Make a new link: `everytest server link`. The other ways to sign in lead to an account of their own, and not to that of the owner |
-| sign-in with … : cannot reach the service | See whether the service runs, and whether the computer of the server gets there |
+| sign-in with … or ci with … : cannot reach the service | See whether the service runs, and whether the computer of the server gets there. If its certificate is from an authority of your own, [the server has to know it](#with-your-own-certificate-or-without-the-internet) |
 
 ## Backups
 
@@ -139,15 +143,91 @@ To bring it back, stop the server first:
 everytest server restore --from monday --replace
 ```
 
-Without `--replace` it only fills a server that is empty. In an empty folder on another computer, `restore --from monday` also brings `server.yml`. So this is how you move a server.
+Without `--replace` it only fills a server that is empty. In an empty folder on another computer, `restore --from monday` also brings `server.yml`.
+
+For a service, put `sudo` in front of both, and `sudo systemctl stop everytest` before the second. With Docker, the backup is made in the container and then taken out:
+
+```sh
+docker compose exec server everytest server backup --to monday
+docker compose cp server:/data/monday .
+docker compose exec server rm -r monday
+```
+
+To bring it back, give the folder to the user of the container, whose number is 1000:
+
+```sh
+sudo chown -R 1000:1000 monday
+docker compose stop server
+docker compose run --rm -v ./monday:/monday:ro server everytest server restore --from /monday --replace
+docker compose up --detach
+```
+
+What you delete on the server stays in the backups from before, and in `before-update`, until you delete those too.
 
 If your storage plugin makes no backups, the command says so. Then the service behind it has to.
 
 ## Updates
 
-Install the new version and start the server again. If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before.
+Install the new version and start the server again:
 
-An older version does not open what a newer one wrote, and says so. To go back, install the older version again and run `everytest server restore --from before-update --replace`. Runs that came after the update are gone then.
+```sh
+curl -fsSL https://everytest.dev/install.sh | sudo EVERYTEST_INSTALL=/usr/local sh
+sudo systemctl restart everytest
+```
+
+With Docker:
+
+```sh
+docker compose pull
+docker compose up --detach
+```
+
+If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before. Each preview is a version of its own, which `everytest --version` shows.
+
+An older version does not open what a newer one wrote if that looks different, and says so. To go back, install the older version again, stop the server and run `everytest server restore --from before-update --replace`. Runs that came after the update are gone then.
+
+With Docker, going back needs the name of the image that you have now, so note it before you update. Later, put it into `.env` as `EVERYTEST_IMAGE=…`:
+
+```sh
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/m0xoo/everytest:preview
+```
+
+## Moving to another computer
+
+Make a [backup](#backups), stop the old server, set a new one up on the other computer, and restore the backup there with `--replace`. Runs that are sent meanwhile are cut off. Keys, projects, teams and runs are as before. If the address stays the same and its name leads to the new computer, nobody else has to do anything, except that you carry the secrets over: `.env` or `/etc/everytest.env`.
+
+With another address, also change:
+
+- `address` in `server.yml`, and `ADDRESS` in `.env` with Docker
+- the address to come back to, at each [service to sign in with](#services-to-sign-in-with)
+- `EVERYTEST_SERVER`, wherever runs are sent from
+- everybody signs in again, in the browser and with `everytest login --server`
+
+Links to runs have the old address in them. Let the old name lead to the new server, or they end.
+
+## Leaving
+
+Everything that the server has is in a backup, and you can read it without EveryTest: with the plugin `storage`, `entries` in that folder is a SQLite file. Its table `entries` has the runs and what happened in them, as JSON. Its table `files` has the pictures, and JSON that is too long for the other one. This takes the pictures out:
+
+```sh
+mkdir pictures
+sqlite3 monday/entries "SELECT writefile('pictures/' || replace(name, '/', '-'), bytes) FROM files WHERE name LIKE '%.jpg' OR name LIKE '%.png'"
+```
+
+To remove a server with Docker and everything that it has:
+
+```sh
+docker compose down --volumes --rmi all
+```
+
+Then delete the folder with `compose.yml` and `.env`. To remove a service:
+
+```sh
+sudo systemctl disable --now everytest
+sudo rm -r /etc/systemd/system/everytest.service /etc/everytest.env /var/lib/everytest
+sudo userdel everytest
+sudo rm /usr/local/bin/everytest*
+```
 
 ## How your team signs in
 
@@ -214,7 +294,7 @@ With a [key](#projects-and-keys), `everytest check` runs your tests where it is,
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code, the files that `--trace` makes, pictures over 4 MB, which the command names, or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. It tries for up to a minute after the last test. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
@@ -235,11 +315,15 @@ ci:
   github: { plugin: oidc, service: github }
 ```
 
-An owner allows the repository once, and says which account gets the runs:
+Start the server again, and see with `everytest server check` that it reaches the service.
+
+The project has to be there first: on the page `Projects and keys`, `Make the project` makes one without a key. Then an owner, signed in with `everytest login`, allows the repository once, and says which account gets the runs:
 
 ```sh
 everytest cloud allow acme/shop-web --to acme
 ```
+
+If `server.yml` has more than one service, add `--at github`.
 
 In GitHub Actions, the job asks for the right to prove itself, and says which project it is:
 
@@ -263,13 +347,20 @@ test:
     EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
 ```
 
-Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. The first one has to come within 7 days, or an owner allows the repository again. From then on the server knows the repository itself and not only its name: if it is deleted and somebody else takes the name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
+To see what is allowed, and to take it back:
 
-For a service of your own that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
+```sh
+everytest cloud allowed --to acme
+everytest cloud disallow acme/shop-web --to acme
+```
+
+Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. The first one has to come within 7 days, or an owner allows the repository again. From then on the server knows the repository itself and not only its name: if it is deleted and somebody else takes the name, that one is refused. To allow it again means the repository that has the name now. One that gets another name has to be allowed with that. When a repository is not allowed any more, its jobs stop sending at once.
+
+For a GitLab of your own, add its address as `issuer` to `service: gitlab`. For another service that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
 
 ### Limits
 
-A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
+A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good. [Backups](#backups) still have them.
 
 With less than 320 MB free on its disk, the server takes no new runs and says why. Those that go on do so until 64 MB are left. Signing in still works then, and so does deleting a project, which makes room again.
 

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Project } from '../project';
 import { ask } from './aws';
 import { Follower } from './follow.mjs';
@@ -70,6 +70,31 @@ async function ran(server: Server, key: string, id: string, tests: Record<string
   expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, text)).toMatchObject({ status: 200 });
   return run;
 }
+
+test('a picture that is too large for the server is named, and stays on disk', async ({ server, person, request, project }) => {
+  const rosa = await enter(server, person, request, 'rosa-large');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  project.write({
+    'a.spec.ts': `import { test } from 'everytest';
+test.use({ viewport: { width: 2420, height: 2700 } });
+test('fails', async ({ page }) => {
+  await page.setContent('<canvas width="2400" height="2600"></canvas>');
+  await page.evaluate(() => {
+    const context = document.querySelector('canvas').getContext('2d');
+    const noise = context.createImageData(2400, 2600);
+    for (let i = 0; i < noise.data.length; i++) noise.data[i] = i % 4 === 3 ? 255 : Math.random() * 256;
+    context.putImageData(noise, 0, 0);
+  });
+  throw new Error('on purpose');
+});
+`,
+  });
+  const { stderr } = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check'], { CI: '1', EVERYTEST_KEY: key, EVERYTEST_SERVER: server.address });
+  expect(stderr).toMatch(/This run: \S+\/runs\/r_/);
+  const file = /! a picture is over 4 MB, so the server does not have it: (\S+)/.exec(stderr)?.[1];
+  expect(file, stderr).toBeTruthy();
+  expect(readFileSync(resolve(project.directory, file!)).length).toBeGreaterThan(4 << 20);
+});
 
 test('a run with a key is on the server as it is on disk, without passwords and names of folders', async ({ server, person, request, project }) => {
   const rosa = await enter(server, person, request, 'rosa-runs');

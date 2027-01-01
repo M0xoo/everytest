@@ -333,6 +333,127 @@ const listener = () => {
     wrong('a click on two', () => cy.getByRole('button', { native: false, timeout }).click({ timeout }));
   });
 
+  describe('the finer points', () => {
+    const wrong = (title, html, run) => it(title, () => {
+      failsWith('');
+      put(html);
+      run();
+    });
+    const timeout = 100;
+    for (const role of 'article banner blockquote button caption cell checkbox code columnheader combobox complementary contentinfo definition deletion dialog emphasis figure form generic gridcell group heading img insertion link list listbox listitem main mark math meter navigation option paragraph presentation progressbar radio region row rowgroup rowheader searchbox separator slider spinbutton status strong subscript superscript table term textbox time'.split(' ')) {
+      wrong(`${role} by attribute only`, `<svg role="${role}" aria-label="It"></svg>`, () => cy.getByRole(role, { timeout }));
+    }
+    const names = (title, role, html) => it(title, () => {
+      const [name, heard] = listener();
+      put(html);
+      cy.getByRole(role, { name, hidden: true, native: false }).then(() => note('names', heard()));
+    });
+    names('names from what is inside', 'button', `<style>.flex { display: flex } .ib { display: inline-block } .contents { display: contents } .table { display: inline-table } .block { display: block } .float { float: left }</style>
+      <button id="img-title">a <img src="data:," title="Title"></button><button id="img-none">a <img src="data:,"> b</button><button id="link-title">a <a href="#" title="Title"></a></button><button id="select">a <select><option>One</option><option selected>Two</option></select> b</button><button id="multiple">a <select multiple><option selected>One</option><option selected>Two</option></select> b</button><button id="check">a <input type="checkbox" value="x"> b</button>
+      <button id="range">a <input type="range" value="7"> b</button><button id="number">a <input type="number" value="7"> b</button><button id="progress">a <progress value="1" max="2">half</progress> b</button><button id="slider">a <span role="slider" aria-valuenow="5">x</span> b</button><button id="slider-text">a <span role="slider" aria-valuenow="5" aria-valuetext="five">x</span> b</button><button id="textbox">a <span role="textbox">typed</span> b</button><button id="area">a <textarea>typed</textarea> b</button><button id="listbox">a <span role="listbox"><span role="option" aria-selected="true">One</span><span role="option">Two</span></span> b</button><button id="combobox">a <span role="combobox">Chosen</span> b</button>
+      <button id="inline-block">a<span class="ib">b</span>c</button><button id="flex">a<span class="flex">b</span>c</button><button id="contents">a<span class="contents">b</span>c</button><button id="block">a<span class="block">b</span>c</button><button id="float">a<span class="float">b</span>c</button><button id="inline-table">a<span class="table">b</span>c</button><button id="br-space">a <br> b</button><button id="lines">a
+        <span>b</span>
+      </button><button id="table"><table><caption>Cap</caption><tr><td>1</td><td>2</td></tr></table></button><button id="figure"><figure><figcaption>Fig</figcaption>x</figure></button><button id="fieldset"><fieldset><legend>Leg</legend>x</fieldset></button>
+      <button id="svg-text"><svg><text>drawn</text></svg></button><button id="svg-deep"><svg><g><title>Deep</title></g></svg></button><button id="svg-both"><svg><title>T</title><text>drawn</text></svg></button><button id="svg-title"><svg title="Title"></svg></button><button id="presentational">a <span role="presentation">b</span></button><button id="iframe">a <iframe title="Frame"></iframe></button><button id="labelledby-inside">a <span aria-labelledby="ref">b</span></button><span id="ref">Ref</span><button id="template">a<template>b</template></button><button id="hidden-attribute">a <span hidden>b</span></button><button id="aria-hidden-false">a <span aria-hidden="false" style="display: none">b</span></button>
+      <span id="owned">Owned</span><button id="owns" aria-owns="owned">a</button><span id="hidden-ref" style="display: none">Hidden <span aria-hidden="true">deep</span></span><button id="ref-hidden" aria-labelledby="hidden-ref"></button><span id="ref-label" aria-label="By label">Text</span><button id="ref-to-label" aria-labelledby="ref-label"></button><span id="ref-empty"></span><button id="ref-to-empty" aria-labelledby="ref-empty" aria-label="Aria">X</button><span id="chain" aria-labelledby="ref">Chain</span><button id="ref-chain" aria-labelledby="chain"></button><input id="ref-input" value="Typed"><button id="ref-to-input" aria-labelledby="ref-input"></button><span id="ref-title" title="Title"></span><button id="ref-to-title" aria-labelledby="ref-title"></button><img id="ref-img" alt="Alt" src="data:,"><button id="ref-to-img" aria-labelledby="ref-img"></button>
+      <button id="twice" aria-labelledby="ref ref">X</button><button id="label-nbsp" aria-label="a&nbsp; b">X</button><button id="title-space" title=" a  b "></button><button id="visibility-inside" ><span style="visibility: hidden">a <span style="visibility: visible">b</span></span></button><button id="self-hidden" style="display: none">Words <span>in</span></button><button id="parent-opacity"><span style="opacity: 0">seen</span></button><button id="aria-hidden-self" aria-hidden="true">Words</button><button id="labelled-by-button" aria-labelledby="text-button"></button><button id="text-button">Press</button>`);
+    names('names of links', 'link', '<map name="m"><area id="area-none" href="#"><area id="area-title" href="#" title="Title"></map><div id="div" role="link">Text</div><a id="space" href="#">  </a><a id="space-title" href="#" title="Title">  </a>');
+    for (const role of ['radio', 'switch', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'tooltip', 'columnheader', 'rowheader', 'gridcell', 'row', 'rowgroup', 'label', 'legend', 'caption', 'term', 'definition', 'note', 'status', 'alert', 'tabpanel', 'tablist', 'menu', 'article', 'strong', 'code', 'meter', 'slider', 'form', 'navigation', 'comment', 'command', 'text', 'image', 'doc-backlink', 'doc-chapter', 'graphics-document', 'sectionhead', 'nonsense']) {
+      names(`name of ${role}`, role, `<div id="text" role="${role}">Text</div><div id="title" role="${role}" title="Title"></div><div id="aria" role="${role}" aria-label="Aria">Text</div>`);
+    }
+    names('names of search fields', 'searchbox', '<label>Find <input id="a" type="search"></label><input id="b" type="search" placeholder="Place">');
+    it('roles, more of them', () => {
+      put(`<table id="treegrid" role="treegrid"><tr><td id="td-treegrid">D</td><th id="th-treegrid">H</th></tr></table><table role="presentation"><tr id="tr-plain"><td id="td-plain">D</td></tr></table><div role="grid"><table id="inner"><tr><td id="td-inner">D</td></tr></table></div><table><tr><th id="th-rowgroup" scope="rowgroup">H</th><th id="th-colgroup" scope="colgroup">H</th><td id="td-scope" scope="col">D</td></tr></table>
+        <input id="tel" type="tel" list="l"><input id="url" type="url" list="l"><input id="list-nobody" list="nobody"><input id="number-list" type="number" list="l"><datalist id="l"></datalist><select id="multiple-1" multiple size="1"></select><select id="size-2" size="2"></select><select id="size-0" size="0"></select><select id="select-role" role="listbox"></select>
+        <section id="section-by" aria-labelledby="h">S</section><section id="section-nobody" aria-labelledby="nobody">S</section><section id="section-empty" aria-label="">S</section><form id="form-by" aria-labelledby="h"></form><form id="form-title" title="T"></form><form id="form-empty" aria-label="" name=""></form><h2 id="h">H</h2>
+        <img id="img-label" aria-label="L" alt="" src="data:,"><img id="img-space" alt=" " src="data:,"><a id="a-empty" href="">E</a><a id="a-role" role="link">E</a><input id="text-upper" type="TEXT"><input id="month" type="month"><input id="week" type="week"><input id="local" type="datetime-local"><summary id="summary">S</summary><kbd id="kbd">K</kbd><svg><a id="svg-a" href="#"><text>T</text></a></svg>
+        <div id="first-unknown" role="foo bar">D</div><div id="comma" role="foo,button">D</div><a id="a-unknown" href="#" role="foo">A</a><a id="a-generic" href="#" role="generic">A</a><button id="b-same" role="button">B</button><ul role="list" id="ul-same"><li id="li-same" role="listitem">I</li></ul><div id="lines" role="tab
+        button">D</div><div id="abstract" role="widget button">D</div><div id="doc" role="doc-chapter button">D</div><div id="graphics" role="graphics-symbol button">D</div><div id="comment" role="comment button">D</div><div id="image" role="image button">D</div><div id="suggestion" role="suggestion button">D</div><div id="text" role="text button">D</div><div id="label" role="label button">D</div><div id="presentation" role="presentation button">D</div>`);
+      const roles = 'cell gridcell columnheader rowheader row combobox listbox textbox spinbutton region form img presentation link generic button list listitem tab widget doc-chapter graphics-symbol comment image suggestion text label foo foo,button'.split(' ');
+      for (const role of roles) found(role, cy.getByRole(role, { native: false, hidden: true, timeout: 50 }));
+      for (const role of ['button', 'link', 'list', 'listitem', 'img', 'listbox']) found(`${role}, native`, cy.getByRole(role, { timeout: 50 }));
+    });
+    it('labels, mixed', () => {
+      const heard = [];
+      put(`<label for="a">La</label><input id="a" aria-label="Aa"><label for="b">Lb</label><input id="b" aria-labelledby="ref"><label for="c">Lc</label><input id="c" aria-labelledby="nobody"><label for="d">Ld</label><input id="d" aria-label=""><input id="e" aria-label="Ae" aria-labelledby="nobody"><input id="f" aria-label="Af" aria-labelledby="ref">
+        <span id="ref">Ref <button>inner</button> <input value="v"></span><label for="g">Lg <output>o</output><progress>p</progress><meter>m</meter><span role="textbox">s</span><style>x</style><script>y</script></label><input id="g"><input id="h" aria-labelledby="ref ref"><label for="i">L  i <label>in</label></label><input id="i"><label for="j"></label><input id="j"><label for="k">K</label><label for="k">K</label><input id="k"><span id="blank"> </span><input id="l" aria-labelledby="blank"><input id="m" aria-labelledby="blank ref"><label id="n">N <span contenteditable>e</span></label><input id="o" aria-label="  A  o "><label for="p">P <img alt="alt" src="data:,"></label><input id="p">`);
+      cy.getByLabelText((text, element) => (heard.some(([id, one]) => id === element?.id && one === text) || heard.push([element?.id, text]), false), { timeout: 50 }).should('not.exist').then(() => note('labels', heard));
+      for (const text of ['La', 'Aa', 'Lb', 'Lc', 'Ld', 'K', 'K K', 'L i', 'Ref']) found(text, cy.getByLabelText(text, { timeout: 50 }));
+    });
+    it('a label outside', () => {
+      put('<label for="in">Outside</label><div id="box"><input id="in"></div><div id="shadow"></div>');
+      found('scope', cy.get('#box').getByLabelText('Outside', { timeout: 50 }));
+      cy.get('#box').within(() => found('within', cy.getByLabelText('Outside', { timeout: 50 })));
+      cy.document().then((document) => { document.title = 'The title'; });
+      found('document, title', cy.document().getByText('The title', { timeout: 50 }));
+      found('window', cy.window().getByText('Outside', { timeout: 50 }));
+      found('window, role', cy.window().getByRole('textbox', { timeout: 50 }));
+    });
+    wrong('nothing on the page', '', () => cy.getByRole('tab', { timeout }));
+    wrong('nothing but words', '<div>Words</div>', () => cy.getByRole('tab', { timeout }));
+    wrong('nothing but words, with the hidden', '<div>Words</div>', () => cy.getByRole('tab', { hidden: true, timeout }));
+    wrong('only hidden things', '<button style="display: none">Hidden</button>', () => cy.getByRole('button', { timeout }));
+    wrong('only hidden things, another role', '<button style="display: none">Hidden</button>', () => cy.getByRole('tab', { timeout }));
+    wrong('only hidden and by attribute', '<div role="button" style="display: none">Hidden</div>', () => cy.getByRole('button', { timeout }));
+    wrong('many of a kind', Array.from({ length: 60 }, (_, index) => `<button>Number ${index}</button>`).join(''), () => cy.getByRole('tab', { timeout }));
+    wrong('many kinds', '<h1>1</h1><ul><li>1</li></ul><a href="#">1</a><p>1</p><table><tr><td>1</td><th>1</th></tr></table><input><input type="checkbox"><input type="radio"><select><option>1</option></select><nav></nav><main></main><header></header><footer></footer><article></article><aside></aside><hr><img alt="i" src="data:,"><button>1</button><code>1</code><em>1</em><strong>1</strong><time>1</time><output></output><meter></meter><progress></progress><details></details><dialog open></dialog><figure></figure><input type="range"><input type="number"><input type="search">', () => cy.getByRole('tab', { timeout }));
+    wrong('a long name', `<button>${'long '.repeat(80)}</button>`, () => cy.getByRole('tab', { timeout }));
+    wrong('the same name often', '<button>Same</button>'.repeat(5), () => cy.getByRole('tab', { timeout }));
+    wrong('a name with quotes', '<button>Say "no" \\ yes</button>', () => cy.getByRole('button', { name: 'Say "yes"', timeout }));
+    wrong('a function with a name', '<button>A</button>', () => cy.getByRole('button', { name: function wanted() { return false; }, timeout }));
+    wrong('a function with no name', '<button>A</button>', () => cy.getByRole('button', { name: (() => () => false)(), timeout }));
+    wrong('a text function with a name', '<button>A</button>', () => cy.getByText(function wanted() { return false; }, { timeout }));
+    wrong('a label function', '<button>A</button>', () => cy.getByLabelText(() => false, { timeout }));
+    wrong('a label pattern', '<button>A</button>', () => cy.getByLabelText(/b/, { timeout }));
+    wrong('a label there and should not be', '<input aria-label="A">', () => cy.getByLabelText('A', { timeout }).should('not.exist'));
+    wrong('by attribute, and a name', '<div role="button">A</div><button>B</button>', () => cy.getByRole('button', { name: 'A', native: true, timeout }));
+    wrong('by attribute, below an element', '<div id="box"><div role="heading">A</div></div>', () => cy.get('#box').getByRole('heading', { timeout }));
+    wrong('below several elements', '<div class="box"></div><div class="box"><p>1</p></div>', () => cy.get('.box').getByText('A', { timeout }));
+    wrong('below the document', '<p>1</p>', () => cy.document().getByText('A', { timeout }));
+    wrong('below the window, by role', '<p>1</p>', () => cy.window().getByRole('tab', { timeout }));
+    wrong('below nothing', '<p>1</p>', () => cy.get('.box', { timeout }).getByText('A', { timeout }));
+    wrong('below what may be nothing', '<p>1</p>', () => cy.getByText('B', { timeout }).getByText('A', { timeout }));
+    wrong('within, of text', '<div id="box"><p>1</p></div>', () => cy.get('#box').within(() => cy.getByText('A', { timeout })));
+    wrong('a length of nothing', '<p>1</p>', () => cy.getByText('A', { timeout }).should('have.length', 2));
+    wrong('a class of nothing', '<p>1</p>', () => cy.getByText('A', { timeout }).should('have.class', 'x'));
+    wrong('hidden and should not be', '<p>1</p>', () => cy.getByRole('paragraph', { hidden: true, native: false, name: '', timeout }).should('not.exist'));
+    wrong('a stale subject', '<button id="b">B</button>', () => cy.getByRole('button').then(($button) => { $button.remove(); return $button; }).getByText('A', { timeout }));
+    wrong('role of a string', '<p>1</p>', () => cy.wrap('a').getByRole('button', { timeout }));
+    wrong('label of a number', '<p>1</p>', () => cy.wrap(1).getByLabelText('A', { timeout }));
+    for (const option of ['level', 'checked', 'selected', 'pressed', 'expanded', 'current', 'busy', 'value', 'description', 'queryFallbacks', 'exact', 'selector', 'ignore', 'normalizer', 'trim', 'collapseWhitespace', 'suggest', 'container', 'withinSubject', 'matchCase', 'text', 'foo', 'name', 'hidden', 'native', 'role']) {
+      for (const value of [true, 1]) {
+        wrong(`role with ${option}: ${value}`, '<p>1</p>', () => cy.getByRole('tab', { [option]: value, timeout }));
+        wrong(`text with ${option}: ${value}`, '<p>1</p>', () => cy.getByText('A', { [option]: value, timeout }));
+        wrong(`label with ${option}: ${value}`, '<p>1</p>', () => cy.getByLabelText('A', { [option]: value, timeout }));
+      }
+    }
+    wrong('level of another role', '<p>1</p>', () => cy.getByRole('heading', { level: 3, timeout }));
+    wrong('level as undefined', '<p>1</p>', () => cy.getByRole('heading', { level: undefined, timeout }));
+    wrong('pressed: false', '<p>1</p>', () => cy.getByRole('button', { pressed: false, timeout }));
+    wrong('two options', '<p>1</p>', () => cy.getByRole('button', { foo: 1, level: 2, timeout }));
+    wrong('an option and a role', '<p>1</p>', () => cy.getByRole('', { foo: 1, timeout }));
+    wrong('an option and a name', '<p>1</p>', () => cy.getByRole('button', { foo: 1, name: null, hidden: 1, native: 1, timeout }));
+    wrong('hidden and native', '<p>1</p>', () => cy.getByRole('tab', { name: null, hidden: 1, native: 1, timeout }));
+    wrong('native and a name', '<p>1</p>', () => cy.getByRole('tab', { name: null, native: true, timeout }));
+    wrong('a time that is none', '<p>1</p>', () => cy.getByRole('tab', { timeout: 'long' }));
+    wrong('shadows that are none', '<p>1</p>', () => cy.getByRole('tab', { includeShadowDom: 'yes', timeout }));
+    wrong('log that is none', '<p>1</p>', () => cy.getByRole('tab', { log: 1, timeout }));
+    it('is in the log, more', () => {
+      const logs = [];
+      put('<button id="a">One</button>');
+      cy.on('log:added', ({ name, message }) => /^getBy/.test(name) && logs.push([name, message]));
+      cy.getByRole('button', { hidden: true });
+      cy.getByRole('button', { name: /one/i });
+      cy.getByRole('button', { name: 'One', hidden: true });
+      cy.getByRole('button', { name: 'One', timeout: 2000 });
+      cy.getByRole('button', { timeout: 2000 });
+      cy.getByRole('button', {});
+      cy.getByText(() => true);
+      cy.getByText('One', { timeout: 2000, exact: true });
+      cy.then(() => note('logs', logs));
+    });
+  });
+
   it('has these queries', () => {
     note('names', [...function* () { for (const name in cy) if (/^(get|find|query)(All)?By/.test(name)) yield name; }()].sort());
   });

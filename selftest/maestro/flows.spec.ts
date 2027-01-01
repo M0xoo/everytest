@@ -170,7 +170,7 @@ test('travel goes through the places in between, and walks when no speed is give
 
 test('scrolls once before it gives up', async ({ check }, info) => {
   const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
-  const scroll = '- scrollUntilVisible:\n    element: Never there\n    timeout: 1\n    optional: true\n';
+  const scroll = '- scrollUntilVisible:\n    element: Never there\n    timeout: 0\n    optional: true\n';
   await on(page, `${scroll}- assertVisible: At [1-9].*\n`, info, check);
 });
 

@@ -310,11 +310,15 @@ def told(options):
                 wrong["flow.name"].append(f"{tool} tells {sorted(names)}")
             if "Told by its name" not in names or "Left out" in names:
                 wrong["flow.tags"].append(f"{tool} runs {sorted(names)}")
+            theirs = Path.home() / ".maestro" / "tests"
+            before = set(theirs.glob("*"))
             done, _, _ = check_with(options, [str(path)], folder)
+            # Where nobody watches, Maestro tells its steps only to its log.
+            logs = "".join(log.read_text(errors="replace") for run in set(theirs.glob("*")) - before for log in run.rglob("maestro.log"))
             report = Path(folder, f"{tool.lower()}.xml").read_text()
             if not re.search(r'<property name="owner" value="Ada"', report):
                 wrong["flow.properties"].append(f"{tool} reports {report[:600]}")
-            if "A step of its own" not in done.stdout + done.stderr + report:
+            if "A step of its own" not in done.stdout + done.stderr + report + logs:
                 wrong["any command.label"].append(f"{tool} says {(done.stdout + done.stderr)[:600]}")
     return [{"proves": [name], "wrong": [" ".join(why.split()) for why in whys], "is alike": True} for name, whys in wrong.items()]
 

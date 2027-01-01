@@ -317,8 +317,12 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     skip: ({ index }) => (carried ? answer(index, 'skipped', [], [], { problem: null, stuck: false, repeated: null }, false) : end(index, 'skipped', [], 'pending')),
     leave: ({ index }) => end(index, 'skipped'),
     reported({ tree, ...heard }) {
-      if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, inSlashes(relative(project.root, file)));
-      else runner?.hear(heard);
+      try {
+        if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, inSlashes(relative(project.root, file)));
+        else runner?.hear(heard);
+      } catch (error) {
+        finish.reject(new Error(`The reporter ${typeof config.reporter === 'string' ? config.reporter : 'of the config'} failed: ${error?.stack ?? error}`));
+      }
     },
     broken({ errors }) {
       const why = /^[^]*Failed to fetch dynamically imported module/.test(errors[0].message) && components?.why();
@@ -327,7 +331,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
       const [first, ...others] = [...left];
       if (project.Reporter && first !== undefined) {
         if (!runner) says.reported({ tree: { title: '', suites: [], tests: [{ index: first, title: 'An uncaught error was detected outside of a test', body: '' }] } });
-        for (const event of ['fail', 'test end']) runner.hear({ event, test: first, error: errors[0], state: 'failed', duration: 0, attempt: 0 });
+        for (const event of ['fail', 'test end']) runner?.hear({ event, test: first, error: errors[0], state: 'failed', duration: 0, attempt: 0 });
       }
       if (first !== undefined) end(first, 'failed', errors);
       for (const index of others) end(index, 'skipped');

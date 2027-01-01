@@ -184,6 +184,8 @@ A reporter is made for each file, with the runner and `{ reporterOptions }` alon
 - After a hook that fails, the tests that are left out are not told.
 - `before` and `after` run also in a suite whose tests are all skipped. A `before` that fails is the failure of the first test, also of one that is skipped or has no body. The hooks inside a `describe.skip` do not run.
 - `done` is called with 0 failures, however many there are, and the run goes on when it calls back.
+- A suite below the file has `file: null`. The file itself has its `type` only once the run has started. `isPending()` of a test is `true` or nothing.
+- `cypress-multi-reporters` with `mocha-junit-reporter` and `mochawesome` runs beside Mocha 12 too, though they call `Base` and `mocha/lib/stats-collector` as functions, which Mocha 12 alone does not allow.
 
 ## Windows, and a window (`options/`)
 

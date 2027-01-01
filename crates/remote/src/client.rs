@@ -1,5 +1,7 @@
 //! The side of the computer where someone asked for a run.
 
+pub mod several;
+
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env, fmt, fs,
@@ -13,7 +15,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply};
+use everytest_engine::{Engine, Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply, share::News};
 use everytest_protocol::connection::{KIND, SANDBOX, STAYS, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -25,6 +27,7 @@ use tokio::{
     time::{Instant, sleep, timeout, timeout_at},
 };
 
+use self::several::Part;
 use crate::{
     agent::Act,
     files::{
@@ -482,6 +485,8 @@ struct Run<'s> {
     /// Variables that tests see besides those that always travel.
     given: Variables,
     tells: Option<Tells>,
+    /// If it is one of several machines.
+    part: Option<Part>,
     /// Whether it may have begun.
     is_ordered: bool,
     /// How many replies were shown.
@@ -527,6 +532,7 @@ impl<'s> Run<'s> {
             reading: None,
             given: Variables::new(),
             tells: None,
+            part: None,
             is_ordered: false,
             seen: 0,
             is_lost: false,
@@ -627,6 +633,7 @@ impl<'s> Run<'s> {
                 let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
                 tell(show, format!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…"));
                 (lost_at, told) = (None, 0);
+                self.note(News::Away(true));
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
             if since.elapsed() > PERSISTENCE {
@@ -665,7 +672,9 @@ impl<'s> Run<'s> {
                 trouble => trouble,
             })?;
             if std::mem::take(&mut self.is_lost) {
-                tell(show, "  Connected again".to_owned());
+                let to = self.part.as_ref().map(|_| format!(" to {}", self.machine_name())).unwrap_or_default();
+                tell(show, format!("  Connected again{to}"));
+                self.note(News::Away(false));
             }
             self.link = Some(link);
         }
@@ -678,7 +687,24 @@ impl<'s> Run<'s> {
             }
             self.listen().await?;
         }
-        self.bring_home().await?;
+        if self.part.as_ref().is_some_and(|part| part.is_given_up) {
+            return Ok(Ending::Stopped);
+        }
+        let home = self.part.as_ref().map(|part| Arc::clone(&part.home));
+        if let Some(home) = home {
+            let mut changed = home.lock().await;
+            self.sent.extend(changed.clone());
+            let before = self.sent.clone();
+            if let Some(part) = &mut self.part {
+                part.changed.clone_from(&changed);
+            }
+            self.bring_home().await?;
+            changed.extend(
+                self.sent.iter().filter(|(path, hash)| before.get(*path) != Some(*hash)).map(|(p, h)| (p.clone(), h.clone())),
+            );
+        } else {
+            self.bring_home().await?;
+        }
         let ending = match self.finished.clone() {
             Some(Ok(true)) => return Ok(Ending::Passed),
             Some(Ok(false)) => Ok(Ending::Failed),
@@ -695,6 +721,12 @@ impl<'s> Run<'s> {
         };
         self.give_hints()?;
         ending
+    }
+
+    fn note(&self, news: News) {
+        if let Some(part) = &self.part {
+            part.tell(news);
+        }
     }
 
     fn link(&mut self) -> Attempt<&mut Link> {
@@ -795,6 +827,9 @@ impl<'s> Run<'s> {
         link.folders.value_away(&mut value);
         let options = Box::new(serde_json::from_value(value).map_err(bad)?);
         self.remember();
+        if let Some(part) = &mut self.part {
+            part.start_again();
+        }
         // From here on it may run, even if the connection breaks right now.
         self.is_ordered = true;
         let order = Order::Run { run: self.name.clone(), from: self.seen, options, tells: self.tells.clone() };
@@ -803,6 +838,9 @@ impl<'s> Run<'s> {
 
     /// Leaves for `attach` what it has to know.
     fn remember(&self) {
+        if self.part.is_some() {
+            return;
+        }
         let begun = Begun {
             on: self.address.clone(),
             machine: self.machine_name().to_owned(),
@@ -870,6 +908,9 @@ impl<'s> Run<'s> {
 
     /// Picks up a run that may have begun, and starts it if it never did.
     async fn follow(&mut self) -> Attempt<()> {
+        if let Some(part) = &mut self.part {
+            part.start_again();
+        }
         let order = Order::Follow { run: self.name.clone(), from: self.seen };
         self.link()?.send(&order, &[]).await
     }
@@ -877,7 +918,24 @@ impl<'s> Run<'s> {
     /// Shows what the run says until it is over.
     async fn listen(&mut self) -> Attempt<()> {
         while self.finished.is_none() {
-            match self.link()?.next().await? {
+            let answer = match (&mut self.part, &mut self.link) {
+                (Some(part), Some(link)) if !part.is_given_up => {
+                    if let Some(order) = part.next(&self.name) {
+                        link.send(&order, &[]).await?;
+                    }
+                    tokio::select! {
+                        answer = link.next() => answer?,
+                        goes_on = part.wait() => {
+                            if !goes_on {
+                                link.send(&Order::Stop { run: self.name.clone() }, &[]).await?;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                _ => self.link()?.next().await?,
+            };
+            match answer {
                 (Answer::Reply(mut reply), _) => {
                     self.link()?.folders.value_home(&mut reply);
                     self.seen += 1;
@@ -961,10 +1019,30 @@ impl<'s> Run<'s> {
             );
         }
         let mut wanted = HashMap::new();
+        let mut twice = Vec::new();
         for (result, left) in others.into_iter().chain(changed.into_iter().map(|result| (result, Left::Changed))) {
-            if self.here(&result.path).as_ref() != Some(&result.hash) && self.is_free(&result.path, left) {
+            if self.here(&result.path).as_ref() == Some(&result.hash) {
+                continue;
+            }
+            match &self.part {
+                // The report is made here.
+                Some(_) if left == Left::Report => continue,
+                Some(part) if part.changed.contains_key(&result.path) => {
+                    twice.push(result.path.clone());
+                    continue;
+                }
+                _ => {}
+            }
+            if self.is_free(&result.path, left) {
                 wanted.insert(result.path.clone(), left);
             }
+        }
+        if !twice.is_empty() {
+            let name = self.machine_name();
+            tell(
+                show,
+                format!("  ! Not brought back from {name}, as another machine changed them differently: {}", some(&twice)),
+            );
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
         self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;

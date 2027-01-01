@@ -15,8 +15,11 @@ class Shop extends Project {
   /** Puts programs of strangers into the project, as somebody who agreed to them. */
   take(...names: string[]) {
     const programs: Record<string, { sha256: string }> = {};
-    for (const name of names) {
-      cpSync(join(__dirname, 'programs', name), this.at(`tools/${name}`));
+    for (const given of names) {
+      const program = join(__dirname, 'programs', given);
+      const name = given.replace(/\.go$/, '');
+      if (name === given) cpSync(program, this.at(`tools/${name}`));
+      else execFileSync('go', ['build', '-o', this.at(`tools/${name}`), program], { env: { ...process.env, GOTOOLCHAIN: 'local', GO111MODULE: 'off' } });
       programs[`./tools/${name}`] = { sha256: sha256(readFileSync(this.at(`tools/${name}`))) };
     }
     this.write({ 'everytest.lock': JSON.stringify({ programs }) });
@@ -272,4 +275,114 @@ test('holds', () => {});
   expect(page).toMatch(/data:image\/(png|jpeg);base64,/);
   for (const title of ['pays', 'comes later', 'is left out', 'is known to fail', 'holds']) expect(page).toContain(title);
   for (const outcome of ['1 failed', '1 passed at a later try', '1 skipped', '1 failed as expected', '1 passed']) expect(page).toContain(outcome);
+});
+
+test('letters arrive at a mail server that takes the place of mail', async ({ shop }) => {
+  shop.take('mail.py');
+  shop.write({
+    'everytest.config.ts': "export default { plugins: { mail: './tools/mail.py' } };\n",
+    'send.py': `import smtplib, sys
+host, port = sys.argv[1].split('//')[1].rsplit(':', 1)
+letter = 'Subject: Welcome\\r\\n\\r\\nGo to https://shop.example/in?code=42.\\r\\n'
+with smtplib.SMTP(host, int(port), local_hostname='shop.example') as server:
+    server.sendmail('shop@shop.example', ['ada@shop.example'], letter)
+`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('welcomes Ada', async ({ mail, terminal }) => {
+  expect((await terminal.exec(['python3', 'send.py', await mail.address()])).exitCode).toBe(0);
+  await expect(mail.to('ada@shop.example')).toHaveMessages([{ from: 'shop@shop.example', subject: 'Welcome' }]);
+  expect(await mail.to('ada@shop.example').link()).toBe('https://shop.example/in?code=42');
+  await expect(mail.to('bob@shop.example')).toBeEmpty();
+});
+test('welcomes Bob', async ({ mail }) => {
+  await expect(mail.to('bob@shop.example')).toHaveCount(1, { timeout: 300 });
+});
+`,
+  });
+  const { said, exitCode } = await shop.tests();
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('1 failed, 1 passed');
+  expect(said).toMatch(/✗.*welcomes Bob/);
+});
+
+test('a test looks into a Git repository', async ({ shop }) => {
+  shop.take('git.go');
+  shop.write({
+    'everytest.config.ts': "export default { plugins: { git: './tools/git' } };\n",
+    'a.spec.ts': `import { expect, test } from 'everytest';
+const ada = { name: 'Ada', email: 'ada@shop.example' };
+test('merges a branch', async ({ git }) => {
+  await git.write('readme.md', 'hello\\n');
+  await git.commit('start', ada);
+  await git.branch('feature');
+  await git.write('src/a.txt', 'one\\n');
+  await git.commit('add a', { name: 'Bob', email: 'bob@shop.example' });
+  await git.switch('main');
+  await expect(git).not.toHaveCommit('main', 'add a');
+  await git.merge('feature', ada);
+  await expect(git).toHaveCommit('main', 'add a');
+  await expect(git).toHaveFile('main', 'src/a.txt', 'one\\n');
+  expect((await git.log('main')).map((commit: any) => commit.name)).toContain('Bob');
+});
+test('waits for a release', async ({ git }) => {
+  await git.write('readme.md', 'hello\\n');
+  await git.commit('start', ada);
+  await expect(git).toHaveCommit('main', 'release', { timeout: 300 });
+});
+`,
+  });
+  const { said, exitCode } = await shop.tests();
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('1 failed, 1 passed');
+  expect(said).toMatch(/✗.*waits for a release/);
+});
+
+test('features become tests, each row of a table too', async ({ shop }) => {
+  shop.take('gherkin.pl');
+  shop.write({
+    'everytest.config.ts': "export default { formats: ['./tools/gherkin.pl'] };\n",
+    'greet.feature': `Feature: Greeting
+  Background:
+    Given I run \`printf 'Name? '; read n; echo "Hello $n"\`
+
+  Scenario: asks for a name
+    Then I see "Name?"
+    When I submit "Ada"
+    Then I see "Hello Ada"
+    And it exits with code 0
+
+  Scenario Outline: greets <who>
+    When I submit "<who>"
+    Then I see "Hello <greeted>"
+
+    Examples:
+      | who   | greeted |
+      | Grace | Grace   |
+      | Linus | Nobody  |
+`,
+  });
+  const { said, exitCode } = await shop.tests({}, '--timeout', '5000');
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('1 failed, 2 passed');
+  expect(said).toMatch(/✗.*greets Linus/);
+});
+
+test('a format runs its tests itself', async ({ shop }) => {
+  shop.take('shell.go');
+  shop.write({
+    'everytest.config.ts': "export default { formats: ['./tools/shell'] };\n",
+    'math.test.sh': `test_addition() {
+  [ $((2 + 3)) -eq 5 ]
+}
+test_wrong() {
+  echo "expected 6"
+  [ $((2 + 3)) -eq 6 ]
+}
+`,
+  });
+  const { said, exitCode } = await shop.tests();
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('1 failed, 1 passed');
+  expect(said).toMatch(/✗.*wrong/);
+  expect(said).toContain('expected 6');
 });

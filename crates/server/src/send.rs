@@ -22,7 +22,7 @@ use everytest_protocol::{
     machines::Wants,
 };
 use everytest_remote::{Telling, Tells};
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
     fs,
@@ -34,6 +34,7 @@ use url::Url;
 
 use crate::{
     api::{Begun, Heard, JOBS, JobKey, LARGEST, NewJob, NewRun, Refusal, State},
+    checkup::reason,
     client::{Server, chosen, file, read},
 };
 
@@ -431,7 +432,8 @@ impl Sending {
 
     pub async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
-        let unreachable = |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", error.without_url()));
+        let unreachable =
+            |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", reason(&error.without_url())));
         let request = match &self.key {
             Some(key) => request.bearer_auth(key),
             None => request,
@@ -447,7 +449,9 @@ impl Sending {
         let refusal =
             serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
         let refusal = format!("{address}: {refusal}{hint}");
-        Err(if status.is_client_error() { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
+        // 429: AWS Lambda has no place for the server at this moment.
+        let is_refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+        Err(if is_refused { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
     }
 }
 

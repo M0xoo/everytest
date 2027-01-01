@@ -12,12 +12,13 @@ use windows::Win32::{
 };
 
 use super::window::Window;
+use crate::film::Picture;
 
 /// Also what is drawn by the graphics card.
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 
 /// A PNG of it.
-pub fn take(window: Window) -> Result<Vec<u8>> {
+pub fn take(window: Window) -> Result<Picture> {
     let area = window.area();
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a window is some pixels wide and high")]
     let (width, height) = ((area.right - area.left) as u32, (area.bottom - area.top) as u32);
@@ -32,15 +33,20 @@ pub fn take(window: Window) -> Result<Vec<u8>> {
         left.max(0.0) as usize..((seen.right - area.left) as usize).min(width as usize),
         top.max(0.0) as usize..((seen.bottom - area.top) as usize).min(height as usize),
     );
-    let mut colors: Vec<_> = part_of(&colors, width as usize, &across, &down);
+    let (whole, width, height) = (width as usize, across.len(), down.len());
+    Ok(Picture { width, height, colors: part_of(&colors, whole, &across, &down) })
+}
+
+/// The same as a PNG.
+pub fn encode(Picture { width, height, mut colors }: Picture) -> Result<Vec<u8>> {
     // Blue comes first there.
     for color in colors.as_chunks_mut::<4>().0 {
         color.swap(0, 2);
         color[3] = u8::MAX;
     }
-    let size = |range: &Range<usize>| u32::try_from(range.len()).unwrap_or_default();
+    let size = |side| u32::try_from(side).unwrap_or_default();
     let mut file = Vec::new();
-    let mut encoder = png::Encoder::new(&mut file, size(&across), size(&down));
+    let mut encoder = png::Encoder::new(&mut file, size(width), size(height));
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(PluginError::internal)?;

@@ -71,6 +71,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "runtime/events.js",
     "runtime/journal.js",
     "runtime/keyboard.js",
+    "runtime/log.js",
     "runtime/matching.js",
     "runtime/modules.js",
     "runtime/network.js",

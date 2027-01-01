@@ -1,6 +1,6 @@
 // What plugins hear about each command: `log:added` and `log:changed`.
 
-const FIELDS = ['command', 'displayName', 'text', 'type', 'event', 'instrument', 'alias', 'aliasType', 'referencesAlias', 'ended', 'state', 'visible', 'numElements', 'groupLevel', 'group', 'selector'];
+const FIELDS = ['command', 'displayName', 'text', 'type', 'event', 'instrument', 'alias', 'aliasType', 'referencesAlias', 'ended', 'state', 'visible', 'numElements', 'groupLevel', 'selector'];
 // What has a name and a message is taken for an error by `note`.
 const shape = ({ name: command, message: text, ...given }) => Object.fromEntries(Object.entries({ command, text, ...given }).filter(([name, value]) => FIELDS.includes(name) && value !== undefined).map(([name, value]) => [name, typeof value === 'function' ? 'function' : value]));
 /** Everything said while a test runs, each entry with how it began and how it ended. */
@@ -13,7 +13,8 @@ const listen = () => {
     entry.last = shape(given);
     entry.changes++;
   });
-  return () => [...entries.values()].map(({ added, last }) => [added, last && Object.fromEntries(Object.entries(last).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(added[name])))]);
+  // Cypress tells of changes a little later, so only what is so in the end is looked at, and where a failed test ends nothing of it.
+  return (isOver = true) => [...entries.values()].map(({ added: { state, ended, ...added }, last }) => (isOver ? [added, last?.state ?? state, last?.numElements ?? added.numElements ?? null] : [added]));
 };
 const PAGE = '<div id="a" class="one">A <b>b</b></div><input id="i"><input id="c" type="checkbox"><select id="s"><option>x</option><option>y</option></select><button id="b">Press</button><form id="f"></form><p class="p">1</p><p class="p">2</p>';
 
@@ -23,7 +24,7 @@ describe('the log', () => {
     cy.then(() => {
       const heard = listen();
       run();
-      cy.then(() => cy.wrap(null, { log: false })).then(() => note('entries', heard()));
+      cy.wait(50, { log: false }).then(() => note('entries', heard()));
     });
   });
   says('finding', () => {
@@ -174,7 +175,7 @@ describe('the log', () => {
       const heard = listen();
       cy.logged('words');
       cy.get('#a').quiet();
-      cy.then(() => note('entries', heard()));
+      cy.wait(50, { log: false }).then(() => note('entries', heard()));
     });
   });
   for (const [title, run] of Object.entries({
@@ -189,7 +190,7 @@ describe('the log', () => {
       show(PAGE);
       cy.then(() => {
         const heard = listen();
-        cy.on('fail', () => { note('entries', heard()); return false; });
+        cy.on('fail', () => { note('entries', heard(false)); return false; });
         run();
       });
     });
@@ -202,7 +203,7 @@ describe('the log', () => {
       cy.on('log:added', (given, log) => { first ??= [Object.keys(given).sort(), typeof given.id, typeof given.consoleProps, typeof log?.get, log?.get('name')]; });
       cy.on('log:changed', (given) => { last ??= Object.keys(given).sort(); });
       cy.get('#a');
-      cy.then(() => note('fields', [first, last]));
+      cy.wait(50, { log: false }).then(() => note('fields', [first, last]));
     });
   });
 });

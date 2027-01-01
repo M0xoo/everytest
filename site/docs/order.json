@@ -1,6 +1,7 @@
 [
   { "title": "Start", "pages": [
-    "getting-started"
+    "getting-started",
+    "decide"
   ] },
   { "title": "What to test", "pages": [
     "web",

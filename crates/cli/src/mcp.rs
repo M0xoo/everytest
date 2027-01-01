@@ -64,6 +64,7 @@ macro_rules! pages {
 
 const PAGES: &[(&str, &str)] = pages![
     "getting-started",
+    "decide",
     "web",
     "api",
     "database",
@@ -218,6 +219,7 @@ struct TrySteps {
 struct ReadDocs {
     /// One of:
     /// - getting-started
+    /// - decide
     /// - web
     /// - api
     /// - database

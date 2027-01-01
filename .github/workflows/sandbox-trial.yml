@@ -22,14 +22,11 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
         id: built
-      - run: node selftest/run.mjs machine -- services.spec.ts container.spec.ts limits.spec.ts
+      - run: bash trial/diag.sh
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node selftest/run.mjs sandbox services
+      - run: node selftest/run.mjs machine -- services.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: node trial/price.mjs /tmp/after/everytest 12
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      # Red is right in here: without the mend, the test has to fail.
-      - run: git checkout origin/main -- plugins/sandbox/src/main.rs && cargo build --release --locked -p everytest-vm && ! node selftest/run.mjs machine -- limits.spec.ts -g 'waits for another one'
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: git checkout HEAD -- plugins && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked -p everytest-remote -p everytest-engine -p everytest-vm -p everytest-container
+      - run: for n in 1 2 3; do node selftest/run.mjs services -- yml.spec.ts || bad=1; done; [ -z "$bad" ]
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

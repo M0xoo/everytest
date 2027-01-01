@@ -16,7 +16,7 @@ export const serveWithTheirs = async (project, specs) => {
   const faults = [];
   events.on('dev-server:compile:error', (error) => void faults.push(String(error?.message ?? error)));
   const given = { ...config, supportFile: support ?? false, devServerPublicPathRoute: ROUTE, repoRoot: repoOf(root) ?? root };
-  const started = await config.devServer({ specs, cypressConfig: given, devServerEvents: events });
+  const started = await config.devServer({ specs: specs.map((spec) => ({ ...spec, name: spec.relative })), cypressConfig: given, devServerEvents: events, config: config.devServerConfig }, config.devServerConfig);
   const { port } = started ?? {};
   if (!port) throw new Error('the `devServer` function in the config has to return the `port` that its server listens on');
 

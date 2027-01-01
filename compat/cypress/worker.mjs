@@ -34,7 +34,7 @@ const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0,
 const bundle = async (files) => {
   if (project.config.testingType === 'component') {
     components ??= await serveComponents(project, specFiles(), specFiles().map(specOf));
-    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base });
+    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base, ...(project.support && { supportFile: inSlashes(project.support) }) });
     await components.add(files);
     return;
   }

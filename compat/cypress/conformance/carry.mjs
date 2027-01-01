@@ -37,6 +37,7 @@ const KINDS = {
   react: {
     mount: versions.major < 14 ? 'cypress/react18' : 'cypress/react',
     plugin: '@vitejs/plugin-react',
+    webpack: `module: { rules: [{ test: /\\.jsx$/, loader: 'babel-loader', options: { presets: [['@babel/preset-react', { runtime: 'automatic' }]] } }] }`,
     component: 'Steps.jsx',
     source: `import { useEffect, useState } from 'react';
 ${tell}
@@ -55,6 +56,7 @@ export default ({ items, onAdd }) => {
   vue: {
     mount: 'cypress/vue',
     plugin: '@vitejs/plugin-vue',
+    webpack: `module: { rules: [{ test: /\\.vue$/, loader: 'vue-loader' }] }, plugins: [new (require('vue-loader').VueLoaderPlugin)()]`,
     component: 'Steps.vue',
     source: `<script setup>
 import { onMounted, ref } from 'vue';
@@ -81,6 +83,7 @@ const CARRIED = 'Carried on from where the test stopped:\n';
 const over = (why) => new RegExp(`Starting over: [^\\n]*${why}`);
 const CASES = [
   { name: 'the test is fixed: it goes on with the component that is there', edits: [['spec', ...FIX]], said: CARRIED, exitCode: 0 },
+  { name: 'the fixed test loads a file that it did not before', edits: [['spec', "'have.text', word);", "'have.text', 'right').then(() => import('./more.json')).then((more) => expect(more.default.word).to.equal('more'));"]], said: CARRIED, exitCode: 0 },
   { name: 'nothing is fixed', edits: [], said: over('nothing in the test changed'), exitCode: 1 },
   { name: 'the component is changed', edits: [['spec', ...FIX], ['component', "right</i>", "right</i><u>new</u>"]], said: over('Steps\\.\\w+ changed'), exitCode: 0 },
   { name: 'the component is given something else', edits: [['spec', ...FIX], ['spec', "'a', 'b'", "'b', 'c'"]], said: over('not what it has'), exitCode: 0 },
@@ -134,7 +137,11 @@ const byAgent = async (folder, component, tried) => {
 };
 
 let failed = 0;
-for (const [kind, { mount, plugin, component, source, spec, test, handler, tried }] of Object.entries(KINDS)) {
+const runs = Object.entries(KINDS).flatMap(([framework, one]) => ['vite', 'webpack'].map((bundler) => ({ ...one, framework, bundler, kind: `${framework} with ${bundler}` })));
+for (const { framework, bundler, kind, mount, plugin, webpack, component, source, spec, test, handler, tried } of runs) {
+  const config = bundler === 'vite'
+    ? `viteConfig: async () => ({ configFile: false, plugins: [(await import('${plugin}')).default()] })`
+    : `webpackConfig: () => ({ mode: 'development', resolve: { extensions: ['.js', '.jsx', '.vue'] }, ${webpack} })`;
   const folder = mkdtempSync(join(here, 'carried-'));
   const files = { component: join(folder, component), spec: join(folder, spec) };
   const edit = ([file, from, to]) => {
@@ -144,10 +151,11 @@ for (const [kind, { mount, plugin, component, source, spec, test, handler, tried
     writeFileSync(files[file], text.replace(from, to));
   };
   mkdirSync(join(folder, 'support'));
+  writeFileSync(join(folder, 'more.json'), '{ "word": "more" }');
   writeFileSync(join(folder, 'package.json'), `{ "devDependencies": { "cypress": "${versions.version}" } }`);
   writeFileSync(join(folder, 'cypress.config.js'), `module.exports = { defaultCommandTimeout: 700, component: {
   specPattern: '*.cy.*', supportFile: 'support/component.js', indexHtmlFile: 'support/index.html',
-  devServer: { framework: '${kind}', bundler: 'vite', viteConfig: async () => ({ configFile: false, plugins: [(await import('${plugin}')).default()] }) },
+  devServer: { framework: '${framework}', bundler: '${bundler}', ${config} },
 } };`);
   writeFileSync(join(folder, 'support/component.js'), `import { mount } from '${mount}';\nCypress.Commands.add('mount', mount);\n`);
   writeFileSync(join(folder, 'support/index.html'), '<!DOCTYPE html><body><div data-cy-root></div></body>');
@@ -180,6 +188,6 @@ for (const [kind, { mount, plugin, component, source, spec, test, handler, tried
   rmSync(folder, { recursive: true, force: true });
 }
 server.close();
-const all = (CASES.length + 1) * 2;
+const all = (CASES.length + 1) * runs.length;
 console.log(failed ? `${failed} of ${all} failed` : `${all} of ${all} as they should be`);
 process.exitCode = failed ? 1 : 0;

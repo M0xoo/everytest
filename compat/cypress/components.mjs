@@ -57,6 +57,11 @@ export const withLoader = (page, loader, before = '</body>') => {
 
 /** Code without the lines that React's elements were written on. */
 const withoutPlaces = (code) => code.replace(/\b(lineNumber|columnNumber): \d+/g, '$1').replace(/^\/\/# sourceMappingURL=.*$/gm, '');
+/** What has changed in the code of a test file. */
+export const compared = (old, now) => {
+  const without = (code, test) => withoutPlaces(code).replace(withoutPlaces(test), '');
+  return { isSame: withoutPlaces(old) === withoutPlaces(now), isElsewhereSame: (read) => without(old, read.before) === without(now, read.now) };
+};
 
 const ours = (project, files, vite) => {
   const { root, config } = project;
@@ -162,8 +167,7 @@ export const serveComponents = async (project, files, specs) => {
       } catch (error) {
         return { error: new Error(stripVTControlCharacters(error.message)) };
       }
-      const without = (text, test) => withoutPlaces(text).replace(withoutPlaces(test), '');
-      return { isSame: withoutPlaces(made.code) === withoutPlaces(code), address: `${FILES}${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
+      return { ...compared(code, made.code), address: [`${FILES}${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`] };
     },
     /** Where in the project something in a stack was written. */
     placeOf(stack) {

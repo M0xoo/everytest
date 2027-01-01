@@ -1,6 +1,6 @@
 // Runs a small suite with every option of the command line: which tests run, how they end, what they see, and the exit code.
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { basename, delimiter, join } from 'node:path';
 import { everytest, expect, Project, test } from '../project';
 import { run } from './playwright';
 
@@ -210,11 +210,39 @@ test('--add-reporter comes on top of the reporters of the config', async ({ proj
 
 test('what there is not says what there is instead', async ({ project }) => {
   test.skip(!!process.env.RECORD_WITH, 'Playwright has them');
-  for (const option of ['--ui', '--ui-host=localhost', '--ui-port=0', '--debug', '--run-agents=all', '--update-source-method=patch']) {
+  for (const option of ['--run-agents=all', '--update-source-method=patch']) {
     const { exitCode, stderr } = await run(project, [option], {});
     expect(exitCode, option).toBe(1);
     expect(stderr).toContain(`EveryTest does not have ${option.split('=')[0]}: `);
   }
+});
+
+test('--ui opens the project in Studio', async ({ project }) => {
+  test.skip(!!process.env.RECORD_WITH, 'Playwright opens its own window');
+  project.program('bin/everytest-studio', 'printf "%s\\n" "opened $1 with $EVERYTEST"; exit "${STUDIO_ENDS:-0}"');
+  const PATH = `${project.at('bin')}${delimiter}${process.env.PATH}`;
+  const open = (option: string, env = {}) => project.run([everytest, 'check', ...option.split(' ')], { PATH, ...env });
+  const { exitCode, stdout, stderr } = await open('--ui');
+  expect(exitCode, stderr).toBe(0);
+  expect(stdout).toContain(basename(project.directory));
+  expect(stdout).toMatch(/ with .*everytest/);
+  expect(stderr).not.toContain('only --ui has an effect');
+  for (const option of ['--ui second', '--ui-host=localhost', '--ui-port=0']) {
+    const { stdout, stderr } = await open(option);
+    expect(stdout, option).toContain('opened ');
+    expect(stderr, option).toContain('only --ui has an effect');
+  }
+  expect((await open('--ui', { STUDIO_ENDS: '3' })).exitCode).toBe(1);
+});
+
+test('--ui without Studio says how to get it', async ({ project }) => {
+  test.skip(!!process.env.RECORD_WITH, 'Playwright opens its own window');
+  const HOME = project.at('home');
+  const app = 'Applications/EveryTest Studio.app';
+  test.skip(existsSync(`/${app}`), 'Studio is installed here');
+  const { exitCode, stderr } = await run(project, ['--ui'], { PATH: project.at('nothing'), HOME });
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain('https://everytest.dev/docs/studio/');
 });
 
 test('show-report finds the page of the last run, or of a folder', async ({ project }) => {
@@ -227,12 +255,6 @@ test('show-report finds the page of the last run, or of a folder', async ({ proj
   expect((await show('playwright-report')).exitCode).toBe(0);
   expect((await show('elsewhere')).exitCode).toBe(1);
   expect((await show('--port=9323')).stderr).toContain('no server is needed');
-});
-
-test('PWDEBUG does nothing, and the run says so', async ({ project }) => {
-  test.skip(!!process.env.RECORD_WITH, 'Playwright opens its inspector');
-  const says = async (PWDEBUG: string) => (await run(project, ['second'], { PWDEBUG })).stderr.includes('PWDEBUG does nothing here');
-  expect([await says('1'), await says('console'), await says('0'), await says('')]).toEqual([true, true, false, false]);
 });
 
 test('--trace goes before the config', async ({ project }) => {

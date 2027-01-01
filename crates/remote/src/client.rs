@@ -396,7 +396,7 @@ pub async fn check_in(
     run.given = given;
     let ready = async {
         let unusable = match run.connect(machine(Some(&kept))).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => return run.needs_sandbox(&plugin),
             // Nothing was kept yet.
             Err(Trouble::Refused(_)) => None,
             Err(trouble) => Some(trouble),
@@ -416,9 +416,7 @@ pub async fn check_in(
         if let Some(trouble) = unusable {
             eprintln!("  ! What was kept of the last setup cannot be used, so it is done again: {trouble}");
         }
-        if !run.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
-            return Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")));
-        }
+        run.needs_sandbox(&plugin)?;
         let gone = |trouble: Trouble| match trouble {
             Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
             Trouble::Final(error) | Trouble::Refused(error) => error,
@@ -652,6 +650,14 @@ impl<'s> Run<'s> {
         self.link = Some(Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await?);
         self.machine = Some(machine);
         Ok(())
+    }
+
+    /// A plugin that only connects may take any option without a word, so it has to say that it is one.
+    fn needs_sandbox(&self, plugin: &str) -> Result<()> {
+        if self.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+            return Ok(());
+        }
+        Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")))
     }
 
     /// Does only the setup, as a run of its own.

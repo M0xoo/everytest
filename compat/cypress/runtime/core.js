@@ -143,7 +143,7 @@ const checkSubject = (command, subject) => {
   if (wanted.some((kind) => KINDS[kind]?.(subject))) return;
   const last = previousName(command);
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
+    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(', ').replace(/, (?=[^,]*$)/, ' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 

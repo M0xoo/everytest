@@ -33,7 +33,7 @@ const NATIVE_ROLES = {
   input: (element) => (TEXT_TYPES[element.type] ? (element.hasAttribute('list') ? 'combobox' : TEXT_TYPES[element.type]) : (INPUT_TYPES[element.type] ?? null)),
   section: (element) => (isLabelledAs(element) ? 'region' : 'generic'),
   select: (element) => (element.multiple || element.size > 1 ? 'listbox' : 'combobox'),
-  td: (element) => (['grid', 'treegrid'].includes(element.closest('table')?.getAttribute('role')) ? 'gridcell' : 'cell'),
+  td: (element) => ({ table: 'cell', grid: 'gridcell', treegrid: 'gridcell' })[element.closest('table')?.getAttribute('role') ?? 'table'],
   th: (element) => SCOPES[element.getAttribute('scope')] ?? 'columnheader',
 };
 /** The elements that HTML has for a role, as an error names them. */
@@ -41,7 +41,7 @@ const NATIVE_ELEMENTS = {
   ...Object.fromEntries(['article', 'blockquote', 'caption', 'code', 'dialog', 'figure', 'form', 'main', 'mark', 'math', 'meter', 'option', 'strong', 'table', 'time'].map((name) => [name, [name]])),
   ...Object.fromEntries(['checkbox', 'radio', 'searchbox', 'slider', 'spinbutton'].map((role) => [role, ['input']])),
   ...{ banner: ['header'], button: ['input', 'button'], cell: ['td'], columnheader: ['th'], combobox: ['input', 'select'], complementary: ['aside'], contentinfo: ['footer'] },
-  ...{ definition: ['dd'], deletion: ['del'], emphasis: ['em'], gridcell: ['td'], group: ['details', 'fieldset', 'optgroup', 'address'], heading: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] },
+  ...{ definition: ['dd'], deletion: ['del'], document: ['html'], emphasis: ['em'], gridcell: ['td'], group: ['details', 'fieldset', 'optgroup', 'address'], heading: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] },
   ...{ img: ['img'], insertion: ['ins'], link: ['a', 'area'], list: ['menu', 'ol', 'ul'], listbox: ['select', 'datalist'], listitem: ['li'], navigation: ['nav'], paragraph: ['p'] },
   ...{ presentation: ['img'], progressbar: ['progress'], region: ['section'], row: ['tr'], rowgroup: ['tbody', 'tfoot', 'thead'], rowheader: ['th'], separator: ['hr'], status: ['output'] },
   ...{ subscript: ['sub'], superscript: ['sup'], term: ['dfn', 'dt'], textbox: ['input', 'textarea'] },
@@ -54,7 +54,8 @@ const nativeRoleOf = (element) => {
 };
 const roleOf = (element) => {
   const said = tokensOf(element).find((token) => ROLES.has(token));
-  return said ? { role: said, isNative: false } : { role: nativeRoleOf(element), isNative: true };
+  const native = nativeRoleOf(element);
+  return { role: said ?? native, isNative: !said || said === native };
 };
 
 /** Whether assistive technology is not told of an element. */
@@ -73,7 +74,7 @@ const NAMED_BY_CONTENT = new Set([
   'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
 ]);
 /** Roles that take no name, if an attribute gives them. */
-const NAMELESS = new Set(['caption', 'code', 'deletion', 'emphasis', 'generic', 'insertion', 'none', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript']);
+const NAMELESS = new Set(['caption', 'code', 'deletion', 'emphasis', 'generic', 'insertion', 'paragraph', 'strong', 'subscript', 'superscript']);
 const isLeftOut = (element) => element.getAttribute('aria-hidden') === 'true' || styleOf(element).display === 'none' || styleOf(element).visibility === 'hidden';
 const referred = (element, attribute) =>
   (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
@@ -209,6 +210,25 @@ const checkAccepted = (name, options) => {
   }
 };
 
+/** All elements below a root, in the order of the page: those of a shadow come where it is. */
+const below = (root, intoShadows) => {
+  if (!intoShadows) return [...root.querySelectorAll('*')];
+  const all = [];
+  const visit = (node) => {
+    for (const child of node.children) {
+      all.push(child);
+      visitAll(child);
+    }
+  };
+  const visitAll = (node) => {
+    if (node.shadowRoot) visit(node.shadowRoot);
+    visit(node);
+  };
+  visitAll(root);
+  return all;
+};
+const inOrder = (one, other) => (one.compareDocumentPosition(other) & 4 ? -1 : 1);
+
 /** What all three have in common: where they look, and what they say if that was in vain. */
 const queryBy = (name, prepare) => {
   query(
@@ -222,7 +242,7 @@ const queryBy = (name, prepare) => {
       let all = [];
       const placed = () => (!isWhole && isElement(from[0]) ? `${what} within the element: ${describeElements(from)}` : what);
       this.set('onFail', (error) => {
-        if (/never found it/.test(error.message) && from) error.message = `Expected to find ${placed()}, but never did.${more(all)}`;
+        if (/never found it|^Not enough elements found\. Found '0'/.test(error.message) && from) error.message = `Expected to find ${placed()}, but never did.${more(all)}`;
         else if (/not to exist in the DOM/.test(error.message)) error.message = `Expected not to find ${placed()}, but continuously found it.`;
         return error;
       });
@@ -234,7 +254,8 @@ const queryBy = (name, prepare) => {
         const start = this.isFirst ? base() : isJQuery(subject) ? subject : $(subject);
         isWhole = isWindow(start[0]) || isDocument(start[0]);
         from = isWindow(start[0]) ? $(start[0].document.body) : isDocument(start[0]) ? $(start[0].body) : start;
-        all = select('*', from, shadows).toArray();
+        all = [...new Set(from.toArray().flatMap((root) => below(root, shadows)))];
+        if (from.length > 1 && !shadows) all.sort(inOrder);
         return marked($(all.filter(isWanted)), String(wanted));
       };
     },

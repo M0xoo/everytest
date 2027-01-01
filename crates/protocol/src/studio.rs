@@ -6,26 +6,34 @@
 //!
 //! An answer may take 10 seconds. After that the page says which plugin is slow.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// What such a plugin has among the `kinds` of its manifest.
 pub const KIND: &str = "studio";
 
 /// Answers [`Pages`]. It comes once, after `open`.
 pub const PAGES: &str = "pages";
-/// Gets [`Ask`], answers [`Page`].
+/// Gets [`Ask`], answers [`Page`]. A page that the plugin does not have is an error with the code `invalid`.
 pub const PAGE: &str = "page";
 /// Gets [`Subject`], answers [`About`]. The code `unsupported` means that there is never anything to say about one.
 pub const ABOUT: &str = "about";
-/// Gets [`Act`], answers [`Done`]. An error with the code `invalid` is shown to the person.
+/// Gets [`Act`], answers [`Done`]. An error with the code `invalid` is shown to the person, also for a button that it does not have.
 pub const ACT: &str = "act";
+
+/// Of a [`Block::Picture`], in bytes.
+pub const LARGEST_PICTURE: usize = 5 << 20;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Place {
     /// What the project has for the plugin in its config, with the secrets in it.
     #[serde(default)]
-    pub options: Value,
+    pub options: Map<String, Value>,
+    /// The folder of the project, if Studio has it on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
     /// Such as `github.com/acme/shop`, if it has a repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -44,7 +52,7 @@ pub struct Pages {
 pub struct Entry {
     pub id: String,
     pub name: String,
-    /// The page of Studio whose place it takes. The person is asked first.
+    /// The page of Studio whose place it takes. The person is asked first, and Studio draws its own count of what failed above it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<Own>,
 }
@@ -134,7 +142,7 @@ pub enum Block {
         lanes: Vec<Lane>,
     },
     Picture {
-        /// A PNG or JPEG in base64, at most 5 MB.
+        /// A PNG or JPEG in base64, at most [`LARGEST_PICTURE`] bytes before that.
         data: String,
         /// What it shows, for those who do not see it.
         name: String,
@@ -250,6 +258,7 @@ pub enum Target {
 pub struct Act {
     pub action: String,
     /// New for each press. If it comes again, the answer got lost: the plugin does it once and answers the same.
+    /// It has to remember this for as long as the session is open.
     pub press: String,
     /// Where the button was: a page, or a run or a test.
     #[serde(default, skip_serializing_if = "Option::is_none")]

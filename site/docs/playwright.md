@@ -11,7 +11,7 @@ Where you ran `npx playwright test`, run this, in the folder of your `playwright
 everytest check
 ```
 
-33 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
+34 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
 
 | Before | Now |
 |---|---|
@@ -69,8 +69,8 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - **Reports:** `html` is a page of our own, which opens without a server, so `host` and `port` do nothing. For Playwright's, write a `blob` and give it to `playwright merge-reports`. See [what there is](/docs/reports/).
-- **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
-- **Options:** these are an error: `--add-reporter`, `--debug`, `--run-agents`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`. `PWDEBUG` does nothing, and the run says so.
+- **Commands:** `codegen` is Playwright's own. `everytest show-report` opens the page of the last run and ends, as nothing has to serve it.
+- **Options:** these are an error: `--debug`, `--run-agents`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`. Each says what there is instead. `PWDEBUG` does nothing, and the run says so.
 
 - **`networkidle`:** it follows Playwright's rule if the word is in the test file or in a file of your project that the test imports. If only an installed package asks for it, after the page began to load, the browser says when the network is quiet. A stream of events then keeps it busy.
 
@@ -98,7 +98,7 @@ On a Mac the app's windows stay invisible and do not take the focus. On Linux th
 Some things cannot be translated yet. They still work, if Node 22.15 or newer is installed:
 
 - A package or helper file that has nothing to do with Playwright, such as a database client, runs in a Node process next to the test.
-- A test file that uses a part of Playwright that is not built in Rust yet runs in Node as a whole.
+- A test file that uses a part of Playwright, or of JavaScript, that is not built in Rust yet runs in Node as a whole.
 
 A run says how many files Node had to run, and names the first five with the line and the reason.
 

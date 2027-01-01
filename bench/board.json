@@ -206,7 +206,8 @@
       "app": null
     },
     {
-      "id": "android",
+      "effect": null,
+      "app": null,
       "platform": "android",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -218,7 +219,7 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "9964cf0",
+      "commit": "5c1897b",
       "same": [
         2,
         2
@@ -226,25 +227,25 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 55.83,
-          "low": 54.41,
-          "high": 57.67
+          "median": 50.73,
+          "low": 50.15,
+          "high": 52.44
         },
         "everytest": {
           "rounds": 10,
-          "median": 23.185,
-          "low": 22.33,
-          "high": 23.45
+          "median": 20.885,
+          "low": 20.53,
+          "high": 21.23
         }
       },
-      "run": 52396324310,
+      "run": 52849597614,
       "machine": "android",
-      "date": "2026-12-28",
-      "effect": null,
-      "app": null
+      "date": "2026-12-30",
+      "id": "android"
     },
     {
-      "id": "android-each",
+      "effect": null,
+      "app": null,
       "platform": "android",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -256,7 +257,7 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "9964cf0",
+      "commit": "5c1897b",
       "same": [
         2,
         2
@@ -264,40 +265,40 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 64.465,
-          "low": 63.75,
-          "high": 65.7
+          "median": 59.07,
+          "low": 57.64,
+          "high": 60.4
         },
         "everytest": {
           "rounds": 10,
-          "median": 23.56,
-          "low": 23.18,
-          "high": 24
+          "median": 21.305,
+          "low": 21.09,
+          "high": 21.7
         }
       },
-      "run": 52396324310,
+      "run": 52849597614,
       "machine": "android",
-      "date": "2026-12-28",
-      "effect": null,
-      "app": null
+      "date": "2026-12-30",
+      "id": "android-each"
     },
     {
-      "id": "android-own-flows",
+      "effect": null,
+      "app": null,
       "platform": "android",
       "suite": "Our own flows, for most of its commands",
       "tool": "Maestro",
       "mode": "first",
       "atOnce": 1,
       "how": "all flows in one process, without media, on which the two differ",
-      "count": 29,
+      "count": 34,
       "versions": {
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "9964cf0",
+      "commit": "5c1897b",
       "same": [
-        29,
-        29
+        34,
+        34
       ],
       "planted": [
         15,
@@ -306,22 +307,21 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 176.959,
-          "low": 172.025,
-          "high": 181.561
+          "median": 199.611,
+          "low": 192.131,
+          "high": 205.399
         },
         "everytest": {
           "rounds": 10,
-          "median": 90.3284,
-          "low": 89.1155,
-          "high": 92.1565
+          "median": 97.8221,
+          "low": 96.4126,
+          "high": 100.6465
         }
       },
-      "run": 52396324310,
+      "run": 52849597614,
       "machine": "android",
-      "date": "2026-12-28",
-      "effect": null,
-      "app": null
+      "date": "2026-12-30",
+      "id": "android-own-flows"
     },
     {
       "id": "iphone",
@@ -5852,6 +5852,147 @@
         }
       },
       "app": null
+    },
+    {
+      "effect": null,
+      "app": 36.1772,
+      "platform": "web",
+      "suite": "PatternFly React",
+      "tool": "Cypress",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 521,
+      "isProject": true,
+      "versions": {
+        "tool": "14.5.4",
+        "everytest": "0.0.1"
+      },
+      "commit": "a6c2e36",
+      "same": [
+        521,
+        521
+      ],
+      "planted": [
+        14,
+        14
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 256.5431,
+          "low": 250.2102,
+          "high": 281.5643
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 93.0366,
+          "low": 92.2294,
+          "high": 93.1135
+        }
+      },
+      "browser": {
+        "tool": "chrome for testing 138.0.7204.183",
+        "everytest": "chrome for testing 138.0.7204.183"
+      },
+      "run": 52848848835,
+      "machine": "linux",
+      "date": "2026-12-30",
+      "id": "web-patternfly-react-cypress-first-1"
+    },
+    {
+      "effect": true,
+      "app": 59.8062,
+      "platform": "web",
+      "suite": "GraphiQL",
+      "tool": "Cypress",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 120,
+      "isProject": true,
+      "versions": {
+        "tool": "16.4.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "a6c2e36",
+      "same": [
+        120,
+        120
+      ],
+      "planted": [
+        9,
+        9
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 123.0628,
+          "low": 122.1868,
+          "high": 131.0466
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 72.6912,
+          "low": 71.6817,
+          "high": 73.2626
+        }
+      },
+      "browser": {
+        "tool": "google chrome 158.0.8127.88",
+        "everytest": "google chrome 158.0.8127.88"
+      },
+      "run": 52848848835,
+      "machine": "linux",
+      "date": "2026-12-30",
+      "id": "web-graphiql-cypress-first-1"
+    },
+    {
+      "effect": true,
+      "app": 37.3352,
+      "platform": "web",
+      "suite": "Cypress Real World App",
+      "tool": "Cypress",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "the 3 of 5 rounds in which Cypress ran no test a second time",
+      "count": 119,
+      "isProject": true,
+      "versions": {
+        "tool": "16.7.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "0f8ef19",
+      "same": [
+        119,
+        119
+      ],
+      "planted": [
+        11,
+        11
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 95.9479,
+          "low": 94.2112,
+          "high": 100.4549
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 60.1448,
+          "low": 57.5862,
+          "high": 61.0501
+        }
+      },
+      "browser": {
+        "tool": "google chrome 158.0.8127.88",
+        "everytest": "google chrome 158.0.8127.88"
+      },
+      "run": 52921137867,
+      "machine": "linux",
+      "date": "2026-12-31",
+      "id": "web-cypress-real-world-app-cypress-first-1"
     }
   ],
   "noRival": [

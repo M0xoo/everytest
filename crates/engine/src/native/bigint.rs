@@ -7,7 +7,7 @@ use num_bigint::BigInt;
 
 use super::{
     World, builtins,
-    value::{Flow, Host, Local, Stop, Value},
+    value::{Flow, Host, Local, Stop, Value, is_space},
 };
 
 pub struct Big(BigInt);
@@ -19,7 +19,7 @@ impl Big {
 
     /// One that is written out: `12`, `0x1f`, `0b1` or `0o7`.
     pub fn read(text: &str) -> Flow<Value> {
-        let digits = text.trim();
+        let digits = text.trim_matches(is_space);
         let radix = match digits.get(..2).unwrap_or_default().to_ascii_lowercase().as_str() {
             "0x" => 16,
             "0o" => 8,
@@ -27,7 +27,10 @@ impl Big {
             _ => 10,
         };
         let digits = if radix == 10 { digits } else { &digits[2..] };
-        let number = if digits.is_empty() { Some(BigInt::ZERO) } else { BigInt::parse_bytes(digits.as_bytes(), radix) };
+        let is_empty = digits.is_empty() && radix == 10;
+        let is_plain = !digits.contains('_') && (radix == 10 || !digits.starts_with(['+', '-']));
+        let number =
+            if is_empty { Some(BigInt::ZERO) } else { BigInt::parse_bytes(digits.as_bytes(), radix).filter(|_| is_plain) };
         number.map(Self::value).ok_or_else(|| Stop::named("SyntaxError", format!("Cannot convert {text} to a BigInt")))
     }
 
@@ -43,7 +46,8 @@ impl Big {
             Value::Bool(value) => Ok(Self::value(BigInt::from(u8::from(*value)))),
             Value::Text(text) => Self::read(text),
             value if value.as_host::<Self>().is_some() => Ok(value.clone()),
-            other => Err(Stop::type_error(format!("Cannot convert {} to a BigInt", other.show()))),
+            value if value.is_nothing() => Err(Stop::type_error(format!("Cannot convert {} to a BigInt", value.show()))),
+            _ => Err(Stop::gap("a BigInt of an object")),
         }
     }
 
@@ -78,9 +82,13 @@ impl Host for Big {
     }
 
     fn call(self: Rc<Self>, _: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
-        let radix = builtins::index(&builtins::argument(&arguments, 0)).and_then(|radix| u32::try_from(radix).ok());
+        let radix = match builtins::argument(&arguments, 0) {
+            Value::Undefined => Some(10),
+            Value::Number(radix) if (2.0..37.0).contains(&radix) => Some(radix as u32),
+            _ => None,
+        };
         let answer = match &*method {
-            "toString" if (2..=36).contains(&radix.unwrap_or(10)) => Ok(self.0.to_str_radix(radix.unwrap_or(10)).into()),
+            "toString" if let Some(radix) = radix => Ok(self.0.to_str_radix(radix).into()),
             "valueOf" => Ok(Value::Host(self)),
             _ => Err(Stop::missing(&method)),
         };

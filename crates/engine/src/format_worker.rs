@@ -321,7 +321,7 @@ impl Desk {
                 }
             }
             USE => match from_json::<Call>(data) {
-                Ok(call) => self.plugins.call(self.id, &self.outbox, call, Some(&self.console)),
+                Ok(call) => self.plugins.call(self.id, &self.outbox, call, &self.console),
                 Err(error) => {
                     self.console.error_line(format_args!("  ! {} sent a `{USE}` that cannot be read: {error}", self.runner.name));
                 }
@@ -356,6 +356,7 @@ impl Desk {
             Box::new(PageView {
                 url: String::new(),
                 title: String::new(),
+                unloaded: None,
                 missing: false,
                 similar: Vec::new(),
                 outline: page.lines().map(ToOwned::to_owned).collect(),

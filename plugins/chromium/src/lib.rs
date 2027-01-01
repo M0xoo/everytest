@@ -28,7 +28,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -37,7 +37,7 @@ use std::{
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{
-    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, phases, to_json,
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, Typed, from_json, phases, to_json,
 };
 pub use everytest_web::params::LoadState;
 use everytest_web::{
@@ -355,7 +355,12 @@ impl Chromium {
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
         }
-        trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await
+        let answer = trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await?;
+        let unloaded = if action == "look" { page.tab.state.borrow().main().unloaded() } else { None };
+        let Some(unloaded) = unloaded else { return Ok(answer) };
+        let mut seen: serde_json::Map<String, serde_json::Value> = from_json(Some(&answer))?;
+        seen.insert("unloaded".to_owned(), unloaded);
+        to_json(&seen)
     }
 
     /// One of the calls that another is made of.
@@ -765,6 +770,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("release", "Forget an `object` that `evaluate` kept"),
     ("collect_garbage", "Free what the page no longer uses"),
     ("frame_element", "The element that shows the `frame`, kept in the page"),
+    ("node_element", "The element with the browser's number `node` in `frame`, kept in the page"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
     ("cdp_attach", "Open a connection that speaks the browser's own protocol, to the page or the `browser`; answers its id"),
     ("cdp_send", "Send the command `method` with `params` over the connection `session`"),
@@ -1037,16 +1043,24 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 target: Option<&'a RawValue>,
             }
             let Press { key, target } = from_borrowed(params)?;
-            let mut typed = None;
-            if let Some(target) = target {
+            let Some(target) = target else {
+                page.press(&key, deadline).await?;
+                return to_json(&());
+            };
+            let known = OnceLock::new();
+            let work = async {
                 page.focus(target, deadline).await?;
                 page.before_input(None, Some(target)).await;
+                let mut typed = None;
                 if key.chars().count() == 1 || key.contains('+') {
-                    typed = Some(page.types_secret(deadline).await?);
+                    let is_secret = page.types_secret(deadline).await?.is_secret;
+                    let _ = known.set(is_secret);
+                    typed = Some(Typed { is_secret });
                 }
-            }
-            page.press(&key, deadline).await?;
-            to_json(&typed)
+                page.press(&key, deadline).await?;
+                Ok(typed)
+            };
+            to_json(&page.typing(target, &key, &known, work).await?)
         }
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
@@ -1104,6 +1118,15 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 frame: &'a str,
             }
             page.frame_element(from_borrowed::<Shown>(params)?.frame).await
+        }
+        "node_element" => {
+            #[derive(Deserialize)]
+            struct Numbered<'a> {
+                frame: &'a str,
+                node: i64,
+            }
+            let Numbered { frame, node } = from_borrowed(params)?;
+            page.node_element(frame, node).await
         }
         "release" | "content_frame" => {
             #[derive(Deserialize)]

@@ -7,7 +7,7 @@ use everytest_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::ports::Passage;
+use crate::tunnel::Piece;
 
 /// What the first line of an agent starts with, as shells may print before it.
 pub const GREETING: &str = "everytest-agent ";
@@ -23,6 +23,9 @@ const MOST: usize = 8 << 20;
 pub struct Hello {
     /// The names of the variables tests see there.
     pub variables: Vec<String>,
+    /// How many bytes are free there.
+    #[serde(default)]
+    pub room: Option<u64>,
 }
 
 /// Whose files are meant.
@@ -91,6 +94,15 @@ pub enum Order {
         bytes: usize,
         is_more: bool,
     },
+    /// Opens these ports there, on the machine alone. Answered with [`Answer::Open`].
+    Open {
+        ports: Vec<u16>,
+        /// A port of the other computer and the word it says. Whoever hears it there has the same ports anyway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign: Option<(u16, String)>,
+    },
+    /// Something of a connection to one of them.
+    App(Piece),
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
     Run {
         run: String,
@@ -120,14 +132,6 @@ pub enum Order {
     },
     /// Answered with [`Answer::Content`] for each.
     Fetch(Vec<String>),
-    /// What connects to these ports there is to arrive here, unless that machine has the loopback of this computer: then `word`
-    /// is at the port `at`.
-    Ports {
-        ports: Vec<u16>,
-        at: u16,
-        word: String,
-    },
-    Passage(Passage),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +161,10 @@ pub enum Answer {
     Here(PathBuf),
     /// Another run uses the files.
     Waits {},
+    /// The ports are open, but `localhost` is something else for these, as its newer address was in use.
+    Open(Vec<u16>),
+    /// Something of a connection to one of them.
+    App(Piece),
     /// Which of the files are not there yet.
     Wants(Vec<usize>),
     /// The next [`everytest_engine::session::Reply`] of the run.
@@ -170,20 +178,7 @@ pub enum Answer {
         bytes: usize,
         is_more: bool,
     },
-    Passage(Passage),
     Problem(String),
-}
-
-impl From<Passage> for Order {
-    fn from(passage: Passage) -> Self {
-        Self::Passage(passage)
-    }
-}
-
-impl From<Passage> for Answer {
-    fn from(passage: Passage) -> Self {
-        Self::Passage(passage)
-    }
 }
 
 /// A message that says how many bytes follow it.
@@ -194,8 +189,7 @@ pub trait Frame: Serialize + DeserializeOwned {
 impl Frame for Order {
     fn bytes(&self) -> usize {
         match self {
-            Self::Content { bytes, .. } => *bytes,
-            Self::Passage(passage) => passage.bytes(),
+            Self::Content { bytes, .. } | Self::App(Piece::Said { bytes, .. }) => *bytes,
             _ => 0,
         }
     }
@@ -204,8 +198,7 @@ impl Frame for Order {
 impl Frame for Answer {
     fn bytes(&self) -> usize {
         match self {
-            Self::Content { bytes, .. } => *bytes,
-            Self::Passage(passage) => passage.bytes(),
+            Self::Content { bytes, .. } | Self::App(Piece::Said { bytes, .. }) => *bytes,
             _ => 0,
         }
     }

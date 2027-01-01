@@ -53,14 +53,27 @@ const CLOCK: (&str, &str) = ("clock.js", include_str!("native/clock.js"));
 const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "assemble.mjs",
     "browser.mjs",
+    "components.mjs",
     "cookies.mjs",
     "module.mjs",
+    "mount/gone.js",
+    "mount/package.json",
+    "mount/react-13.js",
+    "mount/react-14.js",
+    "mount/react-17.js",
+    "mount/react.js",
+    "mount/vue-13.js",
+    "mount/vue-14.js",
+    "mount/vue.js",
     "node.mjs",
     "places.mjs",
     "project.mjs",
+    "reporter.mjs",
+    "runtime/accessible.js",
     "runtime/actions.js",
     "runtime/assertions.js",
     "runtime/boot.js",
+    "runtime/component.js",
     "runtime/control.js",
     "runtime/core.js",
     "runtime/cypress.js",
@@ -70,6 +83,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "runtime/events.js",
     "runtime/journal.js",
     "runtime/keyboard.js",
+    "runtime/log.js",
     "runtime/matching.js",
     "runtime/modules.js",
     "runtime/network.js",
@@ -79,6 +93,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "runtime/queries.js",
     "runtime/storage.js",
     "runtime/tests.js",
+    "server.mjs",
     "vendor/bluebird.js",
     "vendor/buffer.js",
     "vendor/chai.js",
@@ -86,6 +101,9 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "vendor/lodash.js",
     "vendor/minimatch.js",
     "vendor/sinon.js",
+    "vendor/vue-test-utils.js",
+    "webpack-loader.mjs",
+    "webpack.mjs",
     "worker.mjs",
 ];
 
@@ -133,7 +151,7 @@ pub fn script(name: &str) -> Result<PathBuf> {
         // Another run may do the same right now, so the finished directory appears in one step.
         let draft = directory.with_extension(std::process::id().to_string());
         let failed = |path: &PathBuf| Error::io(format!("cannot write {}", path.display()));
-        for folder in ["cypress/runtime", "cypress/vendor"] {
+        for folder in ["cypress/mount", "cypress/runtime", "cypress/vendor"] {
             fs::create_dir_all(draft.join(folder)).map_err(failed(&draft))?;
         }
         for (name, source) in FILES.iter().chain([&CLOCK]).chain(FOR_CYPRESS) {

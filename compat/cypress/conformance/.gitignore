@@ -4,3 +4,7 @@ cypress/videos
 cypress/written
 files/cypress/screenshots
 options/cypress/screenshots
+options/cypress/written
+react-17
+create-react-app/node_modules
+carried-*

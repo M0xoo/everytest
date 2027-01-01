@@ -87,18 +87,14 @@ pub async fn start_beside(ground: &Ground, env: &HashMap<String, String>) -> Res
     start(ground, env, &Console::default()).await
 }
 
-/// The ports of what is only reached from this computer, and their addresses here.
-pub fn ports(known: &[(String, String)]) -> HashMap<u16, String> {
+/// The addresses of those that are only reached from this computer.
+pub fn places(known: &[(String, String)]) -> Vec<String> {
     let of = |name: &str| known.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
     let hosts = known.iter().filter_map(|(name, host)| Some((name.strip_suffix(".host}")?, host)));
     let near = hosts.filter(|(_, host)| {
         *host == "localhost" || host.trim_matches(['[', ']']).parse().is_ok_and(|address: IpAddr| address.is_loopback())
     });
-    near.filter_map(|(name, host)| {
-        let port = of(&format!("{name}.port}}"))?.parse().ok()?;
-        Some((port, format!("{host}:{port}")))
-    })
-    .collect()
+    near.filter_map(|(name, host)| Some(format!("{host}:{}", of(&format!("{name}.port}}"))?))).collect()
 }
 
 async fn serve(
@@ -161,7 +157,7 @@ fn parts(address: &str) -> Vec<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parts, ports};
+    use super::{parts, places};
 
     #[test]
     fn takes_an_address_apart() {
@@ -172,15 +168,14 @@ mod tests {
     }
 
     #[test]
-    fn names_the_ports_that_only_this_computer_reaches() {
+    fn names_those_that_only_this_computer_reaches() {
         let known = |address: &str| {
             let parts = parts(address).into_iter();
             parts.map(|(part, value)| (format!("{{db.{part}}}"), value)).collect::<Vec<_>>()
         };
         for host in ["127.0.0.1", "localhost", "[::1]"] {
-            let found = ports(&known(&format!("postgres://owner:word@{host}:5499/shop")));
-            assert_eq!(found.into_iter().collect::<Vec<_>>(), [(5499, format!("{host}:5499"))]);
+            assert_eq!(places(&known(&format!("postgres://owner:word@{host}:5499/shop"))), [format!("{host}:5499")]);
         }
-        assert!(ports(&known("postgres://owner:word@db.example.com:5432/shop")).is_empty());
+        assert!(places(&known("postgres://owner:word@db.example.com:5432/shop")).is_empty());
     }
 }

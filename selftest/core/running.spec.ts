@@ -122,6 +122,56 @@ test('a session runs what changed, and stays until it is stopped', async ({ proj
   expect((await project.stop()).stdout).toBe('  no session\n');
 });
 
+/** Tests of one file that may run at once, each of which writes down that it ran. */
+const parallel = (count: number, body: string) => `import { test, expect } from 'everytest';
+import { appendFileSync } from 'node:fs';
+test.describe.configure({ mode: 'parallel' });
+for (let i = 0; i < ${count}; i++) test(\`number \${i}\`, async ({}, { retry }) => {
+  appendFileSync('ran', \`\${i} \`);
+  ${body}
+});
+`;
+
+test('workers that go on by themselves stop after enough failures', async ({ project }) => {
+  project.write({ 'a.spec.ts': parallel(8, 'expect(i).not.toBe(2);') });
+  expect((await project.check('-j', '1', '--max-failures=1')).said).toContain('1 failed');
+  expect(project.read('ran')).toBe('0 1 2 ');
+});
+
+test('workers that go on by themselves try a failed test again', async ({ project }) => {
+  project.write({ 'a.spec.ts': parallel(8, 'expect(i === 2 && !retry).toBe(false);') });
+  expect((await project.check('-j', '2', '--retries=1')).said).toMatch(/1 flaky[^]*7 passed/);
+  expect(project.read('ran').split(' ').filter(Boolean).sort()).toEqual(['0', '1', '2', '2', '3', '4', '5', '6', '7']);
+});
+
+test('workers that go on by themselves wait for the projects before', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': `export default { projects: [{ name: 'before', testMatch: 'a.spec.ts' }, { name: 'after', testMatch: 'b.spec.ts', dependencies: ['before'] }] };`,
+    'a.spec.ts': parallel(8, 'await new Promise((resolve) => setTimeout(resolve, i === 1 ? 300 : 0));\n  appendFileSync("over", "x");'),
+    'b.spec.ts': "import { test, expect } from 'everytest';\nimport { readFileSync } from 'node:fs';\ntest('last', () => expect(readFileSync('over', 'utf8')).toBe('xxxxxxxx'));\n",
+  });
+  const { said, exitCode } = await project.check('-j', '2');
+  expect(exitCode, said).toBe(0);
+  expect(said).toContain('9 passed');
+});
+
+test('nothing goes on after an interruption', async ({ project }) => {
+  const port = await freePort();
+  project.write({
+    'everytest.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false,
+  gracefulShutdown: { signal: 'SIGTERM', timeout: 3000 } } };`,
+    // The session waits for it, and its workers must not use the time.
+    'server.mjs': `import { createServer } from 'node:http';
+process.on('SIGTERM', () => setTimeout(process.exit, 1500));
+createServer((_, response) => response.end()).listen(${port});`,
+    'a.spec.ts': parallel(150, 'await new Promise((resolve) => setTimeout(resolve, 20));'),
+  });
+  const script = `"$0" check -j 1 & while ! test -s ran; do sleep 0.02; done; kill $!; sleep 0.3; cp ran then; sleep 1`;
+  await project.run(['sh', '-c', script, everytest]);
+  expect(project.read('ran')).toBe(project.read('then'));
+  expect(project.read('ran').split(' ').length).toBeLessThan(100);
+});
+
 /** Every process of this computer, as the system lists them. */
 function processes() {
   const list = process.platform === 'win32'

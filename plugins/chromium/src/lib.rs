@@ -18,7 +18,6 @@ mod settings;
 mod socket;
 mod tab;
 mod trace;
-mod webm;
 mod windows;
 
 use std::{
@@ -49,6 +48,7 @@ use film::Film;
 pub use page::Page;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
+use settings::usual;
 pub use tab::{State, World};
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc},
@@ -90,17 +90,38 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
     Ok(Prepared { context, page })
 }
 
+async fn prepare_like(cdp: Arc<Cdp>, usual: Settings) -> Result<Prepared> {
+    let prepared = prepare(Arc::clone(&cdp), None).await?;
+    if prepared.page.guess(usual, &prepared.context).await.is_ok() {
+        return Ok(prepared);
+    }
+    // Whoever asks for it hears what is wrong.
+    replace(cdp, &prepared).await
+}
+
+async fn replace(cdp: Arc<Cdp>, unfit: &Prepared) -> Result<Prepared> {
+    drop(cdp.send(None, "Target.disposeBrowserContext", unfit.context.of(json!({}))));
+    prepare(cdp, None).await
+}
+
 /// Sessions being prepared while nobody waits for them.
 struct Spares {
     ready: VecDeque<JoinHandle<Result<Prepared>>>,
     forecast: Forecast,
     /// Whether sessions that share their tab take turns with two.
     takes_turns: bool,
+    /// What the last session wanted of its page, which the next ones are given while they are prepared.
+    usual: Settings,
 }
 
 impl Default for Spares {
     fn default() -> Self {
-        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0, config: None }, takes_turns: false }
+        Self {
+            ready: VecDeque::new(),
+            forecast: Forecast { sessions: 0, at_once: 0, config: None },
+            takes_turns: false,
+            usual: Settings::default(),
+        }
     }
 }
 
@@ -114,7 +135,7 @@ impl Spares {
     fn stock(&mut self, cdp: &Arc<Cdp>) {
         // A quick test can end before the next session is ready, so there is one more behind it.
         while self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
-            self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp), None)));
+            self.ready.push_back(tokio::spawn(prepare_like(Arc::clone(cdp), self.usual.clone())));
         }
     }
 }
@@ -514,6 +535,7 @@ impl Desk {
             let spare = spares.ready.pop_front();
             // Later sessions that share a tab need no new ones.
             spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
+            spares.usual = Settings { follows_requests: spares.usual.follows_requests, ..usual(&config.settings) };
             spares.stock(&cdp);
             spare
         };
@@ -521,6 +543,8 @@ impl Desk {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp), None).await?,
         };
+        let prepared =
+            if prepared.page.suits(&config.settings) { prepared } else { replace(Arc::clone(&cdp), &prepared).await? };
         Session::begin(self, cdp, prepared, config, events).await
     }
 
@@ -829,6 +853,7 @@ impl Plugin for Chromium {
             }
             let mut spares = desk.spares.lock().unwrap();
             spares.expect(forecast);
+            spares.usual = usual(&config.settings);
             spares.stock(&cdp);
         }
         // It has started once it answers.
@@ -874,6 +899,9 @@ impl Plugin for Chromium {
             });
             session.desk.used.lock().unwrap().push(Used { config: session.config.clone(), tab });
             return Ok(());
+        }
+        if let Some(page) = session.pages.lock().unwrap().open.get(&0) {
+            session.desk.spares.lock().unwrap().usual.follows_requests = page.tab.is_followed();
         }
         let disposal = session.context.of(json!({}));
         drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
@@ -1272,6 +1300,7 @@ mod tests {
                 rest().await;
             }
             let result = match method {
+                "Target.createBrowserContext" => json!({ "browserContextId": "new" }),
                 "Target.createTarget" => json!({ "targetId": "tab" }),
                 "Target.attachToTarget" => json!({ "sessionId": "of tab" }),
                 _ => json!({}),
@@ -1328,6 +1357,59 @@ mod tests {
     async fn a_session_does_not_wait_for_a_tab_that_is_being_reset_while_one_more_is_ready() {
         let context = shared_context(80, 1, |_| tokio::spawn(std::future::pending())).await;
         assert_eq!(context.0.as_deref(), Some("spare"));
+    }
+
+    #[tokio::test]
+    async fn a_session_like_the_last_one_need_not_tell_its_page_anything() {
+        for (width, is_told) in [(800, false), (900, true)] {
+            let (cdp, commands) = Cdp::new();
+            let told = Arc::new(AtomicUsize::default());
+            let count = Arc::clone(&told);
+            tokio::spawn(agree(Arc::clone(&cdp), commands, move |method| {
+                count.fetch_add(
+                    usize::from(method.starts_with("Emulation.set") && method.ends_with("Override")),
+                    Ordering::Relaxed,
+                );
+                None
+            }));
+            let config = |width| -> Config {
+                let settings = json!({ "viewport": { "width": width, "height": 600 }, "locale": "en-US" });
+                serde_json::from_value(json!({ "settings": settings })).unwrap()
+            };
+            let context = ContextId(Some("ours".to_owned()));
+            let page = Page::open(&cdp, &context).await.unwrap();
+            page.guess(usual(&config(800).settings), &context).await.unwrap();
+            let before = told.load(Ordering::Relaxed);
+            assert_eq!(before, 3);
+            let desk = Desk::new(&Launch::default());
+            let begun = Session::begin(&desk, cdp, Prepared { context, page }, config(width), Events::unheard());
+            tokio::time::timeout(TIME, begun).await.unwrap().unwrap();
+            assert_eq!(told.load(Ordering::Relaxed) > before, is_told, "{width}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_with_more_than_a_session_wants_is_not_given_to_it() {
+        let given = json!({ "viewport": { "width": 390, "height": 390 }, "userAgent": "a phone", "locale": "fr-FR" });
+        let other = json!({ "viewport": { "width": 800, "height": 600 }, "userAgent": "a desk", "locale": "de-DE" });
+        let mut cases = vec![(other.clone(), "spare"), (json!({}), "new")];
+        for name in ["viewport", "userAgent", "locale"] {
+            let mut without = other.clone();
+            without.as_object_mut().unwrap().remove(name);
+            cases.push((without, "new"));
+        }
+        for (wanted, expected) in cases {
+            let (cdp, commands) = Cdp::new();
+            tokio::spawn(agree(Arc::clone(&cdp), commands, |_| None));
+            let context = ContextId(Some("spare".to_owned()));
+            let page = Page::open(&cdp, &context).await.unwrap();
+            page.guess(serde_json::from_value(given.clone()).unwrap(), &context).await.unwrap();
+            let desk = Desk::new(&Launch::default());
+            desk.spares.lock().unwrap().ready.push_back(tokio::spawn(async { Ok(Prepared { context, page }) }));
+            let config = serde_json::from_value(json!({ "settings": wanted })).unwrap();
+            let opened = tokio::time::timeout(TIME, desk.open_in(cdp, config, Events::unheard())).await;
+            assert_eq!(opened.unwrap().unwrap().context.0.as_deref(), Some(expected), "{wanted}");
+        }
     }
 
     #[tokio::test]

@@ -14,10 +14,11 @@ use everytest_language::{Name, SYMBOL};
 
 use super::{
     World,
-    bridge::Remote,
+    bridge::{Remote, read},
     builtins::{self, Items},
     interpret::{call_member, member, wait},
     value::{Fields, Flow, Host, Local, Stop, Value},
+    web::Bytes,
     windows::ReadStream,
 };
 
@@ -255,6 +256,9 @@ pub enum Steps {
 
 impl Steps {
     pub async fn over(world: &Rc<World>, value: Value) -> Flow<Self> {
+        if value.as_host::<Bytes>().is_some() {
+            read(world, std::slice::from_ref(&value)).await?;
+        }
         if let Some(remote) = value.as_host::<Remote>() {
             let items = remote.items(world).await?;
             if items.as_host::<Remote>().is_some() {
@@ -287,16 +291,29 @@ impl Steps {
     }
 
     pub async fn next(&mut self, world: &Rc<World>) -> Flow<Option<Value>> {
+        self.step(world).await.map(Result::ok)
+    }
+
+    /// What is next, or at the end what the generator returned.
+    pub async fn step(&mut self, world: &Rc<World>) -> Flow<Result<Value, Value>> {
         match self {
-            Self::Known(items) => Ok(items.next()),
+            Self::Known(items) => Ok(items.next().ok_or(Value::Undefined)),
             Self::Asked(steps) => {
-                let step = wait(call_member(world, steps, &"next".into(), Vec::new()).await?).await?;
-                if member(world, &step, "done").await?.is_true() {
-                    return Ok(None);
+                let step = Self::ask(world, steps).await;
+                if !matches!(step, Ok(Ok(_))) {
+                    // It has ended, and is neither asked again nor told to.
+                    *self = Self::Known(Box::new(std::iter::empty()));
                 }
-                member(world, &step, "value").await.map(Some)
+                step
             }
         }
+    }
+
+    async fn ask(world: &Rc<World>, steps: &Value) -> Flow<Result<Value, Value>> {
+        let step = wait(call_member(world, steps, &"next".into(), Vec::new()).await?).await?;
+        let is_done = member(world, &step, "done").await?.is_true();
+        let value = member(world, &step, "value").await?;
+        Ok(if is_done { Err(value) } else { Ok(value) })
     }
 
     /// Nobody wants the rest.
@@ -304,9 +321,21 @@ impl Steps {
         let Self::Asked(steps) = self else { return Ok(()) };
         let name = Arc::from("return");
         if steps.as_host::<Generator>().is_some() || !member(world, &steps, &name).await?.is_nothing() {
-            wait(call_member(world, &steps, &name, Vec::new()).await?).await?;
+            let said = wait(call_member(world, &steps, &name, Vec::new()).await?).await?;
+            if said.is_nothing() || matches!(said, Value::Bool(_) | Value::Number(_) | Value::Text(_)) {
+                return Err(Stop::type_error(format!("{} is not an object", said.show())));
+            }
         }
         Ok(())
+    }
+
+    /// Nobody wants the rest after `outcome`, whose error counts more than one of the end.
+    pub async fn close_after<T>(self, world: &Rc<World>, outcome: Flow<T>) -> Flow<T> {
+        let closed = self.close(world).await;
+        if !matches!(outcome, Err(Stop::Thrown(_))) {
+            closed?;
+        }
+        outcome
     }
 
     pub async fn all(mut self, world: &Rc<World>) -> Flow<Vec<Value>> {

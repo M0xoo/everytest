@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const REPAIRED = 'deletes a todo';
@@ -11,9 +12,9 @@ const mocha = ({ at, report, atOnce, only }) => ({
 
 /** A browser that Playwright installed. */
 export function browserIn(start, end) {
-  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(process.env.HOME, '.cache/ms-playwright');
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? (process.platform === 'win32' ? join(process.env.LOCALAPPDATA, 'ms-playwright') : join(homedir(), '.cache/ms-playwright'));
   const folder = join(cache, readdirSync(cache).find((name) => name.startsWith(start)));
-  return join(folder, readdirSync(folder, { recursive: true }).find((file) => file.endsWith(end)));
+  return join(folder, readdirSync(folder, { recursive: true }).find((file) => file.replaceAll('\\', '/').replace(/\.exe$/, '').endsWith(end)));
 }
 
 export default {
@@ -75,7 +76,7 @@ export default {
       repeat: { files: /\.spec\.ts$/ },
       edit: { file: 'tests/clearing.spec.ts', right: "'2 items left'", wrong: "'3 items left'" },
       run: ({ at, report, atOnce, only }) => ({
-        command: [join(at, 'node_modules/.bin/playwright'), 'test', '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
+        command: [process.execPath, join(at, 'node_modules/@playwright/test/cli.js'), 'test', '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: join(report, 'report.xml') },
       }),
     },

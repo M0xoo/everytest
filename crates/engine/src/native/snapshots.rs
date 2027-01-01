@@ -245,7 +245,7 @@ impl Asked {
             if let Value::Object(_) = first { (first.field("name"), first) } else { (first, argument(arguments, 1)) };
         let mut options = match project.expect.get(matcher) {
             Some(Value::Object(usual)) => usual.fields.borrow().clone(),
-            _ => Fields::new(),
+            _ => Fields::default(),
         };
         // These are not for a config to say.
         for field in ["clip", "fullPage", "mask", "name", "omitBackground", "timeout"] {
@@ -385,13 +385,13 @@ pub fn check_value(world: &World, received: &Value, not: bool, arguments: &[Valu
     only_local(received, "comparing it with a snapshot")?;
     let (data, usual) = match (received, received.as_host::<Bytes>()) {
         (_, Some(bytes)) => {
-            let kind = match &bytes.0[..] {
+            let kind = match &bytes.content()[..] {
                 data if data.starts_with(PNG) => ".png",
                 [0xff, 0xd8, 0xff, ..] => ".jpg",
                 [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => ".webp",
                 _ => ".dat",
             };
-            (bytes.0.clone(), kind)
+            (bytes.content().clone(), kind)
         }
         (Value::Text(text), _) => (text.as_bytes().to_vec(), ".txt"),
         (other, _) => return Err(Stop::gap(format_args!("toMatchSnapshot() of {}", other.show()))),

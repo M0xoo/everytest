@@ -14,6 +14,7 @@ everytest-maestro.workspace = true
 everytest-playwright.workspace = true
 everytest-protocol.workspace = true
 flate2.workspace = true
+foldhash.workspace = true
 httpdate.workspace = true
 hyper.workspace = true
 indexmap.workspace = true

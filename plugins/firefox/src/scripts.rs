@@ -472,6 +472,7 @@ impl Page {
         arguments: Vec<Value>,
         deadline: Instant,
     ) -> Result<Option<Json>> {
+        self.has_run_script.store(true, Ordering::Relaxed);
         let function = &call.function;
         if !call.keep {
             let declaration = format!("async ({takes}) => JSON.stringify(await ({function}\n)({given}))");

@@ -59,6 +59,8 @@ pub struct Page {
     pub java_script_disabled: AtomicBool,
     /// Whether it is a window that has yet to ask for its document.
     waits: AtomicBool,
+    /// The test ran a script of its own, which may have begun something.
+    pub has_run_script: AtomicBool,
     /// The browser's own window around the page.
     chrome: OnceCell<String>,
 }
@@ -98,6 +100,7 @@ impl Page {
             forced: Mutex::new(forced(&Media::default())),
             java_script_disabled: AtomicBool::default(),
             waits: AtomicBool::default(),
+            has_run_script: AtomicBool::default(),
             chrome: OnceCell::new(),
         }
     }

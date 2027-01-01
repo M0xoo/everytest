@@ -18,9 +18,12 @@ static class Program {
         AutomationProperties.SetAutomationId(status, "status");
         var customer = new TextBox();
         AutomationProperties.SetName(customer, "Customer");
+        // as with a binding, what is written counts once something else has the focus
+        var name = "";
+        customer.LostKeyboardFocus += delegate { name = customer.Text; };
         var express = new CheckBox { Content = "Express" };
         var wood = new ComboBox { SelectedIndex = 0 };
-        foreach (var name in new[] { "Oak", "Pine", "Ash" }) wood.Items.Add(name);
+        foreach (var kind in new[] { "Oak", "Pine", "Ash" }) wood.Items.Add(kind);
         AutomationProperties.SetName(wood, "Wood");
         var amount = new Slider { Minimum = 1, Maximum = 10, Value = 1, IsSnapToTickEnabled = true };
         AutomationProperties.SetName(amount, "Amount");
@@ -28,7 +31,7 @@ static class Program {
         for (var part = 1; part <= 100; part++) parts.Items.Add("Part " + part);
         var order = new Button { Content = "Order" };
         order.Click += delegate {
-            status.Text = (express.IsChecked == true ? "Express: " : "") + amount.Value + " " + wood.SelectedItem + " for " + customer.Text;
+            status.Text = (express.IsChecked == true ? "Express: " : "") + amount.Value + " " + wood.SelectedItem + " for " + name;
         };
         var ask = new Button { Content = "Cancel" };
         ask.Click += delegate {

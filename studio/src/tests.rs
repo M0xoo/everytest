@@ -92,6 +92,7 @@ fn folder() -> PathBuf {
     fs::write(root.join("fails"), lines(&fails)).unwrap();
     fs::write(root.join("passes"), lines(&passes)).unwrap();
     let engine = "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in *--list*) cat list; exit;; esac\n\
+        if [ \"$1\" = recorder ]; then while read -r wish; do echo \"$wish\" >> wishes; case \"$wish\" in *nowhere*) cat refused;; *) cat answered;; esac; done; exit; fi\n\
         if grep -q \"'Save'\" a.spec.ts; then cat passes; else cat fails; exit 1; fi\n";
     let command = root.join("node_modules/.bin/everytest");
     fs::write(&command, engine).unwrap();
@@ -1100,5 +1101,115 @@ fn a_plugin_says_something_next_to_a_failure() {
     assert!(
         reads(&window, "broken does not run") && reads(&window, "no such program") && shows(&window, "button", "Start it again")
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A window that records, with the page of the stand-in open.
+fn recording() -> (Runtime<State>, PathBuf) {
+    let (mut window, root) = open();
+    let picture = include_str!("../tests/screen.b64").trim();
+    let seen = json!({ "name": "page", "title": "A page", "url": "http://localhost/a", "size": [400, 800],
+        "lines": ["main", "  button \"Save\"", "  textbox \"Note\" [value \"old\"]"],
+        "areas": [[0, 0, 400, 800], [20, 100, 80, 40], [120, 100, 80, 40]], "similar": [], "similar_areas": [] });
+    let began = json!({ "event": "began", "test": "r", "attempt": 0, "carries_on": false, "at": 5, "worker": 0 });
+    let step = json!({ "event": "step_began", "test": "r", "step": 1, "parent": 0, "title": "", "kind": "call", "start": 1, "file": "r.ts", "line": 3 });
+    let ended =
+        |error: Value| json!({ "event": "step_ended", "test": "r", "step": 1, "duration": 31, "error": error, "kept": false });
+    let screen = json!({ "event": "screen", "test": "r", "at": 32, "shows": { "picture": picture } });
+    let seen = json!({ "event": "seen", "test": "r", "view": seen });
+    let finished = json!({ "event": "finished", "passed": false, "duration": 50, "problem": null });
+    let answered = [began.clone(), step.clone(), ended(Value::Null), screen, seen, finished.clone()];
+    let refused = [began, step, ended(json!("no such host\nmore")), finished];
+    fs::write(root.join("answered"), lines(&answered)).unwrap();
+    fs::write(root.join("refused"), lines(&refused)).unwrap();
+    window.click_by_role("button", "Record a test");
+    window.frame(1.0);
+    visit(&mut window, "localhost/a");
+    (window, root)
+}
+
+fn visit(window: &mut Runtime<State>, address: &str) {
+    window.update(|state, _| {
+        state.recorder(|recording| {
+            recording.address = TextEdit::new(address);
+            recording.go();
+        });
+        state.wait_for_recorder();
+    });
+    window.frame(2.0);
+}
+
+/// Lets what was pressed arrive, and the page answer.
+fn answer(window: &mut Runtime<State>) {
+    window.frame(2.2);
+    window.update(|state, _| state.wait_for_recorder());
+    window.frame(2.3);
+}
+
+/// Presses the page at this point of its own.
+fn press_page(window: &mut Runtime<State>, x: f32, y: f32) {
+    let ([left, top, wide, _], _) = window.presented("screen").unwrap();
+    let scale = wide / 400.0;
+    window.pointer_move(left + x * scale, top + y * scale);
+    window.frame(2.1);
+    window.pointer_down(left + x * scale, top + y * scale);
+    window.pointer_up(left + x * scale, top + y * scale);
+    answer(window);
+}
+
+fn recorded(window: &Runtime<State>) -> Vec<String> {
+    window.state.recording.as_ref().unwrap().lines.iter().map(|line| line.code.clone()).collect()
+}
+
+#[test]
+fn what_is_done_on_the_page_becomes_the_test() {
+    let (mut window, root) = recording();
+    press_page(&mut window, 60.0, 120.0);
+    press_page(&mut window, 160.0, 120.0);
+    window.key(KeyEvent { key: Key::Text("it's new".into()), mods: Default::default() });
+    window.frame(2.4);
+    window.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    answer(&mut window);
+    window.click_by_role("button", "Check something");
+    window.frame(2.5);
+    press_page(&mut window, 60.0, 120.0);
+    window.click_by_role("menuitem", "says “Save”");
+    answer(&mut window);
+    let lines = [
+        "await page.goto('http://localhost/a');",
+        "await page.getByRole('button', { name: 'Save' }).click();",
+        "await page.getByRole('textbox', { name: 'Note' }).fill('it\\'s new');",
+        "await page.getByRole('textbox', { name: 'Note' }).press('Enter');",
+        "await expect(page.getByRole('button', { name: 'Save' })).toContainText('Save');",
+    ];
+    assert_eq!(recorded(&window), lines);
+    window.update(|state, _| state.recorder(|recording| recording.name = TextEdit::new("Keeps a note")));
+    window.click_by_role("button", "Save the test");
+    window.frame(2.4);
+    window.update(|state, _| state.wait());
+    let source = format!(
+        "import {{ expect, test }} from 'everytest';\n\ntest('Keeps a note', async ({{ page }}) => {{\n  {}\n}});\n",
+        lines.join("\n  ")
+    );
+    assert_eq!(fs::read_to_string(root.join("keeps-a-note.spec.ts")).unwrap(), source);
+    assert!(window.state.recording.is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_step_that_fails_is_no_line_and_undo_goes_there_again() {
+    let (mut window, root) = recording();
+    visit(&mut window, "nowhere");
+    assert_eq!(recorded(&window), ["await page.goto('http://localhost/a');"]);
+    assert!(shows(&window, "alert", "no such host"));
+    press_page(&mut window, 60.0, 120.0);
+    assert_eq!(recorded(&window).len(), 2);
+    assert!(!shows(&window, "alert", "no such host"));
+    window.click_by_role("button", "Undo");
+    answer(&mut window);
+    assert_eq!(recorded(&window), ["await page.goto('http://localhost/a');"]);
+    let wishes = fs::read_to_string(root.join("wishes")).unwrap();
+    let last: Value = serde_json::from_str(wishes.lines().last().unwrap()).unwrap();
+    assert_eq!(last, json!({ "code": "await page.goto('http://localhost/a');", "starts_over": true }));
     fs::remove_dir_all(root).unwrap();
 }

@@ -25,7 +25,8 @@ test('checks, chooses and slides', async ({ desktop }) => {
   await expect(desktop.getByRole('checkbox', { name: 'Pinned' })).toBeChecked();
   await desktop.getByRole('combobox').click();
   await desktop.getByRole('menuitem', { name: 'Blue' }).click();
-  await expect(desktop.getByTestId('summary')).toHaveText('0 notes, blue, size 12');
+  // A click is done when the app has done it, so this does not wait.
+  expect(await desktop.getByTestId('summary').textContent()).toBe('0 notes, blue, size 12');
   await desktop.getByRole('slider').fill('20');
   await expect(desktop.getByTestId('summary')).toHaveText('0 notes, blue, size 20');
   await desktop.getByTestId('title').fill('Important');

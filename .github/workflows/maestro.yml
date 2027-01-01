@@ -18,6 +18,7 @@ env:
   ROUNDS: ${{ inputs.rounds || '10' }}
   ONLY: ${{ inputs.only }}
   MAESTRO_CLI_NO_ANALYTICS: "1"
+  MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
 jobs:
   web:
     if: contains(inputs.platforms || 'web android ios', 'web')

@@ -443,8 +443,12 @@ impl Sending {
         let hint = self.server.versions.hear(address, &answer);
         let body = answer.bytes().await.map_err(unreachable)?;
         if status.is_success() {
-            let odd = |error| Failed::Refused(format!("{address} does not answer like a server of EveryTest: {error}"));
-            return serde_json::from_slice(&body).map_err(odd);
+            return serde_json::from_slice(&body).map_err(|error| {
+                let odd = format!("{address} does not answer like a server of EveryTest: {error}");
+                // AWS Lambda says so, with a 200, when the server ended in the middle. The next one may answer.
+                let has_crashed = body.starts_with(br#"{"errorType""#);
+                if has_crashed { Failed::Unreachable(odd) } else { Failed::Refused(odd) }
+            });
         }
         let refusal =
             serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);

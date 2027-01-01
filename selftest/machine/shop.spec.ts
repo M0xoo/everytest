@@ -121,6 +121,15 @@ test.describe('on another computer', () => {
     expect(exitCode).toBe(1);
   });
 
+  test('a service that would start beside its sandbox is refused, before anything starts', async ({ project, check }) => {
+    project.edit('everytest.yml', '  setup:\n', '  services:\n    cache: { redis: 8 }\n  setup:\n');
+    const { said, exitCode } = await check('--on', 'ssh://box', 'shop.spec');
+    expect(said).toContain('the service `cache` of everytest.yml starts beside the sandbox `vm`, and cannot be started on ssh://box yet');
+    expect(said).not.toContain('Setting up:');
+    expect(running('firecracker')).toEqual([]);
+    expect(exitCode).toBe(1);
+  });
+
   test('nothing stays there when the command gets SIGKILL', async ({ project }) => {
     const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value != null));
     const run = spawn(everytest, ['check', '--on', 'ssh://box', 'slow.spec'], { cwd: project.directory, env: env as any, stdio: 'inherit' });

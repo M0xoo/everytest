@@ -9,8 +9,11 @@ import { expect, test } from './computer';
 const PASSWORD = 'marked-word-0815';
 const STORE = `import { createServer } from 'node:http'; import { appendFileSync } from 'node:fs'; import { createInterface } from 'node:readline';
 const say = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
-const store = createServer((request, response) => request.headers.authorization === '${PASSWORD}' ? request.pipe(response) : response.writeHead(401).end());
 let seen;
+const store = createServer((request, response) => {
+  if (request.url === '/waits') appendFileSync(seen, 'asked at ' + store.address().port + '\\n');
+  request.headers.authorization === '${PASSWORD}' ? request.pipe(response) : response.writeHead(401).end();
+});
 const methods = {
   hello: () => ({ name: 'store', version: '1.0.0', protocol: 1, kinds: [], options: [{ name: 'seen', description: 'A file' }], actions: [{ name: 'address', description: 'Where it is', kind: 'read' }] }),
   open: async ({ params }) => { seen = params.options.seen; await new Promise((done) => store.listen(0, '127.0.0.1', done)); appendFileSync(seen, 'open\\n'); return 1; },
@@ -156,3 +159,33 @@ test('waits', async () => { writeFileSync('/tmp/port', process.env.PORT); await 
     expect(project.read('seen')).toBe('open\nclosed\n');
   });
 }
+
+test('nothing of a machine and its services stays after SIGKILL', async ({ project, machines }) => {
+  const checksums = [createHash('sha256').update(STORE).digest('hex')];
+  project.write({
+    'config/everytest/agreed.json': JSON.stringify({ checksums }),
+    'store.mjs': STORE,
+    'everytest.config.ts': '',
+    'a.spec.ts': `import { test } from 'everytest';
+test('waits', async ({ request }) => { await request.get(process.env.STORE + '/waits'); await new Promise((resolve) => setTimeout(resolve, 60_000)); });`,
+    'everytest.yml': `sandbox:
+  machine: vm
+  services:
+    store: { plugin: ./store.mjs, seen: ${project.at('seen')} }
+  setup:${NODE}
+  env: { STORE: "http://127.0.0.1:{store.port}" }
+`,
+  });
+  const given = { ...process.env, ...project.env, XDG_CACHE_HOME: machines.cache, XDG_CONFIG_HOME: project.at('config') };
+  const env = Object.fromEntries(Object.entries(given).filter(([, value]) => value != null)) as any;
+  const running = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: ['ignore', 'inherit', 'inherit'] });
+  const ended = new Promise((resolve) => running.on('exit', resolve));
+  const seen = () => (project.has('seen') ? project.read('seen') : '');
+  await expect.poll(seen, { timeout: 200_000 }).toMatch(/asked at \d+/);
+  const port = Number(seen().match(/asked at (\d+)/)![1]);
+  expect(await answers('127.0.0.1', port)).toBe(true);
+  running.kill('SIGKILL');
+  await ended;
+  await expect.poll(() => answers('127.0.0.1', port), { timeout: 20_000 }).toBe(false);
+  await expect.poll(seen, { timeout: 20_000 }).toBe(`open\nasked at ${port}\nclosed\n`);
+});

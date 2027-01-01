@@ -212,8 +212,8 @@ const pageInLog = {
   },
   moved(url, by, given) {
     this.url = url;
-    // Of a step back nothing is told.
-    if (by === 'popstate' || isLedByTest() || !isLogHeard()) return;
+    // Of a step back nothing is told after 13.
+    if ((by === 'popstate' && isVersion(14)) || isLedByTest() || !isLogHeard()) return;
     logEvent('new url', url, { url, state: 'passed', ended: true, consoleProps: () => ({ 'New Url': url, 'Url Updated By': by, ...(given && { Args: given }) }) });
   },
   sends(event) {
@@ -271,7 +271,7 @@ const asksInLog = {
       }),
       consoleProps: () => {
         const matched = interceptions().map(({ route, isAnswered, interception: { request, response } }) => ({
-          ...(route.alias && { Alias: route.alias }), Request: lodash.omit(request, requests.called.has(request) ? [] : ['alias']), ...(response && { Response: lodash.omit(response, ['httpVersion', 'method', ...(isAnswered ? ['statusMessage'] : [])]) }), RouteMatcher: route.matcher, RouteHandler: route.handler ?? route.answer,
+          ...(route.alias && { Alias: route.alias }), Request: lodash.omit(request, requests.called.has(request) ? [] : ['alias']), ...(response && { Response: lodash.omit(response, [...(isAnswered || isVersion(16) ? ['httpVersion'] : []), 'method', ...(isAnswered ? ['statusMessage'] : [])]) }), RouteMatcher: route.matcher, RouteHandler: route.handler ?? route.answer,
           'RouteHandler Type': route.handler ? 'Function' : route.answer ? 'StaticResponse stub' : 'Spy',
         }));
         const { request: sent, response } = last()?.interception ?? {};

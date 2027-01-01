@@ -80,9 +80,9 @@ Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in D
 - **Component tests:** they are an error. End-to-end tests run.
 - **Browsers:** only Chrome and Chromium. Edge, Firefox and WebKit are an error.
 - **`cy.prompt`:** an error with its line. In Cypress it needs a [Cypress Cloud account](https://docs.cypress.io/cloud/features/cypress-ai-features).
-- **Mocha's reporters:** `reporter` in the config does nothing. For a JUnit file add `--reporter junit`. See [what there is](/docs/reports/).
+- **Reporters that come with Cypress:** of `dot`, `json`, `junit` and the like in the config nothing is used. EveryTest prints its own list, and `--reporter junit` writes its own file. See [what there is](/docs/reports/). A reporter of your project or from npm runs as it is.
 - **Cypress Cloud:** nothing is recorded there. A run with `--record`, `--key`, `--parallel`, `--group`, `--tag`, `--ci-build-id` or `--auto-cancel-after-failures` goes on and says so. `--shard 1/4` gives each machine a part.
-- **Other options:** `--port`, `--runner-ui` and `--reporter-options` do nothing, and the run says so. `--component` and `--no-exit` are an error.
+- **Other options:** `--port` and `--runner-ui` do nothing, and the run says so. `--component` and `--no-exit` are an error.
 - **Plugins that print the log:** `log:added` and `log:changed` tell of commands and assertions, but not of page loads, of the page's own requests or of what is inside `cy.session`.
 - **Carrying on:** a test starts over when one of its callbacks changes the page itself, or when it is inside `cy.origin`.
 

@@ -39,5 +39,19 @@ export const mounting = (createRoot) => {
   const makeMountFn = (_kind, element, options) => mount(element, options);
   const createMount = (defaults) => (element, options) => mount(element, { ...defaults, ...options });
   const makeUnmountFn = () => unmount();
-  return { createMount, makeMountFn, makeUnmountFn, mount, unmount };
+  /** Shows what calls a hook, and gives what the hook gave last. */
+  const mountHook = (hook) => {
+    const result = { current: undefined, error: null };
+    const Caller = () => {
+      try {
+        result.current = hook();
+        result.error = null;
+      } catch (error) {
+        result.error = error;
+      }
+      return null;
+    };
+    return mount(createElement(Caller)).then(() => result);
+  };
+  return { createMount, makeMountFn, makeUnmountFn, mount, mountHook, unmount };
 };

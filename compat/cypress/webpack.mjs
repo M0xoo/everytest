@@ -6,7 +6,8 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, packageOf, PAGE, withLoader } from './components.mjs';
 
-const ENTRY = 'everytest';
+/** As with Cypress: plugins ask for it by this name. */
+const ENTRY = 'main';
 const TYPES = { '.css': 'text/css', '.gif': 'image/gif', '.html': 'text/html', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.js': 'text/javascript', '.json': 'application/json', '.map': 'application/json', '.mjs': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.webp': 'image/webp' };
 /** What of `devServer` only webpack-dev-server itself can do. */
 const BEYOND = ['proxy', 'historyApiFallback', 'setupMiddlewares', 'onBeforeSetupMiddleware', 'onAfterSetupMiddleware', 'before', 'after'];
@@ -93,7 +94,7 @@ const theirServer = async ({ root, webpack, asked, folders, answer }) => {
     bonjour: false,
     watchFiles: [],
     setupMiddlewares: (middlewares, own) => [{ name: 'everytest', middleware: (request, response, next) => answer(request, response, () => next()) }, ...(asked.setupMiddlewares?.(middlewares, own) ?? middlewares)],
-  }, webpack({ mode: 'none', context: root, entry: {}, infrastructureLogging: { level: 'none' } }));
+  }, webpack({ mode: 'none', context: root, entry: {}, stats: 'none', infrastructureLogging: { level: 'none' } }));
   await server.start();
   return { port: server.server.address().port, close: () => server.stop() };
 };

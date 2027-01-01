@@ -3,4 +3,4 @@ import { render, unmountComponentAtNode } from 'react-dom';
 import { mounting } from './react.js';
 
 export { getContainerEl } from './react.js';
-export const { createMount, makeMountFn, makeUnmountFn, mount, unmount } = mounting((root) => ({ render: (element) => render(element, root), unmount: () => unmountComponentAtNode(root) }));
+export const { createMount, makeMountFn, makeUnmountFn, mount, mountHook, unmount } = mounting((root) => ({ render: (element) => render(element, root), unmount: () => unmountComponentAtNode(root) }));

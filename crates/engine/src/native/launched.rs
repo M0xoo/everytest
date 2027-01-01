@@ -277,7 +277,11 @@ impl Host for Browser {
         Box::pin(async move {
             Ok(match &*method {
                 "newContext" => Value::Host(self.open(&world, options(arguments.first())).await?),
-                "newPage" => Value::Host(self.open(&world, options(arguments.first())).await?.new_page(&world).await?),
+                "newPage" => {
+                    let context = self.open(&world, options(arguments.first())).await?;
+                    context.is_for_page.set(true);
+                    Value::Host(context.new_page(&world).await?)
+                }
                 "contexts" => Value::list(self.known().into_iter().map(|context| Value::Host(context))),
                 "newBrowserCDPSession" => {
                     let page = self.hidden_page(&world).await?;

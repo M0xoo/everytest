@@ -607,6 +607,7 @@ export class Page extends Emitter(Documents(Finders(Object))) {
   async close({ runBeforeUnload } = {}) {
     refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
+    if (this._ownsContext) return this.#context.close();
     await this._call('close_page', {});
     this._end();
   }
@@ -1053,7 +1054,9 @@ export class Browser {
     return BrowserContext.open({ ...all, browserName: browserOf(all) });
   }
   async newPage(options) {
-    return (await this.newContext(options)).newPage();
+    const page = await (await this.newContext(options)).newPage();
+    page._ownsContext = true;
+    return page;
   }
 }
 

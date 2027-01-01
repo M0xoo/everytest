@@ -122,8 +122,8 @@ async fn ask(machine: &Machine, file: Option<&Path>) -> Attempt<(About, Duration
 
 fn shown(name: &str, about: &About, answer: Duration) -> String {
     let runs = about.runs.iter().map(|run| match run.seconds / 60 {
-        0 => format!("{}, for {} s", run.project, run.seconds),
-        minutes => format!("{}, for {minutes} min", run.project),
+        0 => format!("{}, for {} s ({})", run.project, run.seconds, run.address),
+        minutes => format!("{}, for {minutes} min ({})", run.project, run.address),
     });
     let runs = runs.collect::<Vec<_>>().join("; ");
     let room = about.room.map_or_else(|| "not known".to_owned(), size);

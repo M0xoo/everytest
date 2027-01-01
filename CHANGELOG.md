@@ -60,7 +60,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
-  the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
+  the connection breaks. `everytest attach` picks a run up again, also one of another computer, by the
+  address that `everytest machine office` shows. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
   ports of their own. `everytest sandbox` checks the file and shows what would run.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a

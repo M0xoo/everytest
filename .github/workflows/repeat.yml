@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: e36b48822256315bf75d6c7d920126650e146f9e }
+          - { name: ours, commit: b7c5b5366304eca0c2a145ba4a49db0018e5a410 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +42,7 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { project: documenso-ui, node: 24, shard: '', rounds: 3, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
+          - { project: documenso-ui, node: 24, shard: '', rounds: 1, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,8 +59,16 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
+      - run: mkdir -p $RUNNER_TEMP/profiles
       - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/ours/everytest
         env:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
+          SPEED_PROFILE: ${{ runner.temp }}/profiles
+          SPEED_MARKS: ${{ runner.temp }}/profiles/asked.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: profiles
+          path: ${{ runner.temp }}/profiles
+          retention-days: 3

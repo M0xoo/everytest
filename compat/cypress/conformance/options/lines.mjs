@@ -8,6 +8,9 @@ export const lines = (version) => [
   [...ALL, '--spec', 'options/cypress/e2e/{b,deep/d}.cy.js', '--e2e', '--quiet'],
   [...ALL, '--spec', 'options/cypress/e2e/reported.cy.js', '--reporter', './reporter.js', '--reporter-options', 'one=1,two=a word,yes=true'],
   [...ALL, '--spec', 'options/cypress/e2e/{b,deep/d}.cy.js', '-r', './reporter.js', '-o', '{"one":{"two":[2]}}'],
+  // The second of these reads what the reporters of the first have written.
+  [...ALL, '--spec', 'options/cypress/e2e/{b,reported}.cy.js', '--reporter', 'cypress-multi-reporters', '--reporter-options', 'configFile=reporters.json'],
+  [...ALL, '--spec', 'options/cypress/e2e/written.cy.js'],
   // The last one shows a window.
   [...ALL, '--spec', 'options/cypress/e2e/b.cy.js', '--headed'],
 ];

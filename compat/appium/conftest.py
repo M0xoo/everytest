@@ -37,6 +37,8 @@ APP = str(Path(__file__).resolve().parent / "app" / "shop.apk")
 
 SHOP = "org.everytest.shop"
 FILE = "/data/local/tmp/everytest-compat.txt"
+# compare.py looks for this.
+UNPREPARED = "the preparation failed"
 
 
 def adb(*arguments):
@@ -101,17 +103,13 @@ class Outside:
         adb("shell", f"am force-stop {SHOP}; pm clear {SHOP}; pm revoke {SHOP} android.permission.CAMERA; pm grant {SHOP} android.permission.ACCESS_FINE_LOCATION")
         adb("emu", "geo", "fix", "13.4", "52.5")
         for _ in range(2):
-            self.restart()
-        # The keyboard of the test before may take its time to go, and now and then stays until its app is left.
-        for _ in range(5):
+            adb("shell", f"am force-stop {SHOP}; am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {SHOP}/.Main")
+            self.settled()
+        # The keyboard may take its time to go.
+        for _ in range(20):
             if self.settled()["keyboard"] == "mInputShown=false":
-                break
-            adb("shell", "input keyevent 3")
-            self.restart()
-
-    def restart(self):
-        adb("shell", f"am force-stop {SHOP}; am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {SHOP}/.Main")
-        self.settled()
+                return
+        pytest.fail(f"{UNPREPARED}: the keyboard is there before the test begins")
 
 
 SWALLOWS = os.environ.get("SWALLOWS") == "1"

@@ -472,7 +472,7 @@ impl Tab {
             "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
             "filter": [{ "type": "iframe" }, { "type": WORKER }],
         });
-        let commands = [
+        let mut commands = vec![
             ("Page.enable", json!({})),
             ("Inspector.enable", json!({})),
             ("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
@@ -480,8 +480,10 @@ impl Tab {
             ("Log.enable", json!({})),
             ("Page.addScriptToEvaluateOnNewDocument", script),
             ("Target.setAutoAttach", others),
-            ("Page.setFontFamilies", FONTS.clone()),
         ];
+        if !self.cdp.has_fonts.load(Ordering::Relaxed) {
+            commands.push(("Page.setFontFamilies", FONTS.clone()));
+        }
         commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
     }
 
@@ -1124,5 +1126,19 @@ mod tests {
         assert_eq!(world_after("Runtime.executionContextCreated", created(14)), Some(4));
         assert_eq!(world_after("Runtime.executionContextDestroyed", json!({ "executionContextId": 4 })), None);
         assert_eq!(world_after("Runtime.executionContextCreated", created(16)), Some(16));
+    }
+
+    #[tokio::test]
+    async fn a_browser_with_a_window_keeps_its_fonts() {
+        for has_fonts in [false, true] {
+            let (cdp, mut outgoing) = Cdp::new();
+            cdp.has_fonts.store(has_fonts, Ordering::Relaxed);
+            let (_tab, _replies) = Tab::join_in(&cdp, State::default(), "s".to_owned());
+            let mut sent = String::new();
+            while let Ok(command) = outgoing.try_recv() {
+                sent.push_str(&String::from_utf8(command).unwrap());
+            }
+            assert_eq!(!sent.contains("Page.setFontFamilies"), has_fonts, "{sent}");
+        }
     }
 }

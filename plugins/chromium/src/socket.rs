@@ -1,11 +1,17 @@
 //! The debugging protocol over a WebSocket, for a browser that somebody else started.
 
-use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{PluginError, Result};
 use everytest_web::socket::{self, Near};
 use reqwest::{Client, Method};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::cdp::Cdp;
@@ -30,18 +36,27 @@ impl Remote {
     pub async fn connect(&self) -> Result<Arc<Cdp>> {
         let limit = Duration::from_millis(self.timeout);
         let joining = async {
-            if let Some((place, path)) = self.near() {
-                let opened = Near::open(place, path).await.map_err(|error| self.refused(&error))?;
-                return opened.map(speak).map_err(|answer| {
-                    PluginError::internal(format!("{} answered {answer} instead of opening a socket", self.address))
-                });
-            }
-            let client = Client::builder().http1_only().no_proxy().build().map_err(|error| self.refused(&error))?;
-            let socket = self.socket(&client).await?;
-            self.open(&client, &socket).await
+            let cdp = self.join().await?;
+            let version: Result<Value> = cdp.request(None, "Browser.getVersion", json!({})).await;
+            let is_headless =
+                version.is_ok_and(|version| version["userAgent"].as_str().is_some_and(|name| name.contains("Headless")));
+            cdp.has_fonts.store(!is_headless, Ordering::Relaxed);
+            Ok(cdp)
         };
         let late = |_| PluginError::timeout(format!("{} did not answer in {} ms", self.address, self.timeout));
         tokio::time::timeout(limit, joining).await.map_err(late)?
+    }
+
+    async fn join(&self) -> Result<Arc<Cdp>> {
+        if let Some((place, path)) = self.near() {
+            let opened = Near::open(place, path).await.map_err(|error| self.refused(&error))?;
+            return opened.map(speak).map_err(|answer| {
+                PluginError::internal(format!("{} answered {answer} instead of opening a socket", self.address))
+            });
+        }
+        let client = Client::builder().http1_only().no_proxy().build().map_err(|error| self.refused(&error))?;
+        let socket = self.socket(&client).await?;
+        self.open(&client, &socket).await
     }
 
     /// The place and the path of a socket on this computer that wants to hear nothing first.

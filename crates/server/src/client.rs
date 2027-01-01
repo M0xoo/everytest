@@ -22,7 +22,7 @@ use url::Url;
 
 use crate::{
     api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
-    config::is_safe,
+    config::{client, is_safe},
     secret::{hash, random},
     versions::{AGENT, Versions},
 };
@@ -62,7 +62,7 @@ impl Server {
             return Err(wrong("has to begin with https://, as your token is sent there"));
         }
         // A token does not follow to another address.
-        let http = Client::builder().user_agent(AGENT).timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
+        let http = client(&url).user_agent(AGENT).timeout(PATIENCE).build();
         let http = http.map_err(|error| Error::Setup(error.to_string()))?;
         Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned(), versions: Versions::default() })
     }

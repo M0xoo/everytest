@@ -49,6 +49,7 @@
   { "title": "Extend", "pages": [
     "extend",
     "write-a-plugin",
+    "write-a-browser",
     "write-a-connection",
     "write-a-storage",
     "write-a-sign-in",

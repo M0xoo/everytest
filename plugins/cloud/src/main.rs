@@ -10,12 +10,12 @@ use std::{sync::Mutex as Held, time::Duration};
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
-    from_json,
+    from_json, is_here,
     machines::Reach,
     serve, settings, to_json,
 };
 use futures_util::StreamExt;
-use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use tokio::{
@@ -118,7 +118,7 @@ impl Plugin for Cloud {
         if pass.run.is_empty() || !pass.run.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-')) {
             return Err(PluginError::invalid("`run` has to be the id of a run, such as r_…"));
         }
-        let http = Client::builder()
+        let http = client(&pass.server)
             .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(PATIENCE)
             .redirect(Policy::none())
@@ -155,6 +155,12 @@ impl Plugin for Cloud {
         machine.running.lock().unwrap().drain(..).for_each(|task| task.abort());
         Ok(())
     }
+}
+
+/// What asks `address`. On this computer it does not go through a proxy.
+fn client(address: &str) -> ClientBuilder {
+    let is_here = Url::parse(address).is_ok_and(|url| url.host_str().is_some_and(is_here));
+    if is_here { Client::builder().no_proxy() } else { Client::builder() }
 }
 
 fn lost(error: reqwest::Error) -> PluginError {

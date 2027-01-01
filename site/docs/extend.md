@@ -57,7 +57,7 @@ This works with `terminal`, `android`, `ios`, `desktop`, `database`, `redis`, `m
 
 The browser is a plugin too, called `chromium`, and tests use it through `page`. The least work is to keep ours and stand in between: start `everytest-chromium`, which is next to `everytest`, pass on each line in both directions, and change only what you want.
 
-A browser of your own needs many more actions than any other plugin. An agent gets the whole list from [`read_docs`](/docs/mcp/) with the page `chromium`, and what most of them get is in [`params.rs`](https://github.com/M0xoo/everytest/blob/main/crates/web/src/params.rs). Answer those you do not have with the code `unsupported`: the step that asked for it fails.
+A browser of your own needs many more actions than any other plugin. An agent gets the whole list from [`read_docs`](/docs/mcp/) with the page `chromium`, and what most of them get is in [`params.rs`](https://github.com/M0xoo/everytest/blob/main/crates/web/src/params.rs). Answer those you do not have with the code `unsupported`: the step that asked for it fails, or the next one if it was about an event such as `console`. Without `watch`, `page.goto()` still works, and answers `null` instead of the response.
 
 ```sh
 everytest plugin check ./tools/our-browser.mjs

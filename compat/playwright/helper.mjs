@@ -75,7 +75,11 @@ function letGo([id, times]) {
 const reference = (thing) => ({
   $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
+  ...(isDecimal(thing) && Number.isFinite(Number(thing)) && { number: Number(thing) }),
 });
+
+/** Of decimal.js, as database clients give them out. They never change, so their number is told once. */
+const isDecimal = (thing) => typeof thing === 'object' && !types.isProxy(thing) && thing.toStringTag === '[object Decimal]';
 
 const isPlain = (value) => [Object.prototype, null].includes(Object.getPrototypeOf(value)) || Object.prototype.toString.call(value) === '[object Module]';
 

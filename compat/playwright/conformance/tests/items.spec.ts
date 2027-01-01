@@ -50,3 +50,19 @@ test('items of other arrays of numbers', () => {
   const large = runInThisContext('new BigInt64Array([1n, 2n ** 60n])') as BigInt64Array;
   expect([String(large[0]), String(large[1])]).toEqual(['1', '1152921504606846976']);
 });
+
+test('the number of a decimal from a package', () => {
+  const made = runInThisContext(`(value) => {
+    class Decimal {
+      toStringTag = '[object Decimal]';
+      constructor(value) { this.value = value; }
+      valueOf() { return String(this.value); }
+    }
+    return { price: new Decimal(value) };
+  }`) as (value: number) => { price: { value: number } };
+  const { price } = made(12.5);
+  expect([Number(price), Number(price).toFixed(2), price.value]).toEqual([12.5, '12.50', 12.5]);
+  price.value = 3;
+  expect(Number(price)).toBe(3);
+  expect(Number(made(NaN).price)).toBeNaN();
+});

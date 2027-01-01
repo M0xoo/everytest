@@ -13,26 +13,25 @@ use super::{
     web::Bytes,
 };
 
-/// Fewer numbers than this are here as fast.
-const MANY: usize = 1 << 16;
+/// So many turns of a loop are over here before Node has an answer.
+pub const FEW: u32 = 1000;
 
-/// Whether a function is given numbers that are in Node, and nothing else that it could change.
-pub fn is_worth_it(arguments: &[Value]) -> bool {
+/// Whether a function is given an array that is in Node, and changes nothing but variables of its own.
+pub fn only_looks(function: &Function, scope: &Scope, arguments: &[Value]) -> bool {
     let is_plain =
         |value: &Value| matches!(value, Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_));
     let is_array = |value: &Value| {
-        value.as_host::<Remote>().is_some_and(|remote| remote.has_numbers())
-            || value.as_host::<Bytes>().is_some_and(|bytes| bytes.length() >= MANY)
+        value.as_host::<Remote>().is_some_and(|remote| remote.has_numbers()) || value.as_host::<Bytes>().is_some()
     };
-    arguments.iter().any(is_array) && arguments.iter().all(|value| is_plain(value) || is_array(value))
+    let mut reader = Reader { scope, names: Vec::new(), has_loop: false };
+    arguments.iter().any(is_array)
+        && arguments.iter().all(|value| is_plain(value) || is_array(value))
+        && reader.function(function)
+        && reader.has_loop
 }
 
-/// What a function answers, if Node can say it.
+/// What such a function answers in Node, if that is a plain value.
 pub async fn answer(world: &Rc<World>, function: &Function, scope: &Scope, arguments: &[Value]) -> Flow<Option<Value>> {
-    let mut reader = Reader { scope, names: Vec::new(), has_loop: false };
-    if !reader.function(function) || !reader.has_loop {
-        return Ok(None);
-    }
     let Ok(code) = handles::code_in(world, function, scope) else { return Ok(None) };
     bridge::count(world, &code, arguments).await
 }

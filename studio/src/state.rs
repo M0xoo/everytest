@@ -272,6 +272,12 @@ impl State {
         }
     }
 
+    /// The folder of the project that is open, where its config is.
+    pub fn project_folder(&self) -> Option<&Path> {
+        let base = Some(&*self.base).filter(|base| !base.as_os_str().is_empty());
+        base.or(self.root.as_deref())
+    }
+
     pub fn ask_for_folder(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions { title: "Open a folder with tests".into(), ..Default::default() };
         tx.open_folder(options, |state: &mut State, answer, _| {

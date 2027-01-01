@@ -140,6 +140,19 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
         ));
     parts = pages(state, paint, parts);
     let heading = |said: &str| el().pl(8.0).pt(16.0).pb(4.0).shrink().child(label(said, SMALL, paint.faint));
+    if team.page == Page::Tests && team.history.tests.is_some() {
+        parts = parts.child(heading("Show"));
+        let all = (None, "All", Icon::Tests);
+        let some = history::Only::ALL.map(|(only, name, shows)| (Some(only), name, shows));
+        for (only, name, shows) in [all].into_iter().chain(some) {
+            let count = (team.history.count(only), paint.faint);
+            let choose = move |state: &mut State| {
+                state.team.history.only = only;
+                state.forget_aside();
+            };
+            parts = parts.child(part(paint, name, shows, count, team.history.only == only, choose));
+        }
+    }
     if !team.fixes.projects.is_empty() {
         parts = parts.child(heading("Projects"));
     }
@@ -662,7 +675,7 @@ fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let mut inside =
         col().key("story-inside").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(top.child(presses));
     if !story.failures.is_empty() {
-        inside = inside.child(el().w_full().h(1.0).shrink().fill(paint.line)).child(failures(paint, story, run));
+        inside = inside.child(el().w_full().h(1.0).fill(paint.line)).child(failures(paint, story, run));
     }
     if let Some(said) = blocks::about(state, paint, wide) {
         inside = inside.child(said);

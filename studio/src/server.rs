@@ -149,6 +149,9 @@ pub struct Tests {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct OverTime {
     pub test: String,
+    /// As its config calls it.
+    #[serde(default)]
+    pub project: String,
     pub file: String,
     pub line: u32,
     pub titles: Vec<String>,

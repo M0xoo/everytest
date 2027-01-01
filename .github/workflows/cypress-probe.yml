@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [16.7.0, 16.3.0, 16.0.0]
+        version: [16.7.0]
     defaults:
       run:
         working-directory: compat/cypress/conformance

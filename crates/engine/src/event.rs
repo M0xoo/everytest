@@ -104,14 +104,24 @@ pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
 /// What there is to say about a run of the project in `root` before it starts.
 pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
     let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let (place, branch, message, remote) = tokio::join!(
-        git(&root, &["rev-parse", "--show-prefix", "HEAD"]),
-        git(&root, &["symbolic-ref", "--short", "HEAD"]),
-        git(&root, &["log", "-1", "--format=%s"]),
-        git(&root, &["config", "--get", "remote.origin.url"]),
+    // To start a process takes a while, so each gets a thread.
+    let ask = |arguments: &'static [&str]| {
+        let root = root.clone();
+        async move { tokio::spawn(async move { git(&root, arguments).await }).await.ok().flatten() }
+    };
+    let (place, message, remote) = tokio::join!(
+        ask(&["rev-parse", "--show-prefix", "HEAD", "--symbolic-full-name", "HEAD"]),
+        ask(&["log", "-1", "--format=%s"]),
+        ask(&["config", "--get", "remote.origin.url"]),
     );
     let known = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
-    let (folder, commit) = place.as_deref().and_then(|place| place.split_once('\n')).unzip();
+    let mut place = place.as_deref().into_iter().flat_map(str::lines);
+    let (folder, commit) = (place.next(), place.next());
+    let branch = match place.next() {
+        Some(name) => name.strip_prefix("refs/heads/").map(ToOwned::to_owned),
+        // Nothing is committed yet.
+        None => git(&root, &["symbolic-ref", "--short", "HEAD"]).await,
+    };
     let project = remote.as_deref().and_then(repository).map(|repository| {
         let folder = folder.unwrap_or_default().trim_end_matches('/');
         if folder.is_empty() { repository } else { format!("{repository}/{folder}") }
@@ -239,6 +249,30 @@ fn local(file: &Path, root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn says_which_commit_of_which_branch_it_runs() {
+        let root = std::env::temp_dir().join(format!("everytest-event-{}", std::process::id()));
+        let inside = root.join("apps/shop");
+        std::fs::create_dir_all(&inside).unwrap();
+        let said = async || {
+            let Run { project, branch, message, commit, .. } = run(inside.clone(), HashMap::new()).await;
+            (project, branch, message, commit)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let commit = ["-c", "user.name=a", "-c", "user.email=a@b.test", "commit", "-q", "--allow-empty", "-m", "First"];
+
+        git(&root, &["init", "-q", "-b", "fix/cart"]).await.unwrap();
+        git(&root, &["config", "remote.origin.url", "git@github.com:owner/name.git"]).await.unwrap();
+        let project = some("github.com/owner/name/apps/shop");
+        assert_eq!(said().await, (some("github.com/owner/name"), some("fix/cart"), None, None));
+        git(&root, &commit).await.unwrap();
+        let head = git(&root, &["rev-parse", "HEAD"]).await;
+        assert_eq!(said().await, (project.clone(), some("fix/cart"), some("First"), head.clone()));
+        git(&root, &["checkout", "-q", "--detach"]).await.unwrap();
+        assert_eq!(said().await, (project, None, some("First"), head));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn knows_the_pull_request_of_a_service() {

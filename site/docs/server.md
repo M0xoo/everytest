@@ -69,6 +69,22 @@ sudo caddy reverse-proxy --from tests.acme.com --to 127.0.0.1:4300
 
 What `server.yml` names as a `secret` goes into `/etc/everytest.env`, as `GITHUB_SECRET=…`. Only root can read that file. After a change, run `sudo systemctl restart everytest`. Its file is `/var/lib/everytest/server.yml`. With `sudo` in front, `everytest server link`, `check`, `backup` and `restore` find it by themselves: `sudo everytest server link --name Ada` makes a new link.
 
+### How big the machine has to be
+
+A small one is enough. We measured a server with 10,000 kept runs of 40 tests each, while 50 people looked at its pages and 10 runs sent their results at the same time:
+
+| Processors | Memory | 95 of 100 answers came within |
+| --- | --- | --- |
+| 1 | 512 MB | 44 ms |
+| 0.5 | 256 MB | 54 ms |
+| 0.25 | 128 MB | 137 ms |
+
+No request was refused or lost. Take one processor and 512 MB of memory, or more if the system and a proxy share them.
+
+Those runs took 1 GB on the disk, about 100 KB each. Every fifth had one failed test with one picture. Runs with more pictures take more.
+
+This is for the server alone. Tests that run on [machines](#machines-and-limits) need processors and memory of their own.
+
 ### With your own certificate, or without the internet
 
 The server itself asks nothing of the internet. Only the proxy does, for its certificate. To give it one of your own, write a `Caddyfile`:

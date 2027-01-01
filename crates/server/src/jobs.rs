@@ -118,22 +118,21 @@ impl Accounts {
         }
     }
 
-    /// Takes that back, wherever a repository of this name is. Its jobs stop at once.
-    pub async fn disallow(&self, me: &str, account: &str, name: &str) -> Result<(), Refused> {
+    /// Takes that back, wherever a repository of this name is, and answers at which services. Its jobs stop at once.
+    pub async fn disallow(&self, me: &str, account: &str, name: &str) -> Result<Vec<String>, Refused> {
         loop {
             self.enter(me, account, Role::Owner).await?;
             // Also at a service that server.yml does not have any more, as it may come back.
             let all = self.store.list::<Allowed>(&format!("repository/{account}/")).await?;
-            let changes: Vec<_> = all
-                .into_iter()
-                .filter(|(_, allowed)| allowed.value.name.eq_ignore_ascii_case(name))
-                .map(|(key, allowed)| removed(format!("repository/{account}/{key}"), allowed.version))
-                .collect();
+            let those: Vec<_> = all.into_iter().filter(|(_, allowed)| allowed.value.name.eq_ignore_ascii_case(name)).collect();
+            let ways = those.iter().map(|(key, _)| key.split(':').next().unwrap_or_default().to_owned()).collect();
+            let changes: Vec<_> =
+                those.into_iter().map(|(key, allowed)| removed(format!("repository/{account}/{key}"), allowed.version)).collect();
             if changes.is_empty() {
                 return Err(Refused::not_found(format!("{account} does not allow {name}")));
             }
             if self.store.write(changes).await? {
-                return Ok(());
+                return Ok(ways);
             }
         }
     }
@@ -167,7 +166,9 @@ impl Accounts {
                 return Err(Refused::forbidden(problem));
             }
             if !self.has_project(account, project).await? {
-                return Err(Refused::not_found(format!("there is no project {project} in {account}")));
+                return Err(Refused::not_found(format!(
+                    "there is no project {project} in {account}. The page `Projects and keys` of the server makes one"
+                )));
             }
             let secret = format!("{JOB}{}", random()?);
             let ends = now() + GOOD_FOR;
@@ -193,7 +194,11 @@ impl Accounts {
         for (way, opened) in &self.ci {
             match opened.ask(CHECK, check).await {
                 Ok(job) => return Ok((way.clone(), job)),
-                Err(error) if error.code == ErrorCode::Invalid => reasons.push(error.message),
+                Err(error) if error.code == ErrorCode::Invalid => {
+                    if !reasons.contains(&error.message) {
+                        reasons.push(error.message);
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }

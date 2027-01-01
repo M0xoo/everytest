@@ -89,6 +89,7 @@ test('the command shows which repositories are allowed, and takes that back', as
 
   const gone = await cloud('disallow', 'Mug/lists');
   expect(gone.exitCode, gone.stderr).toBe(0);
+  expect(gone.stdout).toContain('CI jobs of Mug/lists on stand-in can not send runs to mia-lists any more');
   expect((await job()).status).toBe(403);
   expect((await cloud('allowed')).stdout).toContain('allows no repository');
   const again = await cloud('disallow', 'mug/lists');

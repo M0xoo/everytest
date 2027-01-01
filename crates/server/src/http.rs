@@ -195,6 +195,8 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
                 continue;
             }
         };
+        // Otherwise the end of an answer waits for 40 ms, until the other side has confirmed its beginning.
+        let _ = stream.set_nodelay(true);
         let accounts = Arc::clone(&accounts);
         tokio::spawn(async move {
             let service = service_fn(|request| {

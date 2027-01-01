@@ -11,10 +11,7 @@ use std::{
 
 use everytest_engine::{Error, Result, trust::settings};
 use reqwest::{Client, Method, RequestBuilder};
-use serde::{
-    Deserialize, Serialize,
-    de::{DeserializeOwned, IgnoredAny},
-};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -266,8 +263,10 @@ pub async fn disallow(server: Option<&str>, repository: &str, to: Option<String>
         return Err(Error::Setup(format!("{repository:?} is no repository, such as acme/shop")));
     }
     let request = server.request(Method::DELETE, &format!("/v1/accounts/{to}/repositories/{repository}"));
-    let _: IgnoredAny = server.ask(request.bearer_auth(token)).await?;
-    println!("  CI jobs of {repository} can not send runs to {to} any more");
+    // A server from before January 2027 does not say where.
+    let ways = server.ask::<Option<Vec<String>>>(request.bearer_auth(token)).await?.unwrap_or_default();
+    let on = if ways.is_empty() { String::new() } else { format!(" on {}", ways.join(" and ")) };
+    println!("  CI jobs of {repository}{on} can not send runs to {to} any more");
     Ok(())
 }
 

@@ -25,7 +25,7 @@ sandbox:
   machine: { plugin: ./tools/our-machines.mjs, folder: machines }
 ```
 
-A path starts in the folder of that file. All that is there beside `plugin` are the options. EveryTest asks once in a terminal before it runs your program, and the answer goes into `everytest.lock`.
+A path starts in the folder of that file, and a name without a path is the program `everytest-<name>`. All that is there beside `plugin` are the options. In `open`, `directory` is that folder, for paths among them. EveryTest asks once in a terminal before it runs your program, and the answer goes into `everytest.lock`. An agent without a terminal can use `plugin check`, and a person has to agree before it can run the project.
 
 `everytest sandbox` says whether there can be such a machine here, and starts none. If there can be none, a run stops and says why. It never goes on without the machine.
 
@@ -49,7 +49,7 @@ Your plugin is a [connection](/docs/write-a-connection/) that also starts the ma
 { "id": 2, "result": 1 }
 ```
 
-**The machine is empty at first.** EveryTest copies itself and the project there through the connection. The machine needs a shell and a home folder that can be written to. Node.js is not copied: have it there, or let the `setup` install it.
+**The machine is empty at first.** EveryTest copies itself and the project there through the connection. The machine needs a shell, and a home folder and a `/tmp` that programs can write to. EveryTest listens on a socket in `/tmp/everytest-sessions-<user id>`, as the path of a socket has to be short. Node.js is not copied: have it there, or let the `setup` install it.
 
 **`close` takes all of it away:** the programs, the files and what else you made for it. Answer when nothing is left. EveryTest waits 5 seconds for that, so go on by yourself if it takes longer. Do the same when stdin ends, as after a crash nobody sends `close`.
 
@@ -66,7 +66,7 @@ A setup such as `npm ci` takes long, so EveryTest does it once and keeps the mac
 
 1. It opens a session with the option `from`, the name of the machine that it wants. The name changes with the project, the options and the files that the setup reads.
 2. If you have none of that name, fail with the code `invalid`, in `open` or in `start`. EveryTest then opens a session without `from`, does the setup, and calls `keep` with the name.
-3. If you have it, start a new machine that begins as the kept one was. Several runs can ask for it at once, and none may see what another changes. So start from a copy. Programs have to find their home under the same path as before: the setup runs again if the project is somewhere else.
+3. If you have it, start a new machine that begins as the kept one was. Several runs can ask for it at once, and none may see what another changes. So start from a copy. Programs have to find their home under the same path as before: the setup runs again if the project is somewhere else. On one computer, two folders cannot have the same path at once. Then the second run gets another path and does its setup again.
 
 ```json
 { "id": 7, "method": "call", "session": 2, "action": "keep", "params": { "name": "a-1" } }
@@ -105,11 +105,14 @@ The run then ends without a result, and no test counts as failed for it. A machi
 `everytest plugin check` starts some machines, one or two at a time, and sees whether your plugin:
 
 - can start a machine on this computer
+- lets programs write to `/tmp`
 - does what [a connection](/docs/write-a-connection/#check-it) has to
 - keeps two at once apart
 - begins as new each time, or, with `stays`, has the same files the next time
 - refuses to begin as one that it never kept
 - goes on from what it kept, with the same home, and without what was changed after that
 - leaves nothing running after `close`, and when it is killed
+
+It kills the plugin with a signal that no program can catch. So have another process that ends the machine when the plugin is gone. A program of a test can leave its process group, so look for all that runs in the machine.
 
 One kept machine stays behind, with a name that begins with `check-`. The check cannot see how well your machines protect the computer: whether a test can read your files or reach your network is for you to try.

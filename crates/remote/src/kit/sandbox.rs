@@ -65,6 +65,7 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
     let mark = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
     // The same folder that the files of a project would be in.
     let folder = format!("\"$HOME/everytest/check-{mark}${{{PLACE}:+-${PLACE}}}\"");
+    checks.tell("lets programs write to /tmp", writes(rooms).await);
     checks.tell("keeps two at once apart", apart(rooms, &folder).await);
     if stays {
         checks.tell("has the same files the next time", again(rooms, &folder).await);
@@ -80,6 +81,13 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
     if stays {
         let _ = rooms.run(&format!("rm -rf \"$HOME/everytest/check-{mark}\"*")).await;
     }
+}
+
+/// The sockets of sessions are there, as their paths have to be short.
+async fn writes(rooms: &Rooms<'_>) -> Checked {
+    let (room, seen) = rooms.start(None, "(mkdir /tmp/everytest-$$ && rmdir /tmp/everytest-$$) 2>&1 || true").await?;
+    room.close().await?;
+    if seen.trim().is_empty() { Ok(String::new()) } else { Err(format!("EveryTest cannot start there: {}", seen.trim())) }
 }
 
 async fn apart(rooms: &Rooms<'_>, folder: &str) -> Checked {

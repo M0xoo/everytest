@@ -73,7 +73,7 @@ const methods = {
 function start(session, box, { command, here }) {
   const tell = (event, data) => send({ event, session, data });
   const env = { HOME: box.home, PATH: process.env.PATH, EVERYTEST_NODE: process.execPath };
-  const [program, ...given] = here ?? ['/bin/sh', '-c', command];
+  const [program, ...given] = here ?? ['/bin/sh', '-c', box.fault === 'closed' ? command.replaceAll('/tmp/', '/nowhere/') : command];
   const child = (box.child = spawn(program, given, { env, detached: ['orphans', 'detached'].includes(box.fault) }));
   child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));
   child.stderr.on('data', text => tell('said', { text: String(text) }));

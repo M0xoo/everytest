@@ -39,6 +39,8 @@ function keep(thing) {
 const isThenable = (value) => !(types.isProxy(value) && !('then' in value)) && typeof value?.then === 'function';
 
 function describe(thing) {
+  // All numbers of a picture are a text of a hundred megabytes, which a test hardly ever looks at.
+  if (ArrayBuffer.isView(thing) && thing.length > 10_000) return `[${thing.constructor.name} of ${thing.length}]`;
   try {
     return String(thing);
   } catch {
@@ -414,7 +416,9 @@ const decoder = new StringDecoder('utf8');
 let rest = '';
 
 function take(bytes) {
-  const lines = (rest + decoder.write(bytes)).split('\n');
+  // Only what is new is searched: a picture comes in thousands of parts.
+  const lines = decoder.write(bytes).split('\n');
+  lines[0] = rest + lines[0];
   rest = lines.pop();
   inbox.push(...lines.map((line) => JSON.parse(line)));
 }

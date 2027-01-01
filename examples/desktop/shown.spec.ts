@@ -9,9 +9,12 @@ test('double clicks', async ({ desktop }) => {
 });
 
 test('chooses from a context menu', async ({ desktop }) => {
-  await desktop.getByText('Tool 3', { exact: true }).openMenu();
-  await desktop.getByRole('menuitem', { name: 'Lend out' }).click();
-  await expect(desktop.getByTestId('status')).toHaveText('Lent out Tool 3');
+  for (const tool of ['Tool 3', 'Tool 2']) {
+    await desktop.getByText(tool, { exact: true }).openMenu();
+    await desktop.getByRole('menuitem', { name: 'Lend out' }).click();
+    // A click is done when the app has done it, so this does not wait.
+    expect(await desktop.getByTestId('status').textContent()).toBe(`Lent out ${tool}`);
+  }
 });
 
 test('renames one of many', async ({ desktop }) => {

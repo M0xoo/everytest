@@ -3,19 +3,23 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join, matchesGlob, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, matchesGlob, relative, resolve, sep } from 'node:path';
 // The next two are those of `compat/playwright`, which lie here when it runs.
 import { Connection } from '../connection.mjs';
 import '../loader.mjs';
 import { runtime } from './assemble.mjs';
 import { keepPicture, Tab } from './browser.mjs';
+import { serveComponents } from './components.mjs';
 import { readFixture, readForTest, request, runProgram, runTask, writeForTest } from './node.mjs';
 import { placeOf, snippetAt } from './places.mjs';
 import { loadProject } from './project.mjs';
+import { Runner } from './reporter.mjs';
 
 let connection;
 let project;
 let tab = null;
+/** The server of component tests. */
+let components = null;
 /** By file: its script, and the modules in it. */
 const bundled = new Map();
 const scripts = new Map();
@@ -28,6 +32,12 @@ const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0,
 
 /** Puts files together with what they import: with the project's own means where it has some, otherwise with ours. */
 const bundle = async (files) => {
+  if (project.config.testingType === 'component') {
+    components ??= await serveComponents(project, specFiles(), specFiles().map(specOf));
+    Object.assign(project.config, { baseUrl: components.origin, devServerPublicPathRoute: components.base, ...(project.support && { supportFile: project.support }) });
+    await components.add(files);
+    return;
+  }
   const wanted = files.filter((file) => !bundled.has(file));
   if (!wanted.length) return;
   const own = project.handlers.get('file:preprocessor');
@@ -69,26 +79,29 @@ const whereIs = (name, from) => {
 
 // --- what a page is told ---
 
-const HIDDEN = ['env', 'e2e', 'component', 'setupNodeEvents'];
+const HIDDEN = ['env', 'e2e', 'component', 'devServer', 'setupNodeEvents'];
 const originOf = () => {
   const { baseUrl } = project.config;
   return baseUrl ? new URL(baseUrl).origin : 'http://localhost:4599';
 };
+/** Windows knows two ways to write a path. */
+const inSlashes = (path) => path.replaceAll(sep, '/');
 const specOf = (file) => {
   const local = relative(project.root, file);
   const name = basename(file);
-  return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
+  return { name, relative: local, relativeToCommonRoot: inSlashes(relative(commonFolder(), file)), absolute: inSlashes(file), fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: project.config.testingType === 'component' ? 'component' : 'integration' };
 };
-/** Pages are files of the project when it names no server. */
-const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder });
+/** Pages are files of the project when it names no server. Cypress names them without their drive. */
+const filesOf = ({ config }) => (config.baseUrl ? null : { origin: originOf(), folder: config.fileServerFolder, shown: inSlashes(config.fileServerFolder.replace(/^[A-Z]:/i, '')) });
 const givenFor = (file, resumed = null, { keepAfter = null, follows = false, isTriedOut = false } = {}) => {
   const { config, major, version } = project;
+  const isReported = Boolean(project.Reporter);
   const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
   if (major < 16) values.env = config.env;
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
-  const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
-  return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut };
+  const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: !project.headed, isHeaded: Boolean(project.headed) };
+  return { config: values, files: filesOf(project), major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed, keepAfter, follows, isTriedOut, isReported, component: components?.given };
 };
 
 const openTab = async (heard) => {
@@ -111,8 +124,9 @@ const isSecret = (name) => /(password|passwd|passphrase|secret|token|(api|access
 
 // --- errors ---
 
+const whereIn = (stack) => (components ? components.placeOf(stack) : placeOf(stack, scripts));
 const describeError = ({ name, message, stack, place }, file) => {
-  const location = placeOf(place, scripts) ?? placeOf(stack, scripts);
+  const location = whereIn(place) ?? whereIn(stack);
   return { message: name ? `${name}: ${message}` : String(message), location: location ?? (file ? { file, line: 1, column: 1 } : null), snippet: location ? snippetAt(location) : null };
 };
 const ownError = (error, file = null) => ({ message: String(error?.message ?? error), location: file ? { file, line: 1, column: 1 } : null, snippet: null });
@@ -121,20 +135,21 @@ const ownError = (error, file = null) => ({ message: String(error?.message ?? er
 
 const specFiles = () => {
   const { specPattern, excludeSpecPattern } = project.config;
-  const excluded = [excludeSpecPattern].flat().filter(Boolean);
+  const excluded = [excludeSpecPattern, project.others].flat().filter(Boolean);
   const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
   const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
-  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+  const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split(sep).includes('node_modules')).sort().map((path) => join(project.root, path));
   return project.specs ? all.filter((path) => project.specs.some((spec) => path === spec || matchesGlob(path, spec))) : all;
 };
-const selects = ({ file }, path) => {
-  if (path.includes(file)) return true;
-  try {
-    return new RegExp(file, 'i').test(path);
-  } catch {
-    return false;
-  }
-};
+const selects = ({ file }, path) =>
+  [path, inSlashes(path)].some((spelled) => {
+    if (spelled.includes(file)) return true;
+    try {
+      return new RegExp(file, 'i').test(spelled);
+    } catch {
+      return false;
+    }
+  });
 
 /** Stands for the tests of a file that could not be read. */
 const UNREAD = 1e9;
@@ -158,9 +173,9 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
   try {
     await tab.show(originOf(), scriptsFor([]), givenFor(null));
     for (const path of files) {
-      const parts = [...(support ? [support] : []), path].map((file) => bundled.get(file));
+      const parts = components ? [] : [...(support ? [support] : []), path].map((file) => bundled.get(file));
       for (const { name, text } of parts) tab.add(name, text);
-      const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next }))); return __everytest_list(); })()`));
+      const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next })));${components ? ` await __everytest_open(${JSON.stringify(specOf(path))});` : ''} return __everytest_list(); })()`));
       // The other files run all the same, and this one fails as a whole.
       if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null, suites: [] }] });
       suites.set(path, new Set(list.tests.flatMap(({ titles }) => titles.slice(0, -1).map((_, index) => JSON.stringify(titles.slice(0, index + 1))))).size);
@@ -168,7 +183,7 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
       const local = relative(project.root, path);
       for (const [index, { titles, written, suites: around }] of list.tests.entries()) {
         const at = (place) => {
-          const { line, column } = placeOf(place, scripts) ?? { line: 1, column: 1 };
+          const { line, column } = whereIn(place) ?? { line: 1, column: 1 };
           return { line, column };
         };
         const { line, column } = at(written);
@@ -209,6 +224,8 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
   const left = new Set(chosen);
   const begun = new Map();
   const seen = [];
+  /** What the project's reporter listens to. */
+  let runner = null;
   /** What the application showed when the test failed. */
   let shown = null;
   let finish;
@@ -267,7 +284,8 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     begin(index);
   };
   const load = async (origin, resumed) => {
-    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed, { keepAfter: mayKeep && !isTriedOut ? project.keepAfter : null, follows: follow.steps, isTriedOut }));
+    await tab.show(origin, scriptsFor(components ? [] : [...(support ? [support] : []), file]), givenFor(file, resumed, { keepAfter: mayKeep && !isTriedOut ? project.keepAfter : null, follows: follow.steps, isTriedOut }));
+    if (components) await tab.evaluate(`__everytest_open(${JSON.stringify(spec)})`);
     await tab.send('Runtime.evaluate', { expression: `__everytest_run(${JSON.stringify(chosen)})` });
   };
   const says = {
@@ -298,9 +316,23 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     },
     skip: ({ index }) => (carried ? answer(index, 'skipped', [], [], { problem: null, stuck: false, repeated: null }, false) : end(index, 'skipped', [], 'pending')),
     leave: ({ index }) => end(index, 'skipped'),
+    reported({ tree, ...heard }) {
+      try {
+        if (tree) runner ??= new Runner(project.Reporter, config.reporterOptions, tree, relative(project.root, file));
+        else runner?.hear(heard);
+      } catch (error) {
+        finish.reject(new Error(`The reporter ${typeof config.reporter === 'string' ? config.reporter : 'of the config'} failed: ${error?.stack ?? error}`));
+      }
+    },
     broken({ errors }) {
+      const why = /^[^]*Failed to fetch dynamically imported module/.test(errors[0].message) && components?.why();
+      if (why) errors[0].message += `\n\n${why}`;
       answer(0, 'failed', [], [], { problem: errors[0].message, stuck: false, repeated: null }, false);
       const [first, ...others] = [...left];
+      if (project.Reporter && first !== undefined) {
+        if (!runner) says.reported({ tree: { title: '', suites: [], tests: [{ index: first, title: 'An uncaught error was detected outside of a test', body: '' }] } });
+        for (const event of ['fail', 'test end']) runner?.hear({ event, test: first, error: errors[0], state: 'failed', duration: 0, attempt: 0 });
+      }
       if (first !== undefined) end(first, 'failed', errors);
       for (const index of others) end(index, 'skipped');
       finish.resolve();
@@ -411,7 +443,7 @@ const runFile = async ({ file, tests, keep: mayKeep, follow }) => {
     const count = (state) => seen.filter((one) => one.state === state).length;
     const endedAt = new Date();
     const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
-    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+    const results = { stats, spec, tests: seen.map(({ index, state }) => ({ state, attempts: [...Array(failures.get(index) ?? 0).fill({ state: 'failed' }), { state }] })), error: null, video: null, screenshots: [], reporter: config.reporter, reporterStats: (await runner?.end()) ?? null };
     await told('after:spec', spec, results);
     totals.runs.push(results);
     totals.totalTests += stats.tests;
@@ -439,6 +471,19 @@ const carryOn = async (follow) => {
   const { support } = project;
   const other = [...settings].find(([path, text]) => contentOf(path) !== text);
   if (other) return { problem: `${relative(project.root, other[0])} changed` };
+  if (components) {
+    if (!components.again) return { problem: 'component tests are carried on with Vite alone so far' };
+    const isLive = file === project.live;
+    const made = await components.again(file);
+    if (made.error) return isLive ? notRead(made.error) : { problem: `the test file no longer loads: ${made.error.message}` };
+    if (made.problem) return made;
+    if (made.isSame && !isLive) return { problem: 'nothing in the test changed' };
+    const read = JSON.parse(await tab.evaluate(`__everytest_read_again(${index}, ${JSON.stringify([made.address])})`));
+    if (isLive) return read.error ? notRead(new Error(read.error)) : stopped.goOn(true, follow);
+    if (read.error) return { problem: `the test file no longer loads: ${read.error}` };
+    if (read.now === null || !made.isElsewhereSame(read)) return { problem: `${relative(project.root, file)} changed outside of this test` };
+    return stopped.goOn(true, follow);
+  }
   const files = [...(support ? [support] : []), file];
   const before = files.map((path) => bundled.get(path));
   files.forEach((path) => bundled.delete(path));
@@ -466,11 +511,11 @@ const carryOn = async (follow) => {
 let common;
 const commonFolder = () => {
   if (common) return common;
-  const folders = specFiles().map((path) => path.split('/').slice(0, -1));
+  const folders = specFiles().map((path) => path.split(sep).slice(0, -1));
   const [first = []] = folders;
   let depth = 0;
   while (depth < first.length && folders.every((one) => one[depth] === first[depth])) depth++;
-  return (common = first.slice(0, depth).join('/') || project.root);
+  return (common = first.slice(0, depth).join(sep) || project.root);
 };
 
 const HANDLERS = {
@@ -480,7 +525,7 @@ const HANDLERS = {
     const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
     project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries }, overrides?.cypress);
     Object.assign(project, { keepAfter, live });
-    for (const path of [project.config.configFile, join(project.root, 'cypress.env.json')]) if (path) settings.set(path, contentOf(path));
+    for (const path of [project.path, join(project.root, 'cypress.env.json')]) if (path) settings.set(path, contentOf(path));
     project.headed = use?.headless === false;
     hide(textsIn(project.config.env).filter(([name]) => isSecret(name)).map(([, text]) => text));
     connection.send({

@@ -138,12 +138,17 @@ jobs:
   cypress:
     if: ${{ !github.event.pull_request.draft }}
     needs: build
-    name: cypress (${{ matrix.version }})
+    name: cypress (${{ matrix.version }}, ${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        version: [16.7.0, 15.21.2, 13.17.0]
+        part: [tests, getby, components]
+        exclude:
+          - { version: 15.21.2, part: getby }
+          - { version: 13.17.0, part: getby }
         include:
           - { version: 16.7.0, browser: chrome }
           - { version: 15.21.2, browser: chrome }
@@ -164,26 +169,35 @@ jobs:
         working-directory: .
       - run: |
           npm pkg set dependencies.cypress=${{ matrix.version }}
+          # Cypress 16 takes only Vite 8, the older ones do not know it
+          ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
+          ${{ !startsWith(matrix.version, '13') }} || node older.mjs
       - if: matrix.browser != 'chrome'
         run: |
           curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
           unzip -q chrome.zip
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         working-directory: ${{ runner.temp }}
-      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+      - run: xvfb-run -a node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         env:
+          PART: ${{ matrix.part }}
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           OUTPUT: ${{ runner.temp }}
+      - if: matrix.part == 'components'
+        run: node carry.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        env:
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: cypress-${{ matrix.version }}
+          name: cypress-${{ matrix.version }}-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/cypress.json
             ${{ runner.temp }}/everytest.*
+            ${{ runner.temp }}/line-*.txt
             ${{ runner.temp }}/planted.*
             ${{ runner.temp }}/unopened-*
             ${{ runner.temp }}/differences.json

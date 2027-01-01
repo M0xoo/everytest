@@ -24,7 +24,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p everytest-ios
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked -p everytest -p everytest-ios
       - run: app/build.sh
         working-directory: examples/ios
       # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
@@ -40,3 +40,6 @@ jobs:
       - if: ${{ !cancelled() }}
         run: for _ in 1 2; do ../../../../target/release/everytest check --no-session start.spec.ts || exit 1; done
         working-directory: plugins/ios/tests/busy
+      - if: ${{ !cancelled() }}
+        run: ../../../../target/release/everytest check
+        working-directory: plugins/ios/tests/home

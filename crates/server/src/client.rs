@@ -24,6 +24,7 @@ use crate::{
     api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
+    versions::{AGENT, Versions},
 };
 
 /// How long somebody may take to sign in.
@@ -50,6 +51,7 @@ impl Known {
 pub struct Server {
     pub http: Client,
     pub address: String,
+    pub versions: Versions,
 }
 
 impl Server {
@@ -60,9 +62,9 @@ impl Server {
             return Err(wrong("has to begin with https://, as your token is sent there"));
         }
         // A token does not follow to another address.
-        let http = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
+        let http = Client::builder().user_agent(AGENT).timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
         let http = http.map_err(|error| Error::Setup(error.to_string()))?;
-        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
+        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned(), versions: Versions::default() })
     }
 
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -84,11 +86,12 @@ impl Server {
         };
         let answer = request.send().await.map_err(failed)?;
         let status = answer.status();
+        let hint = self.versions.hear(&self.address, &answer);
         let body = answer.bytes().await.map_err(failed)?;
         if !status.is_success() {
             let refusal =
                 serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
-            return Err(Refused { status: Some(status), said: format!("{}: {refusal}", self.address) });
+            return Err(Refused { status: Some(status), said: format!("{}: {refusal}{hint}", self.address) });
         }
         Ok(body.to_vec())
     }

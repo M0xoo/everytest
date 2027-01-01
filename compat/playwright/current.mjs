@@ -18,6 +18,11 @@ export function timeLeft(limit) {
 /** Tells the engine what this worker does from now on, and how many milliseconds that may still take. Nothing may take for ever. */
 export const doing = (what, left = Infinity) => current.connection.send({ doing: { what, left: Number.isFinite(left) ? Math.max(0, Math.round(left)) : null } });
 
+/** Before code of the user's that may never wait: the engine has to know what it is busy with. */
+export async function told() {
+  if (current.connection.isBehind) await current.connection.caughtUp();
+}
+
 /** Does `work` for as long as `time`, which `test.setTimeout()` can change meanwhile. Zero is no limit. */
 export async function within(time, exceeded, work) {
   const began = now();
@@ -34,6 +39,7 @@ export async function within(time, exceeded, work) {
   current.limit = set;
   set(time);
   try {
+    await told();
     return await Promise.race([work(), expired]);
   } finally {
     clearTimeout(timer);

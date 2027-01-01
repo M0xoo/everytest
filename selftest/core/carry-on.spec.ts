@@ -221,7 +221,8 @@ for (const runtime of ['', 'node']) {
     test('a server that gives the tests other variables when it starts again: the test starts over', async ({ shop }) => {
       shop.readOnce();
       shop.edit('playwright.config.ts', 'port:', "wait: { stdout: /key (?<shop_key>\\d+)/ }, name: 'shop ' +");
-      shop.edit('server.mjs', '() => appendFileSync(', "() => console.log('key ' + process.pid) || appendFileSync(");
+      // It writes its line first: who reads the key may end it at once.
+      shop.edit('server.mjs', "'start\\n')", "'start\\n') || console.log('key ' + process.pid)");
       await shop.run();
       shop.edit('second.html', 'wrong', 'right');
       const second = await shop.run();
@@ -345,6 +346,16 @@ for (const runtime of ['', 'node']) {
       const second = await shop.run();
       expect(second.said).toMatch(/Carried on[^]*which is the run that counts:[^]*1 failed[^]*The run from the start counts/);
       expect(second.exitCode).toBe(1);
+    });
+
+    test('it carries on with a trace, too', async ({ shop }) => {
+      await shop.run('--trace=on');
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run('--trace=on');
+      expect(second.said).toContain('Carried on from where the test stopped:\n');
+      expect(second.carriedOn).toEqual([]);
+      expect(second.afterwards).toEqual(WHOLE_RUN);
+      expect(second.exitCode).toBe(0);
     });
 
     test('responses it waited for are remembered', async ({ shop }) => {

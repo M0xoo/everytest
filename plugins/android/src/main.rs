@@ -74,6 +74,8 @@ struct Options {
     ask_permissions: bool,
     /// Whether the test starts the app itself.
     waits: bool,
+    /// Whether the app stays as it is when the test ends.
+    leaves_running: bool,
     /// Ports of this computer that are `localhost` on the device too.
     ports: Vec<u16>,
 }
@@ -93,6 +95,7 @@ struct Phone {
     grants: bool,
     /// The time on the device when the test began.
     since: String,
+    leaves_running: bool,
     is_closed: Mutex<bool>,
 }
 
@@ -118,6 +121,7 @@ impl Plugin for Android {
             ("keepData", "Whether the app keeps what it stored in the test before"),
             ("askPermissions", "Whether the app is asked for its permissions instead of having them"),
             ("waits", "Whether the test starts the app itself"),
+            ("leavesRunning", "Whether the app stays as it is when the test ends"),
             ("ports", "Ports of this computer that are `localhost` on the device too"),
         ])
     }
@@ -151,6 +155,9 @@ impl Plugin for Android {
             seen.lines.splice(..0, phone.crashes().await);
             return to_json(&seen);
         }
+        if let Some(answer) = phone.for_other_clients(action, &usage).await? {
+            return to_json(&answer);
+        }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
             return to_json(&phases::spend(phases::START, phone.answer(action, &usage)).await?);
         }
@@ -161,7 +168,7 @@ impl Plugin for Android {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
             let _ = phone.device.end_film(None).await;
-            let stopped = phone.stop().await;
+            let stopped = if phone.leaves_running { Ok(()) } else { phone.stop().await };
             phone.pool.give_back(&phone.device).await;
             stopped?;
         }
@@ -220,7 +227,13 @@ impl Phone {
         device.prepare().await?;
         let grants = options.app.is_some() && !options.ask_permissions;
         let package = match &options.app {
-            Some(app) => Some(device.install(&directory.join(app)).await?),
+            Some(app) => {
+                let app = directory.join(app);
+                if options.leaves_running {
+                    device.look_again(&app).await?;
+                }
+                Some(device.install(&app).await?)
+            }
             None => options.package,
         };
         for port in options.ports {
@@ -235,6 +248,7 @@ impl Phone {
             activity: options.activity,
             grants,
             since,
+            leaves_running: options.leaves_running,
             is_closed: Mutex::default(),
         };
         if grants && (options.keep_data || options.waits) {
@@ -388,6 +402,45 @@ impl Phone {
         let logged = self.device.adb.shell(&format!("logcat -d -v raw -b crash -T '{}'", self.since)).await.unwrap_or_default();
         let lines = logged.lines().filter(|line| !line.starts_with("---------"));
         lines.take(15).map(|line| line.replace('\t', "  ")).collect()
+    }
+
+    /// What only `everytest appium` asks for, whose clients have their own idea of a screen.
+    async fn for_other_clients(&self, action: &str, usage: &Usage) -> Result<Option<Value>> {
+        let first = usage.args.first().unwrap_or(&Value::Null);
+        Ok(Some(match action {
+            "ask" => self.device.ask(first.clone()).await?,
+            "about" => json!({ "serial": self.device.adb.serial, "package": self.package }),
+            "forward" => {
+                let socket = first.as_str().ok_or_else(|| PluginError::invalid("expected the name of a socket"))?;
+                self.device.adb.forward(socket).await?.into()
+            }
+            "fingerprint" => {
+                let finger = first.as_u64().ok_or_else(|| PluginError::invalid("expected the number of a finger"))?;
+                self.device.adb.emulator(&["finger", "touch", &finger.to_string()]).await?;
+                Value::Null
+            }
+            "showToCamera" => {
+                let image = first.as_str().ok_or_else(|| PluginError::invalid("expected the path of an image"))?;
+                self.device.adb.emulator(&["virtualscene-image", "table", image]).await?;
+                Value::Null
+            }
+            "endForward" => {
+                let port = first.as_u64().ok_or_else(|| PluginError::invalid("expected a port"))?;
+                self.device.adb.end_forward(port).await?;
+                Value::Null
+            }
+            "install" => {
+                let app = first["app"].as_str().ok_or_else(|| PluginError::invalid("expected { app }"))?;
+                let app = self.directory.join(app);
+                self.device.look_again(&app).await?;
+                let package = self.device.install(&app).await?;
+                if first["grants"] == true {
+                    self.device.adb.run(&granting_all(&package)).await?;
+                }
+                package.into()
+            }
+            _ => return Ok(None),
+        }))
     }
 
     async fn answer(&self, action: &str, usage: &Usage) -> Result<Value> {

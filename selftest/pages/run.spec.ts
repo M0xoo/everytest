@@ -1,5 +1,5 @@
 // A run: it opens on the first failure, shows a test again step by step, and what changes while it goes on.
-import { looksGood } from './looks';
+import { looksGood, SIZES } from './looks';
 import { expect, test } from './shop';
 
 const headline = page => page.getByRole('heading', { level: 1 });
@@ -79,6 +79,18 @@ test('tests with the same cause are together, and can be searched', async ({ pag
   await page.getByLabel('Find a test').fill('');
   await expect(failed(page).filter({ hasText: 'orders mug' }).first()).toBeHidden();
   await looksGood(page, 'many');
+});
+
+test('on a tablet the screen can be read, with the line of time and the steps below it', async ({ pages, page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await pages.open('/runs/r_214');
+  const box = async (of: string) => (await page.locator(of).boundingBox())!;
+  await expect(image(page)).toBeVisible();
+  await expect.poll(async () => (await box('.shot img')).width).toBeGreaterThan(440);
+  const [screen, time, list] = [await box('.shot'), await box('.time'), await box('.steps')];
+  expect(screen.y + screen.height).toBeLessThan(time.y);
+  expect(time.y + time.height).toBeLessThanOrEqual(list.y);
+  await expect(steps(page).locator('.bad')).toBeInViewport();
 });
 
 test('on a phone the reason is above the screen, and the failures are turned one by one', async ({ pages, page }) => {
@@ -279,6 +291,31 @@ test('goes on by itself, also when the connection breaks', async ({ pages, page 
   await pages.live('end');
   await expect(middle(page, 'All 14 tests passed')).toBeVisible();
   await expect(tests(page).getByRole('link')).toHaveCount(14);
+});
+
+test('says when the connection is lost, and goes on when it is back', async ({ pages, page }) => {
+  await pages.open('/runs/r_215');
+  await expect.poll(() => pages.live('look')).toBe(1);
+  const lost = page.getByRole('status').filter({ hasText: 'No connection to the server. Trying again.' });
+  const soFar = page.locator('.so-far');
+  await expect(soFar).toHaveText(/so far$/);
+  await page.route('**/runs/r_215/events*', route => route.abort());
+  await expect(lost).toHaveCount(0);
+  await pages.live('break');
+  await expect(lost).toBeVisible();
+  // Nothing on the page goes on as if somebody still told it.
+  const then = await soFar.textContent();
+  await page.waitForTimeout(1500);
+  await expect(soFar).toHaveText(then);
+  for (const [width, height] of SIZES) {
+    await page.setViewportSize({ width, height });
+    await looksGood(page, 'lost');
+  }
+  await page.unroute('**/runs/r_215/events*');
+  await expect(lost).toHaveCount(0);
+  await expect(soFar).not.toHaveText(then);
+  await pages.live('end');
+  await expect(middle(page, 'All 14 tests passed')).toBeVisible();
 });
 
 test('asks again when an answer is no longer than what there is to tell', async ({ pages, page }) => {

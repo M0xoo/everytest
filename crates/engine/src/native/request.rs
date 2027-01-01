@@ -19,7 +19,7 @@ use url::Url;
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::Context,
     journal::perform,
     steps::{record, spend},
@@ -293,10 +293,17 @@ fn decompress(encoding: Option<&str>, body: Vec<u8>) -> std::io::Result<Vec<u8>>
 type Body = Option<(String, Vec<u8>)>;
 
 /// The body of a request, and what type it is unless the headers say so.
-fn encode_body(options: &Value, headers: &Headers) -> Flow<Body> {
+async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> Flow<Body> {
     let [data, form, multipart] = ["data", "form", "multipart"].map(|name| options.field(name));
     if [&data, &form, &multipart].iter().filter(|body| !matches!(body, Value::Undefined)).count() > 1 {
         return Err(Stop::error("only one of \"data\", \"form\" and \"multipart\" can be given"));
+    }
+    for (name, form) in [("form", &form), ("multipart", &multipart)] {
+        if let Some(remote) = form.as_host::<Remote>() {
+            let encoded = remote.form(world, name).await?;
+            let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default();
+            return Ok(Some((encoded.field("type").to_text(), body)));
+        }
     }
     for body in [&data, &form, &multipart] {
         only_local(body, "sending")?;
@@ -312,7 +319,7 @@ fn encode_body(options: &Value, headers: &Headers) -> Flow<Body> {
         return Ok(Some(encode_parts(&parts.fields.borrow())));
     }
     if let Some(bytes) = data.as_host::<Bytes>() {
-        return Ok(Some((binary(), bytes.0.clone())));
+        return Ok(Some((binary(), bytes.content().clone())));
     }
     let json = |value: &Value| value.to_json().unwrap_or_default().to_string().into_bytes();
     Ok(match &data {
@@ -339,7 +346,7 @@ fn encode_parts(parts: &Fields) -> (String, Vec<u8>) {
             body.extend(
                 format!("; filename=\"{}\"\r\nContent-Type: {kind}\r\n\r\n", quoted(&value.field("name").to_text())).bytes(),
             );
-            body.extend(&content.0);
+            body.extend(content.content().iter());
         } else {
             body.extend(format!("\r\n\r\n{}", value.to_text()).bytes());
         }
@@ -448,7 +455,7 @@ impl Requests {
         Some(format!("Basic {}", web::to_base64(pair.as_bytes())))
     }
 
-    async fn send(&self, world: &World, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
+    async fn send(&self, world: &Rc<World>, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
         if self.is_disposed.get() {
             return Err(Stop::error("the request context has been disposed"));
         }
@@ -469,7 +476,7 @@ impl Requests {
         }
         headers.add(self.options.get("extraHTTPHeaders").unwrap_or(&Value::Undefined));
         headers.add(&options.field("headers"));
-        let mut body = encode_body(options, &headers)?;
+        let mut body = encode_body(world, options, &headers).await?;
         if let Some((kind, _)) = &body
             && headers.get("content-type").is_none()
         {
@@ -726,11 +733,6 @@ pub fn cookie_pairs(header: &str) -> impl Iterator<Item = (&str, &str)> {
     header.split(';').filter_map(|pair| pair.trim().split_once('='))
 }
 
-pub fn parse_body(body: &[u8]) -> Flow<Value> {
-    let parsed = serde_json::from_slice(body).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-    Ok(Value::from_json(&parsed))
-}
-
 impl Host for ApiResponse {
     fn kind(&self) -> &'static str {
         "response"
@@ -742,7 +744,7 @@ impl Host for ApiResponse {
             "body" | "text" | "json" if self.is_disposed.get() => Err(Stop::error("the response has been disposed")),
             "body" => Ok(Bytes::value(answer.body.clone())),
             "text" => Ok(String::from_utf8_lossy(&answer.body).into_owned().into()),
-            "json" => parse_body(&answer.body),
+            "json" => Value::parse(&answer.body),
             "ok" => Ok(answer.is_ok().into()),
             "status" => Ok(f64::from(answer.status).into()),
             "statusText" => Ok(answer.reason.as_str().into()),

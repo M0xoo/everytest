@@ -167,6 +167,8 @@ export interface App {
   press(key: string, options?: Within): Promise<void>;
   /** A PNG of the screen, in base64; `path` writes it there. */
   screenshot(options?: { path?: string }): Promise<string>;
+  /** How many percent of the screen, or of what was selected, look like the PNG at `path`. */
+  likeness(options: { path: string }): Promise<number>;
   textContent(options?: Within): Promise<string>;
   /** Where it is, as parts of the screen. */
   area(options?: Within): Promise<{ left: number; top: number; right: number; bottom: number }>;
@@ -197,6 +199,8 @@ interface Phone extends App {
   clearData(app: string): Promise<void>;
   allow(app: string, permissions: Permissions): Promise<void>;
   setLocation(place: { latitude: number; longitude: number }): Promise<void>;
+  /** Put pictures and videos into the gallery; takes the paths of the files. */
+  addMedia(files: string[]): Promise<void>;
   /** Open an address, in whatever app is for it. */
   openUrl(url: string): Promise<void>;
   setOrientation(orientation: 'portrait' | 'landscape' | 'landscape-left' | 'landscape-right' | 'upside-down'): Promise<void>;
@@ -247,6 +251,8 @@ export type AndroidOptions = PhoneOptions & {
   package?: string;
   /** The screen to start with. */
   activity?: string;
+  /** Whether the app stays as it is when the test ends. */
+  leavesRunning?: boolean;
   /** Ports of this computer that are `localhost` on the device too. */
   ports?: number[];
 };
@@ -468,6 +474,8 @@ export interface RabbitMQ {
   delivered(queue: string): Messages;
   /** Where the virtual host is, for the app to connect to. */
   address(): Promise<string>;
+  /** Where the management plugin of the server is, with the user and the password. */
+  management(): Promise<string>;
 }
 
 export type RabbitMQOptions = {

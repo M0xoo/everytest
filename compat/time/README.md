@@ -39,7 +39,8 @@ browser say to each other, notes when, and has the browser record what it does, 
 ```sh
 # Changes the tests: only in a copy of the project. After the folder come files to leave alone, such as a server.
 node compat/time/waits.mjs path/to/the/tests server.mjs
-node compat/time/relay.mjs install             # in the place of the browsers that Playwright installed; Linux
+node compat/time/relay.mjs install             # in the place of the browsers that Playwright installed; Linux, and Windows with rustc
+node compat/time/relay.mjs serve &            # Windows only: records, and has to run all the time
 TIME_FOLDER=results/playwright-1 npx playwright test --reporter=json > results/playwright-1/report.json
 TIME_FOLDER=results/everytest-1 everytest check --no-session --reporter=json > results/everytest-1/report.json
 node compat/time/split.mjs results
@@ -53,21 +54,26 @@ last changed after it, and when the test began and ended. Check it there with kn
 
 ## The check with known delays
 
-`known/` is an app whose delays are known, on top of a plain page. 10 rounds of 9 tests, all passed with both tools:
+`known/` is an app whose delays are known, on top of a plain page. 9 tests, 10 times in each of 5 recordings, all passed with both tools.
+How far off each delay was found, in ms (run 53060617918):
 
-| what takes time | known, ms | found with Playwright | off by | found with EveryTest | off by |
+| what takes time | known, ms | Linux, Playwright | Linux, EveryTest | Windows, Playwright | Windows, EveryTest |
 |---|---|---|---|---|---|
-| the server | 200 | 198.9 | -1.1 | 194.4 | -5.6 |
-| a timer after the click | 300 | 299.8 | -0.2 | 299.2 | -0.8 |
-| a busy script | 150 | 150.7 | 0.7 | 146.3 | -3.7 |
-| a request after the click | 250 | 252.8 | 2.8 | 248.1 | -1.9 |
-| content that comes after the load | 120 | 120.1 | 0.1 | 119.2 | -0.8 |
-| nothing, but the page changes all the time | 0 | 50.1 | 50.1 | -1.1 | -1.1 |
-| two waits that the test asks for itself | 400 | 400.3 | 0.3 | 402.0 | 2.0 |
-| nothing, a script of the test changes it | 0 | -2.2 | -2.2 | -2.2 | -2.2 |
+| the server | 200 | 0.1 | -5.7 | 1.0 | 0.0 |
+| a timer after the click | 300 | -0.3 | -2.0 | 12.8 | 1.7 |
+| a busy script | 150 | -0.6 | -2.1 | -0.1 | 0.0 |
+| a request after the click | 250 | 2.2 | -0.1 | 10.6 | 2.5 |
+| content that comes after the load | 120 | 0.2 | -1.9 | 3.1 | 1.4 |
+| nothing, but the page changes all the time | 0 | 25.4 | -1.8 | -0.1 | -0.1 |
+| two waits that the test asks for itself | 400 | 0.1 | -228.6 | 5.0 | -229.0 |
+| nothing, a script of the test changes it | 0 | -1.7 | -2.9 | -0.8 | -0.8 |
 
-Every real delay is found within 6 ms. The page that changes all the time, every 50 ms, shows the weak spot below: with the slower
-tool one more of its changes counted. As the lowest measurement is taken off every tool, that did not reach the comparison.
+Every delay of the app is found within 6 ms on Linux and 13 ms on Windows. The page that changes all the time, every 50 ms, shows the
+weak spot below: with the slower tool one more of its changes counted, in other runs on Windows too. As the lowest measurement is taken
+off every tool, that did not reach the comparison.
+
+EveryTest looks at the page while the test waits itself, to be ready for the next click, and that part of a wait does not count as the
+test's own. So a suite with such waits has too little taken off both tools.
 
 These are errors of the delay on top of the plain page; how long the plain page itself takes is not known from elsewhere, so that
 part is unchecked.

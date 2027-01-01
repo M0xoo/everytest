@@ -46,6 +46,15 @@ test('waits', async ({ rabbitmq, terminal }) => {
 });
 `;
 
+const MANAGES = `import { test, expect } from 'everytest';
+test('asks the management plugin', async ({ rabbitmq }) => {
+  const { origin, username, password } = new URL(await rabbitmq.management());
+  const headers = { authorization: 'Basic ' + btoa(username + ':' + password) };
+  const hosts = await (await fetch(origin + '/api/vhosts', { headers })).json();
+  expect(hosts.map(({ name }) => name)).toContain(new URL(await rabbitmq.address()).pathname.slice(1));
+});
+`;
+
 /** The names of the virtual hosts. */
 async function hosts(project) {
   const { username, password } = new URL(address!);
@@ -70,6 +79,11 @@ for (const [name, server] of [['a container', image], ['a server that runs', add
 
     test('sees at once what an app sends', async ({ project }) => {
       project.write({ 'a.spec.ts': WAITS });
+      expect((await project.check()).said).toContain('1 passed');
+    });
+
+    test('says where the management plugin is', async ({ project }) => {
+      project.write({ 'a.spec.ts': MANAGES });
       expect((await project.check()).said).toContain('1 passed');
     });
   });
@@ -170,6 +184,7 @@ test('sends', async ({ rabbitmq }) => {
     project.write({
       'a.spec.ts': `import { test, expect } from 'everytest';
 test('fails', async ({ rabbitmq, terminal }) => {
+  await rabbitmq.management();
   await rabbitmq.declare('jobs');
   await rabbitmq.publish('jobs', { of: 'mine' });
   await terminal.run('amqp-get -u "$URL" -q jobs', { env: { URL: await rabbitmq.address() } });

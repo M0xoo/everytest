@@ -1,5 +1,6 @@
 import { mount } from 'the-mount';
 import { StrictMode, useState, version } from 'react';
+import ReactDom from 'react-dom';
 import { Counter as Aliased } from '@parts/Counter';
 import * as theMount from 'the-mount';
 import { Broken, BrokenLater, Counter } from './Counter';
@@ -96,9 +97,35 @@ describe('mount', () => {
   (theMount.createMount ? it : it.skip)('makes a mount', () => {
     theMount.createMount({ strict: true })(<Counter />);
     cy.get('output').should('have.text', '0');
-    theMount.makeMountFn('mount', <Counter name="made" />);
-    cy.get('output').should('have.text', '0');
     cy.then(() => note('root', root()));
+  });
+  const itMakes = theMount.makeMountFn ? it : it.skip;
+  itMakes('makes a mount only with a render', () => {
+    failsWith();
+    theMount.makeMountFn('mount', <Counter />);
+  });
+  itMakes('makes a mount with a render of its own', () => {
+    const calls = [];
+    const own = {
+      reactDom: ReactDom,
+      render: (element, place, dom) => {
+        calls.push(['render', place.hasAttribute('data-cy-root'), dom === ReactDom, element.key]);
+        dom.render(element, place);
+      },
+      unmount: () => calls.push(['unmount']),
+      cleanup: () => calls.push(['cleanup']),
+    };
+    theMount.makeMountFn('mount', <Counter name="made" />, {}, 'a key', own).then((given) => {
+      note('given', Object.keys(given).sort());
+      cy.get('button').click();
+      given.rerender(<Counter name="made again" />);
+    });
+    cy.get('output').should('have.text', '1');
+    cy.then(() => note('calls', [calls, root()]));
+  });
+  itMakes('leaves what it did not put there', () => {
+    note('root', root());
+    ReactDom.unmountComponentAtNode(document.querySelector('[data-cy-root]'));
   });
 
   it('refuses what is no component', () => {

@@ -1,5 +1,5 @@
 import { mount } from 'the-mount';
-import { StrictMode, useEffect, useState, version } from 'react';
+import { StrictMode, useState, version } from 'react';
 import { Counter as Aliased } from '@parts/Counter';
 import * as theMount from 'the-mount';
 import { Broken, BrokenLater, Counter } from './Counter';
@@ -77,18 +77,28 @@ describe('mount', () => {
     cy.mount(<Aliased />).get('output').should('exist');
   });
 
-  (theMount.mountHook ? it : it.skip)('calls a hook', () => {
-    const useSteps = () => {
-      const [step, setStep] = useState('first');
-      useEffect(() => { setStep('second'); }, []);
-      return { step, setStep };
-    };
-    theMount.mountHook(useSteps).then((result) => {
-      note('result', [Object.keys(result).sort(), result.current?.step, result.error]);
-      result.current.setStep('third');
-      cy.wrap(result).its('current.step').should('equal', 'third');
+  for (const name of ['mountHook', 'unmount']) {
+    (theMount[name] ? it : it.skip)(`exports ${name}`, () => {
+      failsWith();
+      theMount[name](() => useState('first'));
     });
-    theMount.mountHook(() => { throw new Error('the hook broke'); }).then((result) => note('broken', [result.current ?? null, result.error?.message ?? null]));
+  }
+  it('gives unmount', () => {
+    failsWith();
+    cy.mount(<Counter />).then((given) => given.unmount());
+  });
+  (theMount.makeUnmountFn ? it : it.skip)('makes what takes it away', () => {
+    cy.mount(<Counter />);
+    cy.get('output').then(() => theMount.makeUnmountFn({ log: false }));
+    cy.get('output').should('not.exist');
+    cy.then(() => note('root', root()));
+  });
+  (theMount.createMount ? it : it.skip)('makes a mount', () => {
+    theMount.createMount({ strict: true })(<Counter />);
+    cy.get('output').should('have.text', '0');
+    theMount.makeMountFn('mount', <Counter name="made" />);
+    cy.get('output').should('have.text', '0');
+    cy.then(() => note('root', root()));
   });
 
   it('refuses what is no component', () => {

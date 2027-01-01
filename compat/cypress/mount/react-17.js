@@ -2,5 +2,5 @@
 import { render, unmountComponentAtNode } from 'react-dom';
 import { mounting } from './react.js';
 
-export { getContainerEl } from './react.js';
-export const { createMount, makeMountFn, makeUnmountFn, mount, mountHook, unmount } = mounting((root) => ({ render: (element) => render(element, root), unmount: () => unmountComponentAtNode(root) }));
+export { getContainerEl, mountHook, unmount } from './react.js';
+export const { createMount, makeMountFn, makeUnmountFn, mount } = mounting((root) => ({ render: (element) => render(element, root), unmount: () => unmountComponentAtNode(root) }));

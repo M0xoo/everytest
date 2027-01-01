@@ -15,6 +15,7 @@ pub mod report;
 pub mod secrets;
 pub mod sign_in;
 pub mod storage;
+pub mod studio;
 
 use std::io::ErrorKind;
 

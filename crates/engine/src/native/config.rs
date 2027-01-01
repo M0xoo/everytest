@@ -377,6 +377,7 @@ impl Config {
             plugins: self.plugins.clone(),
             formats: self.value.field("formats").to_json().unwrap_or_default(),
             secrets: self.value.field("secrets").to_json().unwrap_or_default(),
+            studio: self.value.field("studio").to_json().unwrap_or_default(),
             described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),

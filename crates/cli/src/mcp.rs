@@ -106,6 +106,7 @@ const PAGES: &[(&str, &str)] = pages![
     "write-a-storage",
     "write-a-sign-in",
     "write-a-ci",
+    "write-a-studio-page",
     "write-a-machines-plugin",
     "protocol",
 ];
@@ -261,6 +262,7 @@ struct ReadDocs {
     /// - write-a-storage
     /// - write-a-sign-in
     /// - write-a-ci
+    /// - write-a-studio-page
     /// - write-a-machines-plugin
     /// - protocol
     ///

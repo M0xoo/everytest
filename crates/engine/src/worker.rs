@@ -271,6 +271,9 @@ pub struct Config {
     /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
     #[serde(default)]
     pub secrets: serde_json::Value,
+    /// Plugins with pages for Studio, each as a report is named.
+    #[serde(default)]
+    pub studio: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,

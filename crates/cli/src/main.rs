@@ -114,6 +114,9 @@ enum Command {
     Case(CaseArgs),
     /// Say whether repaired tests still prove what they did before; exits with 1 if not, and with 3 if a person has to decide
     Prove(ProveArgs),
+    /// Holds the plugins that Studio shows pages of, over stdin and stdout
+    #[command(hide = true)]
+    Pages,
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -553,6 +556,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
         }
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
+        Command::Pages => everytest_engine::pages::serve(directory, text_environment()).await.map(|()| true),
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),

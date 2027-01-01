@@ -39,7 +39,7 @@ jobs:
           unzip -q chrome.zip
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         working-directory: ${{ runner.temp }}
-      - run: for n in 1 2; do PART=getby xvfb-run -a node run.mjs "$RUNNER_TEMP/probe-$n.json" cypress/e2e/queue.cy.js cypress/e2e/upcoming.cy.js; done
+      - run: for n in 1 2; do PART=getby xvfb-run -a node run.mjs "$RUNNER_TEMP/probe-$n.json" cypress/e2e/queue.cy.js,cypress/e2e/upcoming.cy.js; done
         env:
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

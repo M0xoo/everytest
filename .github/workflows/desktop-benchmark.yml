@@ -3,7 +3,7 @@ name: Desktop benchmark
 on:
   workflow_dispatch:
   push:
-    branches: [desktop-bench, desktop-bench-mac]
+    branches: [desktop-bench, desktop-bench-mac, desktop-bench-windows]
 permissions:
   contents: read
 concurrency:
@@ -109,17 +109,23 @@ jobs:
           only="check --no-session --reporter=list --grep=effect:"
           echo "== what each action does, once and twice"
           ONLY=^effect python ../effects.py "$e $only" "node winappdriver.mjs $apps 4799" "$planted $only" || failed=1
-          for suite in 'those that pass, 10|^(?!must|long|effect)' 'long lists, 10|^long' 'must fail; both wait for the same 2 s limit, 3|^must fail'; do
-            export ONLY="${suite#*|}"; name="${suite%%|*}"
+          for suite in 'those that pass, 10#^(?!must|long|effect)#0#Notes Notes Notes Notes' 'every action, once and twice, 10#^effect#0#' \
+            'long lists, 10#^long#0#Workbench Order' 'must fail; both wait for the same 2 s limit, 10#^must fail#4#Notes Notes'; do
+            IFS='#' read -r name ONLY WAITS alone <<< "$suite"; export ONLY WAITS
             case "$ONLY" in
               '^long') files="--grep=long:" ;;
+              '^effect') files="--grep=effect:"; alone="$(printf 'Notes %.0s' {1..20})Workbench Workbench" ;;
               '^must fail') files='--grep="must fail"' ;;
               *) files='--grep-invert="must fail|long:|effect:"' ;;
             esac
             echo "== $name rounds"
             python ../rounds.py "${name##* }" "$RUNNER_TEMP/rounds.json" \
+              "the app alone=python alone.py $apps $alone" \
               "everytest=$e check --no-session --reporter=list $files" \
               "everytest, one worker=$e check --no-session --workers=1 --reporter=list $files" \
               "winappdriver, asked directly=node winappdriver.mjs $apps 4799" || failed=1
           done
+          echo "== where the time of a failing and of a long test goes"
+          "$e" check --no-session --workers=1 --reporter=list --grep="must fail" || true
+          find .everytest -type f | head -50
           exit "${failed:-0}"

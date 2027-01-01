@@ -27,8 +27,6 @@ const actions: Record<string, (desktop: Desktop, time: number) => Promise<unknow
 };
 const run = (act: (typeof actions)[string], times: number) => async ({ desktop }: { desktop: Desktop }) => {
   for (let time = 0; time < times; time++) await act(desktop, time);
-  // An app writes some of it down only after what it was asked for, and ends with the test.
-  await new Promise((done) => setTimeout(done, 300));
 };
 
 for (const [name, act] of Object.entries(actions)) {

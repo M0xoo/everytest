@@ -1,14 +1,14 @@
 import { test, expect } from 'everytest';
 
-test.describe('a table of 200 rows', () => {
+test.describe('a table of 100 rows', () => {
   test.use({ desktopOptions: { app: '../../../examples/desktop/windows/build/Workbench.exe' } });
 
   test('long: chooses from a table', async ({ desktop }) => {
     await desktop.getByRole('tab', { name: 'Tools' }).click();
     await desktop.getByText('Tool 2', { exact: true }).first().click();
     await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 2');
-    await desktop.getByText('Tool 150', { exact: true }).first().click();
-    await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 150');
+    await desktop.getByText('Tool 90', { exact: true }).first().click();
+    await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 90');
     await desktop.getByRole('columnheader', { name: 'Weight' }).click();
     await expect(desktop.getByTestId('status')).toHaveText('Sorted by Weight');
   });

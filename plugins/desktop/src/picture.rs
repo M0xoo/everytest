@@ -1,6 +1,9 @@
 //! Pictures of a window on a Mac, as fast as videos need them.
 
-use std::{ffi::c_void, sync::LazyLock};
+use std::{
+    ffi::c_void,
+    sync::{LazyLock, Mutex},
+};
 
 use core_foundation::{
     array::{CFArray, CFArrayRef},
@@ -46,13 +49,17 @@ static CAPTURE: LazyLock<Option<(i32, Capture)>> = LazyLock::new(|| {
 
 /// Fails if macOS would give no pictures. It does not ask whoever sits there.
 pub fn may_be_taken() -> Result<()> {
+    /// While a process takes its first picture, macOS says for a moment that it may not. So a yes is kept, and nothing is
+    /// taken before there is one.
+    static MAY: Mutex<bool> = Mutex::new(false);
+    let mut may = MAY.lock().unwrap();
     // SAFETY: it takes nothing.
-    if !unsafe { CGPreflightScreenCaptureAccess() } {
-        return Err(PluginError::invalid(
+    *may = *may || unsafe { CGPreflightScreenCaptureAccess() };
+    may.then_some(()).ok_or_else(|| {
+        PluginError::invalid(
             "macOS does not let this terminal film windows; allow it in System Settings › Privacy & Security › Screen Recording",
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
 /// How a window looks now, with its sheet.

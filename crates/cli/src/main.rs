@@ -22,7 +22,7 @@ use std::{
 use clap::{Arg, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, parser::ValueSource};
 use everytest_engine::{
     Again, Engine, Error, Filter, KEEP_AFTER, Listed, Options, Output, Result, Shard, for_node,
-    plugin::farewell,
+    plugin::{self, farewell},
     profile::{Profile, Run, compare, trace},
     services, session, show,
 };
@@ -486,14 +486,18 @@ struct CheckArgs {
     /// Reporters beside those of the config, separated by commas
     #[arg(long, value_name = "NAMES")]
     add_reporter: Option<String>,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-    ui: Option<String>,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    /// Open the project in Studio, which runs its tests and shows what they do
+    #[arg(long)]
+    ui: bool,
+    /// The same as `--ui`, as Studio is an app and has no address
+    #[arg(long, value_name = "HOST")]
     ui_host: Option<String>,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    /// The same as `--ui`, as Studio is an app and has no port
+    #[arg(long, value_name = "PORT")]
     ui_port: Option<String>,
-    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
-    debug: Option<String>,
+    /// Show the browser, one test at a time, and stop before each step until you go on. Nothing has a time limit then
+    #[arg(long)]
+    debug: bool,
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
     run_agents: Option<String>,
     #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
@@ -812,12 +816,16 @@ async fn fix(args: FixArgs) -> Result<u8> {
     Ok(code_of(fix.answer))
 }
 
-async fn check(args: CheckArgs, again: Again) -> Result<bool> {
+async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
+    let is_debugged = debug(&mut args)?;
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let (on, machines, app_here) = (args.on.clone(), args.machines, args.app_here);
     let proof = server::Proof::from_env();
     let is_kept = args.record.as_deref() != Some("false");
+    if args.ui || args.ui_host.is_some() || args.ui_port.is_some() {
+        return studio(&directory).await;
+    }
     if let Some(missing) = missing(&args) {
         return Err(Error::Setup(missing));
     }
@@ -826,10 +834,15 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     }
     let mut options = options(args, again, &directory)?;
     let sandbox = prepare(&directory, &mut options)?;
-    if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
-        eprintln!(
-            "PWDEBUG does nothing here, as there is no inspector. --headed shows the browser, and at a terminal a failed test stays open to carry on."
-        );
+    if is_debugged {
+        if let Some(Sandbox { machine: Some(_), .. }) = &sandbox {
+            return Err(Error::Setup(format!(
+                "--debug stops tests on this computer, and {} has them run on another",
+                sandbox::FILE
+            )));
+        }
+        options.debug = true;
+        options.env.insert("PWDEBUG".into(), "1".into());
     }
     if let Some(on) = on {
         if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
@@ -1061,14 +1074,64 @@ fn show_report(report: Option<&Path>, is_served: bool, directory: &Path) -> Resu
     Ok(true)
 }
 
+/// What `--debug` stands for, if that or `PWDEBUG` is given. Answers whether tests stop before each step.
+fn debug(args: &mut CheckArgs) -> Result<bool> {
+    let variable = env::var("PWDEBUG").unwrap_or_default();
+    let is_asked = args.debug || !["", "0", "false"].contains(&variable.as_str());
+    if !is_asked || args.list {
+        return Ok(false);
+    }
+    let only_shows = !args.debug && variable == "console";
+    let problem = if args.on.is_some() {
+        Some("does not go with --on")
+    } else {
+        (!only_shows && !std::io::stdin().is_terminal()).then_some("stops before each step, which needs a terminal to go on from")
+    };
+    if let Some(problem) = problem {
+        if args.debug {
+            return Err(Error::Setup(format!("--debug {problem}")));
+        }
+        eprintln!("PWDEBUG does nothing here: it {problem}.");
+        return Ok(false);
+    }
+    args.headed = true;
+    args.timeout = Some(0);
+    if only_shows {
+        eprintln!(
+            "PWDEBUG=console shows the browser and takes the time limit of tests away. There is no `playwright` in its console."
+        );
+        return Ok(false);
+    }
+    args.workers = Some("1".into());
+    args.max_failures = args.max_failures.or(Some(1));
+    args.no_session = true;
+    Ok(true)
+}
+
+/// Opens the project in Studio, until its window is closed.
+async fn studio(directory: &Path) -> Result<bool> {
+    let program = plugin::locate(plugin::STUDIO, directory).or_else(|| {
+        let app = "Applications/EveryTest Studio.app/Contents/MacOS/everytest-studio";
+        let folders = [Some(PathBuf::from("/")), env::home_dir()].into_iter().flatten().filter(|_| cfg!(target_os = "macos"));
+        folders.map(|folder| folder.join(app)).find(|program| program.is_file())
+    });
+    let Some(program) = program else {
+        return Err(Error::Setup(
+            "--ui opens Studio, and there is no everytest-studio on the path. https://everytest.dev/docs/studio/ says how to build it"
+                .into(),
+        ));
+    };
+    if env::args_os().skip(2).any(|word| word != "--ui") {
+        eprintln!("Studio is an app on this computer and shows all tests of the project, so only --ui has an effect.");
+    }
+    let failed = |source| Error::Io { context: format!("cannot start {}", program.display()), source };
+    let ended = plugin::command(&program).arg(directory).env("EVERYTEST", env::current_exe().map_err(failed)?).status().await;
+    Ok(ended.map_err(failed)?.success())
+}
+
 /// What `playwright test` has and we do not, with what there is instead.
 fn missing(args: &CheckArgs) -> Option<String> {
-    let interactive = "--headed shows the browser, and at a terminal a failed test stays open to carry on";
     let all = [
-        ("--ui", &args.ui, interactive),
-        ("--ui-host", &args.ui_host, interactive),
-        ("--ui-port", &args.ui_port, interactive),
-        ("--debug", &args.debug, interactive),
         ("--run-agents", &args.run_agents, "tests start no agents, and agents run tests with `everytest mcp`"),
         ("--update-source-method", &args.update_source_method, "-u writes snapshots to files, and never into a test"),
     ];
@@ -1178,6 +1241,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
             .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
+        debug: false,
         again,
     };
     args.flows.apply(&mut options, directory);

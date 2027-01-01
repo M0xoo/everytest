@@ -141,6 +141,20 @@ test('a plugin that only connects is no sandbox', async ({ shop }) => {
   expect(shop.setups()).toBe(0);
 });
 
+test('nor is one that takes the name of a kept machine without a word', async ({ shop, project }) => {
+  const made = await shop.run(['plugin', 'new', 'connection', 'tunnel.mjs']);
+  expect(made.exitCode).toBe(0);
+  shop.edit('tunnel.mjs', "    options: [{ name: 'host', description: 'The machine' }],\n", '');
+  shop.edit('everytest.yml', './rooms.mjs', './tunnel.mjs');
+  const checksums = [createHash('sha256').update(project.read('shop/tunnel.mjs')).digest('hex')];
+  project.write({ 'config/everytest/agreed.json': JSON.stringify({ checksums }) });
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain('the plugin ./tunnel.mjs is no sandbox');
+  expect(exitCode).toBe(1);
+  expect(shop.setups()).toBe(0);
+  expect(shop.servers()).toEqual([]);
+});
+
 test('a plugin of the project starts no sandbox on another machine', async ({ shop }) => {
   const { said, exitCode } = await shop.check('--on', 'ssh://box');
   expect(said).toContain('asks for the sandbox `./rooms.mjs`, which is a file on this computer');

@@ -9,45 +9,49 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cypress:
-    name: cypress (${{ matrix.version }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { version: 16.7.0, browser: chrome }
-          - { version: 15.21.2, browser: chrome }
-          - { version: 13.17.0, browser: 131.0.6778.264 }
-    defaults:
-      run:
-        working-directory: compat/cypress/conformance
+    name: cypress on a Mac
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --locked -p everytest -p everytest-chromium
       - run: |
-          npm pkg set dependencies.cypress=${{ matrix.version }}
-          ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
+          npm pkg set dependencies.cypress=16.7.0
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
-          ${{ !startsWith(matrix.version, '13') }} || node older.mjs
-      - if: matrix.browser != 'chrome'
-        run: |
-          curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
-          unzip -q chrome.zip
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-        working-directory: ${{ runner.temp }}
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+        working-directory: compat/cypress/conformance
       - run: |
-          PART=getby timeout 240 xvfb-run -a node run.mjs "$RUNNER_TEMP/probe-1.json" cypress/e2e/queue.cy.js,cypress/e2e/upcoming.cy.js || true
-          pkill -f Cypress || true
-          PART=getby timeout 100 xvfb-run -a node run.mjs "$RUNNER_TEMP/probe-2.json" cypress/e2e/waits.cy.js || true
+          code=0
+          for part in tests getby components; do
+            mkdir -p "$RUNNER_TEMP/$part"; echo "== $part"
+            PART=$part OUTPUT="$RUNNER_TEMP/$part" node compare.mjs "$GITHUB_WORKSPACE/target/debug/everytest" 2>&1 | tee "$RUNNER_TEMP/$part/compare.txt" | tail -60 || code=1
+          done
+          exit $code
+        shell: bash -o pipefail {0}
+        working-directory: compat/cypress/conformance
         env:
-          BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          EVERYTEST_CHROMIUM: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+      - if: always()
+        run: node carry.mjs "$GITHUB_WORKSPACE/target/debug/everytest" 2>&1 | tee "$RUNNER_TEMP/components/carry.txt"
+        shell: bash -o pipefail {0}
+        working-directory: compat/cypress/conformance
+        env:
+          EVERYTEST_CHROMIUM: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: cypress-${{ matrix.version }}
-          path: ${{ runner.temp }}/probe-*.json
+          name: cypress-mac
+          path: |
+            ${{ runner.temp }}/tests
+            ${{ runner.temp }}/getby
+            ${{ runner.temp }}/components
           retention-days: 5

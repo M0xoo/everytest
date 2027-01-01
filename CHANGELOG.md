@@ -46,6 +46,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   an agent tries steps with a component that stays.
 - The reporter of a Cypress project, its own or one from npm, hears of each test what it hears in Cypress.
 - Plugins that listen to Cypress's command log get page loads, requests, sessions and the details of each command, as in Cypress.
+- Cypress plugins with commands that ask again themselves run, as `cypress-xpath` and `cypress-pipe` do. A command or a `then` of a
+  Cypress project may return a promise next to `cy` commands.
 - In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
   and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
@@ -55,8 +57,14 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   to begin.
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
+- Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
+  minute.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server.
+- A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
+- Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
+  somebody takes them.
+- `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
@@ -91,6 +99,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `SHOP_PASSWORD` or `API_TOKEN`.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. Reporters of your own run through your project's Playwright.
+- `--ui` opens the project in Studio.
+- `--debug` and `PWDEBUG=1` stop before each step until you go on, and `page.pause()` stops there.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - `everytest fix` has an agent of your choice repair a failed test in a copy of the project, and proves the repair. A plugin starts the

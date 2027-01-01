@@ -1,163 +1,65 @@
 {
-  "draft": true,
-  "machines": {
-    "linux": "GitHub Actions, Ubuntu 24.04, 4 processors",
-    "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
-    "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
-    "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6"
-  },
+  "draft": false,
+  "machines": { "mac": "GitHub Actions, macOS 15, Apple chip" },
   "results": [
-    {
-      "id": "web", "place": "kinds", "kind": "Web, 8 flows", "mode": "first", "race": "Web, 8 flows",
-      "tests": "8 web flows", "about": "Maestro’s own flows, on local pages",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "e416a86",
-      "machine": "linux", "date": "2026-12-28", "run": 52394284383, "same": [8, 8],
-      "total": { "tool": { "rounds": 10, "median": 34.88, "low": 34.09, "high": 35.24 }, "everytest": { "rounds": 10, "median": 5.73, "low": 5.6, "high": 5.77 } },
-      "effect": null, "app": null,
-      "parts": [
-        ["Tap by CSS selector", 3.665, 0.655], ["Date input", 3.174, 0.514], ["Flutter", 2.624, 0.344], ["Iframe, other origin", 4.892, 0.7],
-        ["Iframe, same origin", 7.665, 1.056], ["Screenshot", 2.303, 1.127], ["Page changes", 2.591, 0.415], ["Text area", 4.759, 0.849]
-      ]
-    },
-    {
-      "id": "shop", "place": "table",
-      "tests": "7 web flows", "about": "Maestro’s own flows, on a public shop",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "e416a86",
-      "machine": "linux", "date": "2026-12-28", "run": 52394284383, "same": [7, 7],
-      "total": { "tool": { "rounds": 10, "median": 97.22, "low": 95.93, "high": 97.89 }, "everytest": { "rounds": 10, "median": 11.835, "low": 11.76, "high": 11.9 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "todo-one", "place": "kinds", "kind": "Web, one test", "mode": "first", "race": "Web, one test",
-      "tests": "1 web test", "about": "One test of a small to-do app",
-      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
-      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [1, 1],
-      "total": { "tool": { "rounds": 9, "median": 1.36, "low": 1.33, "high": 1.43 }, "everytest": { "rounds": 9, "median": 0.27, "low": 0.25, "high": 0.33 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "todo-one-next", "place": "kinds", "kind": "Web, one test", "mode": "next",
-      "tests": "1 web test, next run", "about": "One test of a small to-do app, with EveryTest’s session ready",
-      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
-      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [1, 1],
-      "total": { "tool": { "rounds": 9, "median": 1.36, "low": 1.33, "high": 1.43 }, "everytest": { "rounds": 9, "median": 0.09, "low": 0.09, "high": 0.1 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "todo-24", "place": "kinds", "kind": "Web, 24 tests", "mode": "first",
-      "tests": "24 web tests", "about": "The tests of a small to-do app, one after the other",
-      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
-      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
-      "total": { "tool": { "rounds": 9, "median": 6.17, "low": 6.08, "high": 6.27 }, "everytest": { "rounds": 9, "median": 3.48, "low": 3.41, "high": 3.54 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "todo-24-next", "place": "kinds", "kind": "Web, 24 tests", "mode": "next",
-      "tests": "24 web tests, next run", "about": "The tests of a small to-do app, one after the other, with EveryTest’s session ready",
-      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
-      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
-      "total": { "tool": { "rounds": 9, "median": 6.17, "low": 6.08, "high": 6.27 }, "everytest": { "rounds": 9, "median": 3.08, "low": 3.0, "high": 3.16 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "todo-24-four", "place": "table",
-      "tests": "24 web tests, 4 at a time", "about": "The tests of a small to-do app",
-      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
-      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
-      "total": { "tool": { "rounds": 9, "median": 4.99, "low": 4.92, "high": 5.49 }, "everytest": { "rounds": 9, "median": 2.36, "low": 2.34, "high": 2.4 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "android", "place": "kinds", "kind": "Android, 2 flows", "mode": "first", "race": "Android, 2 flows",
-      "tests": "2 Android flows", "about": "Maestro’s own flows for the Wikipedia app",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
-      "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
-      "total": { "tool": { "rounds": 1, "median": 48.37 }, "everytest": { "rounds": 1, "median": 21.02 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "android-each", "place": "table",
-      "tests": "2 Android flows, a start for each", "about": "The Wikipedia app. Maestro is quicker when it starts once for all flows, so that is what we compare with above.",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
-      "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
-      "total": { "tool": { "rounds": 1, "median": 55.99 }, "everytest": { "rounds": 1, "median": 21.11 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "iphone", "place": "kinds", "kind": "iPhone, 2 flows", "mode": "first", "race": "iPhone, 2 flows",
-      "tests": "2 iPhone flows", "about": "Maestro’s own flows for the Wikipedia app",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "8ae7fd7",
-      "machine": "iphone", "date": "2026-12-31", "run": 53037815681, "same": [2, 2],
-      "total": { "tool": { "rounds": 10, "median": 183.61, "low": 157.43, "high": 204.55 }, "everytest": { "rounds": 10, "median": 56.75, "low": 50.73, "high": 70.05 } },
-      "effect": true, "app": null
-    },
-    {
-      "id": "iphone-each", "place": "table",
-      "tests": "2 iPhone flows, a start for each", "about": "The Wikipedia app",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "8ae7fd7",
-      "machine": "iphone", "date": "2026-12-31", "run": 53037815681, "same": [2, 2],
-      "total": { "tool": { "rounds": 10, "median": 219.51, "low": 203.01, "high": 274.18 }, "everytest": { "rounds": 10, "median": 59.65, "low": 52.16, "high": 74.15 } },
-      "effect": true, "app": null
-    },
-    {
-      "id": "iphone-17", "place": "table",
-      "tests": "17 iPhone flows. Not faster: apps, settings of the phone. Left out: 3 that Maestro fails", "about": "Flows of our own",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "8ae7fd7",
-      "machine": "iphone", "date": "2026-12-31", "run": 53037815681, "same": [17, 17],
-      "total": { "tool": { "rounds": 10, "median": 358.78, "low": 292.75, "high": 458.97 }, "everytest": { "rounds": 10, "median": 202.77, "low": 196.26, "high": 241.5 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "bulletproof-react", "place": "projects",
-      "tests": "bulletproof-react", "about": "3 tests of a React app",
-      "tool": "Playwright", "versions": { "tool": "1.59.1", "everytest": "0.0.1" }, "commit": "2c397ae",
-      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [3, 3], "planted": [2, 2],
-      "total": { "tool": { "rounds": 3, "median": 27.45, "low": 26.21, "high": 27.77 }, "everytest": { "rounds": 3, "median": 19.35, "low": 18.52, "high": 19.5 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "quill", "place": "projects", "race": "quill, 29 tests",
-      "tests": "quill", "about": "29 tests of a text editor",
-      "tool": "Playwright", "versions": { "tool": "1.54.1", "everytest": "0.0.1" }, "commit": "2c397ae",
-      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [29, 29], "planted": [4, 4],
-      "total": { "tool": { "rounds": 3, "median": 19.91, "low": 19.84, "high": 20.04 }, "everytest": { "rounds": 3, "median": 22.04, "low": 21.76, "high": 22.06 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "epic-stack", "place": "projects",
-      "tests": "epic-stack", "about": "26 tests of a full web app, with login, uploads and a database",
-      "tool": "Playwright", "versions": { "tool": "1.58.1", "everytest": "0.0.1" }, "commit": "2c397ae",
-      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [26, 26], "planted": [5, 5],
-      "total": { "tool": { "rounds": 3, "median": 23.86, "low": 23.56, "high": 27.05 }, "everytest": { "rounds": 3, "median": 64.39, "low": 63.48, "high": 65.35 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "tiptap", "place": "projects",
-      "tests": "tiptap", "about": "722 tests of a text editor. Three of them failed in one round each with Playwright, and passed in its other rounds.",
-      "tool": "Playwright", "versions": { "tool": "1.62.1", "everytest": "0.0.1" }, "commit": "2c397ae",
-      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [719, 722], "planted": [17, 17],
-      "total": { "tool": { "rounds": 3, "median": 397.17, "low": 396.62, "high": 402.08 }, "everytest": { "rounds": 3, "median": 377.4, "low": 374.17, "high": 377.44 } },
-      "effect": null, "app": null
-    },
-    {
-      "id": "never", "place": "close", "scope": "without starting and ending",
-      "tests": "Waiting for something that never comes", "about": "One web flow that looks for a text that is not there. It has to fail, and does in both. Most of the time is the wait before they give up.",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
-      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [1, 1],
-      "total": { "tool": { "rounds": 1, "median": 18.365 }, "everytest": { "rounds": 1, "median": 17.004 } },
-      "effect": null, "app": null
-    }
+    { "board": "web-todomvc-long-playwright-first-1", "place": "kinds", "race": "Web, 204 tests", "kind": "Web, 204 tests", "tests": "204 web tests", "about": "The tests of a small to-do app, one after the other", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright" },
+    { "board": "web-graphiql-cypress-first-1", "place": "projects", "race": "GraphiQL, 120 tests", "tests": "GraphiQL", "about": "120 tests of an editor for queries, as the project has them", "command": "node compat/cypress/real/run.mjs editor PROJECT target/release/everytest OUT 5" },
+    { "board": "web-todomvc-in-a-whole-chrome-long-cypress-first-1", "place": "kinds", "kind": "Web, 204 tests in a whole Chrome", "tests": "204 web tests, whole Chrome", "about": "The same to-do app. Cypress can’t use the smaller browser of the tests above, so both start a whole Chrome", "command": "node bench/measure.mjs web-chrome-long target/release/everytest --rounds 5 --tools cypress" },
+    { "board": "web-todomvc-in-a-whole-chrome-long-cypress-next-1", "place": "kinds", "kind": "Web, 204 tests in a whole Chrome", "tests": "204 web tests, whole Chrome, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs web-chrome-long target/release/everytest --rounds 5 --tools cypress" },
+    { "board": "web-todomvc-in-a-whole-chrome-cypress-failure-1", "place": "kinds", "kind": "Web, 204 tests in a whole Chrome", "tests": "1 web test, whole Chrome, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs web-chrome target/release/everytest --rounds 5 --tools cypress" },
+    { "board": "android-android-settings-long-appium-first-1", "place": "kinds", "race": "Android, 200 tests", "kind": "Android, 200 tests", "tests": "200 Android tests", "about": "Tests of the phone’s own Settings app, in an emulator", "command": "node bench/measure.mjs android-long target/release/everytest --rounds 5 --tools appium" },
+    { "board": "iphone", "place": "kinds", "race": "iPhone, 2 flows", "kind": "iPhone, 2 flows", "tests": "2 iPhone flows", "about": "Maestro’s own flows for the Wikipedia app, in a simulator", "command": "python3 compat/maestro/measure.py ios --device PHONE --app Wikipedia.app --workspaces MAESTRO/e2e/workspaces --maestro PATH --everytest target/release/everytest --rounds 10" },
+    { "board": "terminal-programs-on-a-screen-long-tui-test-first-1", "place": "kinds", "race": "Terminal, 200 tests", "kind": "Terminal programs, 200 tests", "tests": "200 terminal tests", "about": "Tests of full-screen terminal programs", "command": "node bench/measure.mjs terminal-long target/release/everytest --rounds 5 --tools tui-test" },
+    { "board": "web-todomvc-long-puppeteer-first-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "204 web tests", "about": "The tests of a small to-do app, one after the other", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools puppeteer" },
+    { "board": "web-todomvc-long-selenium-first-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "204 web tests", "about": "The tests of a small to-do app, one after the other", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 7 --tools selenium" },
+    { "board": "web-todomvc-long-webdriverio-first-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "204 web tests", "about": "The tests of a small to-do app, one after the other", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 7 --tools webdriverio" },
+    { "board": "web-todomvc-long-playwright-next-1", "place": "kinds", "mode": "next", "kind": "Web, 204 tests", "tests": "204 web tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright" },
+    { "board": "web-todomvc-long-puppeteer-next-1", "place": "kinds", "mode": "next", "kind": "Web, 204 tests", "tests": "204 web tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools puppeteer" },
+    { "board": "web-todomvc-long-selenium-next-1", "place": "kinds", "mode": "next", "kind": "Web, 204 tests", "tests": "204 web tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 7 --tools selenium" },
+    { "board": "web-todomvc-long-webdriverio-next-1", "place": "kinds", "mode": "next", "kind": "Web, 204 tests", "tests": "204 web tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 7 --tools webdriverio" },
+    { "board": "web-todomvc-playwright-failure-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "1 web test, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs web target/release/everytest --rounds 10 --tools playwright" },
+    { "board": "web-todomvc-puppeteer-failure-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "1 web test, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs web target/release/everytest --rounds 5 --tools puppeteer" },
+    { "board": "web-todomvc-selenium-failure-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "1 web test, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs web target/release/everytest --rounds 5 --tools selenium" },
+    { "board": "web-todomvc-webdriverio-failure-1", "place": "kinds", "kind": "Web, 204 tests", "tests": "1 web test, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs web target/release/everytest --rounds 5 --tools webdriverio" },
+    { "board": "web-todomvc-long-playwright-first-4", "place": "table", "tests": "204 web tests, 4 at once", "about": "The same tests, four at once", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright" },
+    { "board": "web-todomvc-long-puppeteer-first-4", "place": "table", "tests": "204 web tests, 4 at once", "about": "The same tests, four at once", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools puppeteer" },
+    { "board": "web-todomvc-long-selenium-first-4", "place": "table", "tests": "204 web tests, 4 at once", "about": "The same tests, four at once", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 7 --tools selenium" },
+    { "board": "web-todomvc-long-webdriverio-first-4", "place": "table", "tests": "204 web tests, 4 at once", "about": "The same tests, four at once", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 7 --tools webdriverio" },
+    { "board": "web-todomvc-long-playwright-first-1-windows", "place": "table", "tests": "204 web tests, on Windows", "about": "The tests of a small to-do app, one after the other", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright" },
+    { "board": "web-todomvc-long-playwright-first-4-windows", "place": "table", "tests": "204 web tests, 4 at once, on Windows", "about": "The same tests, four at once", "command": "node bench/measure.mjs web-long target/release/everytest --rounds 5 --tools playwright" },
+    { "board": "android-android-settings-appium-failure-1", "place": "kinds", "kind": "Android, 200 tests", "tests": "1 Android test, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs android target/release/everytest --rounds 7 --tools appium" },
+    { "board": "iphone-each", "place": "table", "tests": "2 iPhone flows, a start for each", "about": "The same flows, with Maestro started for each", "command": "python3 compat/maestro/measure.py ios --device PHONE --app Wikipedia.app --workspaces MAESTRO/e2e/workspaces --maestro PATH --everytest target/release/everytest --rounds 10" },
+    { "board": "terminal-programs-on-a-screen-long-tui-test-next-1", "place": "kinds", "kind": "Terminal programs, 200 tests", "tests": "200 terminal tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs terminal-long target/release/everytest --rounds 5 --tools tui-test" },
+    { "board": "terminal-programs-on-a-screen-tui-test-failure-1", "place": "kinds", "kind": "Terminal programs, 200 tests", "tests": "1 terminal test, after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs terminal target/release/everytest --rounds 5 --tools tui-test" },
+    { "board": "terminal-commands-long-bats-first-1", "place": "kinds", "kind": "Commands, 200 tests", "tests": "Commands, 200 tests", "about": "Tests that run a command and read what it prints", "command": "node bench/measure.mjs commands-long target/release/everytest --rounds 5 --tools bats" },
+    { "board": "terminal-commands-long-bats-next-1", "place": "kinds", "kind": "Commands, 200 tests", "tests": "Commands, 200 tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs commands-long target/release/everytest --rounds 5 --tools bats" },
+    { "board": "terminal-commands-bats-failure-1", "place": "kinds", "kind": "Commands, 200 tests", "tests": "Commands, 1 test after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs commands target/release/everytest --rounds 5 --tools bats" },
+    { "board": "database-sqlite-long-vitest-first-1", "place": "kinds", "kind": "Database, 200 tests", "tests": "Database, 200 tests", "about": "Tests of a database in memory", "command": "node bench/measure.mjs database-long target/release/everytest --rounds 5 --tools vitest" },
+    { "board": "database-sqlite-long-vitest-next-1", "place": "kinds", "kind": "Database, 200 tests", "tests": "Database, 200 tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs database-long target/release/everytest --rounds 5 --tools vitest" },
+    { "board": "database-sqlite-vitest-failure-1", "place": "kinds", "kind": "Database, 200 tests", "tests": "Database, 1 test after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs database target/release/everytest --rounds 5 --tools vitest" },
+    { "board": "api-todos-over-http-long-playwright-first-1", "place": "kinds", "kind": "API, 200 tests", "tests": "API, 200 tests", "about": "Tests that send requests to a small server", "command": "node bench/measure.mjs api-long target/release/everytest --rounds 7 --tools playwright" },
+    { "board": "api-todos-over-http-long-playwright-next-1", "place": "kinds", "kind": "API, 200 tests", "tests": "API, 200 tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs api-long target/release/everytest --rounds 7 --tools playwright" },
+    { "board": "api-todos-over-http-playwright-failure-1", "place": "kinds", "kind": "API, 200 tests", "tests": "API, 1 test after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs api target/release/everytest --rounds 7 --tools playwright" },
+    { "board": "api-todos-over-http-long-newman-first-1", "place": "kinds", "kind": "API, 200 tests", "tests": "API, 200 tests", "about": "Tests that send requests to a small server", "command": "node bench/measure.mjs api-long target/release/everytest --rounds 7 --tools newman" },
+    { "board": "api-todos-over-http-long-newman-next-1", "place": "kinds", "kind": "API, 200 tests", "tests": "API, 200 tests, next run", "about": "The same tests, with EveryTest’s session ready", "command": "node bench/measure.mjs api-long target/release/everytest --rounds 7 --tools newman" },
+    { "board": "api-todos-over-http-newman-failure-1", "place": "kinds", "kind": "API, 200 tests", "tests": "API, 1 test after a failure", "about": "One test that failed, was repaired and runs again", "command": "node bench/measure.mjs api target/release/everytest --rounds 7 --tools newman" },
+    { "board": "api-todos-over-http-long-hurl-first-1", "place": "close", "tests": "API, 200 tests", "about": "The same requests, written for Hurl, a small program that only sends requests", "command": "node bench/measure.mjs api-long target/release/everytest --rounds 5 --tools hurl" },
+    { "board": "api-todos-over-http-long-hurl-first-4", "place": "close", "tests": "API, 200 tests, 4 at once", "about": "The same requests, four files at once. Hurl gains from it, and we don’t", "command": "node bench/measure.mjs api-long target/release/everytest --rounds 5 --tools hurl" },
+    { "id": "epic-stack-built", "place": "projects", "mode": "first", "tests": "epic-stack", "about": "26 tests of an open source web app: signing in, notes, pictures, passkeys", "effect": true, "app": null, "tool": "Playwright", "how": "one worker, each tool starts the app’s server itself", "versions": {"tool": "1.58.1", "everytest": "0.0.1"}, "commit": "81fca1c", "machine": "linux", "date": "2026-12-30", "run": 52800112629, "command": "everytest check --no-session --retries=0 --workers=1 --reporter=json", "same": [26, 26], "total": {"tool": {"rounds": 10, "median": 32.2, "low": 31.9, "high": 35.3}, "everytest": {"rounds": 10, "median": 23.7, "low": 23.3, "high": 24.4}} },
+    { "board": "quill", "place": "projects", "tests": "quill", "about": "29 tests of a text editor", "command": "everytest check --retries 0 --reporter json" },
+    { "id": "windows-actions", "race": "Windows app, 22 tests", "place": "kinds", "kind": "Windows app, 22 tests", "mode": "first", "tests": "22 tests of a Windows app", "about": "Each does one thing to a small app for notes", "effect": true, "app": null, "tool": "WinAppDriver", "how": "asked directly, without Appium", "versions": { "tool": "1.2.2009.02003", "everytest": "0.0.1" }, "commit": "a6f8396", "machine": "windows", "date": "2027-01-01", "run": 53141934880, "command": "python3 bench/desktop/rounds.py 10 OUT EVERYTEST RIVAL", "same": [22,22], "total": { "tool": { "rounds": 10, "median": 37, "low": 36.45, "high": 37.34 }, "everytest": { "rounds": 10, "median": 6.77, "low": 6.58, "high": 6.97 } } },
+    { "id": "windows-pass", "place": "table", "tests": "4 tests of a Windows app", "about": "Whole tasks in the same app", "effect": true, "app": null, "tool": "WinAppDriver", "how": "asked directly, without Appium", "versions": { "tool": "1.2.2009.02003", "everytest": "0.0.1" }, "commit": "a6f8396", "machine": "windows", "date": "2027-01-01", "run": 53141934880, "command": "python3 bench/desktop/rounds.py 10 OUT EVERYTEST RIVAL", "same": [4,4], "total": { "tool": { "rounds": 10, "median": 4.53, "low": 4.43, "high": 4.6 }, "everytest": { "rounds": 10, "median": 1.44, "low": 1.42, "high": 1.46 } } },
+    { "id": "windows-lists", "place": "table", "tests": "2 tests with lists of 100 rows, Windows app", "about": "Long lists in the same app", "effect": true, "app": null, "tool": "WinAppDriver", "how": "asked directly, without Appium", "versions": { "tool": "1.2.2009.02003", "everytest": "0.0.1" }, "commit": "a6f8396", "machine": "windows", "date": "2027-01-01", "run": 53141934880, "command": "python3 bench/desktop/rounds.py 10 OUT EVERYTEST RIVAL", "same": [2,2], "total": { "tool": { "rounds": 10, "median": 31.4, "low": 31.02, "high": 32.24 }, "everytest": { "rounds": 10, "median": 3.52, "low": 3.41, "high": 4.36 } } },
+    { "board": "electron-electron-example-app-playwright-first-1", "place": "kinds", "kind": "Electron, 8 tests", "tests": "8 tests of an Electron app", "about": "A small app for tasks, started anew for every test", "command": "node compat/playwright/electron/compare.mjs $PWD/target/release/everytest 20" },
+    { "board": "electron-electron-example-app-playwright-first-1-mac", "place": "table", "tests": "8 tests of an Electron app, on a Mac", "about": "The same tests on macOS", "command": "node compat/playwright/electron/compare.mjs $PWD/target/release/everytest 20" },
+    { "id": "mac-actions", "race": "Mac app, 20 tests", "place": "kinds", "kind": "Mac app, 20 tests", "mode": "first", "tests": "20 tests of a Mac app", "about": "Each does one thing to a small app for notes", "effect": true, "app": null, "tool": "Appium", "how": "Mac2 driver 5.7.1, one session for all tests, already started", "versions": { "tool": "4.2.0", "everytest": "0.0.1" }, "commit": "fea4dc7", "machine": "mac", "date": "2027-01-01", "run": 53135350772, "command": "python3 bench/desktop/rounds.py 5 OUT EVERYTEST RIVAL", "same": [20,20], "total": { "tool": { "rounds": 5, "median": 112.58, "low": 99.56, "high": 117.05 }, "everytest": { "rounds": 5, "median": 39.42, "low": 33.42, "high": 39.85 } } },
+    { "id": "mac-pass", "place": "table", "tests": "4 tests of a Mac app", "about": "Whole tasks in the same app", "effect": true, "app": null, "tool": "Appium", "how": "Mac2 driver 5.7.1, one session for all tests, already started", "versions": { "tool": "4.2.0", "everytest": "0.0.1" }, "commit": "fea4dc7", "machine": "mac", "date": "2027-01-01", "run": 53135350772, "command": "python3 bench/desktop/rounds.py 10 OUT EVERYTEST RIVAL", "same": [4,4], "total": { "tool": { "rounds": 10, "median": 15.87, "low": 15.64, "high": 16.53 }, "everytest": { "rounds": 10, "median": 3.25, "low": 2.9, "high": 3.66 } } },
+    { "id": "graphiql-shared", "place": "table", "tests": "GraphiQL, in a random order", "about": "The same 120 tests, on another machine", "tool": "Cypress", "versions": { "tool": "16.4.0", "everytest": "0.0.1" }, "how": "as the project sets it", "commit": "9cab328", "machine": "linux", "date": "2026-12-31", "run": 52962479046, "same": [120,120], "effect": true, "app": null, "command": "node compat/cypress/real/run.mjs editor PROJECT target/release/everytest OUT 5", "total": { "tool": { "rounds": 5, "median": 108.1, "low": 107.3, "high": 128.1 } }, "shared": { "same": [120,120], "orders": 5, "effect": true, "everytest": { "rounds": 5, "median": 64.1, "low": 63.9, "high": 64.5 } } }
   ],
-  "missing": [
-    ["Cypress", "not measured yet"],
-    ["Selenium", "not measured yet"],
-    ["WebdriverIO", "not measured yet"],
-    ["Puppeteer", "not measured yet"],
-    ["Appium", "not measured yet"]
-  ],
+  "missing": [],
   "runs": {
     "read": "2026-12-28",
-    "tools": ["EveryTest", "Playwright", "Maestro", "Cypress", "Appium"],
+    "tools": ["EveryTest","Playwright","Maestro","Cypress","Appium"],
     "rows": [
       ["Web pages in Chromium", "yes", "yes", "trial", "yes", "yes"],
       ["Web pages in Firefox", "no", "yes", "no", "yes", "yes"],
@@ -166,9 +68,9 @@
       ["iPhone apps, in a simulator", "yes", "no", "yes", "no", "yes"],
       ["iPhone apps, on a real iPhone", "no", "no", "no", "no", "yes"],
       ["Mac apps", "yes", "no", "no", "no", "yes"],
-      ["Windows and Linux apps", "no", "no", "no", "no", "yes"],
+      ["Windows and Linux apps", "yes", "no", "no", "no", "yes"],
       ["Terminal programs", "yes", "no", "no", "no", "no"],
-      ["Runs on a Windows computer", "no", "yes", "yes", "yes", "yes"],
+      ["Runs on a Windows computer", "yes", "yes", "yes", "yes", "yes"],
       ["Installs from a package", "no", "yes", "yes", "yes", "yes"]
     ]
   }

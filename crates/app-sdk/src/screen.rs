@@ -53,6 +53,8 @@ pub struct Element {
     pub placeholder: String,
     pub id: String,
     pub area: Area,
+    /// Where all of it is, if `area` is only the part in sight.
+    pub whole: Option<Area>,
     pub is_visible: bool,
     pub is_enabled: bool,
     pub is_checked: Option<bool>,

@@ -33,6 +33,8 @@ pub struct Limits {
     pub machines: Option<usize>,
     /// How many minutes one run may take.
     pub longest: u32,
+    /// How often a key may read in a minute.
+    pub requests: u32,
     /// For all accounts in a month, in dollars.
     pub budget: Option<f64>,
     /// Gets a message when most of the budget is used, and when all is.
@@ -41,7 +43,16 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { minutes: None, start_minutes: None, runs: None, machines: None, longest: 60, budget: None, tell: None }
+        Self {
+            minutes: None,
+            start_minutes: None,
+            runs: None,
+            machines: None,
+            longest: 60,
+            requests: 600,
+            budget: None,
+            tell: None,
+        }
     }
 }
 
@@ -212,6 +223,9 @@ pub struct Going {
     /// The most that it can cost.
     pub most: u64,
     pub is_on: bool,
+    /// What it is waited for, if its plugin says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// How often it did not start.
     pub failed: u32,
     /// Until when somebody else looks after it, in milliseconds since 1970. Whoever does may stop at any moment.

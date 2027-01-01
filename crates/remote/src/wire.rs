@@ -2,7 +2,7 @@
 
 use std::{io, path::PathBuf};
 
-use everytest_engine::Options;
+use everytest_engine::{Options, parts::Line};
 use everytest_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -97,6 +97,12 @@ pub enum Order {
         /// Who gets to know what happens in it, also when nobody here follows it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tells: Option<Tells>,
+    },
+    /// Adds to the list of what a run does, unless these lines came before. The first of them has the number `from`.
+    Tests {
+        run: String,
+        from: usize,
+        lines: Vec<Line>,
     },
     /// Tells about a run that was started.
     Follow {

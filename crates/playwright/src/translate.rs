@@ -5,6 +5,7 @@ use everytest_language::{
     MethodKind, Module, Name, Parameter, Pattern, Position, SYMBOL, Stmt, StmtKind, Unary,
 };
 use oxc_ast::ast;
+use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
@@ -46,10 +47,15 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
         used: HashSet::new(),
         is_for_page: false,
         variables: Vec::new(),
+        referred: Vec::new(),
+        fixed: HashSet::new(),
+        assigned: HashSet::new(),
+        private: 0,
     };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
     translator.declare_variables(&[], &mut module.body);
+    translator.keep_constants(program);
     // An import that is only used as a type is none at all.
     module.imports.append(&mut translator.imports);
     module.imports.retain(|import| translator.used.contains(&import.local));
@@ -73,6 +79,14 @@ struct Translator<'s> {
     out: Translation,
     /// Names something refers to as a value.
     used: HashSet<Name>,
+    /// The same, one for each time.
+    referred: Vec<Name>,
+    /// Names something declares with `const` or `using`.
+    fixed: HashSet<Name>,
+    /// Names something assigns to.
+    assigned: HashSet<Name>,
+    /// How many classes with private members the code is in.
+    private: usize,
     /// The function that is being translated uses something only a page has.
     is_for_page: bool,
     /// What the function that is being translated declares with `var`.
@@ -187,10 +201,26 @@ impl Translator<'_> {
     fn refer(&mut self, name: &str, span: Span) -> Name {
         self.is_for_page |= OF_PAGES.contains(&name) && !self.out.declared.contains(name);
         let name = Name::from(name);
+        self.referred.push(Arc::clone(&name));
         if self.used.insert(Arc::clone(&name)) {
             self.out.globals.push((Arc::clone(&name), self.at(span)));
         }
         name
+    }
+
+    /// Leaves it to Node to refuse a new value for a constant.
+    fn keep_constants(&mut self, program: &ast::Program) {
+        if self.fixed.is_disjoint(&self.assigned) {
+            return;
+        }
+        // The names alone do not say whether it is the same variable.
+        let known = SemanticBuilder::new().with_build_nodes(true).build(program).semantic;
+        let scoping = known.scoping();
+        for symbol in scoping.symbol_ids().filter(|symbol| scoping.symbol_flags(*symbol).is_const_variable()) {
+            for reference in scoping.get_resolved_references(symbol).filter(|reference| reference.is_write()) {
+                self.obstacle(known.reference_span(reference), "a new value for a constant");
+            }
+        }
     }
 
     // --- statements ---
@@ -443,7 +473,12 @@ impl Translator<'_> {
     fn counting_loop(&mut self, statement: &ast::ForStatement, at: Position, out: &mut Block) {
         let mut block = Block::new();
         match &statement.init {
-            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => self.variables(declaration, &mut block),
+            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => {
+                if declaration.kind.is_using() {
+                    self.obstacle(declaration.span, "`using` in the head of a loop");
+                }
+                self.variables(declaration, &mut block);
+            }
             Some(other) => {
                 let value = other.as_expression().map(|value| self.expression(value));
                 block.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(value) }));
@@ -464,6 +499,10 @@ impl Translator<'_> {
         let value = Expr { at, kind: ExprKind::Name(Arc::clone(&item)) };
         let kind = if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
             let pattern = self.pattern(&declaration.declarations[0].id);
+            self.fix(declaration.kind, &pattern);
+            if declaration.kind.is_using() {
+                self.obstacle(declaration.span, "`using` in the head of a loop");
+            }
             if !declaration.kind.is_var() {
                 return (pattern, self.body(body));
             }
@@ -528,6 +567,7 @@ impl Translator<'_> {
         for variable in &declaration.declarations {
             let at = self.at(variable.span);
             let pattern = self.pattern(&variable.id);
+            self.fix(declaration.kind, &pattern);
             let value = variable.init.as_ref().map(|value| self.expression(value));
             if !declaration.kind.is_var() {
                 out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
@@ -535,6 +575,14 @@ impl Translator<'_> {
             }
             self.keep_variables(&pattern, variable.id.span());
             out.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(Expr { at, kind: assign(pattern, at, value) }) }));
+        }
+    }
+
+    fn fix(&mut self, kind: ast::VariableDeclarationKind, pattern: &Pattern) {
+        if kind.is_const() || kind.is_using() {
+            let mut found = Vec::new();
+            names(pattern, &mut found);
+            self.fixed.extend(found);
         }
     }
 
@@ -653,11 +701,15 @@ impl Translator<'_> {
         let items = parameters
             .items
             .iter()
-            .map(|item| {
-                let parameter = Parameter {
-                    pattern: self.pattern(&item.pattern),
-                    default: item.initializer.as_ref().map(|value| self.expression(value)),
-                };
+            .enumerate()
+            .map(|(at, item)| {
+                let known = self.referred.len();
+                let default = item.initializer.as_ref().map(|value| self.expression(value));
+                let mut later = parameters.items[at..].iter().flat_map(|item| item.pattern.get_binding_identifiers());
+                if later.any(|id| self.referred[known..].iter().any(|name| **name == *id.name)) {
+                    self.obstacle(item.span, "a default that names a parameter which is not there yet");
+                }
+                let parameter = Parameter { pattern: self.pattern(&item.pattern), default };
                 if (item.accessibility.is_some() || item.readonly)
                     && let Pattern::Name(name) = &parameter.pattern
                 {
@@ -682,6 +734,12 @@ impl Translator<'_> {
         let decorators = self.decorators(&class.decorators);
         let extends = class.heritage.as_ref().map(|heritage| self.expression(&heritage.expression));
         let mut translated = Class { name, decorators, extends, constructor: None, fields: Vec::new(), methods: Vec::new() };
+        let is_private =
+            class.body.body.iter().any(|element| element.property_key().is_some_and(ast::PropertyKey::is_private_identifier));
+        if is_private && self.private > 0 {
+            self.obstacle(class.span, "private members of a class in a class that has some");
+        }
+        self.private += usize::from(is_private);
         for element in &class.body.body {
             match element {
                 ast::ClassElement::MethodDefinition(method) => {
@@ -691,6 +749,12 @@ impl Translator<'_> {
                     };
                     let name = self.declare(&name);
                     let Some(function) = self.function(&method.value) else { continue };
+                    if method.kind == ast::MethodDefinitionKind::Constructor
+                        && class.heritage.is_some()
+                        && !method.span.source_text(self.lines.source).contains("super(")
+                    {
+                        self.obstacle(method.span, "a constructor without super()");
+                    }
                     let decorators = self.decorators(&method.decorators);
                     let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
                     match method.kind {
@@ -723,6 +787,7 @@ impl Translator<'_> {
                 other => drop(self.obstacle(other.span(), "this part of a class")),
             }
         }
+        self.private -= usize::from(is_private);
         translated
     }
 
@@ -867,12 +932,13 @@ impl Translator<'_> {
             ])),
             ast::Expression::AssignmentExpression(assignment) => self.assignment(assignment),
             ast::Expression::UpdateExpression(update) => {
-                let operator = if update.operator == UpdateOperator::Increment { Binary::Add } else { Binary::Subtract };
+                // Adding to a text would write behind it.
+                let by = if update.operator == UpdateOperator::Increment { -1.0 } else { 1.0 };
                 match self.target(&update.argument) {
                     Some(target) => ExprKind::Update {
                         target: Box::new(target),
-                        operator,
-                        value: Box::new(Expr { at, kind: ExprKind::Number(1.0) }),
+                        operator: Binary::Subtract,
+                        value: Box::new(Expr { at, kind: ExprKind::Number(by) }),
                         answers_old: !update.prefix,
                     },
                     None => NOTHING,
@@ -1074,7 +1140,10 @@ impl Translator<'_> {
     fn target(&mut self, target: &ast::SimpleAssignmentTarget) -> Option<Expr> {
         match target {
             ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(name) => {
-                Some(Expr { at: self.at(name.span), kind: ExprKind::Name(self.refer(&name.name, name.span)) })
+                let at = self.at(name.span);
+                let name = self.refer(&name.name, name.span);
+                self.assigned.insert(Arc::clone(&name));
+                Some(Expr { at, kind: ExprKind::Name(name) })
             }
             other => match other.as_member_expression() {
                 Some(found) => Some(self.member(found)),
@@ -1103,6 +1172,7 @@ impl Translator<'_> {
                     match property {
                         ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(field) => {
                             let name = self.refer(&field.binding.name, field.binding.span);
+                            self.assigned.insert(Arc::clone(&name));
                             let expr = Expr { at: self.at(field.binding.span), kind: ExprKind::Name(Arc::clone(&name)) };
                             let default = field.init.as_ref().map(|default| self.expression(default));
                             fields.push((name, Parameter { pattern: made_up(expr, targets), default }));

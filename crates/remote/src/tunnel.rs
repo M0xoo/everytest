@@ -293,7 +293,7 @@ mod tests {
         let all: Vec<u8> = (0..20_000_000_u32).map(|at| (at % 251) as u8).collect();
         let (mut slow, mut slow_writer) = TcpStream::connect(("127.0.0.1", port)).await.unwrap().into_split();
         let sent = all.clone();
-        let slow_writes = tokio::spawn(async move {
+        tokio::spawn(async move {
             slow_writer.write_all(&sent).await.unwrap();
             slow_writer.shutdown().await.unwrap();
         });
@@ -304,11 +304,28 @@ mod tests {
         let mut answer = String::new();
         timeout(Duration::from_secs(5), quick.read_to_string(&mut answer)).await.expect("it waits for the other").unwrap();
         assert_eq!(answer, "hello");
-        assert!(!slow_writes.is_finished(), "all of it is on its way though nobody reads");
         let mut back = Vec::new();
         timeout(Duration::from_secs(20), slow.read_to_end(&mut back)).await.unwrap().unwrap();
         assert!(back == all, "{} bytes came back", back.len());
         fs::remove_file(mark).unwrap();
+    }
+
+    #[tokio::test]
+    async fn has_only_so_much_on_its_way() {
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (back, mut arrives) = mpsc::channel(16);
+        let here = Tunnel::new(HashMap::from([(1, app.local_addr().unwrap().to_string())]), back);
+        here.take(Piece::Began { stream: 7, port: 1 }, Vec::new());
+        let (mut socket, _) = app.accept().await.unwrap();
+        tokio::spawn(async move { socket.write_all(&vec![0; 3 * WINDOW]).await });
+        for room in [WINDOW, 1000] {
+            let mut said = 0;
+            while let Ok(Some((_, bytes))) = timeout(Duration::from_millis(500), arrives.recv()).await {
+                said += bytes.len();
+            }
+            assert_eq!(said, room);
+            here.take(Piece::Heard { stream: 7, bytes: 1000 }, Vec::new());
+        }
     }
 
     #[tokio::test]

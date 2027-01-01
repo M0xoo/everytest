@@ -1,5 +1,5 @@
 name: Which changes made the API tests slower
-# Sixteen builds along main since 29 December, measured in turns on one machine.
+# Every merge that touches the program in the three steps that cost the most, measured in turns on one machine.
 on:
   push:
     branches: [hurl-trial]
@@ -10,10 +10,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - { part: 1, builds: 00-540f1ad4f 01-e84bf7a1c 02-b106b8c20 03-cd100a8e3 }
-          - { part: 2, builds: 04-44b4b5445 05-d32b4952a 06-c8a12626a 07-f50487722 }
-          - { part: 3, builds: 08-43d309ba8 09-13236cc53 10-4cab3fada 11-e67611557 }
-          - { part: 4, builds: 12-23e83e66f 13-c71079e5d 14-46ef563f8 15-f40ca622c }
+          - { part: 1, builds: 00-e84bf7a1c 01-88c4baa3e 02-2602a357d 03-b34d0de8e }
+          - { part: 2, builds: 04-94ec810f7 05-5ce4dd3d6 06-5a82c1ed4 07-627b62e03 }
+          - { part: 3, builds: 08-93f56b71d 09-76083af19 10-23e83e66f 11-abdc04708 }
+          - { part: 4, builds: 12-053031cb1 13-ed111d24a 14-9f19c578a 15-144750936 }
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -34,7 +34,7 @@ jobs:
         with:
           name: part-${{ matrix.part }}
           path: ${{ runner.temp }}/builds
-          retention-days: 1
+          retention-days: 14
   measure:
     needs: build
     strategy:

@@ -58,8 +58,7 @@ const FLAGS: &[&str] = &[
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--disable-sync",
-    // On Windows a random port may be one that a closed connection still holds, and then the page does not load.
-    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding,TcpPortRandomizationWin",
+    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding",
 ];
 
 const HEADLESS_FLAGS: &[&str] = &[

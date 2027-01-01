@@ -4,7 +4,6 @@ on:
     branches: [windows-pages-trial]
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: windows-pages-trial
   cancel-in-progress: true
@@ -12,14 +11,14 @@ defaults:
   run:
     shell: bash
 jobs:
-  ports:
+  live:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
-    name: ports in use ${{ matrix.part }}
+        which: [with, without]
+    name: seen live, ${{ matrix.which }} the change
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,10 +26,18 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: programs-windows-2025
-          path: new
-          run-id: 53153924443
-          github-token: ${{ github.token }}
-      - run: bash probe3.sh
+          save-if: false
+      - if: matrix.which == 'without'
+        run: git apply -R change.patch && git status --short
+      - run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-chromium -p everytest-html -p everytest-storage -p everytest-oauth -p everytest-oidc
+      - id: units
+        if: matrix.which == 'with'
+        run: cargo test --locked -p everytest-engine --lib record
+      - if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          export PATH="$PATH:/c/Program Files/Git/usr/bin"
+          mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
+          EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs server -- --project server --grep 'seen while it goes on' --repeat-each 3

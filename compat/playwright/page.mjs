@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, pause, perform, refuse, strictApi, timeLeft } from './current.mjs';
 import { Clock } from './clock.mjs';
 import { DOWNLOADS, Download } from './downloads.mjs';
 import { Emitter } from './emitter.mjs';
@@ -568,8 +568,9 @@ export class Page extends Emitter(Documents(Finders(Object))) {
   bringToFront() {
     return apiCall('page.bringToFront()', () => this._call('bring_to_front', {}));
   }
-  /** Nobody is there to go on by hand. */
-  async pause() {}
+  pause() {
+    return pause();
+  }
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }

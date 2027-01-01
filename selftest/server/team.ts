@@ -1,6 +1,6 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { freePort } from '../project';
@@ -80,6 +80,11 @@ export async function ended(child: ChildProcess) {
   await exit;
 }
 
+/** The machines of machines.mjs have their homes elsewhere, as the way there has to be short. */
+export function removeMachines(folder: string) {
+  for (const name of readdirSync(folder)) if (name.endsWith('.home')) rmSync(readFileSync(join(folder, name), 'utf8'), { recursive: true, force: true });
+}
+
 /** Machines like those of AWS Lambda, in a folder. */
 export const lambda = (folder: string) =>
   started(['node', join(__dirname, 'lambda.mjs'), folder, new URL(process.env.SELFTEST_DYNAMODB!).origin], folder, {});
@@ -138,6 +143,7 @@ ${kept && !rest.includes('files:') ? `${kept.files}\n` : ''}${rest}`,
     async end() {
       await ended(running.process);
       await ended(service.process);
+      removeMachines(folder);
     },
   };
 }
@@ -196,12 +202,27 @@ export interface Somebody {
   ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
 }
 
+/** Signs somebody in on the pages of the server, and answers their token. */
+async function signIn(server: Server, name: string): Promise<string> {
+  const visit = (url: string, headers: Record<string, string> = {}) => fetch(url, { redirect: 'manual', headers });
+  const left = await visit(`${server.address}/v1/sign-in/stand-in?page=/`);
+  const agreed = await visit(left.headers.get('location')!, { 'x-person': name });
+  const back = await visit(agreed.headers.get('location')!, { cookie: left.headers.get('set-cookie')!.split(';')[0] });
+  return back.headers.get('set-cookie')!.match(/=([^;]+)/)![1];
+}
+
 /** Signs somebody in with the command, and goes on with their token. */
 export async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
-  const somebody = person(name);
-  const { exitCode, stderr } = await somebody.run(['login'], { EVERYTEST_SERVER: server.address });
-  expect(exitCode, stderr).toBe(0);
-  const token = somebody.token(server.address)!;
+  let token: string;
+  if (process.platform === 'win32') {
+    // There the command opens the browser of the system, and nothing can take its place.
+    token = await signIn(server, name);
+  } else {
+    const somebody = person(name);
+    const { exitCode, stderr } = await somebody.run(['login'], { EVERYTEST_SERVER: server.address });
+    expect(exitCode, stderr).toBe(0);
+    token = somebody.token(server.address)!;
+  }
   const authorization = `Bearer ${token}`;
   const ask = async (method: string, path: string, data?: object) => {
     const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });

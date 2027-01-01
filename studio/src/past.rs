@@ -11,7 +11,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::event::{EVENTS, Event, PICTURES, RUNS, Run, SOURCE, SOURCES, Shown, VERSION};
+use everytest_protocol::event::{EVENTS, Event, LOCK, PICTURES, RUNS, Run, SOURCE, SOURCES, Shown, VERSION};
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
 use crate::{model::Status, runner::News, words};
@@ -138,7 +138,7 @@ impl Folder {
         let file = File::open(self.runs.join(&id).join(EVENTS));
         let about = file.as_ref().ok().and_then(|file| file.metadata().ok());
         let changed = about.and_then(|about| Some((about.len(), about.modified().ok()?)));
-        let is_running = file.as_ref().is_ok_and(is_locked);
+        let is_running = is_running(&self.runs.join(&id));
         if let Some(known) = known
             && known.0 == changed
             && changed.is_some()
@@ -237,10 +237,12 @@ fn is_run(id: &str) -> bool {
     id.split_once('-').is_some_and(|(at, _)| at.len() == 13 && at.bytes().all(|digit| digit.is_ascii_digit()))
 }
 
-fn is_locked(file: &File) -> bool {
-    let is_free = file.try_lock_shared().is_ok();
+/// Whether someone still writes what happens in the run of this folder.
+fn is_running(folder: &Path) -> bool {
+    let Ok(lock) = File::open(folder.join(LOCK)) else { return false };
+    let is_free = lock.try_lock_shared().is_ok();
     if is_free {
-        let _ = file.unlock();
+        let _ = lock.unlock();
     }
     !is_free
 }
@@ -276,14 +278,12 @@ impl Runs for Folder {
             tell(News::Over { is_ok: problem.is_none(), said: problem.unwrap_or_default().to_owned() });
         };
         let Ok(file) = File::open(folder.join(EVENTS)) else { return over(Some("This run is not there any more.")) };
-        // Asking for the lock at the end of the file, before reading on, leaves out nothing that is written until then.
-        let lock = file.try_clone().ok();
-        let is_running = || lock.as_ref().is_some_and(is_locked);
         let mut lines = BufReader::new(file);
         let mut line = String::new();
         let mut problem = None;
         loop {
-            let goes_on = is_running();
+            // Asked before reading on, this leaves out nothing that is written until then.
+            let goes_on = is_running(&folder);
             while lines.read_line(&mut line).is_ok_and(|read| read > 0) && line.ends_with('\n') {
                 if let Ok(mut event) = serde_json::from_str(&line) {
                     if let Event::Screen { shows, .. } = &mut event

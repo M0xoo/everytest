@@ -26,7 +26,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{Error, Result, Tied, hash};
+use crate::{Error, Result, Tied, hash, starting};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -196,7 +196,7 @@ impl Plugin {
         let mut command = command(program);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         apart(&mut command);
-        let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
+        let mut process = starting::start(&mut command).map_err(|error| failed(format!("does not start: {error}")))?;
         let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };

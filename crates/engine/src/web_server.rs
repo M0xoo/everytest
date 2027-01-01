@@ -36,6 +36,7 @@ use crate::{
     Error, Result,
     ground::Server,
     output::{Console, Output},
+    starting,
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -378,15 +379,15 @@ impl WebServer {
             };
             return Err(Error::Setup(format!("{address} is already in use{place}; {help}")));
         }
-        let mut process = shell(&self.command)
+        let mut command = shell(&self.command);
+        command
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
+            .stderr(Stdio::piped());
+        let mut process = starting::start(&mut command).map_err(Error::io(format!("cannot run `{}`", self.command)))?;
         let (ready, mut is_ready) = mpsc::unbounded_channel();
         let name = self.name.as_deref().unwrap_or("WebServer");
         let prefix = if color { format!("\x1b[2m[{name}]\x1b[22m ") } else { format!("[{name}] ") };

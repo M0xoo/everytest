@@ -31,6 +31,8 @@ const state = {
 const commands = new Map();
 const cy = {};
 let chains = 0;
+/** Whether somebody watches the test while it runs. */
+let follows = Boolean(window === window.top && window.__everytest_given.follows);
 
 class Command {
   constructor(name, args, chain, isFirst) {
@@ -313,7 +315,8 @@ const runAction = async (command, list, at) => {
       return $(given);
     };
     subject = definition.retries ? undefined : now();
-    if (!definition.retries) {
+    // One that is only remembered had it then, and the page has moved on.
+    if (!definition.retries && !command.isRemembered) {
       checkSubject(command, subject);
       if (![definition.subject].flat().includes('optional') || isElements(subject)) if (definition.subject !== true || !definition.isOwn) checkAttached(command, subject);
     }
@@ -332,8 +335,10 @@ const runAction = async (command, list, at) => {
   let inner = [];
   try {
     const given = [definition.subject !== false && !definition.retries ? [subject] : [], args].flat(1);
-    let result = definition.run.apply(definition.isOwn ? command : state.context, given);
+    const start = () => definition.run.apply(definition.isOwn ? command : state.context, given);
+    let result = name === 'then' || name === 'spread' ? journal.runAgain(start) : start();
     const isAsync = isPromise(result);
+    if (isAsync && (name === 'then' || name === 'spread')) journal.cannotRepeat = true;
     if (isAsync) result = await limited(result, command);
     const hasCommands = command.nested.length > 0;
     if (!definition.isOwn && isAsync && hasCommands) {
@@ -359,12 +364,14 @@ const runAction = async (command, list, at) => {
       state.subjects.set(command.chain, [definition.isBareToAssertions && assertionsBehind(list, at).length ? given : handedOn(given)]);
     }
   }
+  journal.acted(command);
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);
 };
 
 /** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a callback or a command of the project. */
 const runAssertions = async (command, assertions) => {
+  await journal.goLive();
   const chain = chainOf(command.chain);
   const { looksOnce } = command.definition;
   let base;
@@ -414,11 +421,20 @@ const titleOf = ({ name, args, isFirst, definition }) => {
   return `${isFirst ? 'cy' : ''}.${name}(${text.length > 100 ? `${text.slice(0, 100)}…` : text})`;
 };
 
+let stepsTold = 0;
+/** By the list of what a step holds: the number of the step, for those who follow the test. */
+const numbers = new WeakMap();
+
 /** Notes what `work` does and how long it takes, below what `into` holds. */
 const noted = async (into, title, kind, work) => {
   const began = pristine.now();
   const step = { title, kind, start: performance.timeOrigin + began, duration: 0, error: null, unfinished: true, steps: [] };
   into.push(step);
+  const number = follows ? ++stepsTold : 0;
+  if (follows) {
+    numbers.set(step.steps, number);
+    say('stepBegan', { step: number, parent: numbers.get(into) ?? 0, title, kind, start: step.start });
+  }
   try {
     return await work(step);
   } catch (error) {
@@ -427,6 +443,7 @@ const noted = async (into, title, kind, work) => {
   } finally {
     step.duration = Math.round((pristine.now() - began) * 10) / 10;
     step.unfinished = false;
+    if (follows) say('stepEnded', { step: number, duration: step.duration, error: step.error, kept: Boolean(step.kept) });
   }
 };
 
@@ -451,11 +468,13 @@ const runList = async (list, outer) => {
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
       tell('command:start', command);
-      if (isAssertion(command)) {
-        if (command.isFirst) childAlone(command);
-        await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
-      } else if (command.definition.isQuery) await runQuery(command, list, at);
-      else await runAction(command, list, at);
+      await journal.step(command, list, at, async () => {
+        if (isAssertion(command)) {
+          if (command.isFirst) childAlone(command);
+          await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
+        } else if (command.definition.isQuery) await runQuery(command, list, at);
+        else await runAction(command, list, at);
+      });
       command.isDone = true;
       tell('command:end', command);
       const late = command.nested;

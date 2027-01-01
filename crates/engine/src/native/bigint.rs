@@ -7,7 +7,7 @@ use num_bigint::BigInt;
 
 use super::{
     World, builtins,
-    value::{Flow, Host, Local, Stop, Value, is_space},
+    value::{Flow, Host, Local, Stop, Value, is_space, miss},
 };
 
 pub struct Big(BigInt);
@@ -67,7 +67,18 @@ impl Big {
     fn compare(&self, other: &Value) -> Option<Ordering> {
         match other.as_host::<Self>() {
             Some(other) => Some(self.0.cmp(&other.0)),
-            None => self.as_number().partial_cmp(&builtins::to_number(other)),
+            None if other.as_text().is_some() => {
+                miss("a BigInt beside a text");
+                None
+            }
+            None => {
+                let other = builtins::to_number(other);
+                // As a number it may have been rounded to the other one.
+                match (self.as_number().partial_cmp(&other)?, format!("{other:.0}").parse::<BigInt>()) {
+                    (Ordering::Equal, Ok(exact)) => Some(self.0.cmp(&exact)),
+                    (order, _) => Some(order),
+                }
+            }
         }
     }
 }

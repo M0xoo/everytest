@@ -1,9 +1,13 @@
 //! EveryTest Studio: the tests of a project, and what each of them does.
 //! `cargo run -- <folder>` opens the window; `cargo run -- --snap a.png --scene steps` draws it without one.
 
+mod aside;
+mod blocks;
 mod board;
 mod code;
+mod history;
 mod model;
+mod pages;
 mod panel;
 mod past;
 mod runner;
@@ -126,6 +130,7 @@ fn main() {
     rune::set_app_id("dev.everytest.studio");
     let spec = AppSpec::<State> {
         min_size: Some((900.0, 560.0)),
+        poll: Some(|state, _, _| state.look_at_result()),
         setup: Some(|state, waker| state.images = Some(ImageCache::new(waker))),
         scenes: &[
             ("welcome", |state| state.root = None),
@@ -144,6 +149,21 @@ fn main() {
             ("earlier", opened),
             ("team", |state| team(state, Page::Runs)),
             ("fixes", |state| team(state, Page::Fixes)),
+            ("tests", |state| {
+                state.root = env::var_os("EVERYTEST_SCENE").map(Into::into);
+                team(state, Page::Tests);
+            }),
+            ("page", |state| {
+                ran(state);
+                team(state, Page::Runs);
+                state.wait_for_pages();
+                state.open_plugin(0);
+                state.wait_for_pages();
+            }),
+            ("about", |state| {
+                ran(state);
+                state.wait_for_pages();
+            }),
             ("code", |state| {
                 ran(state);
                 state.panel = Panel::Code;

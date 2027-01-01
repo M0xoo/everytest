@@ -12,6 +12,7 @@ mod jobs;
 mod limits;
 mod machines;
 mod owner;
+mod pace;
 mod projects;
 mod runs;
 mod secret;

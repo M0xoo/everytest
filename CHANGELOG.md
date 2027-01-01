@@ -54,6 +54,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   to begin.
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
+- Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
+  minute.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or

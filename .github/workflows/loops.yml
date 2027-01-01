@@ -19,7 +19,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           cp -r trial/loops $RUNNER_TEMP/loops
-          for one in before:47cef0576342b9d10fd17665961ba875414d1477 after:b9b9f57699bffc628f7b091d3891ee1cebb36b10; do
+          for one in before:47cef0576342b9d10fd17665961ba875414d1477 after:2ba488040d3a97722101605025f50f71c2e8d5df; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked
             mkdir -p "$RUNNER_TEMP/${one%%:*}"

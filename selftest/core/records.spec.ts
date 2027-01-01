@@ -1,7 +1,7 @@
 // What is kept of a run on disk, when it does not end as it should or is not the only one.
 import { everytest, expect, Project, test } from '../project';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { once } from 'node:events';
 
 const WAITS = (title: string, seconds: number) => `import { test } from 'everytest';
@@ -31,13 +31,21 @@ const events = (project: Project, name: string) => {
 const count = (project: Project, name: string, event: string) => events(project, name).filter(one => one.event === event).length;
 
 test('a run that is killed can be read up to there, and does not disturb the next one', async ({ project }) => {
-  project.write({ 'a.spec.ts': WAITS('waits', 60) });
+  project.write({
+    'a.spec.ts': WAITS('waits', 0).replace("'-e', 'setTimeout(() => {}, 0)'", "'waits.mjs'"),
+    'waits.mjs': `import { existsSync, writeFileSync } from 'node:fs';
+writeFileSync('waits', '');
+setInterval(() => existsSync('waits') || process.exit(), 100);
+`,
+  });
   const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
   const run = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: 'ignore' });
   const ended = once(run, 'exit');
-  await expect.poll(() => records(project).map(name => count(project, name, 'step_began')), { timeout: 30_000 }).toEqual([2]);
+  // Nobody can read a record on Windows before its run is over.
+  await expect.poll(() => existsSync(project.at('waits')), { timeout: 30_000 }).toBe(true);
   run.kill('SIGKILL');
   await ended;
+  rmSync(project.at('waits'));
   const [killed] = records(project);
   const left = events(project, killed);
   expect(left.find(({ event }) => event === 'step_ended')).toMatchObject({ step: 1, error: null });

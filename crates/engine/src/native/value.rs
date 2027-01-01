@@ -660,12 +660,17 @@ impl Value {
 
     /// `==`
     pub fn is_loosely_same(&self, other: &Self) -> bool {
+        let is_plain = |value: &Self| matches!(value.type_name(), "number" | "boolean" | "string" | "bigint" | "symbol");
         match (self, other) {
             _ if self.is_nothing() || other.is_nothing() => self.is_nothing() && other.is_nothing(),
             (Self::Number(_) | Self::Bool(_) | Self::Text(_), Self::Number(_) | Self::Bool(_) | Self::Text(_))
                 if self.type_name() != other.type_name() =>
             {
                 self.to_number() == other.to_number()
+            }
+            _ if is_plain(self) != is_plain(other) => {
+                miss("`==` between an object and a value that is none");
+                false
             }
             _ => self.is_same(other),
         }

@@ -133,7 +133,7 @@ pub fn view(state: &State, paint: Paint, test: &OverTime) -> Option<El> {
         return None;
     }
     let aside = &state.team.history.aside;
-    let said = |said: String| text(said).font(BODY.lh(18.0)).color(paint.soft).wrap().selectable(true);
+    let said = |said: String| text(said).font(BODY.lh(18.0)).color(paint.soft).wrap_anywhere().selectable(true);
     let mut all = col().key("aside").w_full().shrink().padding(18.0).gap(10.0).child(label("Set aside", STRONG, paint.ink));
     let held = test.clone();
     if let Err(why) = &aside.lines {
@@ -172,11 +172,9 @@ pub fn view(state: &State, paint: Paint, test: &OverTime) -> Option<El> {
             .child(field("Until", &aside.until, "2027-01-12", |state| &mut state.team.history.aside.until).child(set));
     }
     if let Some(problem) = &aside.problem {
-        all = all.child(text(problem.clone()).font(BODY.lh(18.0)).color(paint.red).wrap());
+        all = all.child(text(problem.clone()).font(BODY.lh(18.0)).color(paint.red).wrap_anywhere());
     }
-    Some(
-        all.child(
-            text(format!("Changes {FILE} in this project, to be reviewed like code.")).font(SMALL).color(paint.faint).wrap(),
-        ),
-    )
+    Some(all.child(
+        text(format!("Changes {FILE} in this project, to be reviewed like code.")).font(SMALL).color(paint.faint).wrap_anywhere(),
+    ))
 }

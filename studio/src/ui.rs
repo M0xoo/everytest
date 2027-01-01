@@ -32,7 +32,7 @@ impl Paint {
     pub fn new(dark: bool) -> Self {
         let of = |light: u32, night: u32| Color::srgb(if dark { night } else { light });
         let thin = |light: f32, night: f32| if dark { Color::WHITE.alpha(night) } else { Color::srgb(0).alpha(light) };
-        let red = of(0xcf3f36, 0xf0695f);
+        let red = of(0xb92f27, 0xf16d63);
         Self {
             window: of(0xf2f2f3, 0x0d0e0f),
             panel: of(0xffffff, 0x151617),
@@ -42,8 +42,8 @@ impl Paint {
             raised: of(0xffffff, 0x35373b),
             line: thin(0.085, 0.075),
             ink: of(0x1b1c1e, 0xececee),
-            soft: of(0x66686d, 0x94969b),
-            faint: of(0x85878d, 0x7a7d82),
+            soft: of(0x54565b, 0x9fa1a6),
+            faint: of(0x65676c, 0x8b8e95),
             red,
             red_back: red.alpha(if dark { 0.09 } else { 0.075 }),
             yellow: of(0xe0a800, 0xffc400),
@@ -161,7 +161,8 @@ pub fn icon(icon: Icon, color: Color) -> El {
 }
 
 pub fn label(said: impl Into<String>, font: TextStyle, color: Color) -> El {
-    text(said.into()).font(font).color(color).max_lines(1).truncate()
+    let said = said.into();
+    text(said.clone()).font(font).color(color).max_lines(1).truncate().help_when_truncated(said)
 }
 
 /// A press that also has a name for those who do not see it.
@@ -200,7 +201,7 @@ pub fn button(
     }
     inside = inside.child(label(name, TextStyle::new(12.5, 500.0), ink));
     if !hint.is_empty() {
-        inside = inside.child(label(hint, SMALL, ink.alpha(0.6)));
+        inside = inside.child(label(hint, SMALL, ink.alpha(0.65)));
     }
     button.child(inside)
 }

@@ -32,6 +32,15 @@ impl Page {
         Ok(())
     }
 
+    /// Whether a session that wants this replaces all that the page was given. Nothing is taken back: the browser says that
+    /// the page has its own size again before it has.
+    pub fn suits(&self, settings: &Settings) -> bool {
+        let guessed = self.guessed.lock().unwrap();
+        (guessed.viewport.is_none() || settings.viewport.is_some())
+            && (guessed.user_agent.is_none() || settings.user_agent.is_some())
+            && (guessed.locale.is_none() || settings.locale.is_some())
+    }
+
     pub async fn apply(&self, settings: &Settings, context: &ContextId) -> Result<()> {
         let guessed = mem::take(&mut *self.guessed.lock().unwrap());
         let mut sent = Vec::new();
@@ -40,16 +49,6 @@ impl Page {
             rest = Settings { viewport: None, user_agent: None, locale: None, ..settings.clone() };
             &rest
         } else {
-            if guessed.viewport.is_some() && settings.viewport.is_none() {
-                sent.push(self.clear_viewport());
-            }
-            let has_agent = |settings: &Settings| settings.user_agent.is_some() || settings.locale.is_some();
-            if has_agent(&guessed) && !has_agent(settings) {
-                sent.push(self.tab.send_to_all("Emulation.setUserAgentOverride", json!({ "userAgent": "" })));
-            }
-            if guessed.locale.is_some() && settings.locale.is_none() {
-                sent.push(self.tab.send_to_all("Emulation.setLocaleOverride", json!({})));
-            }
             settings
         };
         if let Some(viewport) = &settings.viewport {

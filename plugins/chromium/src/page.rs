@@ -150,12 +150,6 @@ impl Page {
         *self.screen.lock().unwrap() = (scale, is_mobile);
     }
 
-    pub fn clear_viewport(&self) -> Pending {
-        self.set_screen(1.0, false);
-        *self.viewport.lock().unwrap() = None;
-        self.send("Emulation.clearDeviceMetricsOverride", json!({}))
-    }
-
     pub fn viewport(&self) -> Option<(f64, f64)> {
         *self.viewport.lock().unwrap()
     }

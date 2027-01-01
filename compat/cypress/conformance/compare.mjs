@@ -127,7 +127,7 @@ async function check(name, files, seconds, project = directory) {
 function plant() {
   const [core] = globSync('everytest/runtime-*/cypress/runtime/core.js', { cwd: cache }).map((path) => join(cache, path));
   const source = readFileSync(core, 'utf8');
-  const runs = 'let result = definition.run.apply(';
+  const runs = 'const start = () => definition.run.apply(';
   if (source.split(runs).length !== 2) throw new Error('the place where commands run is not known any more');
   const planted = `
 const turns = new Map();
@@ -140,7 +140,7 @@ const isIdle = (name) => {
 `;
   const asks = 'const ask = definition.run.apply(command, command.args);';
   if (source.split(asks).length !== 2) throw new Error('the place where queries begin is not known any more');
-  writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
+  writeFileSync(core, planted + source.replace(runs, 'const start = () => isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
   // A double that is idle exists, but takes nothing's place.
   const doubles = core.replace(/core\.js$/, 'doubles.js');
   let text = readFileSync(doubles, 'utf8');

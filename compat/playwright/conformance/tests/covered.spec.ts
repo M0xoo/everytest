@@ -30,10 +30,10 @@ test('waits for a cover to go away', async ({ page }) => {
 test('the menu of the right mouse button takes no click', async ({ page }) => {
   await page.setContent('<style>body { margin: 0; height: 600px }</style>');
   await page.evaluate(() => {
-    for (const name of ['contextmenu', 'click']) addEventListener(name, () => (document.title += `${name} `));
+    for (const name of ['contextmenu', 'click']) addEventListener(name, () => (document.title += `${name},`));
   });
   await page.mouse.click(100, 100, { button: 'right' });
   await page.waitForTimeout(300);
   await page.mouse.click(130, 130);
-  await expect(page).toHaveTitle('contextmenu click');
+  await expect(page).toHaveTitle('contextmenu,click,');
 });

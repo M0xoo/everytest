@@ -151,6 +151,33 @@ for (const [name, ...options] of [['terminal', 'columns=100'], ['mail', 'port=0'
   });
 }
 
+test('a new browser passes its checks, and answers what ours would', async ({ project }) => {
+  const BROWSER = './tools/notes.mjs';
+  await project.run([everytest, 'plugin', 'new', 'browser', BROWSER]);
+  const checked = await project.run([everytest, 'plugin', 'check', BROWSER]);
+  expect(checked.said).not.toContain('✗');
+  expect(checked.exitCode).toBe(0);
+
+  project.write({
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('works', async ({ page }) => {
+  await page.goto('data:text/html,<button onclick="this.textContent = 1">0</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByRole('button')).toHaveText('1');
+});
+test('stays away', async ({ page }) => {
+  await page.goto('https://production.example.com/');
+});
+`,
+    'everytest.config.ts': config('chromium'),
+  });
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('1 failed, 1 passed');
+  expect(said).toContain('tests stay away from production');
+  expect(exitCode).toBe(1);
+});
+
 /** A browser that leaves the work to ours, and changes what goes past. */
 const browser = (change: string) => `import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -197,6 +224,30 @@ for (const [what, change, said] of [
     const checked = await project.run([everytest, 'plugin', 'check', './tools/browser.mjs']);
     expect(checked.stdout.split('\n').filter((line) => line.includes('✗')).join('\n')).toContain(said);
     expect(checked.exitCode).toBe(1);
+  });
+}
+
+for (const [action, step, where] of [
+  ['hold_requests', "await page.route('**/*', (route) => route.fulfill({ body: 'mock' }));", 'page.route'],
+  ['watch', "page.on('console', () => {});", 'page.goto'],
+  ['watch', "await page.waitForEvent('dialog', { timeout: 300 }).catch(() => {});", 'page.goto'],
+]) {
+  test(`a browser that refuses \`${action}\` fails the test that needs it: ${step}`, async ({ project }) => {
+    const program = browser(`{ ask(m) { if (!is(m, '${action}')) return true; send({ id: m.id, error: { code: 'unsupported', message: 'not here' } }); return false; } }`);
+    const sha256 = createHash('sha256').update(program).digest('hex');
+    project.env.CI = '1';
+    const body = (steps: string) => `async ({ page }) => { ${steps} await page.goto('about:blank'); }`;
+    project.write({
+      'tools/browser.mjs': program,
+      'everytest.lock': JSON.stringify({ programs: { './tools/browser.mjs': { sha256 } } }),
+      // For a trace EveryTest watches by itself, and no test needs that.
+      'everytest.config.ts': "export default { plugins: { chromium: './tools/browser.mjs' }, use: { trace: 'on' } };\n",
+      'a.spec.ts': `import { test } from '@playwright/test';\ntest('needs it', ${body(step)});\ntest('does not', ${body('')});\n`,
+    });
+    const { said, exitCode } = await project.check();
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toMatch(new RegExp(`${where}[^\\n]*: the browser answered \`${action}\`, which the test needs, with: not here`));
+    expect(exitCode).toBe(1);
   });
 }
 

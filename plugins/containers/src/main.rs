@@ -142,7 +142,7 @@ impl Containers {
         }
         let called = called(&name)?;
         if !self.has(&options.image).await? {
-            return Ok(Started { is_on: false });
+            return Ok(Started { is_on: false, why: Some(format!("{} is being downloaded", options.image)) });
         }
         // It fails if there is one already.
         let no_talk = "com.docker.network.bridge.enable_icc=false";
@@ -186,9 +186,9 @@ impl Containers {
             &options.image,
             &seconds,
         ];
-        let Err(error) = docker(&run).await else { return Ok(Started { is_on: true }) };
+        let Err(error) = docker(&run).await else { return Ok(Started { is_on: true, why: None }) };
         if self.list(&List { owner }).await?.contains(&name) {
-            return Ok(Started { is_on: true });
+            return Ok(Started { is_on: true, why: None });
         }
         // Docker leaves one that it made and could not start.
         let _ = docker(&["rm", "--force", "--volumes", &called]).await;

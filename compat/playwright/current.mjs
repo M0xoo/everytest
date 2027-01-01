@@ -1,12 +1,15 @@
 // What is running right now. API objects read it to report calls and respect the test's deadline.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fileURLToPath } from 'node:url';
 
 const steps = new AsyncLocalStorage();
+/** Whether what runs is a part of a call. */
+const inCall = new AsyncLocalStorage();
 
 /** The real time; a test that is replayed sees the time of its first run. */
 export const now = Date.now;
 
-export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null, hookInfo: null, lastInfo: null };
+export const current = { connection: null, config: null, project: null, test: null, limit: null, journal: null, debug: false, hookInfo: null, lastInfo: null };
 
 /** Milliseconds a call may take: its own limit, but never past the end of the test. */
 export function timeLeft(limit) {
@@ -52,12 +55,14 @@ export async function within(time, exceeded, work) {
 export async function record(title, kind, run) {
   const test = current.test;
   if (!test) return run();
+  const isCall = kind === 'call';
+  if (isCall && !inCall.getStore() && !test.goesOn) await pause();
   const entry = { title, kind, start: now() - test.startedAt, duration: 0, error: null, steps: [] };
   (steps.getStore() ?? test.steps).push(entry);
   const kept = current.journal?.isReplaying;
   const began = performance.now();
   try {
-    return await steps.run(entry.steps, run);
+    return await steps.run(entry.steps, () => inCall.run(isCall || inCall.getStore(), run));
   } catch (error) {
     entry.error = String(error?.message ?? error).split('\n')[0];
     throw error;
@@ -65,6 +70,15 @@ export async function record(title, kind, run) {
     if (kept && current.journal?.isReplaying) entry.kept = true;
     entry.duration = Math.round((performance.now() - began) * 10) / 10;
   }
+}
+
+/** Waits until somebody at the terminal says to go on, if they want to go step by step. */
+export async function pause() {
+  const { test } = current;
+  if (!test || !current.debug) return;
+  const [, frame = ''] = trimStack(new Error()).stack.split('\n');
+  const [, where, line] = /(file:[^()]+|\/[^()]+):(\d+):\d+/.exec(frame) ?? [];
+  if (where) test.goesOn = await current.connection.pause(where.startsWith('file:') ? fileURLToPath(where) : where, Number(line));
 }
 
 /** Something a test does to the world, which is not done twice when the test is replayed. */

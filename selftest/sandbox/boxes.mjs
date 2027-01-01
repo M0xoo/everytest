@@ -10,6 +10,20 @@ const boxes = new Map();
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
+/** The first place that nobody has, so that one from a kept box is where that was. */
+function free(folder, fault) {
+  mkdirSync(folder, { recursive: true });
+  for (let number = fault === 'moves' ? process.pid : 1; ; number++) {
+    const home = join(folder, `box-${number}`);
+    try {
+      mkdirSync(home);
+      return home;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 const methods = {
   hello: () => ({
     name: 'boxes',
@@ -25,7 +39,7 @@ const methods = {
     const kept = join(folder, `kept-${from}`);
     if (from && !existsSync(kept) && fault !== 'pretends') throw failure('invalid', `nothing is kept as ${from}`);
     const isNew = !STAYS && !['shared', 'old'].includes(fault);
-    const home = from && fault === 'linked' ? kept : join(folder, isNew || fault === 'gone' ? `box-${process.pid}-${id}` : 'box');
+    const home = from && fault === 'linked' ? kept : isNew || fault === 'gone' ? free(folder, fault) : join(folder, 'box');
     mkdirSync(home, { recursive: true });
     if (from && existsSync(kept) && !['linked', 'forgets'].includes(fault)) cpSync(kept, home, { recursive: true });
     boxes.set(id, { ...options, home, isNew: isNew && home !== kept });

@@ -103,6 +103,9 @@ async fn anew(rooms: &Rooms<'_>, folder: &str) -> Checked {
     if seen.contains("old") { Err("a file of the one before was still there".into()) } else { Ok(String::new()) }
 }
 
+/// Says where the home is.
+const HOME: &str = "(cd && pwd -P)";
+
 /// Only after `invalid` is the setup done. Whatever starts without a word has none.
 async fn never_kept(rooms: &Rooms<'_>, mark: &str) -> Checked {
     let plugin = Arc::new(Plugin::start(rooms.program, rooms.name).await.map_err(|error| error.to_string())?);
@@ -123,21 +126,26 @@ async fn never_kept(rooms: &Rooms<'_>, mark: &str) -> Checked {
 
 async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
     let name = format!("check-{mark}");
-    let (room, _) = rooms.start(None, &format!("mkdir -p {folder} && echo setup > {folder}/kept")).await?;
+    let setup = format!("mkdir -p {folder} && echo setup > {folder}/kept && {HOME}");
+    let (room, home) = rooms.start(None, &setup).await?;
     let can_keep = room.ends.keep(&name).await.map_err(|error| format!("`keep` failed: {error}"))?;
     room.close().await?;
     if !can_keep {
         return Ok("it has no `keep`, so every run does the setup".into());
     }
     for _ in 0..2 {
-        let (room, seen) =
-            rooms.start(Some(&name), &format!("mkdir -p {folder}; cat {folder}/kept 2>&1; echo changed > {folder}/kept")).await?;
+        let look = format!("{HOME}; mkdir -p {folder}; cat {folder}/kept 2>&1; echo changed > {folder}/kept");
+        let (room, seen) = rooms.start(Some(&name), &look).await?;
         room.close().await?;
         if seen.contains("changed") {
             return Err("one had what another one changed after `keep`".into());
         }
         if !seen.contains("setup") {
             return Err(format!("with `{FROM}`, a file from before `keep` was not there"));
+        }
+        if !seen.starts_with(&home) {
+            let now = seen.lines().next().unwrap_or_default();
+            return Err(format!("its home was {} and is {now} now, so the setup runs again each time", home.trim_end()));
         }
     }
     Ok(String::new())

@@ -70,6 +70,7 @@ for (const [fault, says] of Object.entries({
   pretends: '✗ refuses to begin as one that it never kept: it started one, though it has nothing with the name in `from`',
   linked: '✗ goes on from what it kept, and changes do not come back: one had what another one changed after `keep`',
   forgets: '✗ goes on from what it kept, and changes do not come back: with `from`, a file from before `keep` was not there',
+  moves: 'so the setup runs again each time',
   orphans: '✗ leaves nothing running after `close`: still running 20 s later: ',
   detached: '✗ leaves nothing running when it is killed: still running 20 s later: ',
 })) {

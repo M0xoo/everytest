@@ -109,7 +109,7 @@ The run then ends without a result, and no test counts as failed for it. A machi
 - keeps two at once apart
 - begins as new each time, or, with `stays`, has the same files the next time
 - refuses to begin as one that it never kept
-- goes on from what it kept, without what was changed after that
+- goes on from what it kept, with the same home, and without what was changed after that
 - leaves nothing running after `close`, and when it is killed
 
 One kept machine stays behind, with a name that begins with `check-`. The check cannot see how well your machines protect the computer: whether a test can read your files or reach your network is for you to try.

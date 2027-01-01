@@ -366,7 +366,7 @@ const detailsOf = (command) => {
   if (name === 'focus' || name === 'blur') return { 'Applied To': from };
   if (name === 'submit') return { 'Applied To': from, Elements: 1 };
   if (name === 'trigger') return { Yielded: [from].flat(), 'Event options': left.event };
-  if (name === 'scrollTo') return { Position: asked, 'Scrolled Element': from ?? page.window };
+  if (name === 'scrollTo') return { Position: asked, 'Scrolled Element': from ?? '(undefined)' };
   if (name === 'scrollIntoView') return { 'Applied To': from, 'Scrolled Element': from };
   if (name === 'task') return { task: asked, arg: args[1], ...(isOver && yields) };
   if (name === 'exec') return { 'Shell Used': undefined, ...(isOver && yields) };

@@ -35,9 +35,15 @@ jobs:
           path: built.tar
           retention-days: 3
   effects:
+    name: waku ${{ matrix.shard }}
     needs: planted
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        shard: ['1/8']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +59,6 @@ jobs:
         with:
           name: built
       - run: tar -xf built.tar
-      - run: node trial/effects/server-run.mjs trial/people/next-intl.json 3 built/ours/everytest built/planted/everytest
-      - if: always()
-        run: tail -c 4000 server.log || true
+      - run: node trial/effects/suite-run.mjs trial/people/waku.json 3 built/ours/everytest built/planted/everytest
+        env:
+          SHARD: ${{ matrix.shard }}

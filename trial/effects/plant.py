@@ -13,7 +13,8 @@ if "            Ok(match &*method {" != text[at:].split("\n", 1)[0]:
 PLANT = """            if std::env::var("PLANTED").is_ok_and(|planted| planted == *method) {
                 use std::io::Write;
                 let mut log = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var("PLANT_LOG").unwrap()).unwrap();
-                writeln!(log, "{}", &*method).unwrap();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                writeln!(log, "{} {now}", &*method).unwrap();
                 return Ok(Value::Undefined);
             }
 """

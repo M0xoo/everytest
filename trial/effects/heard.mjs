@@ -1,6 +1,7 @@
 // Compares what a server heard during a test in several rounds of Playwright and in EveryTest.
 const withoutHash = (url) => url.replace(/([?&])_rsc=[^&]*/, '$1_rsc');
-const isAsset = ({ method, url }) => method === 'GET' && /^\/(_next\/(static|image)|favicon)/.test(url);
+const PARTS = ['script', 'style', 'image', 'font', 'worker', 'sharedworker', 'manifest'];
+const isAsset = ({ method, url, headers }) => method === 'GET' && (PARTS.includes(headers['sec-fetch-dest']) || /^\/(_next\/(static|image)|favicon|__vite)/.test(url));
 const isAhead = ({ headers }) => 'next-router-prefetch' in headers;
 /** What a browser fetches by itself, and may not get to before the test ends. */
 const isExtra = (request) => isAsset(request) || isAhead(request);

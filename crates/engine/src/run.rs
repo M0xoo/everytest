@@ -2,7 +2,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    fs, io,
+    fs,
+    future::pending,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
     thread::available_parallelism,
@@ -19,6 +21,7 @@ use crate::{
     ground::Ground,
     keeper, native, node,
     output::{Console, Output},
+    parts::{self, Given},
     plugins::{Need, Plugins},
     report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
     runtime,
@@ -29,6 +32,7 @@ use crate::{
         waited_last, weighs_without_skipped,
     },
     services::{self, Served},
+    share::{self, Machines},
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, Doing, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -109,6 +113,9 @@ pub struct Options {
     /// Scripts that were not sent to where the tests run, as Git ignores them.
     #[serde(default)]
     pub kept_back: Vec<PathBuf>,
+    /// The list of what to run, as [`parts::Given`] reads it, when several machines share a run.
+    #[serde(default)]
+    pub part: Option<PathBuf>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -289,6 +296,7 @@ impl Engine {
                 next: 0,
                 run: None,
                 servers: Vec::new(),
+                machines: None,
                 services: Vec::new(),
                 until: None,
                 longest: Some(STAGE_TIMEOUT),
@@ -384,13 +392,20 @@ impl Engine {
             self.crew.let_go(kept).await;
         }
         let asked = options.clone();
-        let (services, known) = services::start(&options.ground, &options.env, &self.crew.launcher.console).await?;
+        let (services, known) = match self.crew.machines {
+            Some(_) => Default::default(),
+            None => services::start(&options.ground, &options.env, &self.crew.launcher.console).await?,
+        };
         self.crew.services = services;
         options.ground.settle(known, &mut options.env)?;
         // Files may have come or gone, and with them where imports lead.
         self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run::new(&options));
-        let outcome = match options.ground.set_up(&options.env, &self.crew.launcher.console).await {
+        let is_set_up = match self.crew.machines {
+            Some(_) => Ok(()),
+            None => options.ground.set_up(&options.env, &self.crew.launcher.console).await,
+        };
+        let outcome = match is_set_up {
             Ok(()) if options.only_set_up => Ok(Outcome::Finished(true)),
             Ok(()) => run(&mut self.crew, options, waited).await,
             Err(error) => Err(error),
@@ -418,6 +433,12 @@ impl Engine {
             );
         }
         passed
+    }
+
+    /// The same on several machines at once. Nothing is set up here, as every machine does that itself.
+    pub async fn share(&mut self, options: Options, machines: Machines, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
+        self.crew.machines = Some(machines);
+        self.run(options, reader).await
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -702,7 +723,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list {
+    let servers = if options.list || crew.machines.is_some() {
         JoinSet::new()
     } else {
         config.web_servers.splice(0..0, options.ground.web_servers(&options.env));
@@ -817,8 +838,9 @@ impl Finder<'_> {
             let given = tests.iter().map(|test| test.project).collect();
             if options.no_deps { BTreeSet::new() } else { needed(&given, projects) }
         };
-        let workers = worker_count(config.workers.as_deref())?;
-        if let Some(shard) = config.shard {
+        let machines = self.crew.machines.as_ref().map_or(1, |machines| machines.all.len());
+        let workers = worker_count(config.workers.as_deref())? * machines;
+        if let Some(shard) = config.shard.filter(|_| options.part.is_none()) {
             let everywhere = needed(&tests);
             tests.retain(|test| !everywhere.contains(&test.project));
             keep_shard(&mut tests, shard, weighs_without_skipped(&config.root))?;
@@ -974,7 +996,7 @@ async fn run(crew: &mut Crew, options: Options, waited: Waited) -> Result<Outcom
     let began = SystemTime::now();
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
+    let Opened { mut idle, config, reporters, servers, mut tests, for_node } = open(crew, &options).await?;
     console.happened(|| Event::Found {
         tests: tests.iter().map(|test| event::listed(test, &config.projects[test.project].name)).collect(),
     });
@@ -989,6 +1011,19 @@ async fn run(crew: &mut Crew, options: Options, waited: Waited) -> Result<Outcom
     if tests.is_empty() {
         console.line("  Nothing to run");
         return Ok(Outcome::Finished(true));
+    }
+    if let Some(machines) = crew.machines.take() {
+        if let Some(seed) = &options.shuffle {
+            console.error_line(format_args!("  In a random order; for the same one again: --shuffle={seed}"));
+            shuffle(&mut tests, seed);
+        }
+        let mut report = Report::new(&config, &reporters, &options.env, &tests, &console, options.color);
+        report.again.clone_from(&options.again);
+        report.longest = crew.longest;
+        report.last_run = options.last_run(&crew.launcher.directory);
+        let all = tests.iter().map(|test| test.project).collect();
+        let needed = if options.no_deps { BTreeSet::new() } else { needed(&all, &config.projects) };
+        return share::run(&tests, &config, needed, report, &console, started, machines).await.map(Outcome::Finished);
     }
     match waited {
         Waited::Over(problem) => {
@@ -1024,8 +1059,11 @@ async fn run(crew: &mut Crew, options: Options, waited: Waited) -> Result<Outcom
             run.env.extend(told);
         }
     }
-    let goal =
-        options.keep_after.filter(|_| !reporters.is_for_a_program()).and_then(|_| only_goal(&tests, &config.projects)).cloned();
+    let goal = options
+        .keep_after
+        .filter(|_| !reporters.is_for_a_program() && options.part.is_none())
+        .and_then(|_| only_goal(&tests, &config.projects))
+        .cloned();
     let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
     let mut formats: BTreeMap<usize, BTreeSet<PathBuf>> = BTreeMap::new();
     for test in &tests {
@@ -1145,7 +1183,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     report.config_file.clone_from(&options.config);
     report.longest = crew.longest;
     report.last_run = options.last_run(&crew.launcher.directory);
-    let schedule = match &options.shuffle {
+    let mut schedule = match &options.shuffle {
         None => Schedule::new(tests, &config.projects)?,
         Some(seed) => {
             console.error_line(format_args!("  In a random order; for the same one again: --shuffle={seed}"));
@@ -1154,11 +1192,23 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             Schedule::new(&tests, &config.projects)?
         }
     };
+    let mut given = options.part.clone().map(Given::new);
+    if given.is_some() {
+        let all = tests.iter().map(|test| test.project).collect();
+        schedule.hold(&if options.no_deps { BTreeSet::new() } else { needed(&all, &config.projects) });
+        report.is_told = true;
+    }
+    // How many lines it has, and after which it was told that everything on them is done.
+    let (mut lines, mut told) = (0, None);
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
     let count = worker_count(config.workers.as_deref())?.min(schedule.width());
     report.workers = count;
     let known: Known = tests.iter().map(|test| ((test.project, test.file.as_path(), test.index), test)).collect();
+    let named: HashMap<String, &Test> = match given {
+        Some(_) => tests.iter().map(|test| (parts::name(test, &config.projects, &config.root), test)).collect(),
+        None => HashMap::new(),
+    };
 
     let mut plugins: BTreeMap<&Need, usize> = BTreeMap::new();
     for plugin in tests.iter().flat_map(|test| &test.plugins) {
@@ -1227,9 +1277,25 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
         }
 
+        if queue.left().schedule.is_idle() && told != Some(lines) {
+            console.idle(count, lines);
+            told = Some(lines);
+        }
+        let news = async {
+            let more = async {
+                match &mut given {
+                    Some(given) => given.more().await,
+                    None => pending().await,
+                }
+            };
+            tokio::select! {
+                next = crew.next() => next.map(Ok),
+                more = more => more.map(Err),
+            }
+        };
         let next = match deadline {
-            Some(deadline) => timeout_at(deadline.into(), crew.next()).await,
-            None => Ok(crew.next().await),
+            Some(deadline) => timeout_at(deadline.into(), news).await,
+            None => Ok(news.await),
         };
         let Ok(next) = next else {
             let seconds = config.global_timeout as f64 / 1000.0;
@@ -1248,7 +1314,30 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             report.finish(started.elapsed(), false)?;
             return Ok((false, None));
         };
-        let (worker, notice) = next?;
+        let (worker, notice) = match next? {
+            Ok(next) => next,
+            Err(new) => {
+                for line in new {
+                    lines += 1;
+                    let Some(names) = line else {
+                        queue.left().schedule.give_no_more();
+                        given = None;
+                        break;
+                    };
+                    let find = |name: &String| {
+                        named.get(name).copied().ok_or_else(|| Error::Setup(format!("the test \"{name}\" is not here")))
+                    };
+                    let together: Vec<&Test> = names.iter().map(find).collect::<Result<_>>()?;
+                    let Some(first) = together.first() else {
+                        queue.left().schedule.abandon_all();
+                        continue;
+                    };
+                    let places: Vec<_> = together.iter().map(|test| test.index).collect();
+                    queue.left().schedule.give(first.project, &first.file, &places);
+                }
+                continue;
+            }
+        };
         let message = match notice {
             Notice::Message(message) => *message,
             ended @ (Notice::Exited | Notice::Stuck(_)) => {
@@ -1406,7 +1495,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             console.error_line(format_args!("  ! {complaint}"));
         }
     }
-    Ok((report.finish(started.elapsed(), config.fail_on_flaky_tests)?, kept))
+    let passed = report.finish(started.elapsed(), config.fail_on_flaky_tests)?;
+    // One of several machines knows nothing of the tests that others run, and says how each of its own went.
+    Ok((passed || options.part.is_some(), kept))
 }
 
 /// The tests by where they are.
@@ -1570,6 +1661,8 @@ struct Crew {
     run: Option<Run>,
     /// What the current or kept run started.
     servers: Vec<Running>,
+    /// The machines that the next run is shared between.
+    machines: Option<Machines>,
     services: Vec<Served>,
     /// When what is not a test has to be done, and the limit that says so.
     until: Option<(Instant, Duration)>,
@@ -1896,8 +1989,12 @@ impl Crew {
                 },
             };
             match next? {
-                (from, Notice::Exited) if from == worker => return Err(Error::Setup("the worker stopped unexpectedly".into())),
-                (from, Notice::Exited) => drop(self.workers.remove(&from)),
+                (from, Notice::Exited) => {
+                    self.workers.remove(&from);
+                    if from == worker {
+                        return Err(Error::Setup("the worker stopped unexpectedly".into()));
+                    }
+                }
                 (from, Notice::Stuck(why)) => {
                     self.abort(from);
                     if from == worker {

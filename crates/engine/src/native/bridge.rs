@@ -35,7 +35,7 @@ use crate::{
     door::{self, Door},
     node,
     output::Output,
-    runtime,
+    runtime, starting,
     worker::forward,
 };
 
@@ -171,7 +171,8 @@ impl Helper {
         let environment = environment_of(world);
         let named = environment.get(node::NAMED).map(Value::to_text);
         let program = node::program(named.as_deref());
-        let mut process = Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(start)
             .arg(script)
@@ -183,9 +184,8 @@ impl Helper {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Stop::error(node::complaint(&program)))?;
+            .kill_on_drop(true);
+        let mut process = starting::start(&mut command).map_err(|_| Stop::error(node::complaint(&program)))?;
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             tokio::task::spawn_local(forward(out, Output::Out, world.console.clone(), None));
             tokio::task::spawn_local(forward(err, Output::Err, world.console.clone(), None));

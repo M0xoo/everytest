@@ -11,7 +11,7 @@ use super::{
     bridge::{Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
-    interpret::{call, call_and_wait, wait},
+    interpret::{call, call_and_wait, finish, wait},
     plugin::Subject,
     request::ApiResponse,
     snapshots,
@@ -569,7 +569,7 @@ impl Expectation {
                 let received = if received.is_function() {
                     call_and_wait(world, received, Vec::new()).await
                 } else {
-                    wait(received.clone()).await
+                    finish(world, received.clone()).await
                 };
                 match (received, is_rejection) {
                     (Ok(value), false) => value,
@@ -622,6 +622,11 @@ impl Expectation {
         }
         if let ("toHaveJSProperty", Some(locator)) = (&**method, received.as_host::<Locator>()) {
             return self.check_property(world, &locator, arguments).await;
+        }
+        if let ("toHaveURL", Some(page)) = (&**method, received.as_host::<Page>())
+            && argument(arguments, 0).is_function()
+        {
+            return self.check_address(world, &page, arguments).await;
         }
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
             let timeout = asked.options.get("timeout").and_then(Value::as_number);
@@ -704,6 +709,25 @@ impl Expectation {
             Err(with_result(&message.to_text(), told))
         };
         record(world, title, "call", work).await
+    }
+
+    /// Waits until the page is at an address that a function of the test accepts.
+    async fn check_address(&self, world: &Rc<World>, page: &Page, arguments: &[Value]) -> Flow<()> {
+        let title = format!("expect(page){}.toHaveURL()", if self.not { ".not" } else { "" });
+        let timeout = argument(arguments, 1).field("timeout").as_number().or(self.settings.timeout);
+        let timeout = timeout.or_else(|| world.expect_timeout());
+        let accepts = argument(arguments, 0);
+        let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0]);
+        let work = retry(world, world.time_left(timeout), &pauses, async || {
+            let url = page.url();
+            if super::network::is_meant(world, &accepts, &url).await? != self.not {
+                return Ok(());
+            }
+            let not = if self.not { "not " } else { "" };
+            let shown = [accepts.show(), Value::from(url.as_str()).show()];
+            Err(Stop::error(format!("{title} failed\n\nExpected: {not}{}\nReceived: {}", shown[0], shown[1])))
+        });
+        record(world, || title.clone(), "call", work).await
     }
 
     async fn check_property(&self, world: &Rc<World>, locator: &Locator, arguments: &[Value]) -> Flow<()> {

@@ -298,6 +298,9 @@ struct CheckArgs {
     /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
+    /// Share the tests between this many of the machines that `--on` names
+    #[arg(long, value_name = "NUMBER", requires = "on", value_parser = clap::value_parser!(u16).range(1..))]
+    machines: Option<u16>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -681,7 +684,7 @@ fn prove(args: ProveArgs) -> Result<u8> {
 async fn check(args: CheckArgs, again: Again) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
-    let on = args.on.clone();
+    let (on, machines) = (args.on.clone(), args.machines);
     let proof = server::Proof::from_env();
     if let Some(missing) = missing(&args) {
         return Err(Error::Setup(missing));
@@ -701,6 +704,10 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
         let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        if machines.is_some() && (is_cloud || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
+            let with = if is_cloud { format!("--on {on}") } else { format!("`machine` in {}", sandbox::FILE) };
+            return Err(Error::Setup(format!("--machines does not go with {with} yet")));
+        }
         if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
             return Err(Error::Setup(format!(
                 "{} asks for the sandbox `{}`, which cannot start on {on}: each run has a machine of its own there. Without `machine`, \
@@ -733,7 +740,13 @@ async fn check(args: CheckArgs, again: Again) -> Result<bool> {
         }
         let run = || async {
             let show = |output: Output| output.print();
-            shown_afar(remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await).await
+            shown_afar(match machines {
+                Some(count) if !options.list => {
+                    remote::check_several(&on, count.into(), &directory, options.clone(), given.clone(), &show).await
+                }
+                _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
+            })
+            .await
         };
         return until_agreed(run).await;
     }
@@ -995,6 +1008,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         only_changed: args.only_changed,
         changed: None,
         kept_back: Vec::new(),
+        part: None,
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),

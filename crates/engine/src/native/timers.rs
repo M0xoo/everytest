@@ -47,6 +47,17 @@ impl Host for Timer {
     }
 }
 
+/// A loop lets others go on, also in the middle of what a program does at once. A timer comes after all of that, and after
+/// what was asked to be next.
+async fn finished(world: &World) {
+    while world.is_looping.get() {
+        while world.is_looping.get() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Calls a function later: once, or again and again.
 fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str, Value) {
     let start = move |world: Rc<World>, mut arguments: Vec<Value>| {
@@ -59,9 +70,13 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
         let began = Instant::now();
         super::steps::spawn(async move {
             loop {
-                tokio::select! {
-                    () = sleep(delay) => {}
-                    () = running.ended.notified() => {}
+                // Without a delay it is next, also before a timer whose time was up meanwhile.
+                if has_delay {
+                    tokio::select! {
+                        () = sleep(delay) => {}
+                        () = running.ended.notified() => {}
+                    }
+                    finished(&world).await;
                 }
                 if running.is_over.get() {
                     return;

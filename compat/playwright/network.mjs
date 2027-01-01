@@ -393,5 +393,6 @@ export async function handleRoute(page, data, decide, groups) {
   const route = new Route(data.id, request, decide);
   if (route._allowPreflight()) return;
   for (const routes of groups) for (const rule of routes.matching(request)) if (await offer(route, rule)) return;
-  await route._offer(() => route._continue());
+  // When this fails the request is gone already.
+  await route._offer(() => route._continue()).catch(() => {});
 }

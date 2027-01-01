@@ -5,7 +5,8 @@ const cookieName = (command, name) => {
   if (typeof name !== 'string') stop(`\`cy.${command}()\` must be passed a string argument for \`name\`.`);
 };
 const cookieTime = (options) => options?.timeout ?? setting('responseTimeout');
-const askingFor = (options) => (isVersion(16) ? options?.timeout ?? setting('defaultCommandTimeout') : setting('defaultCommandTimeout'));
+/** Before 16 cookies are asked for once. */
+const askingFor = (options) => (isVersion(16) ? options?.timeout ?? setting('defaultCommandTimeout') : 0);
 
 parent('getCookie', async function (name, options) {
   cookieName('getCookie', name);

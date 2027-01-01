@@ -131,6 +131,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Each test starts on `about:blank` with no cookies, local storage or session storage. With `testIsolation: false` the page stays.
 - `session` clears the page and all storage, and puts cookies and storage back. It is made once for each name, and made again when
   `validate` fails. A `validate` that plainly returns `false` counts as valid; only a promise or a command that yields `false` does not.
+- Cookies are asked for again until the assertions hold in 16, and once before.
 - `getCookies` and `clearCookies` are about the host of the page, whatever the path of a cookie.
 
 ## Pages and the network (`pages.cy.js`, `network.cy.js`)

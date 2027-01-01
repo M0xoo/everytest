@@ -214,6 +214,7 @@ const pageInLog = {
     this.url = url;
     // Of a step back nothing is told after 13.
     if ((by === 'popstate' && isVersion(14)) || isLedByTest() || !isLogHeard()) return;
+    if (by === 'popstate') [by, given] = ['page navigation event (load)'];
     logEvent('new url', url, { url, state: 'passed', ended: true, consoleProps: () => ({ 'New Url': url, 'Url Updated By': by, ...(given && { Args: given }) }) });
   },
   sends(event) {

@@ -25,5 +25,10 @@
   "files.cy.js › a page that is a file of the project › is asked for something with an option": "Cypress asks for another address then, and finds no file, or none that loads",
   "files.cy.js › a page that is a file of the project › is asked for by a request": { "13": "Cypress answers with its own page instead of the file", "15": "Cypress answers with its own page instead of the file" },
   "files.cy.js › what is no page of the project › a file, after a server": { "13": "Cypress moves its own page there in the middle of the test", "15": "Cypress moves its own page there in the middle of the test", "16": "Cypress moves its own page there in the middle of the test, and then refuses the test's next command" },
-  "what is no page of the project a file, after a server #0": { "16": "what that test says, which Cypress does not let it say" }
+  "what is no page of the project a file, after a server #0": { "16": "what that test says, which Cypress does not let it say" },
+  "log.cy.js › the log › a file": "Cypress logs the option `fileName` as `filename`",
+  "log.cy.js › the log › a form that is sent": "EveryTest does not log page loads, new addresses and forms that are sent",
+  "log.cy.js › the log › a request of the page": "EveryTest does not log the page's own requests",
+  "log.cy.js › the log › a session": "EveryTest does not log what is inside a session",
+  "log.cy.js › the log › has these fields": "EveryTest leaves out the fields that it has nothing to say in"
 }

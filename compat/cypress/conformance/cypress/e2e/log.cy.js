@@ -95,9 +95,9 @@ describe('the log', () => {
     cy.get('#a').trigger('mouseover');
     cy.get('#a').scrollIntoView();
     cy.scrollTo(0, 0, { ensureScrollable: false });
-    cy.get('#i').selectFile({ contents: Cypress.Buffer.from('x'), fileName: 'x.txt' }, { force: true, action: 'drag-drop' });
-    cy.get('#f').submit();
   });
+  says('a file', () => { cy.get('#i').selectFile({ contents: Cypress.Buffer.from('x'), fileName: 'x.txt' }, { force: true, action: 'drag-drop' }); });
+  says('a form that is sent', () => { cy.get('#f').submit(); });
   says('assertions', () => {
     cy.get('#a').should('exist');
     cy.get('#a').should('have.class', 'one').and('be.visible');
@@ -148,6 +148,9 @@ describe('the log', () => {
     cy.intercept('GET', '/nowhere', (req) => req.reply('x'));
     cy.request('/html?body=x');
     cy.request('POST', '/html?body=x', { a: 1 });
+  });
+  says('a request of the page', () => {
+    cy.intercept('/html*', { body: 'x' }).as('page');
     cy.window().then((window) => window.fetch('/html?body=y'));
     cy.wait('@page');
     cy.get('@page');
@@ -179,8 +182,8 @@ describe('the log', () => {
     Cypress.log({ name: 'mine', message: 'words', displayName: 'MINE' });
     Cypress.log({ name: 'mine', message: ['a', 1], groupStart: true });
     Cypress.log({ groupEnd: true, emitOnly: true });
-    cy.session('log', () => { cy.setCookie('s', '1'); });
   });
+  says('a session', () => { cy.session('log', () => { cy.setCookie('s', '1'); }); });
   it('with an own command', () => {
     Cypress.Commands.add('logged', (words) => { cy.get('#a'); return cy.log(words); });
     Cypress.Commands.add('quiet', { prevSubject: true }, (subject) => cy.wrap(subject, { log: false }));

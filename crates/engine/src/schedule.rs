@@ -140,9 +140,15 @@ impl Schedule {
         let phase = self.phases.front_mut()?;
         let running = &self.running;
         let is_free = |batch: &Batch| running[batch.groups[0].project].0 < running[batch.groups[0].project].1;
-        let fitting = phase.iter().enumerate().filter(|(_, batch)| fits(batch.file()) && is_free(batch));
-        let (index, _) =
-            fitting.min_by_key(|(_, batch)| batch.reader.map_or(1, |reader| if reader == worker { 0 } else { 2 }))?;
+        let mut best = None;
+        for (index, batch) in phase.iter().enumerate() {
+            let rank = batch.reader.map_or(1, |reader| if reader == worker { 0 } else { 2 });
+            // Of thousands of files only a few are asked whether they fit.
+            if best.is_none_or(|(least, _)| rank < least) && is_free(batch) && fits(batch.file()) {
+                best = Some((rank, index));
+            }
+        }
+        let (_, index) = best?;
         let batch = &mut phase[index];
         batch.reader.get_or_insert(worker);
         let group = batch.groups.pop_front()?;

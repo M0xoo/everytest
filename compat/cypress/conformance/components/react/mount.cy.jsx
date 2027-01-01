@@ -87,7 +87,10 @@ describe('mount', () => {
     document.querySelector('[data-cy-root]').removeAttribute('data-cy-root');
     cy.mount(<Counter />);
   });
-  it('has it again in the next test', () => note('roots', document.querySelectorAll('[data-cy-root]').length));
+  it('has none in the next test', () => {
+    note('roots', document.querySelectorAll('[data-cy-root]').length);
+    document.querySelector('#around + div').setAttribute('data-cy-root', '');
+  });
 });
 
 describe('the order of things', () => {

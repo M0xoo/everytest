@@ -62,13 +62,7 @@ export const place = () => {
       cy.then(() => note('went on', true));
     });
   }
-  it('may reload', () => {
-    failsWith();
-    window.reloaded = 'no';
-    cy.reload();
-    cy.then(() => note('went on', [window.reloaded ?? null]));
-  });
-  it('goes on behind that', () => note('order', window.order.filter((one) => one === 'support').length));
+  // `cy.reload` loads the file with the tests again, which begins anew, without an end.
 
   it('may switch off what keeps tests apart', { testIsolation: false }, () => note('went on', Cypress.config('testIsolation')));
 };

@@ -1389,7 +1389,8 @@ mod tests {
             let prepared = prepare_like(Arc::clone(&cdp), usual(&config(800).settings)).await.unwrap();
             let before = told.load(Ordering::Relaxed);
             assert_eq!(before, 3);
-            let begun = Session::begin(&Desk::new(&Launch::default()), cdp, prepared, config(width), Events::unheard());
+            let desk = Desk::new(&Launch::default());
+            let begun = Session::begin(&desk, cdp, prepared, config(width), Events::unheard());
             tokio::time::timeout(TIME, begun).await.unwrap().unwrap();
             assert_eq!(told.load(Ordering::Relaxed) > before, is_told, "{width}");
         }

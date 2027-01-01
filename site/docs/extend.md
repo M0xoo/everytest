@@ -68,5 +68,6 @@ Some plugins are your witness, though. A [format that runs its own tests](/docs/
 |---|---|
 | Choosing, ordering and repeating tests, carrying on, the record of a run | They decide the result, so they stay |
 | The reports `list`, `line`, `dot`, `github`, `json`, `junit` and `blob` | They came first. `html` is a plugin like yours. Yours can be used beside them or instead of them |
-| Playwright's test files and Maestro's flows | They came first. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
+| The test files of Playwright and Cypress, and Maestro's flows | They came before plugins could do it. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
+| The server for [Appium tests](/docs/appium/) | It uses the plugins for Android and the iPhone |
 | What `page` can do | It is made for `chromium`. Another program can take that place, but what it has to answer is not written down yet |

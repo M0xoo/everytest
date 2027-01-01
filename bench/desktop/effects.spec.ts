@@ -43,8 +43,8 @@ test.describe('what a hidden app cannot do', () => {
     },
     scroll: (desktop, time) => desktop.getByText(['Tool 200', 'Tool 1'][time], { exact: true }).scrollIntoView(),
     drag: async (desktop) => {
-      const from = await desktop.getByText('Card').area();
-      const to = await desktop.getByText('Tray').area();
+      const from = await desktop.getByText('Card', { exact: true }).area();
+      const to = await desktop.getByText('Tray', { exact: true }).area();
       const start = { x: from.left + 0.002, y: (from.top + from.bottom) / 2 };
       await desktop.drag({ from: start, to: { x: to.left + 0.004, y: to.bottom + 0.012 }, duration: 600 });
     },

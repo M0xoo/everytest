@@ -55,7 +55,7 @@ if __name__ == "__main__":
         said, logs = run(planted[0], PLANTED=action)
         is_caught = summary(logs) != mine
         is_proven &= is_caught
-        print(f"{action} does nothing: {'caught' if is_caught else 'NOT CAUGHT'} by what the apps wrote; {len(re.findall(r'^ ✓ [^ ]+[.]ts:', said, re.M))} tests pass all the same")
+        print(f"{action} does nothing: {'caught' if is_caught else 'NOT CAUGHT'} by what the apps wrote; {len(re.findall(r'^ +✓ [^ ]+[.]ts:', said, re.M))} tests pass all the same")
     if planted:
         is_same = summary(run(planted[0])[1]) == mine
         is_proven &= is_same

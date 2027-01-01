@@ -71,16 +71,18 @@ const tests = {
 };
 
 const asked = (command, element, more) => driver.execute(`macos: ${command}`, { elementId: element.elementId, ...more });
+// Asked for the field again, it would choose what is in it and write over that.
+const write = (text, time) => (time ? driver.execute('macos: keys', { keys: [...text] }) : title().addValue(text));
 const actions = {
   click: () => by("elementType == 12 AND label == 'Pinned'").click(),
   choose: async (time) => {
     await by('elementType == 14').click();
     await by(`elementType == 54 AND title == '${['Blue', 'Green'][time]}'`).click();
   },
-  type: () => title().addValue('ab c'),
+  type: (time) => write('ab c', time),
   fill: () => title().setValue('Paint'),
-  key: async () => {
-    await title().addValue('ab');
+  key: async (time) => {
+    await write('ab', time);
     await driver.execute('macos: keys', { keys: ['XCUIKeyboardKeyDelete'] });
   },
   menu: async () => {

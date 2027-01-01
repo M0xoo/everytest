@@ -563,56 +563,67 @@ impl Mouse {
         self.send(RIGHT_UP, point, 1);
     }
 
-    /// Along points, each a while after the first.
+    /// Along points, each a while after the first. Answers false when it is not known where it was let go.
     ///
-    /// What an app hands over with a picture under the pointer, macOS drops at once wherever that is, as no button is
-    /// really held. So such a drag begins over at the end of the way, and nothing on the way gets it.
-    pub fn drag(&self, path: &[(Point, Duration)]) {
-        let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return };
+    /// What an app hands over with a picture under the pointer ends with the next move of the mouse, as no button is really
+    /// held. So that move goes to the end of the way, and nothing on the way gets it.
+    pub fn drag(&self, path: &[(Point, Duration)]) -> bool {
+        let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return true };
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
         let began = Instant::now();
         for (point, at) in &path[1..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
-            self.send(LEFT_DRAGGED, *point, 1);
-            if self.begins_to_hand_over() {
-                // It may still wait for the pointer to move, and otherwise begins over there.
-                if point != to {
-                    self.send(LEFT_DRAGGED, *to, 1);
-                }
-                self.wait_for_drop();
-                if self.begins_to_hand_over() {
-                    self.wait_for_drop();
-                }
-                break;
+            // Right after the last move, its picture may not be there yet.
+            if let Some(picture) = self.begins_to_hand_over() {
+                return self.hand_over(picture, *to);
             }
+            self.send(LEFT_DRAGGED, *point, 1);
+        }
+        if let Some(picture) = self.begins_to_hand_over() {
+            return self.hand_over(picture, *to);
         }
         self.send(LEFT_UP, *to, 1);
+        true
     }
 
-    /// Waits until the app has taken in what was sent. While it hands something over it answers nothing.
-    fn begins_to_hand_over(&self) -> bool {
+    fn hand_over(&self, picture: i64, to: Point) -> bool {
+        self.send(LEFT_DRAGGED, to, 1);
+        let end = Instant::now() + DROPS_WITHIN;
+        let mut shown = Some(picture);
+        while shown == Some(picture) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+            shown = self.picture();
+        }
+        // It had ended before, and that move began another one.
+        let begins_over = shown != Some(picture) && shown.or_else(|| self.begins_to_hand_over()).is_some();
+        while begins_over && self.picture().is_some() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.send(LEFT_UP, to, 1);
+        !begins_over
+    }
+
+    /// Waits until the app has taken in what was sent, and answers the picture of what it hands over. Meanwhile it answers
+    /// nothing.
+    fn begins_to_hand_over(&self) -> Option<i64> {
         let (answers, answered) = mpsc::channel();
         let app = Node::app(self.pid);
         // It has taken in what was sent before the first answer by the time of the second.
         thread::spawn(move || answers.send(app.windows().and_then(|_| app.windows()).is_some()));
-        while !self.hands_over() {
+        loop {
+            let picture = self.picture();
+            if picture.is_some() {
+                return picture;
+            }
             if answered.recv_timeout(Duration::from_millis(5)) != Err(RecvTimeoutError::Timeout) {
-                return self.hands_over();
+                return self.picture();
             }
         }
-        true
     }
 
-    fn hands_over(&self) -> bool {
-        windows_of(self.pid, PICTURES_UNDER_POINTER).iter().any(|(_, is_shown)| *is_shown)
-    }
-
-    fn wait_for_drop(&self) {
-        let end = Instant::now() + DROPS_WITHIN;
-        while self.hands_over() && Instant::now() < end {
-            thread::sleep(Duration::from_millis(5));
-        }
+    fn picture(&self) -> Option<i64> {
+        windows_of(self.pid, PICTURES_UNDER_POINTER).into_iter().find_map(|(number, is_shown)| is_shown.then_some(number))
     }
 }
 

@@ -552,13 +552,16 @@ impl Driver for App {
         let mouse = self.mouse(&self.last_seen().at(*from, finger.on))?;
         let path = finger.path.clone();
         let root = self.root.clone();
-        let drag = move || {
-            mouse.drag(&path);
-            root.windows().is_some()
-        };
+        let drag = move || (mouse.drag(&path), root.windows().is_some());
+        let (is_sure, answers) = spawn_blocking(drag).await.map_err(PluginError::internal)?;
         // An app that hands something to other apps waits for the pointer, which is not ours to move.
-        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(true).ok_or_else(|| {
-            PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
+        if !answers {
+            return Err(PluginError::invalid(
+                "the app began to drag something that other apps can take, which only the real pointer can drop",
+            ));
+        }
+        is_sure.then_some(true).ok_or_else(|| {
+            PluginError::invalid("the app let go of what was dragged on the way, so it is not known where it was dropped")
         })
     }
 

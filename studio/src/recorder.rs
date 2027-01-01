@@ -60,6 +60,8 @@ pub struct Recording {
     scrolls: f32,
     /// The steps that go on, with their lines.
     steps: Vec<(u64, u32)>,
+    /// Why one of them failed. The page stays open, so the engine does not call it the end of a test.
+    failed: Option<String>,
     pub lines: Vec<Line>,
     /// What the last steps took, by their line.
     took: Vec<f64>,
@@ -97,6 +99,7 @@ impl Recording {
             is_fresh: false,
             scrolls: 0.0,
             steps: Vec::new(),
+            failed: None,
             lines: Vec::new(),
             took: Vec::new(),
             page: empty(),
@@ -137,6 +140,7 @@ impl Recording {
         (self.asked, self.problem) = (Some(ask), None);
         self.took.clear();
         self.steps.clear();
+        self.failed = None;
         self.next = empty();
     }
 
@@ -173,12 +177,13 @@ impl Recording {
     fn hear(&mut self, event: Event) {
         match event {
             Event::StepBegan { step, parent: 0, line: Some(line), .. } => self.steps.push((step, line)),
-            Event::StepEnded { step, duration, .. } => {
+            Event::StepEnded { step, duration, error, .. } => {
                 let line = self.steps.iter().find(|(known, _)| *known == step).map(|(_, line)| *line);
                 // The engine puts two lines before them.
                 if let Some(at) = line.and_then(|line| (line as usize).checked_sub(3)) {
                     self.took.resize(self.took.len().max(at + 1), 0.0);
                     self.took[at] += duration;
+                    self.failed = error.or(self.failed.take());
                 }
             }
             Event::Finished { problem, .. } => self.finish(problem),
@@ -188,7 +193,8 @@ impl Recording {
 
     fn finish(&mut self, problem: Option<String>) {
         let mut next = std::mem::replace(&mut self.next, empty());
-        let has_failed = problem.is_some() || next.status.is_bad();
+        let said = problem.or(self.failed.take());
+        let has_failed = said.is_some();
         // A page that looks the same is not told of again.
         if next.frames.is_empty() {
             next.frames = std::mem::take(&mut self.page.frames);
@@ -196,10 +202,9 @@ impl Recording {
         if next.seen.is_none() {
             next.seen = self.page.seen.take();
         }
-        let said = problem.or(next.errors.first().map(|error| error.message.clone()));
         next.status = Status::Passed;
         self.page = next;
-        self.problem = said.filter(|_| has_failed).map(|said| said.lines().next().unwrap_or_default().to_owned());
+        self.problem = said.map(|said| said.lines().next().unwrap_or_default().to_owned());
         let asked = self.asked.take();
         match asked {
             Some(Ask::Do(codes)) => {

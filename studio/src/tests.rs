@@ -1114,14 +1114,11 @@ fn recording() -> (Runtime<State>, PathBuf) {
     let began = json!({ "event": "began", "test": "r", "attempt": 0, "carries_on": false, "at": 5, "worker": 0 });
     let step = json!({ "event": "step_began", "test": "r", "step": 1, "parent": 0, "title": "", "kind": "call", "start": 1, "file": "r.ts", "line": 3 });
     let ended = |error: Value| json!({ "event": "step_ended", "test": "r", "step": 1, "duration": 31, "error": error, "kept": false });
-    let end = |status: &str, errors: Value| {
-        json!({ "event": "ended", "test": "r", "status": status, "duration": 40, "kept": true, "errors": errors, "page_errors": [] })
-    };
     let screen = json!({ "event": "screen", "test": "r", "at": 32, "shows": { "picture": picture } });
     let seen = json!({ "event": "seen", "test": "r", "view": seen });
-    let finished = json!({ "event": "finished", "passed": true, "duration": 50, "problem": null });
-    let answered = [began.clone(), step.clone(), ended(Value::Null), screen, seen, end("passed", json!([])), finished.clone()];
-    let refused = [began, step, ended(json!("no")), end("failed", json!([{ "message": "no such host\nmore" }])), finished];
+    let finished = json!({ "event": "finished", "passed": false, "duration": 50, "problem": null });
+    let answered = [began.clone(), step.clone(), ended(Value::Null), screen, seen, finished.clone()];
+    let refused = [began, step, ended(json!("no such host\nmore")), finished];
     fs::write(root.join("answered"), lines(&answered)).unwrap();
     fs::write(root.join("refused"), lines(&refused)).unwrap();
     window.click_by_role("button", "Record a test");
@@ -1164,7 +1161,7 @@ fn what_is_done_on_the_page_becomes_the_test() {
     press_page(&mut window, 160.0, 120.0);
     window.update(|state, _| state.recorder(|recording| recording.typed = TextEdit::new("it's new")));
     window.frame(2.3);
-    window.key(&KeyEvent { key: Key::Enter, mods: Default::default() });
+    window.key(KeyEvent { key: Key::Enter, mods: Default::default() });
     window.update(|state, _| state.wait_for_recorder());
     window.frame(2.4);
     window.click_by_role("button", "Check something");

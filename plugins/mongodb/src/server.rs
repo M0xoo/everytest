@@ -57,6 +57,9 @@ wait $process
 rm -rf "$data"
 "#;
 
+/// What a server answers that belongs to a set already.
+const ALREADY: i32 = 23;
+
 /// The tests that wait for changes, by the names of their databases.
 type Listeners = Arc<Mutex<HashMap<String, watch::Sender<()>>>>;
 
@@ -164,7 +167,8 @@ async fn starts(server: &Server, inside: u16) -> Result<()> {
         server.check()?;
         if !is_told {
             let answer = ask(server.port, doc! { "replSetInitiate": set.clone(), "$db": "admin" }).await;
-            is_told = answer.is_some_and(|answer| answer.get_f64("ok") == Ok(1.0));
+            // Its first answer may have come too late. Then it says that it has begun already.
+            is_told = answer.is_some_and(|answer| answer.get_f64("ok") == Ok(1.0) || answer.get_i32("code") == Ok(ALREADY));
         }
         if is_told {
             let hello = ask(server.port, doc! { "hello": 1, "$db": "admin" }).await;
@@ -374,5 +378,35 @@ mod tests {
         for name in ["everytest_of_somebody", "everytest_0123456789abcdef_", "everytest_0123456789abcdeg_1", "shop"] {
             assert_eq!(run_of(name), None);
         }
+    }
+
+    /// Reads one command and answers it, or hangs up.
+    #[cfg(unix)]
+    async fn answer(listener: &tokio::net::TcpListener, command: &str, answer: Option<Document>) {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut header = [0; 21];
+        connection.read_exact(&mut header).await.unwrap();
+        let mut body = vec![0; i32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize - 21];
+        connection.read_exact(&mut body).await.unwrap();
+        assert!(from_slice::<Document>(&body).unwrap().contains_key(command));
+        if let Some(answer) = answer {
+            let body = to_vec(&answer).unwrap();
+            header[..4].copy_from_slice(&(body.len() as i32 + 21).to_le_bytes());
+            connection.write_all(&[&header[..], &body].concat()).await.unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_whose_first_answer_is_lost_begins_too() {
+        let server = Server::from_script("cat >/dev/null", &[], &[]).unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", server.port)).await.unwrap();
+        let answers = async {
+            answer(&listener, "replSetInitiate", None).await;
+            answer(&listener, "replSetInitiate", Some(doc! { "ok": 0.0, "code": 23 })).await;
+            answer(&listener, "hello", Some(doc! { "ok": 1.0, "isWritablePrimary": true })).await;
+        };
+        let both = async { tokio::join!(starts(&server, 1), answers) };
+        timeout(Duration::from_secs(10), both).await.expect("it waits for ever").0.unwrap();
     }
 }

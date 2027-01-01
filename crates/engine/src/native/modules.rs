@@ -573,7 +573,11 @@ impl Modules {
                 let uses_playwright = |file: &File| {
                     file.imports.values().any(|found| matches!(found, Found::Playwright))
                         || (file.obstacles.is_empty()
-                            && file.module.types.iter().any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from)))
+                            && file
+                                .module
+                                .types
+                                .iter()
+                                .any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from) || &**from == OURS))
                 };
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)

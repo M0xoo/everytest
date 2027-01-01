@@ -1,6 +1,6 @@
 //! Runs scripts in the documents of a tab, and finds the frame that a target names.
 
-use std::{pin::pin, time::Duration};
+use std::{pin::pin, sync::atomic::Ordering, time::Duration};
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
 use everytest_web::params::{Call, Elements, Outcome, Point};
@@ -611,6 +611,7 @@ impl Page {
         arguments: Vec<serde_json::Value>,
         deadline: Instant,
     ) -> Result<Option<Json>> {
+        self.has_run_script.store(true, Ordering::Relaxed);
         let arguments = arguments.into();
         // Node interrupts an Electron app in the middle of its own code, where a window that it opens is not one yet.
         let function = if self.tab.session == NODE {

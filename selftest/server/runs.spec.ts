@@ -1,6 +1,8 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Project } from '../project';
 import { ask } from './aws';
@@ -137,6 +139,32 @@ test('a test that waited and is carried on with stays in its run', async ({ serv
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body).toMatchObject({ failing: 0, fixes: [] });
 });
 
+// As AWS Lambda says it for the server when it has no place left.
+test('a run arrives whole when the server is crowded for a moment', async ({ server, person, project, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-crowded');
+  let turnedAway = 0;
+  const door = createServer(async (asked, answer) => {
+    if (asked.url!.includes('/events') && turnedAway < 3) {
+      turnedAway++;
+      asked.resume();
+      return answer.writeHead(429).end('{"Message":"Rate Exceeded."}');
+    }
+    const parts: Buffer[] = [];
+    for await (const part of asked) parts.push(part);
+    const { host, connection, 'content-length': _, ...headers } = asked.headers as Record<string, string>;
+    const got = await fetch(server.address + asked.url, { method: asked.method, headers, body: parts.length ? Buffer.concat(parts) : undefined });
+    answer.writeHead(got.status, { 'content-type': got.headers.get('content-type') ?? 'text/plain' }).end(await got.text());
+  });
+  await new Promise<void>(resolve => door.listen(0, '127.0.0.1', resolve));
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
+  const env = { EVERYTEST_KEY: await keyFor(rosa, rosa.account, 'shop'), EVERYTEST_SERVER: `http://127.0.0.1:${(door.address() as AddressInfo).port}` };
+  const run = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check'], env);
+  door.close();
+  expect(run.exitCode, run.said).toBe(0);
+  expect(turnedAway).toBe(3);
+  expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs`)).body.runs, run.said).toMatchObject([{ state: 'passed', tests: 1, done: 1 }]);
+});
+
 test('tests that are found again are counted once, also while they run', async ({ server, person, request }) => {
   const rosa = await enter(server, person, request, 'rosa-again');
   const key = await keyFor(rosa, rosa.account, 'shop');
@@ -268,6 +296,41 @@ test('a run has what its commit says, and how many tests were skipped', async ({
   expect(await about()).toMatchObject({ ...said, state: 'running' });
   await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
   expect(await about()).toMatchObject({ ...said, state: 'failed' });
+});
+
+test('how each test went in the last runs, by branch, and no more once they are removed', async ({ server, person, request }) => {
+  const [rosa, eve] = [await enter(server, person, request, 'rosa-times'), await enter(server, person, request, 'eve-times')];
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const look = (query: string) => rosa.ask('GET', `/accounts/${rosa.account}/tests?${query}`);
+  expect((await look('project=shop')).body).toEqual({ runs: [], tests: [] });
+
+  const oldest = await ran(server, key, 'a', { gone: undefined, a: undefined });
+  const second = await begin(server, key, 'b');
+  const events = [found('a', 'b', 'c'), began('a'), ended('a', 'late\nand more'), { ...began('a'), attempt: 1 }, ended('a'), began('b'), { ...ended('b'), status: 'skipped' }, finished(true)];
+  expect((await send(server, key, 'POST', `/runs/${second}/events?from=0`, lines(...events))).status).toBe(200);
+  const newest = await ran(server, key, 'c', { b: undefined, a: 'too slow' });
+  await ran(server, key, 'd', { a: undefined }, { branch: 'cart' });
+  // One that goes on says nothing yet.
+  await begin(server, key, 'e');
+
+  const { body } = await look('project=shop&branch=main');
+  expect(body.runs).toMatchObject([{ id: newest, number: 3 }, { id: second, number: 2 }, { id: oldest, number: 1 }]);
+  const named = (test: string) => ({ test, project: '', file: 'a.spec.ts', line: 1, titles: [test] });
+  const passed = { verdict: 'passed', duration: 5 };
+  expect(body.tests).toEqual([
+    { ...named('b'), runs: [passed, { verdict: 'skipped', duration: 5 }, null] },
+    { ...named('a'), runs: [{ verdict: 'failed', duration: 5, error: 'too slow' }, { verdict: 'flaky', duration: 5, error: 'late' }, passed] },
+    { ...named('c'), runs: [null, { verdict: 'not-run' }, null] },
+    { ...named('gone'), runs: [null, null, passed] },
+  ]);
+  expect((await look('project=shop')).body.runs).toHaveLength(4);
+  expect((await look('project=shop&branch=main&test=a&runs=2')).body.tests).toMatchObject([{ test: 'a', runs: [{ verdict: 'failed' }, { verdict: 'flaky' }] }]);
+  expect((await send(server, key, 'GET', `/accounts/${rosa.account}/tests`)).body.runs).toHaveLength(4);
+
+  expect(await look('')).toMatchObject({ status: 400, body: { error: expect.stringContaining('project') } });
+  expect((await eve.ask('GET', `/accounts/${rosa.account}/tests?project=shop`)).status).toBe(404);
+  expect((await rosa.ask('DELETE', `/runs/${newest}`)).status).toBe(200);
+  expect((await look('project=shop&branch=main')).body.runs).toMatchObject([{ id: second }, { id: oldest }]);
 });
 
 test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {

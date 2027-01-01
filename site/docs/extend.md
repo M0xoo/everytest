@@ -18,6 +18,8 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | Where a server keeps pictures | `files: { plugin: ./tools/our-files.mjs }` in `server.yml` | [Only the files](/docs/write-a-storage/#only-the-files) |
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
 | Which CI jobs a server knows without a key | `ci: { acme: { plugin: ./tools/our-ci.mjs } }` in `server.yml` | [Write a way in for CI](/docs/write-a-ci/) |
+| A page in Studio, or lines to a failure | `studio: [{ plugin: './tools/tickets.mjs' }]` | [Write a page for Studio](/docs/write-a-studio-page/) |
+| An agent that repairs tests | `everytest fix --agent ./tools/our-agent.mjs` | [Write an agent](/docs/write-an-agent/) |
 | Machines a server starts for runs | `machines: { plugin: ./tools/our-machines.mjs }` in `server.yml` | [Write a plugin for machines](/docs/write-a-machines-plugin/) |
 
 Each one has an example to start from, and checks that tell you what is missing:
@@ -27,7 +29,7 @@ everytest plugin new fixture tools/notes.mjs
 everytest plugin check ./tools/notes.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci` or `machines` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio` or `machines` for the others.
 
 ## What is the same for all of them
 
@@ -74,5 +76,6 @@ Some plugins are your witness, though. A [format that runs its own tests](/docs/
 |---|---|
 | Choosing, ordering and repeating tests, carrying on, the record of a run | They decide the result, so they stay |
 | The reports `list`, `line`, `dot`, `github`, `json`, `junit` and `blob` | They came first. `html` is a plugin like yours. Yours can be used beside them or instead of them |
-| Playwright's test files and Maestro's flows | They came first. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
+| The test files of Playwright and Cypress, and Maestro's flows | They came before plugins could do it. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
+| The server for [Appium tests](/docs/appium/) | It uses the plugins for Android and the iPhone |
 | What `page` can do | It is made for `chromium`. Another program can take that place, and `plugin check` tries the actions that most tests need. The rest is not written down as a guide yet |

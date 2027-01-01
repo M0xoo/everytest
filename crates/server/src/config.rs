@@ -34,6 +34,8 @@ struct File {
     #[serde(default)]
     limits: Limits,
     #[serde(default)]
+    private_webhooks: bool,
+    #[serde(default)]
     clock: Clock,
 }
 
@@ -82,6 +84,8 @@ pub struct Config {
     pub ci: BTreeMap<String, Chosen>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
+    /// Whether webhooks may lead into the network that this server is in.
+    pub private_webhooks: bool,
     pub clock: Clock,
 }
 
@@ -109,7 +113,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock } =
+    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, private_webhooks, clock } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if let Some(odd) = sign_in
         .keys()
@@ -138,7 +142,21 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `tell` has to begin with https://".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock })
+    Ok(Config {
+        directory,
+        listen,
+        address,
+        on,
+        keep_runs,
+        storage,
+        files,
+        sign_in,
+        ci,
+        machines,
+        limits,
+        private_webhooks,
+        clock,
+    })
 }
 
 /// Whether nobody on the way can read what is sent there.

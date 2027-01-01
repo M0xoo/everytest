@@ -328,13 +328,16 @@ pub struct Reply {
     pub error: Option<PluginError>,
 }
 
-/// What Studio writes to `everytest recorder`: steps of a test, which are done in the page that the last ones left.
+/// What Studio writes to `everytest recorder`: steps of a test, which are done in the page or terminal that the last ones left.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Steps {
     pub code: String,
-    /// In a new page.
+    /// In a new page or terminal.
     #[serde(default)]
     pub starts_over: bool,
+    /// They are about `terminal` instead of `page`.
+    #[serde(default)]
+    pub in_terminal: bool,
 }
 
 #[cfg(test)]

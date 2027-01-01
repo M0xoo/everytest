@@ -76,7 +76,8 @@ switch() {
 }
 answers() {
   url=$(address "$1")
-  curl -fsS --retry 5 --retry-all-errors --max-time 30 "$url/v1" >/dev/null || fail "$1 does not answer. The version before: deploy.sh back $1"
+  # Lambda answers 200 for a server that crashed too.
+  curl -fsS --retry 5 --retry-all-errors --max-time 30 "$url/v1" | grep '"version"' >/dev/null || fail "$1 does not answer. The version before: deploy.sh back $1"
 }
 back() {
   name=$(copy "$1")

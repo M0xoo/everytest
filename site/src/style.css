@@ -93,14 +93,14 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:96px;color:#aeb5bf}fo
 .on-dark,[data-theme=dark] .on-light{display:none}[data-theme=dark] .on-dark{display:block}
 .missing{aspect-ratio:8/5;place-content:center;padding:24px;border:2px dashed var(--line);border-radius:16px;color:var(--soft);text-align:center}
 .on-light.missing,[data-theme=dark] .on-dark.missing{display:grid}[data-theme=dark] .on-light.missing{display:none}
-.look{display:grid;grid-template-rows:auto auto auto auto;gap:22px}.look .head{grid-area:1/1;align-content:start;margin-bottom:22px}.look .ways{grid-row:2;margin:0;justify-self:start}
+.look{display:grid;grid-template-rows:auto auto auto auto;gap:22px}.look .head{grid-area:1/1;align-content:start;margin-bottom:22px}.look .ways{grid-row:2;flex-wrap:wrap;margin:0;justify-self:start}
 .view{grid-area:3/1/span 2;display:grid;grid-template-rows:subgrid;min-width:0}.look [hidden]{display:grid!important;visibility:hidden}
 .view p{color:var(--soft);font-size:1.1rem;text-wrap:pretty}.view a{color:var(--ink);white-space:nowrap}
 .said{margin-top:clamp(56px,7vw,96px)}.said h3{font-size:clamp(1.7rem,2.9vw,2.5rem);font-weight:560;letter-spacing:-.035em;line-height:1.1;text-wrap:balance}
 .suite{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:20px 64px;align-items:center;padding:30px 0;border-top:1px solid var(--line)}.suite h3{font-size:1.3rem;font-weight:600;letter-spacing:-.02em}.suite p{color:var(--soft)}.suite .bars{gap:10px;margin:0}.suite .bar{display:flex;flex-wrap:wrap;gap:6px 16px}.suite .bar span{flex:0 0 6.2em}.suite .bar div{flex:1 1 9rem}.suite .bar i{height:34px;width:calc(var(--n)*(100% - 6.875rem))}
 @media(max-width:1100px){.join,.plug .foot{column-gap:72px}}
 @media(max-width:860px){
- .wrap{width:calc(100% - 40px)}nav.top{gap:16px;height:64px}nav.top .x{display:none}
+ .wrap{width:calc(100% - 40px)}nav.top{gap:0 16px;height:auto;min-height:64px;flex-wrap:wrap}nav.top .x{display:none}
  .lead{display:block}.lead .act{margin-top:22px}.hero{padding-bottom:44px}.order{padding-top:16px}.order li,.suite{grid-template-columns:minmax(0,1fr);gap:18px}.order li{padding:26px 0}.hero h1{font-size:14.2vw}.missing{aspect-ratio:3/4}
  .stage{height:43vw;margin-top:0}
  .bays{--ring:var(--ink);display:flex;gap:4px;overflow-x:auto;justify-content:safe center;padding:6px 20px 18px;scrollbar-width:none}

@@ -51,7 +51,7 @@ Without `machine` among the options, the session is the place that has the machi
 | Action | It gets in `params` | It answers in `result` |
 |---|---|---|
 | `offer` | None | What a machine has if nobody wishes something else, and the most it can cost: `processors`, `memory` in GB, `start` in dollars for each start, `minute` in dollars for each minute, and `least`, the seconds that are paid for at least |
-| `start` | `owner`, `name`, `seconds`, `wants` | `{ "is_on": true }` once the machine can be used, and until then `{ "is_on": false }` |
+| `start` | `owner`, `name`, `seconds`, `wants` | `{ "is_on": true }` once the machine can be used, and until then `{ "is_on": false }`, with a `why` if you can say what it waits for: the run shows it |
 | `stop` | `owner`, `name` | `{ "cost": 0.02 }` in dollars, or `{}` if you do not know |
 | `reach` | `owner`, `name` | `url` and `headers`, if a machine can be reached without the server; [see below](#straight-to-the-machine) |
 | `list` | `owner` | The names of all machines of this owner that are on or start |

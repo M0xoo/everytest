@@ -9,7 +9,7 @@ test('is flaky', ({}, info) => {
   expect(info.retry).toBe(1);
 });
 test('takes a while', async () => {
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await new Promise((resolve) => setTimeout(resolve, Number(process.env.WHILE ?? 2000)));
 });
 test('says where it is', ({}, info) => {
   const place = { output: info.outputDir.split(/[\\/]/).slice(-2).join('/'), round: info.repeatEachIndex, timeout: info.timeout };

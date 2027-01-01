@@ -223,6 +223,9 @@ pub struct Going {
     /// The most that it can cost.
     pub most: u64,
     pub is_on: bool,
+    /// What it is waited for, if its plugin says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// How often it did not start.
     pub failed: u32,
     /// Until when somebody else looks after it, in milliseconds since 1970. Whoever does may stop at any moment.

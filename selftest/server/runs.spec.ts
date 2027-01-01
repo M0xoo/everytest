@@ -139,15 +139,18 @@ test('a test that waited and is carried on with stays in its run', async ({ serv
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body).toMatchObject({ failing: 0, fixes: [] });
 });
 
-// As AWS Lambda says it for the server when it has no place left.
-test('a run arrives whole when the server is crowded for a moment', async ({ server, person, project, request }) => {
-  const rosa = await enter(server, person, request, 'rosa-crowded');
+// What AWS Lambda says in place of the server.
+for (const [what, status, said] of [
+  ['is crowded', 429, '{"Message":"Rate Exceeded."}'],
+  ['crashes', 200, '{"errorType":"Runtime.ExitError","errorMessage":"Runtime exited with error: exit status 1"}'],
+] as const) test(`a run arrives whole when the server ${what} for a moment`, async ({ server, person, project, request }) => {
+  const rosa = await enter(server, person, request, `rosa-${status}`);
   let turnedAway = 0;
   const door = createServer(async (asked, answer) => {
     if (asked.url!.includes('/events') && turnedAway < 3) {
       turnedAway++;
       asked.resume();
-      return answer.writeHead(429).end('{"Message":"Rate Exceeded."}');
+      return answer.writeHead(status).end(said);
     }
     const parts: Buffer[] = [];
     for await (const part of asked) parts.push(part);

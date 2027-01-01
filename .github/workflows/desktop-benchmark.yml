@@ -1,0 +1,136 @@
+name: Desktop benchmark
+# Next to the fastest tools for the same apps, by turns, on one machine. It holds a Mac for long: only when somebody asks
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        type: choice
+        options: [both, mac, windows]
+permissions:
+  contents: read
+concurrency:
+  group: desktop-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: 1
+  # where the apps write down what is done to them
+  EFFECTS: ${{ github.workspace }}/effects
+jobs:
+  mac:
+    if: inputs.system != 'windows'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: A second build, in which one action after the other does nothing
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          cp target/release/everytest target/release/everytest-desktop "$RUNNER_TEMP/bin"
+          python3 bench/desktop/plant.py mac
+          cargo build --release --locked -p everytest-desktop
+      - run: app/build.sh
+        working-directory: examples/desktop
+      - name: Appium's Mac2 driver, built and started once before anything is timed
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir -p "$EFFECTS"
+          mkdir rival && cd rival && npm init -y > /dev/null
+          npm install --no-audit --no-fund appium@4 appium-mac2-driver@5 webdriverio@10
+          npm ls --depth=0
+          sw_vers && xcodebuild -version
+          npx appium --port 4799 --log-level error --log appium.log > /dev/null 2>&1 &
+          cd "$GITHUB_WORKSPACE/bench/desktop"
+          curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:4799/status
+          node mac2.mjs "$RUNNER_TEMP/rival" "$GITHUB_WORKSPACE/examples/desktop/app/build/Notes.app" 4799 || { tail -50 "$RUNNER_TEMP/rival/appium.log"; exit 1; }
+      - working-directory: bench/desktop
+        run: |
+          e="$RUNNER_TEMP/bin/everytest"
+          env -u CI "$e" check --reporter=list > /dev/null || true
+          rival="node mac2.mjs $RUNNER_TEMP/rival $GITHUB_WORKSPACE/examples/desktop/app/build/Notes.app 4799"
+          only="check --no-session --reporter=list --grep=effect:"
+          echo "== what each action does, once and twice"
+          python3 effects.py "$e $only" "ONLY='^effect' $rival" "$GITHUB_WORKSPACE/target/release/everytest $only" || failed=1
+          echo "== those that pass, 10 rounds"
+          python3 rounds.py 10 "$RUNNER_TEMP/pass.json" \
+            "everytest=env -u CI $e check --reporter=list --grep-invert='must fail|effect:'" \
+            "everytest, no session=$e check --no-session --reporter=list --grep-invert='must fail|effect:'" \
+            "everytest, one worker=$e check --no-session --workers=1 --reporter=list --grep-invert='must fail|effect:'" \
+            "appium, one warm session=ONLY='^(?!must|effect)' $rival" || failed=1
+          echo "== the actions, 5 rounds"
+          python3 rounds.py 5 "$RUNNER_TEMP/actions.json" \
+            "everytest=$e $only" \
+            "everytest, one worker=$e $only --workers=1" \
+            "appium, one warm session=ONLY='^effect' $rival" || failed=1
+          echo "== those that must fail; both wait for the same 2 s limit"
+          python3 rounds.py 3 "$RUNNER_TEMP/fail.json" \
+            "everytest=$e check --no-session --reporter=list --grep='must fail'" \
+            "appium, one warm session=ONLY='^must fail' $rival" || failed=1
+          exit "${failed:-0}"
+  windows:
+    if: inputs.system != 'mac'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: A second build, in which one action after the other does nothing
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          cp target/release/everytest.exe target/release/everytest-desktop.exe "$RUNNER_TEMP/bin"
+          python bench/desktop/plant.py windows
+          cargo build --release --locked -p everytest-desktop
+      - run: powershell -File examples/desktop/windows/build.ps1
+      - name: WinAppDriver, which comes with the machine
+        run: |
+          mkdir -p "$EFFECTS"
+          driver="/c/Program Files (x86)/Windows Application Driver/WinAppDriver.exe"
+          powershell -Command '(Get-Item "C:\Program Files (x86)\Windows Application Driver\WinAppDriver.exe").VersionInfo.ProductVersion'
+          # it ends with whatever it reads
+          tail -f /dev/null | "$driver" 127.0.0.1 4799 > "$RUNNER_TEMP/winappdriver.log" 2>&1 &
+          sleep 5
+          apps="$(cygpath -w "$PWD/examples/desktop/windows/build")"
+          cd bench/desktop/windows
+          node winappdriver.mjs "$apps" 4799 || { tail -50 "$RUNNER_TEMP/winappdriver.log"; exit 1; }
+          e="$(cygpath -m "$RUNNER_TEMP/bin/everytest.exe")"
+          planted="$(cygpath -m "$GITHUB_WORKSPACE/target/release/everytest.exe")"
+          EFFECTS="$(cygpath -w "$EFFECTS")"
+          only="check --no-session --reporter=list --grep=effect:"
+          echo "== what each action does, once and twice"
+          ONLY=^effect python ../effects.py "$e $only" "node winappdriver.mjs $apps 4799" "$planted $only" || failed=1
+          for suite in 'those that pass, 10#^(?!must|long|effect)#0#Notes Notes Notes Notes' 'every action, once and twice, 10#^effect#0#' \
+            'long lists, 10#^long#0#Workbench Order' 'must fail; both wait for the same 2 s limit, 10#^must fail#4#Notes Notes'; do
+            IFS='#' read -r name ONLY WAITS alone <<< "$suite"; export ONLY WAITS
+            case "$ONLY" in
+              '^long') files="--grep=long:" ;;
+              '^effect') files="--grep=effect:"; alone="$(printf 'Notes %.0s' {1..20})Workbench Workbench" ;;
+              '^must fail') files='--grep="must fail"' ;;
+              *) files='--grep-invert="must fail|long:|effect:"' ;;
+            esac
+            echo "== $name rounds"
+            python ../rounds.py "${name##* }" "$RUNNER_TEMP/rounds.json" \
+              "the app alone=python alone.py $apps $alone" \
+              "everytest=$e check --no-session --reporter=list $files" \
+              "everytest, one worker=$e check --no-session --workers=1 --reporter=list $files" \
+              "winappdriver, asked directly=node winappdriver.mjs $apps 4799" || failed=1
+          done
+          exit "${failed:-0}"

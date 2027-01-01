@@ -13,9 +13,9 @@ async function recorder(project: Project) {
   let said = '';
   program.stdout.on('data', (data) => (said += data));
   return {
-    async does(code: string, starts_over = false) {
+    async does(code: string, starts_over = false, in_terminal = false) {
       said = '';
-      program.stdin.write(JSON.stringify({ code, starts_over }) + '\n');
+      program.stdin.write(JSON.stringify({ code, starts_over, in_terminal }) + '\n');
       await expect.poll(() => said, { timeout: 20_000 }).toContain('"event":"finished"');
       const events = said.trim().split('\n').map((line) => JSON.parse(line));
       const of = (name: string) => events.filter(({ event }) => event === name);
@@ -26,6 +26,8 @@ async function recorder(project: Project) {
         pictures: of('screen').length,
       };
     },
+    // What the program in the terminal prints by itself comes without being asked for.
+    shows: (text: string) => expect.poll(() => said, { timeout: 20_000 }).toContain(text),
     async end() {
       program.stdin.end();
       expect((await ended)[0]).toBe(0);
@@ -51,4 +53,23 @@ test('each step that is recorded is done in the page that the last one left', as
   const again = await page.does(`await page.goto(${JSON.stringify(PAGE)});`, true);
   expect(again.lines).toContain('button "Add"');
   await page.end();
+});
+
+test('steps in a terminal are recorded, and what the program prints later is told', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': 'export default {};',
+    'greet.js': `process.stdout.write('Your name? ');
+      process.stdin.once('data', (name) => setTimeout(() => { console.log('Hello ' + name); process.exit(); }, 700));`,
+  });
+  const terminal = await recorder(project);
+  expect((await terminal.does(`await terminal.run('node greet.js');`, false, true)).error).toBe(null);
+  await terminal.shows('Your name?');
+  expect((await terminal.does(`await terminal.type('A');`, false, true)).error).toBe(null);
+  expect((await terminal.does(`await terminal.submit('da');`, false, true)).error).toBe(null);
+  await terminal.shows('Hello Ada');
+  const checked = await terminal.does(`await expect(terminal).toHaveExitCode(0);`, false, true);
+  expect(checked.error).toBe(null);
+  await terminal.does(`await terminal.run('node greet.js');`, true, true);
+  await terminal.shows('Your name?');
+  await terminal.end();
 });

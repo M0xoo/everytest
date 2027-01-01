@@ -97,7 +97,7 @@ test('a write whose answer is lost was done once, and is said to be', async ({ s
     const body = Buffer.concat(parts);
     const { host, connection, 'content-length': _, ...headers } = from.headers as Record<string, string>;
     const answer = await fetch(process.env.SELFTEST_DYNAMODB!, { method: 'POST', headers, body });
-    const said = Buffer.from(await answer.arrayBuffer());
+    const said = await answer.text();
     const isWrite = /PutItem|Transact/.test(headers['x-amz-target']);
     if (isWrite && !lost.has(String(body))) {
       lost.add(String(body));

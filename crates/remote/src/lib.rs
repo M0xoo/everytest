@@ -18,11 +18,11 @@ use std::fmt::Write;
 pub use about::look;
 pub use agent::act;
 pub use client::{
-    Afar, Asked, Ending, Variables, attach, check, check_app_here, check_here, check_in, several::check_several, why_no_sandbox,
+    Afar, Asked, Ending, FOLDER, Variables, attach, check, check_app_here, check_in, several::check_several, why_no_sandbox,
 };
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine, read_option};
-pub use machines::{names, read_yaml};
+pub use machines::{Pass, Place, find, is_from_server, of_server, read_yaml};
 pub use wire::{Telling, Tells};
 
 /// A SHA-256 as text.

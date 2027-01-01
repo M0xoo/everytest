@@ -137,6 +137,20 @@ fn recording(state: &mut State) {
     state.recorder(Recording::point_at_button);
 }
 
+/// A test of a program that is being recorded, once it has asked for something.
+fn recording_terminal(state: &mut State) {
+    let (Some(folder), Ok(command)) = (env::var_os("EVERYTEST_SCENE"), env::var("EVERYTEST_SCENE_COMMAND")) else { return };
+    state.open(folder.into());
+    state.wait();
+    state.record();
+    state.recorder(|recording| {
+        recording.use_terminal(true);
+        recording.address = TextEdit::new(command);
+        recording.go();
+    });
+    state.wait_for_text("?");
+}
+
 /// What the server says to whoever is signed in.
 fn team(state: &mut State, page: Page) {
     let handle = state.handle.take();
@@ -187,6 +201,15 @@ fn main() {
             ("check", |state| {
                 recording(state);
                 state.recorder(Recording::check_pointed);
+            }),
+            ("recording-terminal", recording_terminal),
+            ("check-terminal", |state| {
+                recording_terminal(state);
+                state.recorder(|recording| {
+                    recording.toggle_checks();
+                    recording.point_at_last_row();
+                    recording.check_pointed();
+                });
             }),
             ("code", |state| {
                 ran(state);

@@ -74,10 +74,19 @@ export class Connection {
   }
 
   request(plugin, method, { session, action, params } = {}) {
+    return this.#ask((id) => ({ call: { id, plugin, method, session, action, params } }));
+  }
+
+  /** Waits for somebody at the terminal. The answer is whether the test goes on by itself. */
+  pause(file, line) {
+    return this.#ask((id) => ({ pause: { id, file, line } }));
+  }
+
+  #ask(message) {
     const id = this.#next++;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject });
-      this.send({ call: { id, plugin, method, session, action, params } });
+      this.send(message(id));
     });
   }
 

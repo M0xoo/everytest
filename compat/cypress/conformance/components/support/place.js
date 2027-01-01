@@ -22,7 +22,7 @@ export const place = () => {
 
   it('knows what the bundler says', () => {
     note('define', __BUILT__);
-    note('mode', [import.meta.env.MODE, import.meta.env.DEV, import.meta.env.PROD, import.meta.env.BASE_URL]);
+    note('mode', import.meta.env ? [import.meta.env.MODE, import.meta.env.DEV, import.meta.env.PROD, import.meta.env.BASE_URL] : null);
     note('NODE_ENV', typeof process === 'undefined' ? null : process.env.NODE_ENV);
   });
 

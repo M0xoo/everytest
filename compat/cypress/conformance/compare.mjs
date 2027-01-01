@@ -80,7 +80,7 @@ async function everytest() {
   return others.reduce(joined, whole);
 }
 /** The projects with component tests. */
-const COMPONENTS = ['react', 'vue', 'broken'];
+const COMPONENTS = ['react', 'vue', 'broken', 'react-webpack', 'vue-webpack', 'broken-webpack'];
 const asComponents = (name) => ['--component', '--config-file', `${name}.config.js`];
 const named = (prefix, one) => ({ ...one, tests: new Map([...one.tests].map(([name, end]) => [`${prefix}${name}`, end])), seen: one.seen.map((entry) => ({ ...entry, title: `${prefix}${entry.title}` })) });
 const joined = (all, more) => (more ? { ...all, effects: { ...more.effects, ...all.effects }, tests: new Map([...all.tests, ...more.tests]), seen: [...all.seen, ...more.seen], told: [...all.told, ...more.told] } : all);

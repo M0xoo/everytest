@@ -32,6 +32,9 @@ const inLog = (value) => {
   return names.length > 2 ? `Object{${names.length}}` : `{${names.map((name) => `${name}: ${inLog(value[name])}`).join(', ')}}`;
 };
 
+const isLogHeard = () => isHeard('log:added') || isHeard('log:changed');
+const isSeen = ($found) => $found.toArray().every((one) => !isElement(one) || !whyHidden(one));
+
 const UNSAID = ['as', 'each', 'fixture', 'intercept', 'spread', 'spy', 'stub', 'then'];
 const PRESSES = ['click', 'dblclick', 'rightclick'];
 const OPTIONS_SHOWN = [...PRESSES, 'type', 'clear', 'check', 'uncheck', 'select', 'selectFile', 'focus', 'blur', 'submit', 'trigger', 'getByRole', 'getByText', 'getByLabelText'];
@@ -61,10 +64,51 @@ const typeFor = ({ name, definition, isFirst }) => {
   return definition.subject === false ? 'parent' : 'child';
 };
 
+/** What is said while a command waits for it can be said many times, and only the last time is told. */
+const sayInLog = (assertion, holds, message, { expected, actual, ...about } = {}) => {
+  if (!isLogHeard()) return;
+  const object = flagOf(assertion, 'object');
+  const places = { this: object, exp: expected, act: actual ?? object };
+  const words = (typeof message === 'function' ? message() : message) ?? '';
+  // Why it did not hold is not said where it does.
+  const text = (holds ? words.replace(/,? but\b.*|\n\n {4}The following calls[^]*/s, '') : words)
+    .replace(/'([^']*)'/g, '**$1**')
+    .replace(/#\{(this|exp|act)\}/g, (_, place) => `**${(shownInMessages(places[place]) ?? chai.util.objDisplay(places[place])).replace(/^'(.*)'$/s, '$1')}**`);
+  const prefix = flagOf(assertion, 'message');
+  const elements = isJQuery(object) && object.length ? { numElements: object.length, visible: isSeen(object) } : {};
+  const said = { name: 'assert', message: prefix ? `${prefix}: ${text}` : text, type: state.said ? 'child' : 'parent', instrument: 'command', event: false, ...elements, ...about, holds };
+  if (state.said) state.said.push(said);
+  else endAssertion(said);
+};
+const endAssertion = ({ holds, ...said }) => logged({ ...said, state: holds ? 'passed' : 'failed', ended: true });
+const logAssertions = (command) => {
+  command.said?.forEach(endAssertion);
+  command.said = null;
+};
+
+let doublesInLog = {};
+const logDouble = (double, kind) => {
+  if (!isLogHeard()) return double;
+  doublesInLog[kind] = (doublesInLog[kind] ?? 0) + 1;
+  const name = `${kind}-${doublesInLog[kind]}`;
+  logged({ name, instrument: 'agent' });
+  const { invoke } = double;
+  double.invoke = function (run, self, given) {
+    const alias = double.__alias;
+    logged({ name, message: `${alias ?? name}(${[...given].map(inLog).join(', ')})`, type: 'parent', instrument: 'command', event: true, ...(alias && { alias: [alias], aliasType: 'agent' }), state: 'passed', ended: true });
+    return invoke.call(this, run, self, given);
+  };
+  return double;
+};
+
 /** Tells who listens that a command begins, and answers how to tell its end. */
-const logCommand = (command) => {
-  if (!isHeard('log:added') && !isHeard('log:changed')) return null;
+const logCommand = (command, next) => {
+  if (!isLogHeard()) return null;
   const { name, args, definition } = command;
+  if (name === 'intercept') {
+    const alias = next?.name === 'as' && next.chain === command.chain ? next.args[0] : null;
+    logged({ name: 'route', instrument: 'route', ...(alias && { alias, aliasType: 'primitive' }) });
+  }
   if (!definition.isOwn || isAssertion(command) || UNSAID.includes(name) || args.some((one) => isOptions(one) && one.log === false)) return null;
   const begun = new Date();
   const about = {
@@ -78,7 +122,7 @@ const logCommand = (command) => {
   return {
     passed() {
       const given = command.subject;
-      const seen = definition.isQuery && isJQuery(given) ? { numElements: given.length, visible: given.toArray().every((one) => !isElement(one) || !whyHidden(one)) } : {};
+      const seen = definition.isQuery && isJQuery(given) ? { numElements: given.length, visible: isSeen(given) } : {};
       for (const log of logs) log.set({ ...seen, state: 'passed', ended: true });
     },
     failed: (error) => logs.forEach((log) => log.error(error)),

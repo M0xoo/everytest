@@ -30,9 +30,12 @@ const nameable = (double, kind) => {
   return double;
 };
 const boxes = {
-  stub: (...given) => journal.double(() => nameable(box.stub(...given), 'stub')),
-  spy: (...given) => journal.double(() => nameable(box.spy(...given), 'spy')),
-  restore: () => box.restore(),
+  stub: (...given) => journal.double(() => logDouble(nameable(box.stub(...given), 'stub'), 'stub')),
+  spy: (...given) => journal.double(() => logDouble(nameable(box.spy(...given), 'spy'), 'spy')),
+  restore() {
+    box.restore();
+    doublesInLog = {};
+  },
 };
 
 const time = {

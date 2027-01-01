@@ -469,6 +469,16 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn knows_this_computer() {
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "127.8.0.1", "[::1]", "::1"] {
+            assert!(is_here(host), "{host}");
+        }
+        for host in ["localhost.acme.com", "192.168.0.1", "0.0.0.0", "[::2]", ""] {
+            assert!(!is_here(host), "{host}");
+        }
+    }
+
     #[tokio::test]
     async fn frames_round_trip_without_touching_payloads() {
         let payload = r#"{"n":1.0,"s":"a\nb"}"#;

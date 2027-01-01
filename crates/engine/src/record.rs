@@ -28,7 +28,7 @@ const MOST_PICTURES: u64 = MOST / 2;
 const MOST_WAITING: usize = 64 << 20;
 /// How long what happens is collected before it is written. To wake the thread for each step would take the tests longer
 /// than the step is worth.
-const COLLECTS: Duration = Duration::from_millis(20);
+const COLLECTS: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2 });
 
 enum Note {
     Happened(Box<Event>),

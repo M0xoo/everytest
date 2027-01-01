@@ -1,6 +1,11 @@
 //! Mouse and keyboard, as a person at the page would use them.
 
-use std::{collections::BTreeSet, future::pending, sync::OnceLock, time::Duration};
+use std::{
+    collections::BTreeSet,
+    future::pending,
+    sync::{OnceLock, atomic::Ordering},
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, Typed, phases, to_json, types_into};
 use everytest_web::{
@@ -54,7 +59,7 @@ impl Page {
     pub async fn click(&self, target: &RawValue, aim: &Aim, options: &ClickOptions, deadline: Instant) -> Result<()> {
         let modifiers = wanted_modifiers(&options.modifiers)?;
         let press = !aim.force && !aim.trial;
-        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press };
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press, after_script: false };
         loop {
             let (point, frame) = self.aim(&aimed, deadline).await?;
             if aim.trial {
@@ -87,6 +92,7 @@ impl Page {
 
     /// Waits until an element can be pointed at. Answers where it is in the window, and its frame.
     async fn aim(&self, aimed: &Aimed<'_>, deadline: Instant) -> Result<(Point, String)> {
+        let aimed = &Aimed { after_script: self.has_run_script.swap(false, Ordering::Relaxed), ..*aimed };
         loop {
             let argument = |target: &RawValue| to_json(&Aimed { target, ..*aimed }).unwrap_or_else(|_| RawValue::NULL.to_owned());
             let (point, frame) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
@@ -115,7 +121,7 @@ impl Page {
 
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
         let modifiers = wanted_modifiers(modifiers)?;
-        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false };
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false, after_script: false };
         let (point, _) = self.aim(&aimed, deadline).await?;
         self.before_input(Some(point), Some(target)).await;
         self.move_with(point, modifiers, deadline).await
@@ -190,7 +196,7 @@ impl Page {
     }
 
     pub async fn tap(&self, target: &RawValue, aim: &Aim, deadline: Instant) -> Result<()> {
-        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false };
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false, after_script: false };
         let (point, _) = self.aim(&aimed, deadline).await?;
         self.before_input(Some(point), Some(target)).await;
         if aim.trial { Ok(()) } else { self.tap_at(point, deadline).await }
@@ -219,7 +225,8 @@ impl Page {
     }
 
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
-        let aimed = |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false };
+        let aimed =
+            |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false, after_script: false };
         let (start, _) = self.aim(&aimed(drag.target, drag.from_position), deadline).await?;
         self.before_input(Some(start), Some(drag.target)).await;
         if !drag.trial {

@@ -92,7 +92,7 @@ Tests that run one after the other stay on the same machine, so with `--fully-pa
 
 ## See why a test fails, and prove its repair
 
-`everytest case` says all that is known about a failed test, and `everytest prove` whether its repair [still checks what it did before](/docs/prove/).
+`everytest case` says all that is known about a failed test, and `everytest prove` whether its repair [still checks what it did before](/docs/prove/). `everytest fix` has an agent [write the repair](/docs/fix/).
 
 ## Stop the background session
 

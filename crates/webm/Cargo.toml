@@ -1,0 +1,10 @@
+[package]
+name = "everytest-webm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Videos as WebM files, for EveryTest"
+
+[lints]
+workspace = true

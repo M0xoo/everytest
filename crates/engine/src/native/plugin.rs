@@ -15,7 +15,6 @@ use everytest_protocol::{
     Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
     SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, is_internal, mask::HIDDEN,
 };
-use indexmap::IndexMap;
 use serde_json::json;
 use tokio::time::Instant;
 
@@ -24,7 +23,7 @@ use super::{
     browser::{diverged, failed, parsed},
     journal::perform,
     steps::{Typing, record_typing},
-    value::{Flow, Host, Local, Stop, Value},
+    value::{Fields, Flow, Host, Local, Stop, Value},
 };
 use crate::{event::Shown, keeper, plugins, secrets::without_passwords, worker::SubjectView};
 
@@ -272,7 +271,7 @@ fn show_arguments(arguments: &[Value]) -> String {
             return Some(argument.show());
         }
         let fields = fields.iter().filter(|(name, _)| !PRIVATE.contains(&&***name));
-        let fields: IndexMap<_, _> = fields.map(|(name, value)| (name.clone(), value.clone())).collect();
+        let fields: Fields = fields.map(|(name, value)| (name.clone(), value.clone())).collect();
         (!fields.is_empty()).then(|| Value::object(fields).show())
     });
     shown.collect::<Vec<_>>().join(", ")

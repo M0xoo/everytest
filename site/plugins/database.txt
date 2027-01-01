@@ -1,6 +1,0 @@
-expect(database.table('orders')).toContainRow() failed
-Expected: a row like {"id":1042,"total":35}
-Received:
-  {"id":1040,"total":12}
-  {"id":1041,"total":18}
-  {"id":1042,"total":36}

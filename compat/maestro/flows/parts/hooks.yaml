@@ -1,7 +1,0 @@
-appId: com.android.settings
-onFlowStart:
-  - evalScript: ${output.order += ' part-start'}
-onFlowComplete:
-  - evalScript: ${output.order += ' part-complete'}
----
-- evalScript: ${output.order += ' part'}

@@ -1,6 +1,0 @@
-appId: com.apple.Preferences
----
-- clearKeychain
-- launchApp:
-    clearKeychain: true
-- assertVisible: "General"

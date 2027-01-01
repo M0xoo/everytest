@@ -1,7 +1,0 @@
-{
-  "compilerOptions": {
-    "module": "nodenext",
-    "jsx": "react-jsx",
-    "jsxImportSource": "#elements"
-  }
-}

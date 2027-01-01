@@ -7,18 +7,18 @@ permissions:
 concurrency:
   group: windows-pages-trial
   cancel-in-progress: true
-defaults:
-  run:
-    shell: bash
 jobs:
-  live:
+  powershell:
     strategy:
       fail-fast: false
       matrix:
-        which: [with, without]
-    name: seen live, ${{ matrix.which }} the change
+        machine: [1, 2, 3]
+    name: the start of PowerShell, ${{ matrix.machine }}
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,23 +26,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
-      - if: matrix.which == 'without'
-        run: git apply -R change.patch && git status --short
-      - run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-chromium -p everytest-html -p everytest-storage -p everytest-oauth -p everytest-oidc
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: programs-${{ matrix.which }}
-          path: target/debug/everytest*.exe
-          retention-days: 2
-      - id: units
-        if: matrix.which == 'with'
-        run: cargo test --locked -p everytest-engine --lib record
-      - if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: |
-          export PATH="$PATH:/c/Program Files/Git/usr/bin"
-          mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
-          EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs server -- runs.spec.ts --project server --grep 'seen while it goes on' --repeat-each 3
+      - run: npm install --no-save --no-audit --no-fund node-pty@1.1.0
+      - timeout-minutes: 10
+        run: node probe.mjs

@@ -1,6 +1,0 @@
-exit code 0
-signed in › second.spec.ts › a group › one @quick: passed, 1 tries
-signed in › second.spec.ts › a group › three @quick: passed, 1 tries
-signed in › second.spec.ts › a group › two @quick: passed, 1 tries
-signed in › second.spec.ts › in order › begins: passed, 1 tries
-signed in › second.spec.ts › in order › ends: passed, 1 tries

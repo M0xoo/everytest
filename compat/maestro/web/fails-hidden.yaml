@@ -1,6 +1,0 @@
-url: http://127.0.0.1:8791/main.html
----
-- launchApp
-- extendedWaitUntil:
-    visible: "Never shown"
-    timeout: 1500

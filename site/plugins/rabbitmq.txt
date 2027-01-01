@@ -1,4 +1,0 @@
-expect(rabbitmq.published('mails')).toHaveCount() failed
-Expected: 2 messages
-Received:
-  mails: {"to":"ada@example.com","about":"order 1042"}

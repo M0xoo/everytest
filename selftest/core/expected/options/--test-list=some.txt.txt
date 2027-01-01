@@ -1,7 +1,0 @@
-exit code 0
-cleanup › sign-out.teardown.ts › signs out: passed, 1 tries
-other › other.spec.ts › is on its own: passed, 1 tries
-setup › sign-in.setup.ts › signs in: passed, 1 tries
-signed in › first.spec.ts › passes: passed, 1 tries
-signed in › second.spec.ts › in order › begins: passed, 1 tries
-signed in › second.spec.ts › in order › ends: passed, 1 tries

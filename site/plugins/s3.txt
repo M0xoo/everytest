@@ -1,3 +1,0 @@
-expect(s3.object('bills/1042.json')).toHaveValue() failed
-Expected: {"customer":"Ada","total":35}
-Received: {"customer":"Ada","total":36}

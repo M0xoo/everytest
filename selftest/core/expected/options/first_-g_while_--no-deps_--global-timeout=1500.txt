@@ -1,2 +1,0 @@
-exit code 1
-signed in › first.spec.ts › takes a while: skipped

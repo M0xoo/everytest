@@ -1,5 +1,0 @@
-expect(mongodb.find('orders')).toContainDocument() failed
-Expected: a document like {"customer":"Bob"}
-Received:
-  {"_id":1041,"customer":"Cleo"}
-  {"_id":1042,"customer":"Ada"}

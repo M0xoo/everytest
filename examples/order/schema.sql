@@ -1,1 +1,0 @@
-CREATE TABLE orders (id integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (START WITH 1042), customer text NOT NULL, total integer NOT NULL);

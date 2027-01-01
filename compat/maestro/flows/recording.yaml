@@ -1,9 +1,0 @@
-appId: com.android.settings
----
-- launchApp
-- startRecording: settings
-- tapOn: "Network & internet"
-- assertVisible: "Internet"
-- stopRecording
-- back
-- assertVisible: "Network & internet"

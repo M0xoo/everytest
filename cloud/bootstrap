@@ -1,3 +1,0 @@
-#!/bin/sh
-export HOME=/tmp
-exec "$LAMBDA_TASK_ROOT/everytest" server "$LAMBDA_TASK_ROOT/server.yml"

@@ -1,9 +1,0 @@
-appId: com.apple.Preferences
-onFlowStart:
-  - evalScript: ${output.order = 'start'}
-  - launchApp
-onFlowComplete:
-  - assertTrue: ${output.order == 'start body'}
----
-- evalScript: ${output.order += ' body'}
-- assertVisible: "General"

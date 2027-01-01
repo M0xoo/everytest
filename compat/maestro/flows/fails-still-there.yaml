@@ -1,7 +1,0 @@
-appId: com.android.settings
----
-- launchApp
-- assertVisible: "Network & internet"
-- extendedWaitUntil:
-    notVisible: "Network & internet"
-    timeout: 1500

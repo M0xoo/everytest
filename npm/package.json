@@ -1,9 +1,0 @@
-{
-  "private": true,
-  "type": "module",
-  "scripts": { "test": "node --test test/package.test.mjs" },
-  "devDependencies": {
-    "playwright": "1.66.1",
-    "typescript": "^6.0.3"
-  }
-}

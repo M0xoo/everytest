@@ -1,9 +1,0 @@
-url: http://127.0.0.1:8791/main.html
----
-- launchApp
-- setDarkMode: disabled
-- takeScreenshot: main
-- openLink: http://127.0.0.1:8791/second.html
-- assertScreenshot:
-    path: main
-    thresholdPercentage: 99.9

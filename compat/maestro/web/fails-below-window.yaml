@@ -1,6 +1,0 @@
-url: http://127.0.0.1:8791/main.html
----
-- launchApp
-- extendedWaitUntil:
-    visible: "Row 60"
-    timeout: 1500

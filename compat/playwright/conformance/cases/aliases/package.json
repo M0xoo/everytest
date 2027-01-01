@@ -1,7 +1,0 @@
-{
-  "private": true,
-  "imports": {
-    "#pages/*": "./pages/*.ts",
-    "#data": { "browser": "./nowhere.js", "default": "./shared/data.ts" }
-  }
-}

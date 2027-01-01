@@ -1,5 +1,0 @@
-{
-  // the aliases are in the configs this one refers to, as new Vite projects have it
-  "files": [],
-  "references": [{ "path": "./config/tsconfig.app.json" }, { "path": "./config/tsconfig.tests.json" }],
-}

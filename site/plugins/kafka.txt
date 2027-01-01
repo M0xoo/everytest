@@ -1,5 +1,0 @@
-expect(kafka.topic('orders', 'ada')).toContainMessage() failed
-Expected: a message like {"state":"sent"}
-Received:
-  orders ada: {"id":1042,"state":"placed"}
-  orders ada: {"id":1042,"state":"paid"}

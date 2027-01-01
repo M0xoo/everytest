@@ -1,6 +1,0 @@
-appId: com.apple.Preferences
----
-- launchApp
-- extendedWaitUntil:
-    visible: "Nowhere"
-    timeout: 1500

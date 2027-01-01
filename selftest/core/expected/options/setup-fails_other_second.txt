@@ -1,9 +1,0 @@
-exit code 1
-cleanup › sign-out.teardown.ts › signs out: passed, 1 tries
-other › other.spec.ts › is on its own: passed, 1 tries
-setup › sign-in.setup.ts › signs in: failed, 1 tries
-signed in › second.spec.ts › a group › one @quick: skipped
-signed in › second.spec.ts › a group › three @quick: skipped
-signed in › second.spec.ts › a group › two @quick: skipped
-signed in › second.spec.ts › in order › begins: skipped
-signed in › second.spec.ts › in order › ends: skipped

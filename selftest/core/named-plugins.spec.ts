@@ -200,6 +200,27 @@ for (const [what, change, said] of [
   });
 }
 
+for (const [action, step, where] of [
+  ['hold_requests', "await page.route('**/*', (route) => route.fulfill({ body: 'mock' }));", 'page.route'],
+  ['watch', "page.on('console', () => {});", 'page.goto'],
+]) {
+  test(`a browser that refuses \`${action}\` fails the test that needs it`, async ({ project }) => {
+    const program = browser(`{ ask(m) { if (!is(m, '${action}')) return true; send({ id: m.id, error: { code: 'unsupported', message: 'not here' } }); return false; } }`);
+    const sha256 = createHash('sha256').update(program).digest('hex');
+    const body = (steps: string) => `async ({ page }) => { ${steps} await page.goto('about:blank'); }`;
+    project.write({
+      'tools/browser.mjs': program,
+      'everytest.lock': JSON.stringify({ programs: { './tools/browser.mjs': { sha256 } } }),
+      'everytest.config.ts': "export default { plugins: { chromium: './tools/browser.mjs' } };\n",
+      'a.spec.ts': `import { test } from '@playwright/test';\ntest('needs it', ${body(step)});\ntest('does not', ${body('')});\n`,
+    });
+    const { said, exitCode } = await project.check();
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toMatch(new RegExp(`${where}[^\\n]*: the browser answered \`${action}\`, which the test needs, with: not here`));
+    expect(exitCode).toBe(1);
+  });
+}
+
 /** What a plugin of ours answers to `hello` and to `open` with an option it does not have, which it refuses before it needs a device. */
 async function asked(name: string) {
   const plugin = spawn(join(dirname(everytest), `everytest-${name}`), { stdio: ['pipe', 'pipe', 'ignore'] });

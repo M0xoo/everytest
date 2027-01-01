@@ -26,5 +26,9 @@ fn main() -> std::io::Result<()> {
     if std::process::id() == 1 {
         guest::run();
     }
-    tokio::runtime::Runtime::new()?.block_on(everytest_plugin_sdk::serve(sandbox::Sandbox))
+    let runtime = tokio::runtime::Runtime::new()?;
+    let served = runtime.block_on(everytest_plugin_sdk::serve(sandbox::Sandbox));
+    // It may still wait for another run that makes the same disk, and nobody needs that any more.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(3));
+    served
 }

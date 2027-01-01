@@ -217,7 +217,7 @@ impl Microvms {
         let (known, version) = self.known(&at).await?.ok_or_else(late)?;
         if let Some(Machine { id, .. }) = known.on {
             let told = self.ask(Method::GET, &format!("/{id}"), None).await?;
-            return Ok(Started { is_on: read::<Told>(&told?)?.is_on()? });
+            return Ok(Started { is_on: read::<Told>(&told?)?.is_on()?, why: None });
         }
         let told = match self.run(&at, known.seconds).await? {
             Ok(told) => told,
@@ -232,7 +232,7 @@ impl Microvms {
         if !self.note(&at, Some(version), Some(&Known { seconds: known.seconds, on })).await? {
             return Err(late());
         }
-        Ok(Started { is_on })
+        Ok(Started { is_on, why: None })
     }
 
     pub async fn stop(&self, at: Find) -> Result<()> {

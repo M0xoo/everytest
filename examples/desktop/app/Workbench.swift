@@ -46,6 +46,7 @@ final class Workbench: NSObject, NSApplicationDelegate {
         customer.placeholderString = "Customer"
         password.placeholderString = "Password"
         [customer, password].forEach { $0.isEnabled = false }
+        [field, other, customer, password].forEach { $0.widthAnchor.constraint(equalToConstant: 110).isActive = true }
         let web = WKWebView()
         web.loadHTMLString(page, baseURL: nil)
         let (table, tree) = (shelf.view(), folders.view())

@@ -18,8 +18,7 @@ use tokio::{
 
 use crate::client::{Client, Failure};
 
-/// The broker is killed at the end, as nobody needs its data any more.
-const IN_CONTAINER: &[&str] = &["/bin/sh", "-c", r#"/etc/kafka/docker/run >&2 & trap "kill -KILL $!; exit" INT TERM; wait $!"#];
+const IN_CONTAINER: &[&str] = &["/bin/sh", "-c", "exec /etc/kafka/docker/run >&2"];
 
 const ENVIRONMENT: &[(&str, &str)] = &[
     ("KAFKA_NODE_ID", "1"),

@@ -1,4 +1,4 @@
-import { LENGTH, absent, axis, byTime, during, ending, hidden, label, pace } from './race.js';
+import { LENGTH, axis, byTime, during, ending, hidden, label, pace } from './race.js';
 
 const $ = (query, from = document) => from.querySelector(query), $$ = (query, from = document) => [...from.querySelectorAll(query)];
 const still = matchMedia('(prefers-reduced-motion: reduce)'), headline = $('#headline'), button = $('#play');
@@ -55,10 +55,11 @@ function race() {
   $('.axis', lanes).innerHTML = axis(full);
   $('.pace', lanes).textContent = pace(full);
   $('h3', lanes).textContent = `${lanes.dataset.title}: ${ending(sides, digits)}`;
-  $('.absent', lanes).textContent = absent(tools.filter(tool => on.has(tool.id) && !$(`.lane[data-tool="${tool.id}"]`, lanes)).map(tool => tool.name));
   for (const side of sides) {
     const end = $('em', side.lane);
     end.textContent = label(side, sides, digits); end.classList.toggle('in', side.total / full > .6);
+    // The headline says it too, so a label that does not fit into its bar is left out.
+    end.hidden = false; end.hidden = end.matches('.in') && end.offsetWidth + 32 > (side.total - app) / full * end.parentElement.offsetWidth;
   }
   if (still.matches) stop(); else play();
 }

@@ -15,7 +15,7 @@ const test = base.extend<{ site: string }>({
     const isSource = (file: string) => !/site\/(node_modules|dist)/.test(file);
     cpSync(join(ROOT, 'site'), project.at('site'), { recursive: true, filter: isSource });
     symlinkSync(modules, project.at('site/node_modules'));
-    for (const file of ['container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), project.at(file), { recursive: true });
+    for (const file of ['bench/board.json', 'container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), project.at(file), { recursive: true });
     const { said, exitCode } = await project.run(['node', 'site/build.mjs']);
     expect(said).toMatch(/^\d+ docs pages, \d+ plugins\n$/);
     expect(exitCode).toBe(0);

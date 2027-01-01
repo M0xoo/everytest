@@ -51,7 +51,7 @@ const SAID = 'No button is called “Safe”. The closest is the button “Save�
 
 test('says what failed in a run of the team, and opens it there', async ({ harbour, desktop }) => {
   expect(await harbour.check('article.spec.ts')).toContain('1 failed');
-  await desktop.getByRole('button', { name: 'Team' }).click();
+  await desktop.getByRole('checkbox', { name: 'Team' }).click();
   await desktop.getByText(/^Run 1, 1 fails, harbour/).click();
   await expect(desktop.getByText(SAID)).toBeVisible();
   await expect(desktop.getByRole('button', { name: 'is kept, failed' })).toBeVisible();
@@ -59,12 +59,12 @@ test('says what failed in a run of the team, and opens it there', async ({ harbo
   await expect(desktop.getByText('has a title, passed')).toBeVisible();
   await expect(desktop.getByText(SAID)).toBeVisible();
   await desktop.getByRole('button', { name: 'Back to the team' }).click();
-  await desktop.getByRole('button', { name: /^To fix/ }).click();
+  await desktop.getByRole('checkbox', { name: /^To fix/ }).click();
   await expect(desktop.getByText(/Safe.* is kept, harbour$/)).toBeVisible();
 });
 
 test('shows a run of the team while it goes on', async ({ harbour, desktop }) => {
-  await desktop.getByRole('button', { name: 'Team' }).click();
+  await desktop.getByRole('checkbox', { name: 'Team' }).click();
   const run = harbour.check('export.spec.ts:3');
   await desktop.getByText(/^Run 1, .*, harbour/).click();
   await expect(desktop.getByText('Nothing failed so far.')).toBeVisible();

@@ -15,6 +15,7 @@ use std::{
 
 use everytest_language::{Class, Function, Imported, Name, Position, SYMBOL};
 use indexmap::IndexMap;
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use tokio::sync::Notify;
 
 use super::{
@@ -25,7 +26,7 @@ use super::{
 };
 
 pub type Local<T> = Pin<Box<dyn Future<Output = T>>>;
-pub type Fields = IndexMap<Name, Value>;
+pub type Fields = IndexMap<Name, Value, foldhash::fast::RandomState>;
 pub type Flow<T> = Result<T, Stop>;
 
 #[derive(Clone, Default)]
@@ -418,6 +419,83 @@ impl Scope {
     }
 }
 
+/// Reads JSON into values. It knows the names of fields it met, as those of a list have the same ones.
+struct Reading<'n>(&'n mut Vec<Name>);
+
+impl Reading<'_> {
+    fn name(&mut self, name: &str) -> Name {
+        /// More are looked through more slowly than they are made.
+        const MOST: usize = 16;
+        if let Some(known) = self.0.iter().find(|known| ***known == *name) {
+            return Arc::clone(known);
+        }
+        let name = Name::from(name);
+        if self.0.len() < MOST {
+            self.0.push(Arc::clone(&name));
+        }
+        name
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Reading<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Value, D::Error> {
+        reader.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Reading<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("any valid JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "numbers are what JavaScript has for counting")]
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::Number(value as f64))
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "numbers are what JavaScript has for counting")]
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::Number(value as f64))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+        let mut list = Vec::new();
+        while let Some(item) = items.next_element_seed(Reading(self.0))? {
+            list.push(item);
+        }
+        Ok(Value::list(list))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut entries: A) -> Result<Value, A::Error> {
+        let mut fields = Fields::default();
+        while let Some(name) = entries.next_key::<std::borrow::Cow<str>>()? {
+            let name = self.name(&name);
+            fields.insert(name, entries.next_value_seed(Reading(self.0))?);
+        }
+        Ok(Value::object(fields))
+    }
+}
+
 impl From<bool> for Value {
     fn from(value: bool) -> Self {
         Self::Bool(value)
@@ -461,13 +539,24 @@ impl Value {
         Self::Native(Rc::new(Native {
             name,
             body: Box::new(move |world, arguments| Box::pin(body(world, arguments))),
-            members: Fields::new(),
+            members: Fields::default(),
         }))
     }
 
     /// A native function that needs nothing but its arguments.
     pub fn pure(name: &'static str, body: impl Fn(&[Value]) -> Flow<Value> + 'static) -> Self {
         Self::native(name, move |_, arguments| std::future::ready(body(&arguments)))
+    }
+
+    /// Reads JSON as it was sent or written.
+    pub fn parse(json: &[u8]) -> Flow<Self> {
+        Self::read(json).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))
+    }
+
+    pub fn read(json: &[u8]) -> serde_json::Result<Self> {
+        let mut reader = serde_json::Deserializer::from_slice(json);
+        let value = Reading(&mut Vec::new()).deserialize(&mut reader)?;
+        reader.end().map(|()| value)
     }
 
     pub fn from_json(json: &serde_json::Value) -> Self {
@@ -929,6 +1018,41 @@ impl Promise {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_is_read_as_serde_reads_it() {
+        let nested = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+        let too_deep = "[".repeat(200);
+        let documents = [
+            r#"{"b": [1, -0.0, 2.5e3, 18446744073709551615, 123456789012345678901234567890], "a": null, "b\u00e9\n": "\ud83d\ude00"}"#,
+            r#"[{"id": 1, "id": 2, "x": true}, {"x": false, "id": {}}, []]"#,
+            " \"text\" ",
+            "null",
+            &nested,
+            // What is no JSON is refused with the same words.
+            "",
+            "[1,]",
+            "{\"a\": 1} x",
+            "{1: 2}",
+            "\"\\ud800\"",
+            "1e999",
+            "[1",
+            &too_deep,
+        ];
+        for json in documents {
+            let ours = Value::parse(json.as_bytes()).map(|value| value.to_json().unwrap().to_string());
+            let known = serde_json::from_str::<serde_json::Value>(json);
+            let known = known.map(|value| Value::from_json(&value).to_json().unwrap().to_string());
+            assert_eq!(ours.map_err(|stop| stop.message()), known.map_err(|error| format!("invalid JSON: {error}")), "{json}");
+        }
+    }
+
+    #[test]
+    fn many_names_of_fields_are_all_kept() {
+        let fields: Vec<_> = (0..40).map(|i| format!("\"field {i}\":{i}")).collect();
+        let json = format!("{{{}}}", fields.join(","));
+        assert_eq!(Value::parse(json.as_bytes()).unwrap_or_default().to_json().unwrap().to_string(), json);
+    }
 
     #[test]
     fn numbers_read_as_in_javascript() {

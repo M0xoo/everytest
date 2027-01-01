@@ -504,7 +504,7 @@ pub fn plan(world: &World, context: &Context, page: Option<u64>, arguments: &[Va
             if answer["status"].as_i64().is_none_or(|status| status < 100) {
                 return route.call(world, "abort".into(), Vec::new()).await;
             }
-            let mut headers = Fields::new();
+            let mut headers = Fields::default();
             for header in answer["headers"].as_array().into_iter().flatten() {
                 let (name, value) = (header["name"].as_str().unwrap_or_default(), header["value"].as_str().unwrap_or_default());
                 // The body is kept unpacked.

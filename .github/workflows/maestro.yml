@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: Any of web, android, ios
+        description: Any of web, android, ios, and iphone-ends for how each flow leaves an iPhone
         default: web android ios
       rounds:
         description: How often each tool runs the flows, after a round that does not count
@@ -186,3 +186,28 @@ jobs:
             ios.json
             effects.json
             ios
+  iphone-ends:
+    if: contains(inputs.platforms, 'iphone-ends')
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-ios
+      - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" ios
+      - run: |
+          export JAVA_HOME="$JAVA_HOME_17_arm64"
+          phone=$(xcrun simctl create compared "iPhone 17 Pro")
+          xcrun simctl bootstatus "$phone" -b > /dev/null
+          python3 compat/maestro/phone_ends.py --device "$phone" --app "$RUNNER_TEMP/maestro/Wikipedia.app" \
+            --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
+            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: maestro-iphone-ends
+          path: |
+            phone-ends.json
+            phone-ends

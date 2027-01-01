@@ -14,10 +14,11 @@ use everytest_language::{Name, SYMBOL};
 
 use super::{
     World,
-    bridge::Remote,
+    bridge::{Remote, read},
     builtins::{self, Items},
     interpret::{call_member, member, wait},
     value::{Fields, Flow, Host, Local, Stop, Value},
+    web::Bytes,
     windows::ReadStream,
 };
 
@@ -255,6 +256,9 @@ pub enum Steps {
 
 impl Steps {
     pub async fn over(world: &Rc<World>, value: Value) -> Flow<Self> {
+        if value.as_host::<Bytes>().is_some() {
+            read(world, std::slice::from_ref(&value)).await?;
+        }
         if let Some(remote) = value.as_host::<Remote>() {
             let items = remote.items(world).await?;
             if items.as_host::<Remote>().is_some() {

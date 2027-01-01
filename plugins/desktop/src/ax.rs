@@ -579,7 +579,7 @@ impl Mouse {
         // All apps take the first move for a drag, as it is more than a shaky hand. A next one would end what an app is about
         // to hand over.
         let is_near = |(point, _): &&(Point, Duration)| (point.x - from.x).hypot(point.y - from.y) < BEGINS_AFTER;
-        let near = path[1..path.len() - 1].iter().take_while(is_near).count();
+        let near = path[1..].iter().take_while(is_near).count().min(path.len().saturating_sub(2));
         let mut at_least = BEGINS_WITHIN;
         for (point, at) in &path[1 + near..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));

@@ -175,6 +175,9 @@ jobs:
           BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           OUTPUT: ${{ runner.temp }}
+      - run: node carry.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        env:
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

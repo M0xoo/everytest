@@ -7,39 +7,93 @@ permissions:
 concurrency:
   group: cypress-probe-reporters
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked -p everytest --bin everytest cypress
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked
+      # an artifact forgets which files are programs, and tar does not
+      - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: programs.tar.gz
+          if-no-files-found: error
+          retention-days: 1
   cypress:
-    name: ${{ matrix.version }}
+    needs: build
+    name: cypress (${{ matrix.version }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        version: [16.7.0, 15.21.2, 13.17.0]
+        include:
+          - { version: 16.7.0, browser: chrome }
+          - { version: 15.21.2, browser: chrome }
+          # with the Chrome of its time, as it cannot be used with one of today
+          - { version: 13.17.0, browser: 131.0.6778.264 }
     defaults:
       run:
         working-directory: compat/cypress/conformance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+        working-directory: .
       - run: |
           npm pkg set dependencies.cypress=${{ matrix.version }}
-          # Cypress 16 takes only Vite 8, the older ones do not know it.
+          # Cypress 16 takes only Vite 8, the older ones do not know it
           ${{ startsWith(matrix.version, '16') }} || npm pkg set dependencies.vite=5.4.21 'dependencies.@vitejs/plugin-react=4.7.0' 'dependencies.@vitejs/plugin-vue=5.2.4'
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
           ${{ !startsWith(matrix.version, '13') }} || node older.mjs
-      - timeout-minutes: 10
-        run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/queue.cy.js'
+      - if: matrix.browser != 'chrome'
+        run: |
+          curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
+          unzip -q chrome.zip
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        working-directory: ${{ runner.temp }}
+      - run: node carry.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         env:
-          BROWSER: ${{ startsWith(matrix.version, '13') && 'electron' || 'chrome' }}
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+      - if: always()
+        run: xvfb-run -a node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        env:
+          BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          OUTPUT: ${{ runner.temp }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: cypress-${{ matrix.version }}
-          path: ${{ runner.temp }}/cypress-*
+          path: |
+            ${{ runner.temp }}/cypress.json
+            ${{ runner.temp }}/everytest.*
+            ${{ runner.temp }}/planted.*
+            ${{ runner.temp }}/unopened-*
+            ${{ runner.temp }}/differences.json
           retention-days: 5

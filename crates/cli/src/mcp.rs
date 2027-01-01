@@ -29,7 +29,7 @@ use rmcp::{
     transport::stdio,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     sync::{Mutex, mpsc},
     task,
@@ -135,6 +135,9 @@ struct RunTests {
     /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
     #[serde(default)]
     from_start: bool,
+    /// The component tests of a Cypress project, in place of the others: `--component` on the command line.
+    #[serde(default)]
+    component: bool,
     /// The folder of the config, if it is not the one the server runs in.
     directory: Option<PathBuf>,
 }
@@ -147,6 +150,9 @@ struct ListTests {
     tests: Vec<String>,
     /// Only tests whose title matches this regular expression.
     grep: Option<String>,
+    /// The component tests of a Cypress project, in place of the others: `--component` on the command line.
+    #[serde(default)]
+    component: bool,
     /// The folder of the config, if it is not the one the server runs in.
     directory: Option<PathBuf>,
 }
@@ -196,6 +202,7 @@ struct Prove {
 struct TrySteps {
     /// The steps, as in the body of a test: `await page.goto('/'); await page.getByRole('link', { name: 'Sign in' }).click();`
     /// In a Cypress project the body of an `it`: `cy.visit('/'); cy.contains('Sign in').click();`
+    /// With `component` it may begin with lines of `import`, from the folder of the config: `import App from './src/App'`.
     /// What it prints with console.log is in the answer. Variables do not last until the next call; the page does.
     code: String,
     /// The fixtures that the steps use, such as `page`, `terminal`, `android`, `ios` or one of the project's own. Stays as
@@ -205,6 +212,8 @@ struct TrySteps {
     test_from: Option<PathBuf>,
     /// The project of the config whose options to use; the first one if left out. Stays as it was if left out.
     project: Option<String>,
+    /// Steps of a component test of a Cypress project: `cy.mount(<App />)`. Stays as it was if left out.
+    component: Option<bool>,
     /// Close everything and begin with a fresh page.
     #[serde(default)]
     start_over: bool,
@@ -273,6 +282,7 @@ struct Live {
     fixtures: Vec<String>,
     test_from: Option<PathBuf>,
     project: Option<String>,
+    component: bool,
 }
 
 struct Server {
@@ -294,11 +304,15 @@ impl Server {
         if asked.update_snapshots {
             overrides["updateSnapshots"] = "changed".into();
         }
+        if asked.component {
+            overrides["cypress"] = json!({ "component": true });
+        }
+        let found_by = asked.component.then(|| "--component".to_owned());
         let mut options = Options {
             filters: filters(&asked.tests),
             grep: asked.grep,
             again: Again {
-                finds: asked.projects.iter().flat_map(|name| ["--project".to_owned(), name.clone()]).collect(),
+                finds: asked.projects.iter().flat_map(|name| ["--project".to_owned(), name.clone()]).chain(found_by).collect(),
                 others: None,
             },
             projects: asked.projects,
@@ -351,6 +365,7 @@ impl Server {
             filters: filters(&asked.tests),
             grep: asked.grep,
             list: true,
+            overrides: if asked.component { json!({ "cypress": { "component": true } }) } else { json!({}) },
             env: text_environment(),
             ..Options::default()
         };
@@ -434,6 +449,7 @@ impl Server {
                     "quiet": false,
                     "reporter": [["list"]],
                     "use": { "actionTimeout": 5000, "screenshot": "off", "trace": "off", "video": "off" },
+                    "cypress": if next.component { json!({ "component": true }) } else { Value::Null },
                 }),
                 keep_after: Some(0),
                 live: Some(next.file.clone()),
@@ -529,20 +545,31 @@ impl Server {
             return Err(Error::Setup("steps of a Cypress project use `cy`, without `fixtures`, `test_from` or `project`".into()));
         }
         let last = last.filter(|last| last.directory == directory);
+        let component = asked.component.unwrap_or(last.as_ref().is_some_and(|last| last.component));
+        if component && !is_cypress {
+            return Err(Error::Setup("`component` is for the component tests of a Cypress project, and this is none".into()));
+        }
         let kept = last.clone().filter(|_| !asked.start_over);
         let number = self.files.fetch_add(1, Ordering::Relaxed);
         let mut next = Live {
             file: directory.join(format!(
                 ".everytest/steps-{}-{number}{}",
                 process::id(),
-                if is_cypress { ".cy.ts" } else { ".ts" }
+                match (is_cypress, component) {
+                    (true, true) => ".cy.tsx",
+                    (true, false) => ".cy.ts",
+                    _ => ".ts",
+                }
             )),
             fixtures: asked.fixtures.clone().or(last.as_ref().map(|last| last.fixtures.clone())).unwrap_or(vec!["page".into()]),
             test_from: asked.test_from.clone().or(last.as_ref().and_then(|last| last.test_from.clone())),
             project: asked.project.clone().or(last.and_then(|last| last.project)),
+            component,
             directory,
         };
-        if let Some(kept) = kept.filter(|kept| (&kept.test_from, &kept.project) == (&next.test_from, &next.project)) {
+        if let Some(kept) = kept
+            .filter(|kept| (&kept.test_from, &kept.project, kept.component) == (&next.test_from, &next.project, next.component))
+        {
             next.file = kept.file;
         }
         Ok(next)
@@ -580,6 +607,17 @@ part, and the actions after it are about that. `expect` waits until something is
 
 /// A test file with these steps.
 fn source(live: &Live, code: &str) -> String {
+    if live.component {
+        let (imports, steps): (Vec<_>, Vec<_>) = code.lines().partition(|line| line.starts_with("import "));
+        // The file is one folder deeper than what they are written for.
+        let deeper = |line: &&str| {
+            ['\'', '"'].iter().fold(line.to_string(), |line, mark| {
+                line.replace(&format!("{mark}../"), &format!("{mark}../../")).replace(&format!("{mark}./"), &format!("{mark}../"))
+            })
+        };
+        let imports: Vec<_> = imports.iter().map(deeper).collect();
+        return format!("{}\nit('steps', () => {{\n{}\n}});\n", imports.join("\n"), steps.join("\n"));
+    }
     if live.file.to_string_lossy().ends_with(".cy.ts") {
         return format!("it('steps', () => {{\n{code}\n}});\n");
     }

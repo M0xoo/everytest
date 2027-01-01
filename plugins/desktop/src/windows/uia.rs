@@ -5,7 +5,8 @@ use std::{
         LazyLock,
         mpsc::{Sender, channel},
     },
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use everytest_app_sdk::Area;
@@ -29,6 +30,7 @@ use super::window::{Window, area_of};
 const LONGEST_TEXT: i32 = 100_000;
 /// How long to wait for an app to begin with a click. Longer than an action takes, so that this ends without an answer.
 const BEGINS_WITHIN: Duration = Duration::from_secs(3);
+const GETS_FOCUS_WITHIN: Duration = Duration::from_millis(200);
 /// A look that waits longer for its turn goes beside the others.
 const TURN_WITHIN_MS: u32 = 2_000;
 
@@ -54,6 +56,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ScrollVerticallyScrollablePropertyId,
     UIA_WindowIsModalPropertyId,
     UIA_IsRangeValuePatternAvailablePropertyId,
+    UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsTextPatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsValuePatternAvailablePropertyId,
@@ -122,6 +125,7 @@ pub struct Known {
     pub is_password: bool,
     pub is_read_only: bool,
     pub is_scrollable: bool,
+    pub is_selectable: bool,
     pub is_selected: bool,
     pub has_text: bool,
     pub has_value: bool,
@@ -237,6 +241,7 @@ impl Node {
             is_password: is(UIA_IsPasswordPropertyId),
             is_read_only: has_value && is(UIA_ValueIsReadOnlyPropertyId),
             is_scrollable: is(UIA_ScrollHorizontallyScrollablePropertyId) || is(UIA_ScrollVerticallyScrollablePropertyId),
+            is_selectable: is(UIA_IsSelectionItemPatternAvailablePropertyId),
             is_selected: is(UIA_SelectionItemIsSelectedPropertyId),
             has_text: is(UIA_IsTextPatternAvailablePropertyId),
             has_value,
@@ -365,7 +370,19 @@ impl Node {
         // The common way first waits for the window to be in front, which it never is.
         let pattern = self.pattern(UIA_LegacyIAccessiblePatternId);
         let asked = pattern.is_some_and(|this: IUIAutomationLegacyIAccessiblePattern| element!(this.Select(TAKES_FOCUS)).is_ok());
-        (asked && self.has_focus()) || (element!(self.0.SetFocus()).is_ok() && self.has_focus())
+        (asked && self.gets_focus()) || (element!(self.0.SetFocus()).is_ok() && self.has_focus())
+    }
+
+    /// A page gives the focus in a process of its own, a moment later.
+    fn gets_focus(&self) -> bool {
+        let end = Instant::now() + GETS_FOCUS_WITHIN;
+        while !self.has_focus() {
+            if Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
     }
 
     pub fn can_take_focus(&self) -> bool {

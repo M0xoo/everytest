@@ -65,7 +65,9 @@ To build only what works on Windows so far:
 cargo build --release -p everytest -p everytest-chromium -p everytest-desktop
 ```
 
-It is tested on Windows Server 2025, with Windows Forms, WPF and Notepad. Other kinds of apps are not tested yet.
+An app that shows its pages with WebView2, such as one made with Tauri, gets the rights of a normal user, also where the tests have those of an administrator. Its browser would not start on that desktop otherwise.
+
+It is tested on Windows Server 2025, with Windows Forms, WPF, Notepad and Tauri. Other kinds of apps are not tested yet.
 
 ## On Linux
 

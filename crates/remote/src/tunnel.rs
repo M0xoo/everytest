@@ -188,14 +188,15 @@ impl Doors {
         let mut doors = Vec::new();
         let mut unsure = Vec::new();
         for &port in ports {
-            let door = listen(Ipv4Addr::LOCALHOST.into(), port).await.map_err(|error| {
+            let door = listen(Ipv4Addr::LOCALHOST.into(), port, LETTING_GO).await.map_err(|error| {
                 Error::Setup(format!(
                     "port {port} cannot be opened there for the app on your computer: {error}. Stop what uses it there, or give \
                      the app another port"
                 ))
             })?;
             doors.push((port, door));
-            match listen(Ipv6Addr::LOCALHOST.into(), port).await {
+            // An agent lets go of both at once.
+            match listen(Ipv6Addr::LOCALHOST.into(), port, LETTING_GO / 5).await {
                 Ok(door) => doors.push((port, door)),
                 Err(error) if error.kind() == ErrorKind::AddrInUse => unsure.push(port),
                 // Not every machine has such addresses.
@@ -231,8 +232,8 @@ impl Doors {
     }
 }
 
-async fn listen(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
-    let deadline = Instant::now() + LETTING_GO;
+async fn listen(ip: IpAddr, port: u16, patience: Duration) -> io::Result<TcpListener> {
+    let deadline = Instant::now() + patience;
     loop {
         match TcpListener::bind((ip, port)).await {
             Err(error) if error.kind() == ErrorKind::AddrInUse && Instant::now() < deadline => sleep(LOOK / 4).await,

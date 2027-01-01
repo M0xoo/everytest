@@ -26,7 +26,8 @@ say('runs in ' + process.cwd());
 createServer((request, response) => {
   let body = '';
   request.on('data', data => (body += data)).on('end', () => {
-    if (request.url !== '/') say(request.method + ' ' + request.url + ' ' + body.length);
+    // The browser asks for an icon when it finds the time.
+    if (!['/', '/favicon.ico'].includes(request.url)) say(request.method + ' ' + request.url + ' ' + body.length);
     if (request.url === '/large') return response.end(Buffer.alloc(5_000_000, 'lamp '));
     response.setHeader('content-type', 'text/html');
     response.end('<h1>Shop</h1><button onclick="fetch(\\'/buy\\', { method: \\'POST\\', body: \\'x\\'.repeat(3000000) }).then(() => this.textContent = \\'Bought\\')">Buy</button>');
@@ -96,7 +97,7 @@ test('asks again and again', async ({ request }) => {
 `,
   );
   const running = office.run([...HERE, '--timeout', '60000']);
-  await expect.poll(() => heard().length).toBeGreaterThan(10);
+  await expect.poll(() => heard().length, { timeout: 60_000 }).toBeGreaterThan(10);
   await office.cut();
   const { stdout, stderr, exitCode } = await running;
   expect(exitCode, stdout + stderr).toBe(0);

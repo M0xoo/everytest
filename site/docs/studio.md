@@ -37,7 +37,9 @@ Press `Record a test` and type the address of a page. Then use the page in Studi
 - **Undo** (`⌘Z`): takes the last line away and does the others again in a new page.
 - **Save the test** (`⌘S`): writes the file beside your other tests and runs it.
 
-`⌘E` hides the code, to leave the page more room. Studio records web pages in Chromium, not terminals or apps yet.
+To record a program in a terminal, press the terminal beside the address and type the command, such as `npm start`. What you type then goes to the program, and keys such as `Escape` and `Control+c` do too. `⌘K` checks a line of the screen, or that the program ended without an error. Check what the program asks for before you answer it: then the test waits for it too.
+
+`⌘E` hides the code, to leave the page more room. Studio records web pages in Chromium and programs in a terminal, not apps yet.
 
 > What you type is in the test as you typed it, passwords too. Put a password into a [variable](/docs/secrets/) before you commit the test.
 

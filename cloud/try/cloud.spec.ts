@@ -1,12 +1,12 @@
 // Real runs against a copy of the cloud that has just got a new version. deploy.yml starts this in a job that can prove itself.
 // CLOUD: its address, CLOUD_VERSION: the version it should have, CLOUD_CLIENT: whom GitHub signs people in for,
-// EVERYTEST_PROJECT: a project there that this repository may send to, EVERYTEST_UNDER_TEST: the command.
+// CLOUD_PROJECT: a project there that this repository may send to, EVERYTEST_UNDER_TEST: the command.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
-const { CLOUD: cloud, CLOUD_VERSION, CLOUD_CLIENT, EVERYTEST_UNDER_TEST, ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN, EVERYTEST_PROJECT } =
+const { CLOUD: cloud, CLOUD_VERSION, CLOUD_CLIENT, EVERYTEST_UNDER_TEST, ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN, CLOUD_PROJECT } =
   process.env as Record<string, string>;
 
 /** Starts the tests of a project with one file on machines of the cloud. */
@@ -16,7 +16,7 @@ const test = base.extend<{ begin: (text: string) => { child: ChildProcess; said:
     const children: ChildProcess[] = [];
     await use(text => {
       writeFileSync(join(folder, 'one.spec.ts'), text);
-      const child = spawn(EVERYTEST_UNDER_TEST, ['check', '--on', 'everytest'], { cwd: folder, env: { ...process.env, EVERYTEST_SERVER: cloud } });
+      const child = spawn(EVERYTEST_UNDER_TEST, ['check', '--on', 'everytest'], { cwd: folder, env: { ...process.env, EVERYTEST_SERVER: cloud, EVERYTEST_PROJECT: CLOUD_PROJECT } });
       children.push(child);
       let said = '';
       for (const stream of [child.stdout, child.stderr]) stream!.on('data', part => (said += part));
@@ -36,10 +36,10 @@ const test = base.extend<{ begin: (text: string) => { child: ChildProcess; said:
 });
 
 /** What the cloud knows of a run, asked by this job. */
-async function known(id: string): Promise<{ state: string; why?: string; done: number }> {
+async function known(id: string): Promise<{ state: string; why?: string; tests: number; done: number }> {
   const proof = await fetch(`${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${encodeURIComponent(cloud)}`, { headers: { authorization: `Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
   const { value: token } = await proof.json();
-  const job = await fetch(`${cloud}/v1/jobs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, project: EVERYTEST_PROJECT }) });
+  const job = await fetch(`${cloud}/v1/jobs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, project: CLOUD_PROJECT }) });
   const { key } = await job.json();
   return (await fetch(`${cloud}/v1/runs/${id}`, { headers: { authorization: `Bearer ${key}` } })).json();
 }
@@ -71,6 +71,8 @@ test('a test of a web page passes on a machine', async ({ begin }) => {
   const run = begin(PAGE);
   expect(await run.ended, run.said()).toBe(0);
   expect(run.said()).toContain('1 passed');
+  // The machine has this version already.
+  expect(run.said()).not.toContain('Setting up EveryTest');
   expect(await known(await run.id())).toMatchObject({ state: 'passed', done: 1 });
 });
 
@@ -78,7 +80,8 @@ test('a run goes on when the computer that started it is gone', async ({ begin }
   test.setTimeout(240_000);
   const run = begin(waits(40));
   const id = await run.id();
-  await expect.poll(async () => (await known(id)).state, { timeout: 90_000, intervals: [2000] }).toBe('running');
+  // A run has a machine a moment before its tests begin there.
+  await expect.poll(async () => (await known(id)).tests, { timeout: 90_000, intervals: [2000] }).toBe(1);
   run.child.kill('SIGKILL');
   await expect.poll(async () => (await known(id)).state, { timeout: 120_000, intervals: [3000] }).toBe('passed');
 });

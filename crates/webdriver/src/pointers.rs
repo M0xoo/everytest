@@ -119,6 +119,30 @@ impl Gesture {
     }
 }
 
+impl Gesture {
+    /// One path after the other, each from where the finger comes down to where it is lifted, as `[x, y, milliseconds]`.
+    pub fn paths(&self) -> Result<Vec<Value>> {
+        let mut paths: Vec<Vec<Value>> = Vec::new();
+        let mut began = 0.0;
+        for Event { finger, kind, at, when } in &self.0 {
+            if *finger > 0 {
+                return Err(Failure::new(
+                    crate::failure::Kind::UnsupportedOperation,
+                    "more than one finger is not supported for iOS yet",
+                ));
+            }
+            if *kind == Kind::Down {
+                began = *when;
+                paths.push(Vec::new());
+            }
+            if let Some(path) = paths.last_mut() {
+                path.push(json!([at.0, at.1, (when - began).round()]));
+            }
+        }
+        Ok(paths.into_iter().map(Value::from).collect())
+    }
+}
+
 /// Moves over a part of an area, from its edge. `direction` is where the finger goes.
 pub fn across(area: &Area, direction: &str, part: f64) -> Result<Way> {
     let (x, y) = area.middle();

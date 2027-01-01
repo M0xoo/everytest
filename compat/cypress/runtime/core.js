@@ -485,8 +485,8 @@ const runList = async (list, outer) => {
           else await runAction(command, list, at);
         });
       } catch (error) {
-        log?.failed(error);
         logAssertions(command);
+        log?.failed(error);
         throw error;
       }
       log?.passed();

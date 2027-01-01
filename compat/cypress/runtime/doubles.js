@@ -34,7 +34,7 @@ const boxes = {
   spy: (...given) => journal.double(() => logDouble(nameable(box.spy(...given), 'spy'), 'spy')),
   restore() {
     box.restore();
-    doublesInLog = {};
+    forgetLog();
   },
 };
 
@@ -78,9 +78,15 @@ const time = {
     get now() {
       return time.clock?.now;
     },
-    tick: (ms = 0) => time.clock.tick(ms),
+    tick(ms = 0) {
+      logDone('tick', `${ms}ms`);
+      return time.clock.tick(ms);
+    },
     setSystemTime: (now) => time.clock.setSystemTime(now),
-    restore: () => time.restore(),
+    restore() {
+      logDone('restore');
+      time.restore();
+    },
     uninstall: () => time.restore(),
     details: () => ({ now: time.clock?.now, methods: time.options?.functions }),
   },
@@ -96,6 +102,7 @@ parent('clock', function (now, functions) {
   if (now && typeof now === 'object') now = undefined;
   if (functions && !Array.isArray(functions)) functions = undefined;
   if (now !== undefined && typeof now !== 'number') stop(`\`cy.clock()\` only accepts a number or a \`Date\` object for its first argument. You passed: \`${describeSubject(now)}\``);
+  if (!time.options) logDone('clock');
   this.keeps = time.options ? time.given : time.start({ now: now ?? 0, functions });
   state.aliases.set('clock', { chain: [this.keeps] });
   state.context.clock = this.keeps;

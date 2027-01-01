@@ -5,7 +5,7 @@ description: What a team asks before it relies on a tool, and what is true today
 
 ## Is it ready?
 
-Not for everybody. There is no release yet, only a [preview](/docs/getting-started/#install). Options, files and the plugin protocol can still change, and the [changelog](https://github.com/M0xoo/everytest/blob/main/CHANGELOG.md) says what did.
+Not for everybody. There is no release yet, only a [preview](/docs/#install). Options, files and the plugin protocol can still change, and the [changelog](https://github.com/M0xoo/everytest/blob/main/CHANGELOG.md) says what did.
 
 Try it beside what you have. Your Playwright tests stay as they are, so both can run them. [What works and what does not](/docs/playwright/)
 

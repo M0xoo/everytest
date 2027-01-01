@@ -33,6 +33,25 @@ jobs:
           path: target/dist/everytest-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 5
+  # A commit "Machine …": what the time goes to until a machine runs a program.
+  machine:
+    if: startsWith(github.event.head_commit.message, 'Machine')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node cloud/compare/machine.mjs 6
+        env:
+          EVERYTEST_SERVER: ${{ secrets.CLOUD_TEST_ADDRESS }}
+          EVERYTEST_PROJECT: ${{ vars.CLOUD_PROJECT }}
   playwright:
     if: startsWith(github.event.head_commit.message, 'Compare')
     runs-on: ubuntu-latest

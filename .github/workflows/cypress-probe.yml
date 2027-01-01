@@ -32,7 +32,7 @@ jobs:
           npx cypress install
       - run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/{getby,retry}.cy.js'
         env:
-          BROWSER: chrome
+          BROWSER: ${{ startsWith(matrix.version, '13') && 'electron' || 'chrome' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

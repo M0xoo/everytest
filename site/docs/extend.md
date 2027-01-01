@@ -19,7 +19,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
 | Which CI jobs a server knows without a key | `ci: { acme: { plugin: ./tools/our-ci.mjs } }` in `server.yml` | [Write a way in for CI](/docs/write-a-ci/) |
 | An agent that repairs tests | `everytest fix --agent ./tools/our-agent.mjs` | [Write an agent](/docs/write-an-agent/) |
-| Machines a server starts for runs | `machines` in `server.yml` | [Its messages](/docs/server/) can still change, so there is no example yet |
+| Machines a server starts for runs | `machines: { plugin: ./tools/our-machines.mjs }` in `server.yml` | [Write a plugin for machines](/docs/write-a-machines-plugin/) |
 
 Each one has an example to start from, and checks that tell you what is missing:
 
@@ -28,7 +28,7 @@ everytest plugin new fixture tools/notes.mjs
 everytest plugin check ./tools/notes.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in` or `ci` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci` or `machines` for the others.
 
 ## What is the same for all of them
 

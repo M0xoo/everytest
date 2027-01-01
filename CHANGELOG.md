@@ -41,6 +41,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
+- In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
+  and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
   `appium`. Commands and capabilities it does not know stop with their name. iPhones are not there yet. For typing like a keyboard on the
   screen and for notifications it installs a small app on the phone, `org.everytest.companion`.
@@ -50,6 +52,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   `everytest server setup --service`.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server.
+- `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
+  one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
@@ -65,7 +69,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   itself.
 - Secret options of plugins: `{ secret: 'NAME' }` takes the value from the environment, or from a plugin for your password store.
 - Reports of your own: a plugin that is told what happens in a run while it goes on.
-- `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
+- `screenshot` and `video` for terminals, desktop apps and apps on Android and iOS, with the same modes as for pages.
 - The end of a run says why tests were skipped, each reason once with the number of its tests.
 - `everytest profile` also says what would make a run faster, with the line, the evidence and about how much it saves.
 - `everytest profile` says what the time of a run went on, compares two runs, and writes a trace for Perfetto. Plugins can say it

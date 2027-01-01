@@ -21,6 +21,7 @@
   ] },
   { "title": "Coming from", "pages": [
     "playwright",
+    "cypress",
     "maestro",
     "appium"
   ] },
@@ -51,6 +52,7 @@
     "write-a-sign-in",
     "write-a-ci",
     "write-an-agent",
+    "write-a-machines-plugin",
     "write-a-report",
     "secrets",
     "write-a-format",

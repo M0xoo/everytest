@@ -3,7 +3,7 @@ title: everytest.yml
 description: One file that says what your tests need, so that they run the same on a laptop, on another machine and in CI.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 Put the file next to your project:
 
@@ -78,7 +78,7 @@ A service with `run` and `ready` is a program of the project. It starts after `s
 
 Any other service is a plugin: `db: { plugin: ./tools/db.mjs }`, with its options beside it. It needs [an action](/docs/write-a-plugin/) `address`, which answers where the server is. It ends its server when its session closes or its stdin ends.
 
-Together with `machine`, only services with `run` and `ready` start yet.
+With `machine`, they run beside it, on the computer where you start the tests. What runs in the machine reaches their ports as if they were its own, also with the network off, and no other port of that computer. With `--on` and a machine, they do not start yet.
 
 ## What tests see
 
@@ -125,7 +125,7 @@ sandbox:
 
 A run that reaches a limit says which one. When `minutes` are over, the run ends without a result, and no test counts as failed for it.
 
-What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. That can be 4 GB for one project with a browser: the disk, and the memory of the machine that is ready to go on. What no run has used for 7 days is removed, and no more than 10 or 20 GB are kept.
+What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. That can be 4 GB for one project with a browser: the disk, and the memory of the machine that is ready to go on. What no run has used for 7 days is removed. EveryTest keeps 10 of these at most, and 20 GB of them together.
 
 With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
 

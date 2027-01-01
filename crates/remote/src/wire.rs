@@ -2,10 +2,12 @@
 
 use std::{io, path::PathBuf};
 
-use everytest_engine::Options;
+use everytest_engine::{Options, parts::Line};
 use everytest_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::ports::Passage;
 
 /// What the first line of an agent starts with, as shells may print before it.
 pub const GREETING: &str = "everytest-agent ";
@@ -98,6 +100,12 @@ pub enum Order {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tells: Option<Tells>,
     },
+    /// Adds to the list of what a run does, unless these lines came before. The first of them has the number `from`.
+    Tests {
+        run: String,
+        from: usize,
+        lines: Vec<Line>,
+    },
     /// Tells about a run that was started.
     Follow {
         run: String,
@@ -112,6 +120,14 @@ pub enum Order {
     },
     /// Answered with [`Answer::Content`] for each.
     Fetch(Vec<String>),
+    /// What connects to these ports there is to arrive here, unless that machine has the loopback of this computer: then `word`
+    /// is at the port `at`.
+    Ports {
+        ports: Vec<u16>,
+        at: u16,
+        word: String,
+    },
+    Passage(Passage),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,7 +170,20 @@ pub enum Answer {
         bytes: usize,
         is_more: bool,
     },
+    Passage(Passage),
     Problem(String),
+}
+
+impl From<Passage> for Order {
+    fn from(passage: Passage) -> Self {
+        Self::Passage(passage)
+    }
+}
+
+impl From<Passage> for Answer {
+    fn from(passage: Passage) -> Self {
+        Self::Passage(passage)
+    }
 }
 
 /// A message that says how many bytes follow it.
@@ -164,13 +193,21 @@ pub trait Frame: Serialize + DeserializeOwned {
 
 impl Frame for Order {
     fn bytes(&self) -> usize {
-        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+        match self {
+            Self::Content { bytes, .. } => *bytes,
+            Self::Passage(passage) => passage.bytes(),
+            _ => 0,
+        }
     }
 }
 
 impl Frame for Answer {
     fn bytes(&self) -> usize {
-        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+        match self {
+            Self::Content { bytes, .. } => *bytes,
+            Self::Passage(passage) => passage.bytes(),
+            _ => 0,
+        }
     }
 }
 

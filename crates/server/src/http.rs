@@ -35,6 +35,7 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    tested::Wanted,
     versions::{self, OLDEST, OWN, VERSION},
     web,
 };
@@ -275,6 +276,13 @@ async fn reading(
             let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
             Ok(ok(&accounts.runs(&reader, account, number(&query, "before")?, limit, project).await?))
         }
+        ["accounts", account, "tests"] => {
+            let query = query(request);
+            let given = |name: &str| query.get(name).map(String::as_str).filter(|given| !given.is_empty());
+            let runs = number(&query, "runs")?.unwrap_or(50).clamp(1, 50);
+            let wanted = Wanted { project: given("project"), branch: given("branch"), test: given("test"), runs };
+            Ok(ok(&accounts.tests(&reader, account, wanted).await?))
+        }
         ["runs", id] => Ok(ok(&accounts.run(&reader, id).await?)),
         ["runs", id, "text"] => Ok(typed("text/plain; charset=utf-8", whole(accounts.text(&reader, id).await?.into_bytes()))),
         ["runs", id, "events"] => {
@@ -327,9 +335,10 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("POST", ["runs", id, "shells", name]) => {
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
-            ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-                reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await
-            }
+            (
+                "GET",
+                ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+            ) => reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await,
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -343,9 +352,10 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
             Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
         }
-        ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-            reading(accounts, Reader::Somebody(me), &parts, &request).await
-        }
+        (
+            "GET",
+            ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+        ) => reading(accounts, Reader::Somebody(me), &parts, &request).await,
         ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
         ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),

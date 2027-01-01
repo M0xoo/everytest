@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, made, paths, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, session, session::Reply};
 use everytest_protocol::connection::PLACE;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -26,6 +26,7 @@ use tokio::{
 use crate::{
     files::{Draft, Pieces, compare, left},
     plugin::{apart, is_ours, locate},
+    ports::{Passages, is_signed},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
@@ -116,6 +117,7 @@ impl Home {
             let _ = fs::remove_file(session::mark(log));
             let _ = fs::remove_file(stopped(log));
             let _ = fs::remove_file(told(log));
+            let _ = fs::remove_file(list(log));
             let _ = fs::remove_file(log);
         }
     }
@@ -294,7 +296,14 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
+        let mut agent = Agent {
+            home: None,
+            wanted: Vec::new(),
+            changed: Vec::new(),
+            draft: None,
+            passages: Passages::new(outbox.clone()),
+            outbox: outbox.clone(),
+        };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -326,6 +335,7 @@ struct Agent {
     changed: Vec<Entry>,
     /// The file that is arriving, and which of the expected ones it is.
     draft: Option<(usize, Draft)>,
+    passages: Passages<Answer>,
     outbox: Outbox,
 }
 
@@ -345,6 +355,13 @@ impl Agent {
                 self.answer(Answer::Here(home.root.clone())).await;
                 self.home = Some(Arc::new(home));
             }
+            Order::Ports { ports, at, word } => {
+                if !is_signed(at, &word).await {
+                    let listening = self.passages.listen(&ports).await;
+                    listening.map_err(|source| Error::Io { context: "a service cannot be reached".to_owned(), source })?;
+                }
+            }
+            Order::Passage(passage) => self.passages.hear(passage, bytes),
             Order::Files(entries) => {
                 let home = self.home()?;
                 if home.is_in_use() {
@@ -386,6 +403,14 @@ impl Agent {
                         .map_err(|source| Error::Io { context: "nothing can tell the server about this run".into(), source })?;
                 }
                 tokio::spawn(follow(home.log(&run), from, self.outbox.clone()));
+            }
+            Order::Tests { run, from, lines } => {
+                let list = list(&self.home()?.log(&run));
+                // One that is not there belongs to a run that never began.
+                if list.is_file() {
+                    add(&list, from, &lines)
+                        .map_err(|source| Error::Io { context: format!("cannot write {}", list.display()), source })?;
+                }
             }
             Order::Follow { run, from } => {
                 let log = self.home()?.log(&run);
@@ -444,11 +469,38 @@ async fn start(home: &Home, run: &str, mut options: Options) -> Result<()> {
     options.ground.root = Some(home.root.clone());
     let log = home.log(run);
     home.forget_old_runs();
+    if options.part.is_some() {
+        let list = list(&log);
+        File::options()
+            .create(true)
+            .append(true)
+            .open(&list)
+            .map_err(|source| Error::Io { context: format!("cannot write {}", list.display()), source })?;
+        options.part = Some(list);
+    }
     // Another connection may have been faster with the same folder.
     while !log.is_file() && !session::run_afar(&home.directory, options.clone(), log.clone()).await? {
         sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+
+/// The names of the tests that the run with this log does, if it is one of several.
+fn list(log: &Path) -> PathBuf {
+    log.with_extension("tests")
+}
+
+/// Adds the lines that `list` does not have yet. The first of them has the number `from`.
+fn add(list: &Path, from: usize, lines: &[Line]) -> io::Result<()> {
+    let has = fs::read(list)?.iter().filter(|byte| **byte == b'\n').count();
+    let mut new = Vec::new();
+    for line in lines.iter().skip(has.saturating_sub(from)) {
+        if let Some(names) = line {
+            serde_json::to_writer(&mut new, names)?;
+        }
+        new.push(b'\n');
+    }
+    File::options().append(true).open(list)?.write_all(&new)
 }
 
 /// Is there once something tells a server about the run with this log.

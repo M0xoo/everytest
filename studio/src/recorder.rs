@@ -347,6 +347,16 @@ impl Recording {
         self.ask(Ask::Do(vec![format!("await page.goto({});", words::written(&to))]));
     }
 
+    /// For pictures, as nobody moves a pointer there.
+    pub fn point_at_button(&mut self) {
+        let lines = self.page.seen.as_ref().map_or(&[][..], |seen| &seen.lines);
+        self.pointed = lines.iter().position(|line| words::element(line).0 == "button");
+    }
+
+    pub fn check_pointed(&mut self) {
+        self.over = self.pointed.map(Over::Check);
+    }
+
     pub fn undo(&mut self) {
         if !self.is_busy() && self.lines.pop().is_some() {
             if self.lines.is_empty() {

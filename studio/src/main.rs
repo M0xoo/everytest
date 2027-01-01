@@ -26,8 +26,9 @@ mod words;
 
 use std::{env, path::PathBuf, time::Duration};
 
-use rune::{App, AppSpec, ColorScheme, ImageCache, Key, KeyEvent, MenuItem, Titlebar, Tx};
+use rune::{App, AppSpec, ColorScheme, ImageCache, Key, KeyEvent, MenuItem, TextEdit, Titlebar, Tx};
 
+use recorder::Recording;
 use state::{Goal, Panel, State};
 use team::Page;
 
@@ -122,6 +123,20 @@ fn opened(state: &mut State) {
     }
 }
 
+/// A test of the first page of the project that is being recorded, with the pointer on one of its buttons.
+fn recording(state: &mut State) {
+    let Some(folder) = env::var_os("EVERYTEST_SCENE") else { return };
+    state.open(folder.into());
+    state.wait();
+    state.record();
+    state.recorder(|recording| {
+        recording.address = TextEdit::new("/");
+        recording.go();
+    });
+    state.wait_for_recorder();
+    state.recorder(Recording::point_at_button);
+}
+
 /// What the server says to whoever is signed in.
 fn team(state: &mut State, page: Page) {
     let handle = state.handle.take();
@@ -167,6 +182,11 @@ fn main() {
             ("about", |state| {
                 ran(state);
                 state.wait_for_pages();
+            }),
+            ("recording", recording),
+            ("check", |state| {
+                recording(state);
+                state.recorder(Recording::check_pointed);
             }),
             ("code", |state| {
                 ran(state);

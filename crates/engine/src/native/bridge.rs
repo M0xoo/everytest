@@ -87,11 +87,17 @@ struct Helper {
     /// Nothing more will come from Node.
     is_gone: Cell<bool>,
     remotes: RefCell<HashMap<u64, Weak<Remote>>>,
+    /// Each `Buffer` that both sides have.
+    buffers: RefCell<HashMap<u64, Weak<Bytes>>>,
+    next_buffer: Cell<u64>,
     callbacks: RefCell<Vec<Value>>,
     /// Lists and objects that modules export, with what the helper knows of them.
     shared: RefCell<HashMap<u64, (Value, Json)>>,
     environment: RefCell<Fields>,
 }
+
+/// The name of the first `Buffer` made here. Node counts its own things from one.
+const FIRST_BUFFER: u64 = 1 << 50;
 
 /// Something that lives in the helper.
 pub struct Remote {
@@ -137,6 +143,7 @@ impl Drop for Remote {
     fn drop(&mut self) {
         if let Some(helper) = self.helper.upgrade() {
             helper.remotes.borrow_mut().remove(&self.id);
+            helper.buffers.borrow_mut().remove(&self.id);
             let _ = helper.outgoing.send(json!({ "drop": [[self.id, self.received.get()]] }));
         }
     }
@@ -162,6 +169,39 @@ impl Bridge {
     pub async fn global(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
         self.helper(world).await?.ask(world, "global", json!({ "name": name })).await
     }
+}
+
+/// Fetches what large buffers hold that are among `values` or in them, for what looks at them from here.
+pub async fn read(world: &Rc<World>, values: &[Value]) -> Flow<()> {
+    fn look(value: &Value, depth: usize, found: &mut Vec<Rc<Bytes>>) {
+        match value {
+            Value::Host(_) => found.extend(value.as_host::<Bytes>().filter(|bytes| bytes.is_unread())),
+            Value::List(items) if depth > 0 => items.borrow().iter().for_each(|item| look(item, depth - 1, found)),
+            Value::Object(object) if depth > 0 => {
+                object.fields.borrow().values().for_each(|field| look(field, depth - 1, found));
+            }
+            _ => {}
+        }
+    }
+    if !has_unread(world) {
+        return Ok(());
+    }
+    let mut found = Vec::new();
+    values.iter().for_each(|value| look(value, 5, &mut found));
+    for bytes in found {
+        let origin = bytes.origin.borrow().clone();
+        if let Some(origin) = origin {
+            let content = origin.helper()?.ask(world, "content", json!({ "id": origin.id })).await?;
+            bytes.replace(web::from_base64(&content.to_text()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether there is a buffer of which only Node knows what it holds.
+pub fn has_unread(world: &World) -> bool {
+    let Some(helper) = world.bridge.helper.get() else { return false };
+    helper.buffers.borrow().values().filter_map(Weak::upgrade).any(|bytes| bytes.is_unread())
 }
 
 /// Whether a value is or holds something that lives in the helper, so that it cannot be looked at from here.
@@ -236,6 +276,8 @@ impl Helper {
             waiting: RefCell::default(),
             is_gone: Cell::default(),
             remotes: RefCell::default(),
+            buffers: RefCell::default(),
+            next_buffer: Cell::new(FIRST_BUFFER),
             callbacks: RefCell::default(),
             shared: RefCell::default(),
             environment: RefCell::new(environment),
@@ -246,7 +288,7 @@ impl Helper {
     }
 
     /// Sends a message, with everything the helper has to know before it reads it.
-    fn send(&self, world: &Rc<World>, mut message: Json) -> Flow<()> {
+    fn send(self: &Rc<Self>, world: &Rc<World>, mut message: Json) -> Flow<()> {
         let mut changed = Vec::new();
         for (id, (value, known)) in &mut *self.shared.borrow_mut() {
             let now = self.pack(value)?;
@@ -279,6 +321,14 @@ impl Helper {
         for change in message["shared"].as_array().into_iter().flatten() {
             self.cannot_repeat(world);
             let id = change[0].as_u64().unwrap_or_default();
+            let buffer = self.buffers.borrow().get(&id).and_then(Weak::upgrade);
+            if let Some(buffer) = buffer {
+                match change[1].as_str() {
+                    Some(content) => buffer.replace(web::from_base64(content)),
+                    None => buffer.forget(),
+                }
+                continue;
+            }
             let known = self.shared.borrow().get(&id).map(|(value, _)| value.clone());
             let Some(value) = known else { continue };
             match (&value, self.unpack(&change[1])?) {
@@ -306,7 +356,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "get" | "list" | "number" | "part" | "text");
+        let is_read = matches!(operation, "content" | "get" | "list" | "number" | "part" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -342,11 +392,11 @@ impl Helper {
 
     // --- values on their way ---
 
-    fn pack(&self, value: &Value) -> Flow<Json> {
+    fn pack(self: &Rc<Self>, value: &Value) -> Flow<Json> {
         self.pack_part(value, 0)
     }
 
-    fn pack_part(&self, value: &Value, depth: usize) -> Flow<Json> {
+    fn pack_part(self: &Rc<Self>, value: &Value, depth: usize) -> Flow<Json> {
         const DEEPEST: usize = 100;
         if depth > DEEPEST {
             return Err(Stop::gap("giving Node a value that holds itself"));
@@ -382,7 +432,13 @@ impl Helper {
                 } else if let Some((kind, items)) = builtins::items_of(value) {
                     json!({ "$": kind, "items": all(&items)? })
                 } else if let Some(bytes) = value.as_host::<Bytes>() {
-                    json!({ "$": "bytes", "value": web::to_base64(&bytes.0) })
+                    let known = bytes.origin.borrow().as_ref().map(|origin| origin.id);
+                    if let Some(id) = known {
+                        return Ok(json!({ "$": "ref", "id": id }));
+                    }
+                    let id = self.next_buffer.replace(self.next_buffer.get() + 1);
+                    self.share_buffer(id, &bytes);
+                    json!({ "$": "bytes", "id": id, "value": web::to_base64(&bytes.content()) })
                 } else if let Some(memory) = value.as_host::<Memory>() {
                     json!({ "$": "memory", "value": web::to_base64(&memory.0) })
                 } else if value.as_host::<Big>().is_some() {
@@ -423,6 +479,22 @@ impl Helper {
         super::values::visit(packed, &mut Vec::new(), &|packed| self.remote(packed))
     }
 
+    /// From now on both sides have the same `Buffer`.
+    fn share_buffer(self: &Rc<Self>, id: u64, buffer: &Rc<Bytes>) {
+        *buffer.origin.borrow_mut() = Some(Rc::new(Remote {
+            received: Cell::new(1),
+            helper: Rc::downgrade(self),
+            id,
+            kind: "Buffer".into(),
+            text: String::new(),
+            is_callable: false,
+            is_error: false,
+            is_pending: false,
+            part: RefCell::default(),
+        }));
+        self.buffers.borrow_mut().insert(id, Rc::downgrade(buffer));
+    }
+
     /// What only this bridge knows how to read.
     fn remote(self: &Rc<Self>, packed: &Map<String, Json>) -> Flow<Value> {
         let id = packed["id"].as_u64().unwrap_or_default();
@@ -434,6 +506,23 @@ impl Helper {
             let known = self.pack(&value)?;
             self.shared.borrow_mut().insert(id, (value.clone(), known));
             return Ok(value);
+        }
+        if packed["$"] == "bytes" {
+            let content = packed.get("value").and_then(Json::as_str).map(web::from_base64);
+            let known = self.buffers.borrow().get(&id).and_then(Weak::upgrade);
+            if let Some(buffer) = known {
+                if let Some(content) = content {
+                    buffer.replace(content);
+                }
+                if let Some(origin) = &*buffer.origin.borrow() {
+                    origin.received.set(origin.received.get() + 1);
+                }
+                return Ok(Value::Host(buffer));
+            }
+            let length = packed.get("length").and_then(Json::as_u64).and_then(|length| usize::try_from(length).ok());
+            let buffer = Rc::new(content.map_or_else(|| Bytes::unread(length.unwrap_or_default()), Bytes::new));
+            self.share_buffer(id, &buffer);
+            return Ok(Value::Host(buffer));
         }
         if let Some(remote) = self.remotes.borrow().get(&id).and_then(Weak::upgrade) {
             remote.received.set(remote.received.get() + 1);
@@ -458,7 +547,7 @@ impl Helper {
 }
 
 fn environment_of(world: &World) -> Fields {
-    if let Value::Object(environment) = &world.environment { environment.fields.borrow().clone() } else { Fields::new() }
+    if let Value::Object(environment) = &world.environment { environment.fields.borrow().clone() } else { Fields::default() }
 }
 
 /// An error of the helper, with the place in the project it came from.
@@ -684,7 +773,10 @@ impl Remote {
 pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
     match value.as_host::<Remote>() {
         Some(remote) => Ok(remote.helper()?.ask(world, "text", json!({ "id": remote.id })).await?.to_text()),
-        None => Ok(value.to_text()),
+        None => {
+            read(world, std::slice::from_ref(value)).await?;
+            Ok(value.to_text())
+        }
     }
 }
 

@@ -54,7 +54,7 @@ pub fn meant(
     }
 
     let has_key = has_key || of("--key").is_some();
-    let mut meant = Meant { directory: project, ..Meant::default() };
+    let mut meant = Meant { directory: project.clone(), ..Meant::default() };
     let mut said = Map::new();
     let (mut idle, mut cloud) = (Vec::new(), Vec::new());
     for (name, value) in &words {

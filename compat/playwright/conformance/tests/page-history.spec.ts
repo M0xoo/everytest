@@ -4,7 +4,7 @@ import { asked } from './past';
 const site = 'http://shop.test/';
 
 test.beforeEach(async ({ page }) => {
-  await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<title>shop</title>' }));
+  await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html><title>shop</title>' }));
 });
 
 test('remembers what a page logged', async ({ page }) => {

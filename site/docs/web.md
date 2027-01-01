@@ -50,7 +50,7 @@ What does not work in Firefox yet fails with a message that names it:
 - `trace` and `video`, `page.pdf()` and `bypassCSP`
 - Dragging with the mouse does not move anything that uses the drag events of HTML, `draggable="true"` for example. The test fails at its next check.
 
-`isMobile` has no effect there, as in Playwright. Routes do not see what service workers ask for; `serviceWorkers: 'block'` keeps them away.
+`isMobile` has no effect there, as in Playwright. Routes do not see what service workers ask for; `serviceWorkers: 'block'` keeps them away. `page.on('console')` and `page.consoleMessages()` give what pages log, not the warnings of Firefox itself, which Playwright adds.
 
 ## Videos, pictures and traces
 

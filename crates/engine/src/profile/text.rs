@@ -28,7 +28,7 @@ fn words(kind: &str) -> &str {
         phase::CLOSE => "closing them",
         phase::INPUT => "clicking, touching and typing",
         phase::EVIDENCE => "pictures, videos and traces",
-        phase::NOTICE => "the app was ready, and EveryTest had not seen it or made sure",
+        phase::NOTICE => "making sure that the app is ready: up to one drawn frame before an action",
         phase::ENGINE => "EveryTest's own work",
         phase::UNEXPLAINED => "nothing says what it was",
         _ => "",
@@ -54,9 +54,21 @@ fn percent(part: f64, whole: f64) -> String {
 
 /// What most of a time went on.
 fn mostly(phases: &[Share]) -> String {
-    let told = phases.iter().take(2).filter(|share| share.ms >= 1.0).map(|share| {
-        let detail = share.detail.as_ref().map(|detail| format!(" ({detail})")).unwrap_or_default();
-        format!("{} {}{detail}", share.kind, time(share.ms))
+    let mut kinds: Vec<(&Share, f64)> = Vec::new();
+    for share in phases {
+        match kinds
+            .iter_mut()
+            .find(|(known, _)| known.kind == share.kind && (known.detail == share.detail || share.detail.is_none()))
+        {
+            Some((_, sum)) => *sum += share.ms,
+            None => kinds.push((share, share.ms)),
+        }
+    }
+    let told = kinds.into_iter().take(2).filter(|(_, sum)| *sum >= 1.0).map(|(share, sum)| {
+        let (all, part) = (time(sum), time(share.ms));
+        let detail =
+            share.detail.as_ref().map(|detail| if all == part { format!(" ({detail})") } else { format!(" ({detail}: {part})") });
+        format!("{} {all}{}", share.kind, detail.unwrap_or_default())
     });
     told.collect::<Vec<_>>().join(", ")
 }
@@ -104,6 +116,13 @@ impl Display for Profile {
             let (length, kind, owner) = (time(phase.ms), &phase.kind, whose(phase.owner));
             writeln!(to, "    {length:>7}  {kind:<12} {owner:<10} {}", words(kind))?;
         }
+        if self.tried_ms >= 1.0 {
+            writeln!(to, "    and {} more on tries that failed and were run again", time(self.tried_ms))?;
+        }
+        if self.silent > 0 {
+            let (count, s) = (self.silent, several(self.silent));
+            writeln!(to, "    {count} test{s} did not say what the time went on; those that run in Node do not yet")?;
+        }
         writeln!(to, "\n  Slowest tests")?;
         for test in self.slowest_tests.iter().take(LINES) {
             writeln!(to, "    {:>7}  {}\n             {}", time(test.ms), test.title, mostly(&test.phases))?;
@@ -129,7 +148,8 @@ impl Display for Profile {
         }
         writeln!(to, "\n  {} before the first test", time(self.before_ms))?;
         if let Some(end) = self.end.as_ref().filter(|end| end.alone_ms >= 1.0) {
-            writeln!(to, "  Held up the end: {}, alone for the last {}", end.title, time(end.alone_ms))?;
+            let what = end.file.as_ref().map_or_else(|| end.title.clone(), |file| format!("the tests of {file}"));
+            writeln!(to, "  Held up the end: {what}, alone for the last {}", time(end.alone_ms))?;
         }
         Ok(())
     }

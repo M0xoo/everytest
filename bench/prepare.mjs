@@ -55,7 +55,7 @@ export async function prepare(called, choose) {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'bench-')));
   const effects = join(work, 'effects'); // where the apps, not the tools, write down what happened to them
   mkdirSync(effects);
-  const tools = choose(suite.tools);
+  const tools = choose(suite.tools, suite);
   // Warm modes switch themselves off in CI, and colours are for people.
   const environment = { ...process.env, NO_COLOR: '1' };
   for (const variable of ['CI', 'GITHUB_ACTIONS', 'FORCE_COLOR']) delete environment[variable];

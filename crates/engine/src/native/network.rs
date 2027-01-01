@@ -430,7 +430,17 @@ impl Response {
         Value::object(fields.collect())
     }
 
+    /// The body, for a test that asks for it.
     pub async fn body(&self, world: &World) -> Flow<Vec<u8>> {
+        self.read(world, true).await
+    }
+
+    /// The body, for what records the test. The test did not ask, so this is none of its steps.
+    pub async fn body_to_record(&self, world: &World) -> Flow<Vec<u8>> {
+        self.read(world, false).await
+    }
+
+    async fn read(&self, world: &World, is_step: bool) -> Flow<Vec<u8>> {
         #[derive(Deserialize)]
         struct Body {
             body: String,
@@ -444,7 +454,7 @@ impl Response {
             return Err(Stop::error("Response body is unavailable for redirect responses"));
         }
         let page = self.request.page.upgrade().ok_or_else(|| Stop::error("the page of this response is closed"))?;
-        let Body { body, encoded } = page.read_response(world, &self.request.sent.id).await?;
+        let Body { body, encoded } = page.read_response(world, &self.request.sent.id, is_step).await?;
         Ok(if encoded { web::from_base64(&body) } else { body.into_bytes() })
     }
 }

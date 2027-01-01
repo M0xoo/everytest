@@ -17,15 +17,23 @@ use std::{
 };
 
 pub use everytest_protocol::{
-    Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Typed, Usage, VIEW, View, ci, connection, files, from_json, machines, sign_in, storage, to_json,
+    Action, ActionKind, Destination, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected,
+    SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, ci, connection, event, files, from_json, machines, report,
+    sign_in, storage, to_json,
 };
-use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
+use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, TYPING_INTO, read_frame, write_frame};
 pub use pattern::Pattern;
 use serde_json::value::RawValue;
 use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
 
 pub type Result<T> = std::result::Result<T, PluginError>;
+
+/// The list for [`Plugin::options`], from names and what each is.
+pub fn settings(list: &[(&str, &str)]) -> Option<Vec<Setting>> {
+    let setting =
+        |(name, description): &(&str, &str)| Setting { name: (*name).to_owned(), description: (*description).to_owned() };
+    Some(list.iter().map(setting).collect())
+}
 
 pub trait Plugin: Send + Sync + 'static {
     type Session: Send + Sync + 'static;
@@ -37,6 +45,11 @@ pub trait Plugin: Send + Sync + 'static {
     /// What it is besides something to test, such as [`connection::KIND`].
     fn kinds(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What can be set where it is named. EveryTest refuses everything else, unless this is `None`.
+    fn options(&self) -> Option<Vec<Setting>> {
+        None
     }
 
     /// Gets slow work for coming sessions out of the way. Each forecast replaces the one before.
@@ -79,6 +92,20 @@ impl Events {
             data: Some(data),
             ..Message::default()
         });
+    }
+}
+
+tokio::task_local! {
+    /// Of the session whose action goes on.
+    static CALLED: Events;
+}
+
+/// Says where the text of the action that goes on is about to go, for a step that fails or hangs after that. It has to be all of the
+/// text, and is said by the task that [`Plugin::call`] runs in.
+pub fn types_into(text: &str, is_secret: bool) {
+    let destination = Destination { text: text.to_owned(), is_secret };
+    if let Ok(data) = to_json(&destination) {
+        let _ = CALLED.try_with(|events| events.emit(TYPING_INTO, data));
     }
 }
 
@@ -154,6 +181,7 @@ impl<P: Plugin> Server<P> {
                 version: self.plugin.version().to_owned(),
                 protocol: PROTOCOL_VERSION,
                 kinds: self.plugin.kinds(),
+                options: self.plugin.options(),
                 actions: self.plugin.actions(),
             }),
             Method::Prepare => {
@@ -170,7 +198,8 @@ impl<P: Plugin> Server<P> {
             Method::Call => {
                 let session = self.session(request.session)?;
                 let action = request.action.ok_or_else(|| PluginError::invalid("a call needs an action"))?;
-                self.plugin.call(&session, &action, params).await
+                let events = Events { session: request.session.unwrap_or_default(), out: self.out.clone() };
+                CALLED.scope(events, self.plugin.call(&session, &action, params)).await
             }
             Method::Close => {
                 let session = self.session(request.session)?;

@@ -9,8 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result};
-use everytest_remote::settings;
+use everytest_engine::{Error, Result, trust::settings};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -25,6 +24,7 @@ use crate::{
     api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
+    versions::{AGENT, Versions},
 };
 
 /// How long somebody may take to sign in.
@@ -44,6 +44,7 @@ struct Entry {
 pub struct Server {
     pub http: Client,
     pub address: String,
+    pub versions: Versions,
 }
 
 impl Server {
@@ -54,9 +55,9 @@ impl Server {
             return Err(wrong("has to begin with https://, as your token is sent there"));
         }
         // A token does not follow to another address.
-        let http = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
+        let http = Client::builder().user_agent(AGENT).timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
         let http = http.map_err(|error| Error::Setup(error.to_string()))?;
-        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
+        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned(), versions: Versions::default() })
     }
 
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -73,11 +74,12 @@ impl Server {
         };
         let answer = request.send().await.map_err(failed)?;
         let status = answer.status();
+        let hint = self.versions.hear(&self.address, &answer);
         let body = answer.bytes().await.map_err(failed)?;
         if !status.is_success() {
             let refusal =
                 serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
-            return Err(Error::Setup(format!("{}: {refusal}", self.address)));
+            return Err(Error::Setup(format!("{}: {refusal}{hint}", self.address)));
         }
         let odd = |error| Error::Setup(format!("{} does not answer like a server of EveryTest: {error}", self.address));
         serde_json::from_slice(&body).map_err(odd)
@@ -170,7 +172,9 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
 /// Prints what became of the run whose page has this address.
 pub async fn show(address: &str) -> Result<()> {
     let no_page = || Error::Setup(format!("{address} is not the address of a run, such as https://tests.acme.com/runs/r_…"));
-    let (place, id) = address.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
+    // The link to one of its tests has more behind it.
+    let page = address.split(['?', '#']).next().unwrap_or_default();
+    let (place, id) = page.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
         return Err(no_page());
     }
@@ -180,6 +184,7 @@ pub async fn show(address: &str) -> Result<()> {
     let named = variable("EVERYTEST_SERVER").and_then(|named| Server::at(&named).ok());
     let key = variable("EVERYTEST_KEY").filter(|_| named.is_some_and(|named| named.address == server.address));
     let token = || read(&file().ok()?).ok()?.0.remove(&server.address).map(|entry| entry.token);
+    let is_key = key.is_some();
     let proof = key.or_else(token).ok_or_else(|| {
         let how = "`everytest login --server`, or EVERYTEST_SERVER and EVERYTEST_KEY with a key of its project";
         Error::Setup(format!("nothing here opens {}: use {how}", server.address))
@@ -187,11 +192,18 @@ pub async fn show(address: &str) -> Result<()> {
     let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
     let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
     let answer = request.send().await.map_err(failed)?;
+    let hint = server.versions.hear(&server.address, &answer);
     if !answer.status().is_success() {
         let status = answer.status();
         let said = answer.bytes().await.unwrap_or_default();
         let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
-        return Err(Error::Setup(format!("{}: {refusal}", server.address)));
+        // The server does not say that there is one, to whoever may not see it.
+        let whose = if is_key && status == reqwest::StatusCode::NOT_FOUND {
+            ". A key only opens the runs of its own project"
+        } else {
+            ""
+        };
+        return Err(Error::Setup(format!("{}: {refusal}{whose}{hint}", server.address)));
     }
     print!("{}", answer.text().await.map_err(failed)?);
     Ok(())
@@ -228,8 +240,11 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
     let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
     let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
     let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
-    let Repository { name, way, .. } = server.ask(request).await?;
+    let Repository { name, way, until, .. } = server.ask(request).await?;
     println!("  CI jobs of {name} on {way} can send runs to {to}");
+    if until.is_some() {
+        println!("  The first one has to come within 7 days, or you allow it again");
+    }
     Ok(())
 }
 

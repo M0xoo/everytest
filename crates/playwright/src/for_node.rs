@@ -24,6 +24,9 @@ pub struct WrittenOut {
     pub imports: Vec<String>,
 }
 
+/// Stands before the packages that names are imported from, for `loader.mjs`.
+const NAMES: &str = "/*names*/";
+
 pub fn written_out(source: &str, kind: SourceType) -> Option<WrittenOut> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, kind).parse();
@@ -133,20 +136,23 @@ impl<'s> Edits<'s> {
             !is_type && self.used.contains(item.local().name.as_str())
         };
         let used: Vec<_> = specifiers.iter().filter(is_used).collect();
+        let is_named =
+            |item: &&&ast::ImportDeclarationSpecifier| matches!(item, ast::ImportDeclarationSpecifier::ImportSpecifier(_));
+        let is_package = ![".", "/", "#", "node:"].iter().any(|start| import.source.value.starts_with(*start));
+        let mark = if is_package && used.iter().any(|item| is_named(&item)) { NAMES } else { "" };
         if used.len() == specifiers.len() {
-            return;
+            return self.edit(import.source.span.start, import.source.span.start, mark);
         }
         if used.is_empty() {
             return self.replace(import.span, ";");
         }
-        let (named, whole): (Vec<_>, Vec<_>) =
-            used.into_iter().partition(|item| matches!(item, ast::ImportDeclarationSpecifier::ImportSpecifier(_)));
+        let (named, whole): (Vec<_>, Vec<_>) = used.into_iter().partition(|item| is_named(&item));
         let mut parts: Vec<_> = whole.iter().map(|item| self.text(item.span()).to_owned()).collect();
         if !named.is_empty() {
             let named: Vec<_> = named.iter().map(|item| self.text(item.span())).collect();
             parts.push(format!("{{ {} }}", named.join(", ")));
         }
-        self.replace(Span::new(import.span.start, import.source.span.start), &format!("import {} from ", parts.join(", ")));
+        self.replace(Span::new(import.span.start, import.source.span.start), &format!("import {} from {mark}", parts.join(", ")));
     }
 
     /// Where the word `class` or `abstract` of a class begins, and where `class` ends.

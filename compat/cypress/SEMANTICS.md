@@ -58,10 +58,38 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   behind it and to what follows those.
 - Such an element itself is enough for `find`, `parent`, `first`, `within`, `screenshot` and commands of the project. `click`, `type`, `clear`,
   `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
+- `cy.focus` waits for nothing. A field, a list or a button that is `disabled` itself and has no `tabindex` fails at once. All else that can
+  be focused hears `focus` and `focusin` right away, also if it cannot have the focus, as it is hidden or in a disabled `fieldset`.
+  Cypress is slow to get there, though: once something it waited for holds, the next command mostly comes 40 ms later or more before 16,
+  and 20 to 30 ms later in 16. EveryTest gives the page 40 and 25 ms after `cy.wait('@alias')`, and before `cy.focus` fails on what is
+  `disabled`.
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
-- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
+- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once. This click does not bubble and cannot be
+  prevented: a listener on the document hears it only when it captures. Enter makes no click on a link, a checkbox or a radio.
+- `{enter}` sends the form around what has the focus, also around a link or a box: through its submit button, else with an `Event` of its own if
+  it has a single field. Only a text area and an editor keep it. A submit button that has the focus is pressed first, so its form is sent twice.
+- `click` is a `MouseEvent`, not a `PointerEvent`; only the click of a key is one. `click`, `dblclick` and `rightclick` refuse a `<select>`.
+- Enter in an editor asks with `insertParagraph` in `beforeinput`, and inserts the line as text.
 - A press on a `label` reaches its field as a second click with `detail` 0.
-- A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.
+- A field that is typed into says `change` when a command or a script takes the focus from it within the same test, also when `cy.focus`
+  gives it once more. It says none when it is removed, moved, hidden or disabled. The next test knows nothing of it.
+- `type` and `clear` press their element only if neither it nor what is under the pointer has the focus once it can be used. If the page
+  gives it the focus while they wait, or a field in the middle of the element has it, they send just the keys.
+- `contains` looks inside all of its subjects first, in the order of the page, and at the subjects themselves only if nothing is there. The
+  innermost element with the words counts, also with a selector. The nearest submit input, button, link or label around it is taken
+  instead if it is inside the subject and fits the selector.
+- `type` with `force` sends the keys to its element, whatever has the focus, and changes the text of a field that is disabled or read-only too.
+  An element that takes no keys itself is pressed, and then the command fails, also if there is a field in it.
+- A page that calls `focus()` on something visible that is disabled and has a `tabindex`, or is in a disabled `fieldset` or in what is
+  `inert`, takes the focus from what had it. The element hears `focus` and `focusin` each time, and nothing has the focus. React does
+  this to a button that its own press disables.
+- A page that calls `focus()` on its `body` changes nothing. If it gives the focus to a button while that is pressed, the button hears
+  `focus` and `focusin` twice.
+- `type` presses its element and sends the keys to what has the focus then. If the page prevents the `mousedown`, that is what had it before;
+  if nothing has it, the command fails.
+- `scrollTo` reckons its places from the content width of a box before 16, without padding and as if scroll bars took no room, and from
+  the `clientWidth` in 16; of a page from the smaller one of `html` and `body`. It scrolls to whole pixels.
+- What a press cannot focus, as something that its `mousedown` hid, hears `focus` and `focusin` all the same.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.
 - What is said about elements (`have.class`, `be.visible`, `contain` …, also with `not`) never holds for an empty list, with

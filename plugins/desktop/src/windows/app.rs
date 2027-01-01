@@ -10,7 +10,10 @@ use std::{
 };
 
 use everytest_app_sdk::{Area, Driver, Element, Finger, Point, Screen};
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{
+    PluginError, Result,
+    phases::{self, note},
+};
 use tokio::{
     task::spawn_blocking,
     time::{Instant, sleep, timeout},
@@ -174,7 +177,9 @@ impl App {
         let process = Arc::clone(&self.process);
         blocking(move || front_of(&process).map_or(Ok(()), Window::listen)).await??;
         let before = windows_of(&self.process);
-        let mut end = Instant::now() + ACTS_WITHIN;
+        let began = Instant::now();
+        let mut end = began + ACTS_WITHIN;
+        let mut has_reacted = false;
         let mut acting = spawn_blocking(act);
         loop {
             tokio::select! {
@@ -182,9 +187,13 @@ impl App {
                 () = sleep(SHORT_PAUSE) => {}
             }
             if windows_of(&self.process) != before {
+                has_reacted = true;
                 end = end.min(Instant::now() + ENDS_ACTING_WITHIN);
             }
             if Instant::now() >= end {
+                if !has_reacted {
+                    note(phases::HANDLE, Some(phases::UNANSWERED.into()), began, began.elapsed());
+                }
                 return Ok(None);
             }
         }
@@ -471,6 +480,7 @@ impl Look {
             is_editable,
             is_secret: known.is_password,
             is_scrollable: known.is_scrollable || (known.window.exists() && known.window.has_scroll_bars()),
+            ..Element::default()
         });
         self.about.push((known.window, known.is_focused));
         let narrows = is_list || matches!(role, "window" | "dialog" | "menu") || self.screen.elements[index].is_scrollable;

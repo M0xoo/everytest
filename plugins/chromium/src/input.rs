@@ -1,8 +1,8 @@
 //! Mouse and keyboard, as a person at the page would use them.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, future::pending, sync::OnceLock, time::Duration};
 
-use everytest_plugin_sdk::{Json, PluginError, Result, Typed, phases, to_json};
+use everytest_plugin_sdk::{Json, PluginError, Result, Typed, phases, to_json, types_into};
 use everytest_web::{
     keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
@@ -43,6 +43,8 @@ const FONTS_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
+/// How long frames have to say whether a password is typed there.
+const FRAMES_ANSWER: Duration = Duration::from_millis(500);
 
 impl Page {
     // --- mouse ---
@@ -282,6 +284,50 @@ impl Page {
     // --- keyboard ---
 
     pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<Typed> {
+        let known = OnceLock::new();
+        self.typing(target, text, &known, self.fill_in(target, text, deadline, &known)).await
+    }
+
+    /// Does `work`, which types `text` into `target`, and says what kind of field that is if it takes long or fails.
+    pub async fn typing<T>(
+        &self,
+        target: &RawValue,
+        text: &str,
+        known: &OnceLock<bool>,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        /// Nearly every field has its text by then, and nobody has to ask.
+        const LONG: Duration = Duration::from_millis(200);
+        let tell = || async {
+            let is_secret = match known.get() {
+                Some(is_secret) => Some(*is_secret),
+                None => {
+                    let asked = self.inject_at(target, "hides_text", RawValue::to_owned, Instant::now() + LONG).await;
+                    asked.ok().and_then(|(is_secret, _): (Option<bool>, _)| is_secret)
+                }
+            };
+            is_secret.map(|is_secret| types_into(text, is_secret)).is_some()
+        };
+        let watch = async {
+            loop {
+                sleep(LONG).await;
+                if tell().await {
+                    return pending().await;
+                }
+            }
+        };
+        let outcome = tokio::select! {
+            biased;
+            outcome = work => outcome,
+            outcome = watch => outcome,
+        };
+        if outcome.is_err() {
+            tell().await;
+        }
+        outcome
+    }
+
+    async fn fill_in(&self, target: &RawValue, text: &str, deadline: Instant, known: &OnceLock<bool>) -> Result<Typed> {
         if trace::is_on() {
             self.focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;
@@ -291,6 +337,7 @@ impl Page {
         // Inputs such as dates take a value directly; text is typed over the selection.
         let ((is_typed, is_secret), _): ((bool, bool), _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
+        let _ = known.set(is_secret);
         if is_typed {
             if text.is_empty() {
                 // It is selected already, and the page must not change that now.
@@ -304,10 +351,20 @@ impl Page {
         Ok(Typed { is_secret })
     }
 
-    /// Whether typing goes where a password goes, or into a frame, which may have such a place.
+    /// Whether typing goes where a password goes, or into a frame that has the focus in such a place or does not say.
     pub async fn types_secret(&self, deadline: Instant) -> Result<Typed> {
-        let is_secret: Option<bool> = self.inject("types_secret", &(), deadline).await?;
-        Ok(Typed { is_secret: is_secret.unwrap_or(true) })
+        if let Some(is_secret) = self.inject("types_secret", &(), deadline).await? {
+            return Ok(Typed { is_secret });
+        }
+        let frames: Vec<String> = self.tab.state.borrow().frames.keys().cloned().collect();
+        let (nothing, deadline) = (to_json(&())?, deadline.min(Instant::now() + FRAMES_ANSWER));
+        for frame in frames {
+            let answer = self.inject_in::<Option<bool>>(&frame, "types_secret", &nothing, deadline).await;
+            if !matches!(answer, Ok(Some(None | Some(false)))) {
+                return Ok(Typed { is_secret: true });
+            }
+        }
+        Ok(Typed { is_secret: false })
     }
 
     /// A page hears that its caret moved when it draws next, which no person could type ahead of.

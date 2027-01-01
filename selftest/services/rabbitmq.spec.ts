@@ -1,7 +1,7 @@
 // RabbitMQ: a server that runs, and one in a container.
 import { expect, test } from '../project';
 import { checkWithout } from './outside';
-import { containers, has, killed, leaks } from './shared';
+import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_RABBITMQ;
 const image = process.env.SELFTEST_RABBITMQ_IMAGE ?? 'rabbitmq:4';
@@ -46,6 +46,15 @@ test('waits', async ({ rabbitmq, terminal }) => {
 });
 `;
 
+const MANAGES = `import { test, expect } from 'everytest';
+test('asks the management plugin', async ({ rabbitmq }) => {
+  const { origin, username, password } = new URL(await rabbitmq.management());
+  const headers = { authorization: 'Basic ' + btoa(username + ':' + password) };
+  const hosts = await (await fetch(origin + '/api/vhosts', { headers })).json();
+  expect(hosts.map(({ name }) => name)).toContain(new URL(await rabbitmq.address()).pathname.slice(1));
+});
+`;
+
 /** The names of the virtual hosts. */
 async function hosts(project) {
   const { username, password } = new URL(address!);
@@ -72,18 +81,23 @@ for (const [name, server] of [['a container', image], ['a server that runs', add
       project.write({ 'a.spec.ts': WAITS });
       expect((await project.check()).said).toContain('1 passed');
     });
+
+    test('says where the management plugin is', async ({ project }) => {
+      project.write({ 'a.spec.ts': MANAGES });
+      expect((await project.check()).said).toContain('1 passed');
+    });
   });
 }
 
 test('a container goes away with a plugin that is killed', async ({ project }) => {
   test.skip(!(await has(project, 'docker')), 'docker is not installed');
   // That of the test before may still be going away.
-  await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
+  await gone(project, () => containers(project), 30_000);
   project.write({ 'everytest.config.ts': config(`server: '${image}'`), 'a.spec.ts': HOLDS });
   const run = killed(project, 'everytest-rabbitmq');
   await expect.poll(() => containers(project), { timeout: 60_000 }).not.toBe('');
   expect((await run).said).toContain('the rabbitmq plugin failed');
-  await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
+  await gone(project, () => containers(project), 30_000);
 });
 
 test.describe('on a server that runs', () => {
@@ -170,6 +184,7 @@ test('sends', async ({ rabbitmq }) => {
     project.write({
       'a.spec.ts': `import { test, expect } from 'everytest';
 test('fails', async ({ rabbitmq, terminal }) => {
+  await rabbitmq.management();
   await rabbitmq.declare('jobs');
   await rabbitmq.publish('jobs', { of: 'mine' });
   await terminal.run('amqp-get -u "$URL" -q jobs', { env: { URL: await rabbitmq.address() } });

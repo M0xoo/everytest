@@ -2,16 +2,26 @@
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { useTsconfig } from './loader.mjs';
 
 const NAMES = ['everytest.config.ts', 'everytest.config.js', 'everytest.config.mjs', 'playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs', 'playwright.config.cts'];
 
 export async function loadConfig(path, directory, overrides) {
   const file = path ? resolve(directory, path) : NAMES.map((name) => join(directory, name)).find(existsSync);
   if (path && !existsSync(file)) throw new Error(`${file} does not exist`);
+  if (overrides.tsconfig) useTsconfig(resolve(directory, overrides.tsconfig));
   let config = file ? (await import(pathToFileURL(file).href)).default : {};
   while (config?.default) config = config.default;
+  if (overrides.projects && config.projects) throw new Error('Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.');
+  const root = file ? dirname(file) : directory;
+  if (config?.tsconfig !== undefined) {
+    if (typeof config.tsconfig !== 'string') throw new Error('config.tsconfig must be a string');
+    const tsconfig = resolve(root, config.tsconfig);
+    if (!existsSync(tsconfig)) throw new Error('config.tsconfig does not exist');
+    if (!overrides.tsconfig) useTsconfig(tsconfig);
+  }
   config = replaced(config, overrides);
-  return Object.assign(settle(config, file ? dirname(file) : directory), { source: config });
+  return Object.assign(settle(config, root), { source: config });
 }
 
 /** The config with what the command line replaces in it, for every project. */
@@ -45,6 +55,7 @@ function settle(config, root) {
     grepInvert: [project.grepInvert ?? config.grepInvert ?? []].flat(),
     dependencies: project.dependencies ?? [],
     teardown: project.teardown ?? null,
+    workers: project.workers,
     retries: project.retries ?? config.retries ?? 0,
     repeatEach: project.repeatEach ?? config.repeatEach ?? 1,
     timeout: project.timeout ?? config.timeout ?? 30_000,

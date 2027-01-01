@@ -7,7 +7,9 @@ use std::{
     process::Command,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+use sha1::{Digest, Sha1};
 
 use crate::{
     Error, Result, for_node,
@@ -55,11 +57,55 @@ pub fn needed(wanted: &BTreeSet<usize>, projects: &[Project]) -> BTreeSet<usize>
     needed
 }
 
-/// What the last run says that failed. `None` if there was no last run.
-pub fn failed_last(root: &Path) -> Option<HashSet<String>> {
-    let last: Json = serde_json::from_slice(&fs::read(root.join(LAST_RUN)).ok()?).ok()?;
-    let failed = last["tests"].as_array()?.iter().filter(|test| test["verdict"] == "failed");
-    Some(failed.filter_map(|test| test["id"].as_str().map(ToOwned::to_owned)).collect())
+/// A line in a list of tests: one test, or all in a suite or a file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub project: Option<String>,
+    /// Its path from the folder of the tests.
+    pub file: String,
+    pub titles: Vec<String>,
+}
+
+impl Listed {
+    /// Reads a list such as `[chromium] › login.spec.ts:3:5 › signs in`, with one on each line.
+    pub fn read(list: &str) -> Result<Vec<Self>> {
+        let lines = list.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
+        lines.map(Self::read_line).collect()
+    }
+
+    fn read_line(line: &str) -> Result<Self> {
+        let mut parts = line.split(if line.contains('›') { '›' } else { '>' }).map(str::trim).peekable();
+        let project = parts.next_if(|part| part.starts_with('[')).map(|part| {
+            let name = part[1..].strip_suffix(']');
+            name.map(ToOwned::to_owned).ok_or_else(|| Error::Setup(format!("a list of tests has no name for {line}")))
+        });
+        let file = parts.next().unwrap_or_default();
+        let without_number = |file: &str| match file.rsplit_once(':') {
+            Some((file, number)) if number.parse::<u32>().is_ok() => file.to_owned(),
+            _ => file.to_owned(),
+        };
+        let file = without_number(&without_number(file)).replace('\\', "/");
+        Ok(Self { project: project.transpose()?, file, titles: parts.map(ToOwned::to_owned).collect() })
+    }
+
+    pub fn includes<T: AsRef<str>>(&self, project: &str, file: &str, titles: &[T]) -> bool {
+        self.project.as_ref().is_none_or(|name| name == project)
+            && self.file == file
+            && self.titles.len() <= titles.len()
+            && self.titles.iter().zip(titles).all(|(listed, title)| listed == title.as_ref())
+    }
+}
+
+/// What the last run says that failed or never ran. `None` if there was no last run.
+pub fn failed_last(file: &Path) -> Option<HashSet<String>> {
+    let last: Json = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let texts = |values: Vec<&Json>| values.into_iter().filter_map(|value| value.as_str().map(ToOwned::to_owned)).collect();
+    if let Some(failed) = last["failedTests"].as_array() {
+        return Some(texts(failed.iter().collect()));
+    }
+    let open = ["failed", "did_not_run", "interrupted"];
+    let failed = last["tests"].as_array()?.iter().filter(|test| test["verdict"].as_str().is_some_and(|it| open.contains(&it)));
+    Some(texts(failed.map(|test| &test["id"]).collect()))
 }
 
 /// Whether the last run left `test` waiting where it stopped.
@@ -100,6 +146,15 @@ pub fn keep_changed(tests: &mut Vec<Test>, changed: &[PathBuf]) {
             .entry(test.file.clone())
             .or_insert_with(|| for_node::with_imports(&test.file).iter().any(|file| changed.contains(&real(file))))
     });
+}
+
+/// Puts what runs together in the order that Playwright gives it for this seed.
+pub fn shuffle(tests: &mut [Test], seed: &str) {
+    let mut keys: HashMap<String, [u8; 20]> = HashMap::new();
+    for test in &*tests {
+        keys.entry(test.group.clone()).or_insert_with(|| Sha1::digest(format!("{seed}\u{1e}{}", test.id)).into());
+    }
+    tests.sort_by_key(|test| keys[&test.group]);
 }
 
 /// Splits what is only together to share its hooks between the workers.
@@ -186,6 +241,7 @@ mod tests {
             dependencies: dependencies.iter().map(ToString::to_string).collect(),
             teardown: teardown.map(Into::into),
             browser: "chromium".into(),
+            workers: None,
         }
     }
 
@@ -214,6 +270,33 @@ mod tests {
         let mut tests: Vec<_> = (0..5).map(|index| Test { is_divisible: true, ..test(0, index) }).collect();
         divide(&mut tests, 2);
         assert_eq!(tests.iter().map(|test| test.group.as_str()).collect::<Vec<_>>(), ["0:0", "0:0", "0:0", "0:1", "0:1"]);
+    }
+
+    #[test]
+    fn reads_a_list() {
+        let list = "# of today\n\n[mobile] › a/login.spec.ts:3:5 › form › signs in\r\n  shop.spec.ts > buys\nall.spec.ts\n";
+        let [test, other, file] = &Listed::read(list).unwrap()[..] else { panic!() };
+        assert!(test.includes("mobile", "a/login.spec.ts", &["form", "signs in"]));
+        assert!(!test.includes("desktop", "a/login.spec.ts", &["form", "signs in"]));
+        assert!(!test.includes("mobile", "a/login.spec.ts", &["form"]));
+        assert!(other.includes("", "shop.spec.ts", &["buys", "twice"]));
+        assert!(!other.includes("", "shop.spec.ts", &["buys twice"]));
+        assert!(file.includes("any", "all.spec.ts", &["one"]));
+        assert!(Listed::read("[mobile › a.spec.ts").is_err());
+    }
+
+    #[test]
+    fn shuffles_groups_and_not_what_is_in_them() {
+        let all: Vec<_> = (0..9).map(|at| Test { id: at.to_string(), ..test(at / 3, at) }).collect();
+        let order = |seed: &str| {
+            let mut tests = all.clone();
+            shuffle(&mut tests, seed);
+            tests.into_iter().map(|test| test.id).collect::<String>()
+        };
+        assert_eq!(order("a"), order("a"));
+        let orders: BTreeSet<_> = (0..40).map(|seed| order(&seed.to_string())).collect();
+        assert_eq!(orders.len(), 6);
+        assert!(orders.iter().all(|order| ["012", "345", "678"].iter().all(|group| order.contains(group))));
     }
 
     #[test]

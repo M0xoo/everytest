@@ -43,9 +43,8 @@ export function version() {
 /** `everytest` and the plugins that work on a system. */
 export function programs(system) {
   return metadata('--no-deps')
-    .filter((one) => one.targets.some((target) => target.kind.includes('bin')))
     .filter((one) => one.metadata?.everytest?.systems?.includes(system) ?? true)
-    .map((one) => one.name)
+    .flatMap((one) => one.targets.filter((target) => target.kind.includes('bin')).map((target) => target.name))
     .sort();
 }
 

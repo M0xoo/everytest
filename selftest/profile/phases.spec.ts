@@ -1,7 +1,7 @@
 // Every action says what its time went on. The causes here are planted, so it is known what it has to say.
-import { chmodSync } from 'node:fs';
+import { chmodSync, readdirSync } from 'node:fs';
 import { delimiter } from 'node:path';
-import { expect, freePort, type Project, test } from '../project';
+import { expect, freePort, type Project, test, unzip } from '../project';
 import { phasesOf, type Ran, spent } from './spent';
 
 /** A kind may be this much shorter or longer than what was planted, in milliseconds. */
@@ -23,6 +23,8 @@ const pages = {
   '/busy': page('<input>', \`for (const type of ['input', 'keydown']) document.querySelector('input').addEventListener(type, () => {
     for (const end = performance.now() + 400; performance.now() < end; );
   })\`),
+  '/leaves': page('<h1>Cart</h1>', "setTimeout(() => (location.href = '/arrived'), 700)"),
+  '/arrived': page('<h1>Order placed</h1>'),
   '/missing': page('<main></main>', "setTimeout(() => (document.querySelector('main').innerHTML = '<button>Go</button>'), 400)"),
 };
 createServer((request, response) => {
@@ -80,6 +82,11 @@ for (const [path, kind] of [['/covered', 'covered'], ['/disabled', 'enabled'], [
     }
   });
 }
+
+test('a page that goes elsewhere after 700 ms, while a check waits', async ({ project }) => {
+  const body = `test('arrives', async ({ page }) => { await page.goto('/leaves'); await expect(page.locator('h1')).toHaveText('Order placed'); });`;
+  check(await run(project, body), 'condition', 700);
+});
 
 test('a wait that runs out', async ({ project }) => {
   const body = `test('goes on', async ({ page }) => {
@@ -226,5 +233,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     check(ran, 'request', 500);
     expect(spent(ran).start).toBeGreaterThan(500 - LESS);
     expect(phasesOf(ran).find(({ kind }) => kind === 'request')!.detail).toBe('orders');
+  });
+
+  test('that got no answer from the app says so where the test fails, and in the trace', async ({ project }) => {
+    install(project, `phases: [{ kind: 'handle', at: 0, ms: 500, detail: 'the app did not answer in time' }]`);
+    project.write({
+      'a.spec.ts': `import { test, expect } from 'everytest';\ntest('works', async ({ odd }) => { await odd.work(); expect(1).toBe(2); });`,
+      'everytest.config.ts': `export default { use: { trace: 'on' } };`,
+    });
+    const { said, exitCode } = await project.check();
+    expect(exitCode).toBe(1);
+    expect(said).toMatch(/✓ odd\.work\(\) \d+ms, the app did not answer in time/);
+    const [trace] = readdirSync(project.directory, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('trace.zip'));
+    expect(unzip(project.at(trace))).toContain('"message":"the app did not answer in time"');
   });
 });

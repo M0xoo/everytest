@@ -9,11 +9,15 @@ use crate::{
     words,
 };
 
+/// The width of a step that took next to no time.
+const NARROW: f32 = 2.0;
 const NAMES: f32 = 72.0;
 const RULER: f32 = 24.0;
 const STEPS: f32 = 28.0;
 const SCREEN: f32 = 60.0;
 const PICTURE: f32 = 50.0;
+/// Of a terminal, in such a picture.
+const LINES: usize = 6;
 const REQUEST: f32 = 5.0;
 const ROWS: usize = 6;
 
@@ -53,9 +57,15 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32) -> (El, f32) {
         at += stride;
     }
     let failed = test.failed_step().filter(|_| test.status != Status::Passed);
+    let mut last = f32::MIN;
     for step in test.steps.iter().filter(|step| step.parent == 0) {
-        let w = (place(step.end(now)) - place(step.start) - 1.5).max(2.0);
+        let w = (place(step.end(now)) - place(step.start) - 1.5).max(NARROW);
         let has_failed = step.error.is_some();
+        // Of a thousand short ones, most would lie on each other.
+        if w <= NARROW && !has_failed && place(step.start) < last + NARROW {
+            continue;
+        }
+        last = place(step.start);
         let said = state.plain(test, step);
         let shown = match words::locator(&step.title) {
             _ if !has_failed => said.clone(),
@@ -164,17 +174,21 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, total: f64, room: f
             .a11y_hidden();
         match &frame.look {
             Look::Text(said) => {
-                let said: Vec<_> = said.lines().take(14).collect();
-                shown =
-                    shown.border(1.0, paint.line).child(col().size(wide, PICTURE).padding(4.0).child(
-                        text(said.join("\n")).font(TextStyle::new(3.5, 400.0).mono().lh(4.5)).color(paint.soft).max_lines(9),
-                    ));
+                // Before a program prints there is nothing to see.
+                let Some(said) = last_words(said, ((wide - 8.0) / 3.4) as usize) else { continue };
+                shown = shown.border(1.0, paint.line).child(
+                    col()
+                        .size(wide, PICTURE)
+                        .padding(4.0)
+                        .child(text(said).font(TextStyle::new(5.5, 400.0).mono().lh(7.0)).color(paint.soft).max_lines(LINES)),
+                );
             }
             look => {
                 if let Some(image) = state.small(look) {
                     shown = shown.pixels_fit(image.pixels(), SurfaceFit::Fill);
                 }
-                shown = shown.border(0.5, paint.line);
+                // Over the picture, as a white page has no edge of its own.
+                shown = shown.child(el().size(wide, PICTURE).absolute(0.0, 0.0).radius(2.0).border(1.0, paint.line));
             }
         }
         if failed.is_some_and(|failed| time > failed) {
@@ -185,6 +199,14 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, total: f64, room: f
     lanes
 }
 
+/// The end of what a terminal shows, as much as fits into a small picture of it.
+fn last_words(said: &str, columns: usize) -> Option<String> {
+    let lines: Vec<_> = said.trim_end().lines().collect();
+    let last = &lines[lines.len().saturating_sub(LINES)..];
+    let fitting = last.iter().map(|line| line.chars().take(columns).collect::<String>());
+    (!lines.is_empty()).then(|| fitting.collect::<Vec<_>>().join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +215,12 @@ mod tests {
     fn marks_are_round_and_not_too_many() {
         assert_eq!((stride(118.0), stride(3259.0), stride(61_000.0)), (20.0, 500.0, 10_000.0));
         assert_eq!((mark(40.0, 20.0), mark(500.0, 500.0), mark(2000.0, 1000.0)), ("40ms".into(), "0.5s".into(), "2s".into()));
+    }
+
+    #[test]
+    fn a_small_picture_of_a_terminal_shows_its_last_lines() {
+        assert_eq!(last_words("\n  \n", 10), None);
+        assert_eq!(last_words("Overwrite? yes\nWrote\n\n", 10).as_deref(), Some("Overwrite?\nWrote"));
+        assert_eq!(last_words("1\n2\n3\n4\n5\n6\n7", 10).as_deref(), Some("2\n3\n4\n5\n6\n7"));
     }
 }

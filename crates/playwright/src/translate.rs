@@ -8,7 +8,7 @@ use oxc_ast::ast;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
-use crate::{GLOBAL, Obstacle, Translation, jsx, plain};
+use crate::{GLOBAL, OF_PROCESS, Obstacle, Translation, jsx, plain};
 
 /// Where the lines of a text begin.
 pub struct Lines<'s> {
@@ -39,17 +39,30 @@ fn number(value: usize) -> u32 {
 }
 
 pub fn program(program: &ast::Program, lines: Lines) -> Translation {
-    let mut translator =
-        Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new(), is_for_page: false };
+    let mut translator = Translator {
+        imports: Vec::new(),
+        lines,
+        out: Translation::default(),
+        used: HashSet::new(),
+        is_for_page: false,
+        variables: Vec::new(),
+    };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
+    translator.declare_variables(&[], &mut module.body);
     // An import that is only used as a type is none at all.
     module.imports.append(&mut translator.imports);
     module.imports.retain(|import| translator.used.contains(&import.local));
+    let named = program.body.iter().filter_map(|statement| match statement {
+        ast::Statement::ImportDeclaration(import) => Some(translator.text(&import.source)),
+        _ => None,
+    });
+    module.types = named.filter(|from| module.imports.iter().all(|import| import.from != *from)).collect();
     let exported =
         |name: &Name| module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name));
     let mut out = translator.out;
     out.globals.retain(|(name, _)| !out.declared.contains(name) && !exported(name));
+    out.methods.retain(|(name, _)| !name.starts_with(OF_PROCESS) || !out.declared.contains("process"));
     Translation { module, ..out }
 }
 
@@ -62,10 +75,13 @@ struct Translator<'s> {
     used: HashSet<Name>,
     /// The function that is being translated uses something only a page has.
     is_for_page: bool,
+    /// What the function that is being translated declares with `var`.
+    variables: Vec<(Name, Position)>,
 }
 
 /// What a file still needed when a function in it began.
 struct Before {
+    variables: Vec<(Name, Position)>,
     is_for_page: bool,
     obstacles: usize,
     globals: usize,
@@ -106,6 +122,38 @@ fn made_up(target: Expr, targets: &mut Vec<(Name, Expr)>) -> Pattern {
     let name = Name::from(format!("part {}", targets.len()));
     targets.push((Arc::clone(&name), target));
     Pattern::Name(name)
+}
+
+/// Gives variables that are there already what a declaration says.
+fn assign(pattern: Pattern, at: Position, value: Expr) -> ExprKind {
+    let variable = |name: Name| Expr { at, kind: ExprKind::Name(name) };
+    let value = Box::new(value);
+    if let Pattern::Name(name) = pattern {
+        return ExprKind::Assign { target: Box::new(variable(name)), value };
+    }
+    let mut found = Vec::new();
+    names(&pattern, &mut found);
+    let targets = found.into_iter().map(|name| (Arc::clone(&name), variable(name))).collect();
+    ExprKind::TakeApart { pattern, targets, value }
+}
+
+fn patterns<'a>(parameters: &'a [Parameter], rest: Option<&'a Pattern>) -> Vec<&'a Pattern> {
+    parameters.iter().map(|parameter| &parameter.pattern).chain(rest).collect()
+}
+
+/// The names a pattern declares.
+fn names(pattern: &Pattern, found: &mut Vec<Name>) {
+    match pattern {
+        Pattern::Name(name) => found.push(Arc::clone(name)),
+        Pattern::Object { fields, rest } => {
+            fields.iter().for_each(|(_, part)| names(&part.pattern, found));
+            found.extend(rest.clone());
+        }
+        Pattern::List { items, rest } => {
+            items.iter().flatten().for_each(|part| names(&part.pattern, found));
+            rest.iter().for_each(|rest| names(rest, found));
+        }
+    }
 }
 
 /// `expect(call()).rejects` looks at how the call ends, so it must not end the test.
@@ -334,15 +382,15 @@ impl Translator<'_> {
             },
             ast::Statement::ForStatement(statement) => return self.counting_loop(statement, at, out),
             ast::Statement::ForOfStatement(statement) => {
-                let Some(pattern) = self.loop_variable(&statement.left) else { return };
-                StmtKind::ForEach { pattern, list: self.expression(&statement.right), body: self.body(&statement.body) }
+                let (pattern, body) = self.turns(&statement.left, &statement.body);
+                StmtKind::ForEach { pattern, list: self.expression(&statement.right), body }
             }
             ast::Statement::ForInStatement(statement) => {
-                let Some(pattern) = self.loop_variable(&statement.left) else { return };
+                let (pattern, body) = self.turns(&statement.left, &statement.body);
                 let object = Expr { at, kind: ExprKind::Name("Object".into()) };
                 let keys = member(at, object, "keys");
                 let list = Expr { at, kind: call(keys, vec![Item::One(self.expression(&statement.right))]) };
-                StmtKind::ForEach { pattern, list, body: self.body(&statement.body) }
+                StmtKind::ForEach { pattern, list, body }
             }
             ast::Statement::SwitchStatement(statement) => StmtKind::Switch {
                 value: self.expression(&statement.discriminant),
@@ -378,9 +426,7 @@ impl Translator<'_> {
             ast::Statement::LabeledStatement(labeled) => {
                 let mut body = self.body(&labeled.body);
                 // Going on with the next turn of a loop is leaving this one.
-                if let Some(StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. }) =
-                    body.last_mut().map(|statement| &mut statement.kind)
-                {
+                if let Some(body) = turn_of(&mut body) {
                     let label = next_turn(&labeled.label.name);
                     *body = vec![Stmt { at, kind: StmtKind::Labeled { label, body: std::mem::take(body) } }];
                 }
@@ -411,12 +457,25 @@ impl Translator<'_> {
         out.push(Stmt { at, kind: StmtKind::Block(block) });
     }
 
-    fn loop_variable(&mut self, left: &ast::ForStatementLeft) -> Option<Pattern> {
-        if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
-            return declaration.declarations.first().map(|variable| self.pattern(&variable.id));
-        }
-        self.obstacle(left.span(), "a loop over a variable declared outside of it");
-        None
+    /// What a loop over a list declares for each turn, and what each turn does.
+    fn turns(&mut self, left: &ast::ForStatementLeft, body: &ast::Statement) -> (Pattern, Block) {
+        let at = self.at(left.span());
+        let item = Name::from("item of this turn");
+        let value = Expr { at, kind: ExprKind::Name(Arc::clone(&item)) };
+        let kind = if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
+            let pattern = self.pattern(&declaration.declarations[0].id);
+            if !declaration.kind.is_var() {
+                return (pattern, self.body(body));
+            }
+            self.keep_variables(&pattern, declaration.declarations[0].id.span());
+            assign(pattern, at, value)
+        } else {
+            let mut targets = Vec::new();
+            let pattern = self.target_pattern(left.to_assignment_target(), &mut targets);
+            ExprKind::TakeApart { pattern, targets, value: Box::new(value) }
+        };
+        let body = StmtKind::Block(self.body(body));
+        (Pattern::Name(item), vec![Stmt { at, kind: StmtKind::Expr(Expr { at, kind }) }, Stmt { at, kind: body }])
     }
 
     fn declaration(&mut self, declaration: &ast::Declaration, out: &mut Block) {
@@ -470,14 +529,31 @@ impl Translator<'_> {
             let at = self.at(variable.span);
             let pattern = self.pattern(&variable.id);
             let value = variable.init.as_ref().map(|value| self.expression(value));
-            out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
+            if !declaration.kind.is_var() {
+                out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
+                continue;
+            }
+            self.keep_variables(&pattern, variable.id.span());
+            out.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(Expr { at, kind: assign(pattern, at, value) }) }));
         }
+    }
+
+    fn keep_variables(&mut self, pattern: &Pattern, span: Span) {
+        let at = self.at(span);
+        // It would keep the parts, and not the variables.
+        if ["=>", "function"].iter().any(|function| span.source_text(self.lines.source).contains(function)) {
+            self.obstacle(span, "a function in what a `var` takes apart");
+        }
+        let mut found = Vec::new();
+        names(pattern, &mut found);
+        self.variables.extend(found.into_iter().map(|name| (name, at)));
     }
 
     // --- functions and classes ---
 
     fn begin_function(&mut self) -> Before {
         Before {
+            variables: std::mem::take(&mut self.variables),
             is_for_page: std::mem::take(&mut self.is_for_page),
             obstacles: self.out.obstacles.len(),
             globals: self.out.globals.len(),
@@ -486,7 +562,7 @@ impl Translator<'_> {
     }
 
     /// What a function for the page needs does not matter here, unless it is called here all the same.
-    fn end_function(&mut self, before: &Before, body: &mut Block) {
+    fn end_function(&mut self, before: Before, body: &mut Block) {
         if std::mem::replace(&mut self.is_for_page, before.is_for_page) {
             if let Some(obstacle) = self.out.obstacles.drain(before.obstacles..).next() {
                 *body = vec![Stmt {
@@ -499,6 +575,27 @@ impl Translator<'_> {
             }
             self.out.methods.truncate(before.methods);
         }
+        self.variables = before.variables;
+    }
+
+    /// A `var` is there in the whole function, whatever block its line is in.
+    fn declare_variables(&mut self, parameters: &[&Pattern], body: &mut Block) {
+        let mut known = Vec::new();
+        for parameter in parameters {
+            names(parameter, &mut known);
+        }
+        known.extend(body.iter().filter_map(|statement| match &statement.kind {
+            StmtKind::Function(function) => function.name.clone(),
+            _ => None,
+        }));
+        let mut start = Block::new();
+        for (name, at) in std::mem::take(&mut self.variables) {
+            if !known.contains(&name) {
+                known.push(Arc::clone(&name));
+                start.push(Stmt { at, kind: StmtKind::Let { pattern: Pattern::Name(name), value: None } });
+            }
+        }
+        body.splice(0..0, start);
     }
 
     fn function(&mut self, function: &ast::Function) -> Option<Function> {
@@ -508,7 +605,8 @@ impl Translator<'_> {
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
         let (parameters, rest, mut start) = self.parameters(&function.params);
         start.extend(self.inner_block(&body.statements));
-        self.end_function(&before, &mut start);
+        self.declare_variables(&patterns(&parameters, rest.as_ref()), &mut start);
+        self.end_function(before, &mut start);
         Some(Function {
             name,
             parameters,
@@ -535,7 +633,8 @@ impl Translator<'_> {
                 })
                 .unwrap_or_default(),
         };
-        self.end_function(&before, &mut body);
+        self.declare_variables(&patterns(&parameters, rest.as_ref()), &mut body);
+        self.end_function(before, &mut body);
         Function {
             name: None,
             parameters,
@@ -687,7 +786,9 @@ impl Translator<'_> {
                     .iter()
                     .map(|item| match item {
                         ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
-                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        ast::ArrayExpressionElement::Elision(gap) => {
+                            Item::One(Expr { at, kind: self.obstacle(gap.span, "a list with an empty place") })
+                        }
                         other => Item::One(self.expression(other.to_expression())),
                     })
                     .collect(),
@@ -825,7 +926,9 @@ impl Translator<'_> {
                     .iter()
                     .map(|item| match item {
                         ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
-                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        ast::ArrayExpressionElement::Elision(gap) => {
+                            Item::One(Expr { at, kind: self.obstacle(gap.span, "a list with an empty place") })
+                        }
                         other => Item::One(self.wait(other.to_expression())),
                     })
                     .collect(),
@@ -859,6 +962,11 @@ impl Translator<'_> {
         let at = callee.at;
         let method = method_of(&callee).cloned();
         if let Some(method) = method {
+            if let ExprKind::Member { object, .. } = &callee.kind
+                && matches!(&object.kind, ExprKind::Name(name) if &**name == "process")
+            {
+                self.out.methods.push((format!("{OF_PROCESS}{method}").into(), at));
+            }
             if PROMISE_METHODS.contains(&&*method)
                 && let ExprKind::Member { object, .. } = &mut callee.kind
                 && let ExprKind::Call { .. } | ExprKind::Chain(_) = object.kind
@@ -1215,13 +1323,13 @@ impl Translator<'_> {
         let at = self.at(template.span);
         let callee = Box::new(self.expression(&tagged.tag));
         let raw = template.quasis.iter().map(|part| part.value.raw.as_str().into()).collect();
-        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: texts_of(template), raw } });
+        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: self.texts_of(template), raw } });
         let values = template.expressions.iter().map(|value| Item::One(self.expression(value)));
         ExprKind::Call { callee, arguments: [texts].into_iter().chain(values).collect(), optional: false }
     }
 
     fn template(&mut self, template: &ast::TemplateLiteral) -> ExprKind {
-        let texts = texts_of(template);
+        let texts = self.texts_of(template);
         ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() }
     }
 
@@ -1237,7 +1345,32 @@ impl Translator<'_> {
     }
 
     fn text(&mut self, literal: &ast::StringLiteral) -> Name {
+        if literal.value.has_lone_surrogate() {
+            self.obstacle(literal.span, HALF);
+        }
         literal.value.display().to_string().into()
+    }
+
+    fn texts_of(&mut self, template: &ast::TemplateLiteral) -> Vec<Name> {
+        if template.quasis.iter().any(|part| part.value.cooked.is_some_and(|text| text.has_lone_surrogate())) {
+            self.obstacle(template.span, HALF);
+        }
+        let text = |part: &ast::TemplateElement| {
+            part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
+        };
+        template.quasis.iter().map(text).collect()
+    }
+}
+
+/// What texts cannot hold here.
+const HALF: &str = "a text with half of a character";
+
+/// What each turn of the loop does that `block` ends with. What a loop declares, and its other labels, are around it.
+fn turn_of(block: &mut Block) -> Option<&mut Block> {
+    match &mut block.last_mut()?.kind {
+        StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. } => Some(body),
+        StmtKind::Block(inner) | StmtKind::Labeled { body: inner, .. } => turn_of(inner),
+        _ => None,
     }
 }
 
@@ -1318,11 +1451,4 @@ fn element_of(at: Position, kind: ExprKind, properties: Vec<Entry>, key: Expr) -
         field(at, "props", ExprKind::Object(properties)),
         field(at, "key", key.kind),
     ])
-}
-
-fn texts_of(template: &ast::TemplateLiteral) -> Vec<Name> {
-    let text = |part: &ast::TemplateElement| {
-        part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
-    };
-    template.quasis.iter().map(text).collect()
 }

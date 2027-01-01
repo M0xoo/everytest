@@ -4,7 +4,7 @@ import { expect, test } from '../project';
 const CALLS = {
   'page.close({ runBeforeUnload: true })': 'page.close() with the option "runBeforeUnload"',
   'context.storageState({ indexedDB: true })': 'context.storageState() with the option "indexedDB"',
-  'page.frames()': 'page.frames()',
+  'page.pdf()': 'page.pdf()',
 };
 
 test('what Node would leave out fails the test', async ({ project }) => {

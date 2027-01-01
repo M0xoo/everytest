@@ -19,7 +19,7 @@ use url::Url;
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::Context,
     journal::perform,
     steps::{record, spend},
@@ -144,6 +144,14 @@ pub enum Jar {
 }
 
 impl Jar {
+    /// How a request introduces itself: as the browser it belongs to, or as us.
+    async fn user_agent(&self, world: &World) -> Flow<String> {
+        match self {
+            Self::Own(_) => Ok("EveryTest".to_owned()),
+            Self::Browser(context) => context.user_agent(world).await,
+        }
+    }
+
     async fn read(&self, world: &World) -> Flow<Vec<Cookie>> {
         match self {
             Self::Own(cookies) => {
@@ -285,10 +293,17 @@ fn decompress(encoding: Option<&str>, body: Vec<u8>) -> std::io::Result<Vec<u8>>
 type Body = Option<(String, Vec<u8>)>;
 
 /// The body of a request, and what type it is unless the headers say so.
-fn encode_body(options: &Value, headers: &Headers) -> Flow<Body> {
+async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> Flow<Body> {
     let [data, form, multipart] = ["data", "form", "multipart"].map(|name| options.field(name));
     if [&data, &form, &multipart].iter().filter(|body| !matches!(body, Value::Undefined)).count() > 1 {
         return Err(Stop::error("only one of \"data\", \"form\" and \"multipart\" can be given"));
+    }
+    for (name, form) in [("form", &form), ("multipart", &multipart)] {
+        if let Some(remote) = form.as_host::<Remote>() {
+            let encoded = remote.form(world, name).await?;
+            let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.0.clone()).unwrap_or_default();
+            return Ok(Some((encoded.field("type").to_text(), body)));
+        }
     }
     for body in [&data, &form, &multipart] {
         only_local(body, "sending")?;
@@ -440,7 +455,7 @@ impl Requests {
         Some(format!("Basic {}", web::to_base64(pair.as_bytes())))
     }
 
-    async fn send(&self, world: &World, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
+    async fn send(&self, world: &Rc<World>, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
         if self.is_disposed.get() {
             return Err(Stop::error("the request context has been disposed"));
         }
@@ -452,13 +467,16 @@ impl Requests {
             url.query_pairs_mut().extend_pairs(params);
         }
         let mut headers = Headers::default();
-        let agent = self.options.get("userAgent").and_then(Value::as_text).map_or("EveryTest", |agent| agent);
-        for (name, value) in [("user-agent", agent), ("accept", "*/*"), ("accept-encoding", "gzip,deflate,br")] {
+        let agent = match self.options.get("userAgent").and_then(Value::as_text) {
+            Some(agent) => agent.to_string(),
+            None => self.jar.user_agent(world).await?,
+        };
+        for (name, value) in [("user-agent", &*agent), ("accept", "*/*"), ("accept-encoding", "gzip,deflate,br")] {
             headers.set(name, value.to_owned());
         }
         headers.add(self.options.get("extraHTTPHeaders").unwrap_or(&Value::Undefined));
         headers.add(&options.field("headers"));
-        let mut body = encode_body(options, &headers)?;
+        let mut body = encode_body(world, options, &headers).await?;
         if let Some((kind, _)) = &body
             && headers.get("content-type").is_none()
         {

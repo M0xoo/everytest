@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Main</title>
+    <style>
+      body { font-family: sans-serif; margin: 20px }
+      .row { height: 60px }
+      .hidden { display: none }
+      #dark { display: none }
+      @media (prefers-color-scheme: dark) { #dark { display: block } #light { display: none } }
+    </style>
+  </head>
+  <body>
+    <h1>Main page</h1>
+    <p id="light">It is light</p>
+    <p id="dark">It is dark</p>
+    <label for="who">Your name</label>
+    <input id="who" placeholder="Name here" oninput="said.textContent = 'Hello ' + this.value">
+    <p id="said">Hello nobody</p>
+    <label for="size">Size</label>
+    <select id="size" onchange="chosen.textContent = 'Chosen ' + this.value">
+      <option value="s">Small</option>
+      <option value="m">Medium</option>
+      <option value="l">Large</option>
+    </select>
+    <p id="chosen">Nothing chosen</p>
+    <button class="count" aria-label="counter" onclick="this.textContent = 'Clicked ' + ++clicks">Clicked 0</button>
+    <button data-testid="double" ondblclick="this.textContent = 'Twice'">Double</button>
+    <button id="hold" onmousedown="began = Date.now()" onmouseup="if (Date.now() - began > 2000) this.textContent = 'Held'">Hold</button>
+    <button onclick="setTimeout(() => (late.textContent = 'Came late'), 1500)">Wait for it</button>
+    <p id="late"></p>
+    <p class="hidden">Never shown</p>
+    <a href="second.html">Second page</a>
+    <a href="second.html" target="_blank">Other window</a>
+    <button onclick="localStorage.visits = Number(localStorage.visits || 0) + 1; show()">Remember</button>
+    <p id="visits"></p>
+    <div id="rows"></div>
+    <script>
+      let clicks = 0;
+      let began;
+      const show = () => (visits.textContent = `Remembered ${localStorage.visits || 0}`);
+      show();
+      rows.innerHTML = Array.from({ length: 60 }, (_, at) => `<div class="row">Row ${at + 1}</div>`).join("");
+    </script>
+  </body>
+</html>

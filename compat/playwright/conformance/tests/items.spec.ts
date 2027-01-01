@@ -68,29 +68,47 @@ test('the number of a decimal from a package', () => {
 });
 
 test('functions that go through an array', () => {
-  const array = made(70_000);
-  write(array, 69_999, 7);
+  const array = made(5000);
+  write(array, 4999, 7);
   const dark = (numbers: Uint8Array, limit: number): number | undefined => {
     for (let at = 0; at < numbers.length; at++) if (numbers[at] < limit) return at;
   };
-  expect([dark(array, 250), dark(array, 5), dark(Buffer.from(array), 250)]).toEqual([69_999, undefined, 69_999]);
+  expect([dark(array, 250), dark(array, 5), dark(made(10), 256)]).toEqual([4999, undefined, 0]);
   function difference(a: Uint8Array, b: Uint8Array) {
     let sum = 0;
     let at = 0;
     while (at < a.length) { sum += Math.abs(a[at] - b[at]); at += 1; }
     return sum;
   }
-  expect(difference(array, made(70_000))).toBe(248);
+  expect(difference(array, made(5000))).toBe(248);
+  const last = (numbers: Uint8Array, kind: string) => {
+    let seen = 0;
+    for (let at = 0; at < numbers.length; at++) { if (numbers[at] === 7) break; seen += 1; }
+    if (kind === 'text') return `${seen}` ? kind + seen : null;
+    return kind === 'null' ? null : kind === 'nothing' ? undefined : kind === 'zero' ? -0 : kind === 'NaN' ? 0 / 0 : kind === 'yes' ? seen > 1 : seen / 0;
+  };
+  const kinds = ['null', 'nothing', 'zero', 'NaN', 'yes', 'endless'];
+  expect(kinds.map((kind) => last(array, kind))).toEqual([null, undefined, -0, NaN, true, Infinity]);
+});
 
+test('functions that do more than look at an array', () => {
+  const array = made(5000);
   let calls = 0;
-  const counted = (numbers: Uint8Array) => { for (let at = 0; at < 3; at++) calls += numbers[at]; return calls; };
-  expect([counted(array), counted(array), calls]).toEqual([765, 1530, 1530]);
-  const clear = (numbers: Uint8Array) => { for (let at = 0; at < 3; at++) numbers[at] = 0; return numbers[0]; };
-  expect([clear(array), array[1], array[3]]).toEqual([0, 0, 255]);
-  const same = (numbers: Uint8Array) => { for (let at = 0; at < 1; at++) if (numbers[at] === 0) return numbers; };
+  const counted = (numbers: Uint8Array) => { for (let at = 0; at < 2000; at++) calls += numbers[at] - 254; return calls; };
+  expect([counted(array), counted(array), calls]).toEqual([2000, 4000, 4000]);
+  const clear = (numbers: Uint8Array) => { for (let at = 0; at < 2; at++) numbers[at] = 0; return numbers[0]; };
+  expect([clear(array), array[1], array[2]]).toEqual([0, 0, 255]);
+  const same = (numbers: Uint8Array) => { for (let at = 0; at < 4000; at++) if (at === 3000) return numbers; };
   expect(same(array) === array).toBe(true);
-  const wrong = (numbers: Uint8Array, limit?: any) => { for (let at = 0; at < 1; at++) if (limit.size > numbers[at]) return at; };
-  expect(() => wrong(array)).toThrow(TypeError);
+  const wrong = (numbers: Uint8Array, limit?: any) => {
+    for (let at = 0; at < numbers.length; at++) {
+      if (at === 3000 && limit.size > numbers[at]) return at;
+    }
+  };
+  let error: any;
+  try { wrong(array); } catch (caught) { error = caught; }
+  expect(error).toBeInstanceOf(TypeError);
+  expect(error.message).toBe("Cannot read properties of undefined (reading 'size')");
 });
 
 test('looks at 32 million numbers in no time', () => {

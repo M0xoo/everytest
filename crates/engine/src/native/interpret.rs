@@ -200,10 +200,17 @@ async fn run_function(
     if world.depth.get() > DEEPEST {
         return Err(Stop::named("RangeError", "Maximum call stack size exceeded"));
     }
-    if counting::is_worth_it(&arguments)
-        && let Some(answer) = Box::pin(counting::answer(world, function, scope, &arguments)).await?
-    {
-        return Ok(answer);
+    if counting::only_looks(function, scope, &arguments) {
+        let inner = enter(world, function, scope, None, None, arguments.clone()).await?;
+        inner.limit_turns(counting::FEW);
+        match run_body(world, function, &inner).await {
+            Err(Stop::Long) => {}
+            ended => return ended,
+        }
+        // Nothing has changed yet, so it can begin again in Node.
+        if let Some(answer) = Box::pin(counting::answer(world, function, scope, &arguments)).await? {
+            return Ok(answer);
+        }
     }
     let inner = enter(world, function, scope, this, owner, arguments).await?;
     run_body(world, function, &inner).await
@@ -396,6 +403,9 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
                 }
                 if !turn(world, body, &scope).await? {
                     return Ok(());
+                }
+                if !scope.take_turn() {
+                    return Err(Stop::Long);
                 }
                 // Without a closure or work that holds it, nobody can tell this turn's variables from the next one's.
                 if *counts && Rc::strong_count(&scope) > 1 {

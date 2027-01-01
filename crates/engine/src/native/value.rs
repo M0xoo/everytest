@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     fmt::Write,
     ops::Deref,
@@ -77,6 +77,8 @@ pub enum Stop {
     /// Of the loop around it, or of whatever has this label.
     Break(Option<Name>),
     Continue,
+    /// A loop took all the turns its function had.
+    Long,
     /// An optional chain ended early.
     Nothing,
     /// The test decided not to run.
@@ -349,11 +351,13 @@ pub struct Scope {
     /// Names that stand for what other files export, in the scope of a file.
     imports: RefCell<HashMap<Name, (Rc<Exports>, Imported)>>,
     parent: Option<Rc<Scope>>,
+    /// How many turns loops may still take in here, if that is limited.
+    turns: OnceCell<Rc<Cell<u32>>>,
 }
 
 impl Scope {
     pub fn of_file(file: Rc<Path>, parent: Option<Rc<Scope>>) -> Rc<Self> {
-        Rc::new(Self { file, names: RefCell::default(), imports: RefCell::default(), parent })
+        Rc::new(Self { file, names: RefCell::default(), imports: RefCell::default(), parent, turns: OnceCell::new() })
     }
 
     pub fn inside(parent: &Rc<Scope>) -> Rc<Self> {
@@ -362,6 +366,7 @@ impl Scope {
             names: RefCell::default(),
             imports: RefCell::default(),
             parent: Some(Rc::clone(parent)),
+            turns: parent.turns.clone(),
         })
     }
 
@@ -372,7 +377,20 @@ impl Scope {
             names: self.names.clone(),
             imports: RefCell::default(),
             parent: self.parent.clone(),
+            turns: self.turns.clone(),
         })
+    }
+
+    pub fn limit_turns(&self, turns: u32) {
+        let _ = self.turns.set(Rc::new(Cell::new(turns)));
+    }
+
+    /// Counts a turn of a loop, and answers whether it may go on.
+    pub fn take_turn(&self) -> bool {
+        let Some(turns) = self.turns.get() else { return true };
+        let left = turns.get();
+        turns.set(left.saturating_sub(1));
+        left > 0
     }
 
     pub fn file(&self) -> &Path {

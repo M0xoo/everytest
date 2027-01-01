@@ -34,6 +34,7 @@ use url::Url;
 
 use crate::{
     api::{Begun, Heard, JOBS, JobKey, LARGEST, NewJob, NewRun, Refusal, State},
+    checkup::reason,
     client::{Server, chosen, file, read},
 };
 
@@ -431,7 +432,8 @@ impl Sending {
 
     pub async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
-        let unreachable = |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", error.without_url()));
+        let unreachable =
+            |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", reason(&error.without_url())));
         let request = match &self.key {
             Some(key) => request.bearer_auth(key),
             None => request,

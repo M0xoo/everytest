@@ -19,8 +19,9 @@ function made(folder: string) {
   mkdirSync(folder, { recursive: true });
   const host = docker('network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}');
   const [key, certificate] = ['key.pem', 'ca.crt'].map(name => join(folder, name));
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=server',
-    '-addext', `subjectAltName=IP:${host}`, '-keyout', key, '-out', certificate], { stdio: 'pipe' });
+  // Without the config it would be the certificate of an authority, which no server may show as its own.
+  writeFileSync(join(folder, 'openssl.cnf'), `[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=more\n[name]\nCN=server\n[more]\nbasicConstraints=CA:FALSE\nsubjectAltName=IP:${host}\n`);
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', key, '-out', certificate, '-config', join(folder, 'openssl.cnf')], { stdio: 'pipe' });
   writeFileSync(join(folder, 'Dockerfile'), 'FROM node:24\nCOPY ca.crt /ca.crt\nENV SSL_CERT_FILE=/ca.crt\n');
   docker('build', '--quiet', '--tag', IMAGE, folder);
   return { host, key, certificate };

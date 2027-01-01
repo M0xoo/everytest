@@ -23,5 +23,6 @@
   "origin.cy.js › cookies of the other origin › reads what a script has set": { "13": "Cypress lets a script set an HttpOnly cookie, which no browser does", "15": "Cypress lets a script set an HttpOnly cookie, which no browser does" },
   "files.cy.js › a page that is a file of the project › is asked for something with an option": "Cypress asks for another address then, and finds no file, or none that loads",
   "files.cy.js › a page that is a file of the project › is asked for by a request": { "13": "Cypress answers with its own page instead of the file", "15": "Cypress answers with its own page instead of the file" },
-  "files.cy.js › what is no page of the project › a file, after a server": { "13": "Cypress moves its own page there in the middle of the test", "15": "Cypress moves its own page there in the middle of the test", "16": "Cypress moves its own page there in the middle of the test, and then refuses the test's next command" }
+  "files.cy.js › what is no page of the project › a file, after a server": { "13": "Cypress moves its own page there in the middle of the test", "15": "Cypress moves its own page there in the middle of the test", "16": "Cypress moves its own page there in the middle of the test, and then refuses the test's next command" },
+  "what is no page of the project a file, after a server #0": { "16": "what that test says, which Cypress does not let it say" }
 }

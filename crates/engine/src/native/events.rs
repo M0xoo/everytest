@@ -181,6 +181,8 @@ pub trait Emitter: Host + Sized {
     fn listeners(&self) -> &Listeners;
     /// Has the events told from now on. What the test does next waits until they are.
     fn expect(self: &Rc<Self>, world: &Rc<World>, event: &str) -> Flow<()>;
+    /// Notes that the test asks for this event itself, so that it fails if the browser cannot tell of it.
+    fn need(&self, _event: &str) {}
     fn patience(&self) -> Option<f64>;
 }
 
@@ -194,6 +196,7 @@ pub async fn wait_for<E: Emitter>(
     limit: Option<f64>,
     what: &str,
 ) -> Flow<Value> {
+    emitter.need(event);
     emitter.expect(world, event)?;
     let title = format!("{}.{title}", emitter.kind());
     let next = async {
@@ -229,6 +232,7 @@ pub async fn call<E: Emitter>(emitter: &Rc<E>, world: &Rc<World>, method: &str, 
     };
     Some(match method {
         "on" | "addListener" | "once" | "prependListener" => {
+            emitter.need(event);
             if let Err(stop) = emitter.expect(world, event) {
                 return Some(Err(stop));
             }

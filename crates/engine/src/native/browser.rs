@@ -90,6 +90,8 @@ pub struct Context {
     recorders: RefCell<Vec<Rc<Recorder>>>,
     /// Events its pages have to tell, also those that are opened later.
     expected: RefCell<Vec<Name>>,
+    /// The topics among them that the test asks for itself.
+    needed: RefCell<HashSet<&'static str>>,
     pub init_scripts: RefCell<Vec<String>>,
     /// What the test changed about the settings it was opened with.
     changes: RefCell<Vec<serde_json::Value>>,
@@ -148,6 +150,7 @@ impl Context {
         let film = options.get("recordVideo").filter(|film| !film.is_nothing());
         let viewport = options.get("viewport").cloned().unwrap_or_default();
         let filming = film.map(|film| Filming::from_option(world, film, &viewport)).transpose()?;
+        let needed = world.modules.needed_events.borrow().clone();
         let context = Rc::new_cyclic(|this| Self {
             this: Weak::clone(this),
             browser: Rc::clone(browser),
@@ -166,7 +169,8 @@ impl Context {
             exposed: Exposed::default(),
             sockets: Sockets::default(),
             recorders: RefCell::default(),
-            expected: world.modules.needed_events.borrow().clone().into(),
+            needed: RefCell::new(needed.iter().filter_map(|event| events::topic_of(event).ok().flatten()).collect()),
+            expected: needed.into(),
             init_scripts: RefCell::default(),
             changes: RefCell::default(),
             granted: RefCell::default(),
@@ -258,6 +262,8 @@ impl Context {
     fn record(self: &Rc<Self>, world: &Rc<World>, recorder: Rc<Recorder>) -> Flow<()> {
         world.cannot_repeat();
         self.recorders.borrow_mut().push(recorder);
+        self.need("request");
+        self.need("load");
         self.expect(world, "request")?;
         self.expect(world, "load")
     }
@@ -572,6 +578,7 @@ impl Context {
             topics: RefCell::default(),
             preparing: Cell::new(0),
             refused: RefCell::default(),
+            needed: RefCell::default(),
             prepared: Notify::new(),
             traffic: Traffic::default(),
             sessions: RefCell::default(),
@@ -976,6 +983,10 @@ impl Emitter for Context {
         self.open_pages().iter().try_for_each(|page| page.expect(world, event))
     }
 
+    fn need(&self, event: &str) {
+        self.needed.borrow_mut().extend(events::topic_of(event).ok().flatten());
+    }
+
     fn patience(&self) -> Option<f64> {
         self.options.get("actionTimeout").and_then(Value::as_number)
     }
@@ -1080,8 +1091,10 @@ pub struct Page {
     topics: RefCell<HashSet<&'static str>>,
     /// How much there still is to do before the next step of the test.
     preparing: Cell<usize>,
-    /// What the browser cannot do although the test needs it. The next step fails for it.
-    refused: RefCell<Option<PluginError>>,
+    /// What the browser cannot do, and the topic if it is about events. The next step fails for it if the test needs it.
+    refused: RefCell<Vec<(Option<String>, PluginError)>>,
+    /// The topics that the test asks for itself. Others are only for what EveryTest shows.
+    needed: RefCell<HashSet<&'static str>>,
     prepared: Notify,
     pub traffic: Traffic,
     pub sessions: RefCell<Vec<Weak<CdpSession>>>,
@@ -1113,6 +1126,10 @@ impl Emitter for Page {
             self.prepare(world, "watch", json!({ "topic": topic }));
         }
         Ok(())
+    }
+
+    fn need(&self, event: &str) {
+        self.needed.borrow_mut().extend(events::topic_of(event).ok().flatten());
     }
 
     fn patience(&self) -> Option<f64> {
@@ -1241,11 +1258,12 @@ impl Page {
         let (page, world) = (Rc::clone(self), Rc::clone(world));
         tokio::task::spawn_local(async move {
             // A page that is gone says so in the next step.
+            let topic = asked["topic"].as_str().map(str::to_owned);
             if let Err(error) = page.request_plugin(&world, action, asked).await
                 && error.code == ErrorCode::Unsupported
             {
                 let problem = format!("the browser answered `{action}`, which the test needs, with: {}", error.message);
-                page.refused.replace(Some(PluginError::new(error.code, problem)));
+                page.refused.borrow_mut().push((topic, PluginError::new(error.code, problem)));
             }
             page.is_ready();
         });
@@ -1255,10 +1273,23 @@ impl Page {
         loop {
             let prepared = self.prepared.notified();
             if self.preparing.get() == 0 {
-                return self.refused.take().map_or(Ok(()), Err);
+                return self.what_is_missing().map_or(Ok(()), Err);
             }
             prepared.await;
         }
+    }
+
+    /// The next refusal that matters to the test.
+    fn what_is_missing(&self) -> Option<PluginError> {
+        let mut refused = self.refused.borrow_mut();
+        let is_needed = |topic: &str| self.needed.borrow().contains(topic) || self.context.needed.borrow().contains(topic);
+        let at = refused.iter().position(|(topic, _)| topic.as_deref().is_none_or(is_needed))?;
+        let (topic, error) = refused.remove(at);
+        // Whoever asks for it again hears the same.
+        if let Some(topic) = topic {
+            self.topics.borrow_mut().remove(topic.as_str());
+        }
+        Some(error)
     }
 
     async fn hold_requests(self: &Rc<Self>, world: &Rc<World>) -> Flow<()> {
@@ -1556,6 +1587,7 @@ impl Page {
     /// Notes the answer that brings the next document into `frame`.
     pub fn watch_document(self: &Rc<Self>, world: &Rc<World>, frame: Option<&String>) -> Flow<()> {
         world.cannot_repeat();
+        self.need("response");
         self.expect(world, "response")?;
         self.traffic.forget_document(frame);
         Ok(())

@@ -280,9 +280,11 @@ test('holds', () => {});
 test('a sandbox of macOS keeps its setup, and lets no test look outside', async ({ shop }) => {
   test.skip(process.platform !== 'darwin', 'sandbox-exec is a program of macOS');
   shop.take('seatbelt.py');
+  // Not in the project, whose files are copied into each machine.
+  const machines = `${shop.directory}-machines`;
   shop.write({
     'everytest.yml': `sandbox:
-  machine: { plugin: ./tools/seatbelt.py, folder: machines }
+  machine: { plugin: ./tools/seatbelt.py, folder: ${machines} }
   setup:
     run: echo done >> "$HOME/setups"
     when: [everytest.yml]
@@ -305,6 +307,7 @@ test('outside', async ({ terminal }) => {
     expect(said).toContain('everytest.lock: Operation not permitted');
     expect(exitCode).toBe(1);
   }
+  rmSync(machines, { recursive: true });
 });
 
 test('letters arrive at a mail server that takes the place of mail', async ({ shop }) => {

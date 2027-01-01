@@ -22,10 +22,10 @@ Any other language works too: EveryTest runs your program and speaks in lines of
 
 ```yaml everytest.yml
 sandbox:
-  machine: { plugin: ./tools/our-machines.mjs, folder: machines }
+  machine: { plugin: ./tools/our-machines.mjs, folder: ../machines }
 ```
 
-A path starts in the folder of that file, and a name without a path is the program `everytest-<name>`. All that is there beside `plugin` are the options. In `open`, `directory` is that folder, for paths among them. EveryTest asks once in a terminal before it runs your program, and the answer goes into `everytest.lock`. An agent without a terminal can use `plugin check`, and a person has to agree before it can run the project.
+A path starts in the folder of that file, and a name without a path is the program `everytest-<name>`. All that is there beside `plugin` are the options. In `open`, `directory` is that folder, for paths among them. Keep machines on this computer outside of the project, as here: all files of the project are copied into each machine. EveryTest asks once in a terminal before it runs your program, and the answer goes into `everytest.lock`. An agent without a terminal can use `plugin check`, and a person has to agree before it can run the project.
 
 `everytest sandbox` says whether there can be such a machine here, and starts none. If there can be none, a run stops and says why. It never goes on without the machine.
 
@@ -45,7 +45,7 @@ Your plugin is a [connection](/docs/write-a-connection/) that also starts the ma
 **Each session is a new machine.** Every `open` has all the options of `everytest.yml`. Refuse one that you do not know, and a limit that you cannot hold, with the code `invalid`: nobody should believe in a limit that is not there. Start the machine with the first `start`, not with `open`, as `everytest sandbox` opens a session only to ask.
 
 ```json
-{ "id": 2, "method": "open", "params": { "directory": "/home/ada/shop", "options": { "folder": "machines" } } }
+{ "id": 2, "method": "open", "params": { "directory": "/home/ada/shop", "options": { "folder": "../machines" } } }
 { "id": 2, "result": 1 }
 ```
 
@@ -71,7 +71,7 @@ A setup such as `npm ci` takes long, so EveryTest does it once and keeps the mac
 ```json
 { "id": 7, "method": "call", "session": 2, "action": "keep", "params": { "name": "a-1" } }
 { "id": 7, "result": null }
-{ "id": 8, "method": "open", "params": { "directory": "/home/ada/shop", "options": { "folder": "machines", "from": "a-1" } } }
+{ "id": 8, "method": "open", "params": { "directory": "/home/ada/shop", "options": { "folder": "../machines", "from": "a-1" } } }
 { "id": 8, "result": 3 }
 ```
 

@@ -168,6 +168,17 @@ test('travel goes through the places in between, and walks when no speed is give
   await on(page, `${flow('    speed: 100\n')}- assertVisible: On the way at once to 52.0001\n`, info, check);
 });
 
+test('waits for an animation that changes no element', async ({ check }, info) => {
+  const page = `<button onclick="told.textContent = Date.now() - began > 4000 ? 'After it' : 'In the middle'">Press</button><p id="told"></p><script>
+    const began = Date.now();
+    let step = 0;
+    const timer = setInterval(() => {
+      document.body.style.background = 'hsl(' + (step++ * 50) + ' 80% 50%)';
+      if (Date.now() - began > 4000) clearInterval(timer);
+    }, 20);</script>`;
+  await on(page, '- waitForAnimationToEnd\n- tapOn: Press\n- assertVisible: After it\n', info, check);
+});
+
 test('scrolls once before it gives up', async ({ check }, info) => {
   const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
   const scroll = '- scrollUntilVisible:\n    element: Never there\n    timeout: 0\n    optional: true\n';

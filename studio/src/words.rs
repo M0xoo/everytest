@@ -243,7 +243,19 @@ pub fn element(line: &str) -> (&str, Option<String>) {
     (role, said.next().and_then(Result::ok))
 }
 
-fn written(text: &str) -> String {
+/// What a field has in it, by its line of an outline.
+pub fn value(line: &str) -> Option<String> {
+    let (_, value) = line.split_once("[value ")?;
+    serde_json::Deserializer::from_str(value).into_iter().next()?.ok()
+}
+
+/// The step for a list to choose from, in place of one that types into a field.
+pub fn choice(code: &str) -> Option<String> {
+    (code.contains("getByRole('combobox'") && code.contains(".fill(")).then(|| code.replace(".fill(", ".selectOption("))
+}
+
+/// As code.
+pub fn written(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n"))
 }
 

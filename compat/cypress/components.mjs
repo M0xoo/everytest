@@ -34,7 +34,7 @@ export const majorOf = (root, name) => {
   return found && Number.parseInt(JSON.parse(readFileSync(found, 'utf8')).version, 10);
 };
 
-const FRAMEWORKS = ['react', 'vue', 'create-react-app'];
+const FRAMEWORKS = ['react', 'vue', 'next', 'create-react-app'];
 export const MISSING = ['cypress/vue2', 'cypress/angular', 'cypress/angular-signals', 'cypress/angular-zoneless', 'cypress/svelte'];
 /** What stands for `cypress/react` and its like. The names in it differ between versions of Cypress. */
 export const mountFor = (name, { root, major }) => {
@@ -57,6 +57,11 @@ export const withLoader = (page, loader, before = '</body>') => {
 
 /** Code without the lines that React's elements were written on. */
 const withoutPlaces = (code) => code.replace(/\b(lineNumber|columnNumber): \d+/g, '$1').replace(/^\/\/# sourceMappingURL=.*$/gm, '');
+/** What has changed in the code of a test file. */
+export const compared = (old, now) => {
+  const without = (code, test) => withoutPlaces(code).replace(withoutPlaces(test), '');
+  return { isSame: withoutPlaces(old) === withoutPlaces(now), isElsewhereSame: (read) => without(old, read.before) === without(now, read.now) };
+};
 
 const ours = (project, files, vite) => {
   const { root, config } = project;
@@ -111,8 +116,9 @@ export const serveComponents = async (project, files, specs) => {
   if (typeof devServer === 'function') return (await import('./server.mjs')).serveWithTheirs(project, specs);
   const { framework, bundler, viteConfig } = devServer ?? {};
   if (framework === 'create-react-app' && project.major > 13) throw new Error(`Cypress ${project.major} has no \`create-react-app\` any more: give \`react\` and a \`webpackConfig\``);
-  if (!FRAMEWORKS.includes(framework)) throw new Error(`component tests with ${framework ?? 'no framework'} are not supported yet, only with React and Vue`);
+  if (!FRAMEWORKS.includes(framework)) throw new Error(`component tests with ${framework ?? 'no framework'} are not supported yet, only with React, Next.js and Vue`);
   if (bundler !== 'vite' && bundler !== 'webpack') throw new Error(`component tests with ${bundler ?? 'no bundler'} are not supported yet, only with Vite and webpack`);
+  if (framework === 'next' && bundler !== 'webpack') throw new Error('component tests of Next.js need `bundler: \'webpack\'`, as with Cypress');
   const html = resolve(root, config.indexHtmlFile);
   if (!existsSync(html)) throw new Error(`component tests need the page ${relative(root, html)}, and it is not there`);
   if (bundler === 'webpack') return (await import('./webpack.mjs')).serveWithWebpack(project, html);
@@ -162,8 +168,7 @@ export const serveComponents = async (project, files, specs) => {
       } catch (error) {
         return { error: new Error(stripVTControlCharacters(error.message)) };
       }
-      const without = (text, test) => withoutPlaces(text).replace(withoutPlaces(test), '');
-      return { isSame: withoutPlaces(made.code) === withoutPlaces(code), address: `${FILES}${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`, isElsewhereSame: (read) => without(code, read.before) === without(made.code, read.now) };
+      return { ...compared(code, made.code), address: [`${FILES}${encodeURI(inSlashes(file))}?t=${Date.now() + times++}`] };
     },
     /** Where in the project something in a stack was written. */
     placeOf(stack) {

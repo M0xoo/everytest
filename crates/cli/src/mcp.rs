@@ -15,7 +15,7 @@ use everytest_engine::{
 };
 use everytest_proof::{
     case::case,
-    prove::{Asked, TIMES, prove},
+    prove::{Asked, TIMES, Wait, prove},
 };
 use everytest_protocol::{Action, Manifest, is_internal};
 use everytest_remote as remote;
@@ -394,7 +394,7 @@ impl Server {
         let _turn = self.live.lock().await;
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
-            apart(&show, move || Ok(case(&directory, asked.test.as_deref(), asked.why)?.text())).await
+            apart(&show, move || Ok(case(&directory, asked.test.as_deref(), asked.why.then_some(Wait::Early))?.text())).await
         })
         .await
     }
@@ -410,7 +410,8 @@ impl Server {
         let _turn = self.live.lock().await;
         answer(context, async |show| {
             let Prove { since, times, only_code, config, directory } = asked;
-            let asked = Asked { directory: folder(directory)?, config, since, times: times.unwrap_or(TIMES).max(1), only_code };
+            let times = times.unwrap_or(TIMES).max(1);
+            let asked = Asked { directory: folder(directory)?, config, since, times, only_code, wait: Wait::Early };
             apart(&show, move || Ok(prove(&asked)?.to_string())).await
         })
         .await
@@ -569,6 +570,8 @@ impl Server {
                 ".everytest/steps-{}-{number}{}",
                 process::id(),
                 match (is_cypress, component) {
+                    // webpack reads only what the project has a loader for
+                    (true, true) if !directory.join("tsconfig.json").exists() => ".cy.jsx",
                     (true, true) => ".cy.tsx",
                     (true, false) => ".cy.ts",
                     _ => ".ts",
@@ -645,10 +648,10 @@ fn source(live: &Live, code: &str) -> String {
 }
 
 /// A file that is there while it is run.
-struct Draft(PathBuf);
+pub struct Draft(PathBuf);
 
 impl Draft {
-    fn write(file: PathBuf, text: &str) -> Outcome<Self> {
+    pub fn write(file: PathBuf, text: &str) -> Outcome<Self> {
         let folder = file.parent().unwrap_or(Path::new("."));
         let written = fs::create_dir_all(folder).and_then(|()| fs::write(&file, text));
         written.map_err(|error| Error::Setup(format!("cannot write {}: {error}", file.display())))?;

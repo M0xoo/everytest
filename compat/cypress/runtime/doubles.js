@@ -80,17 +80,19 @@ const time = {
       return time.clock?.now;
     },
     tick(ms = 0) {
-      logDone('tick', `${ms}ms`);
-      return time.clock.tick(ms);
+      const now = time.clock.tick(ms);
+      logDone('tick', `${ms}ms`, { ...time.shown(), Ticked: `${ms} milliseconds` });
+      return now;
     },
     setSystemTime: (now) => time.clock.setSystemTime(now),
     restore() {
-      logDone('restore');
+      logDone('restore', '', time.shown());
       time.restore();
     },
     uninstall: () => time.restore(),
     details: () => ({ now: time.clock?.now, methods: time.options?.functions }),
   },
+  shown: () => ({ Now: time.clock?.now, 'Methods replaced': time.options?.functions ?? ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }),
   restore() {
     this.leave();
     Object.assign(this, { clock: null, options: null, window: null, document: null });
@@ -103,8 +105,9 @@ parent('clock', function (now, functions) {
   if (now && typeof now === 'object') now = undefined;
   if (functions && !Array.isArray(functions)) functions = undefined;
   if (now !== undefined && typeof now !== 'number') stop(`\`cy.clock()\` only accepts a number or a \`Date\` object for its first argument. You passed: \`${describeSubject(now)}\``);
-  if (!time.options) logDone('clock');
-  this.keeps = time.options ? time.given : time.start({ now: now ?? 0, functions });
+  const isNew = !time.options;
+  this.keeps = isNew ? time.start({ now: now ?? 0, functions }) : time.given;
+  if (isNew) logDone('clock', '', time.shown());
   state.aliases.set('clock', { chain: [this.keeps] });
   state.context.clock = this.keeps;
 });

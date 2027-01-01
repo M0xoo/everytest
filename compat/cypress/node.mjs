@@ -64,7 +64,7 @@ export const readForTest = async ({ root }, { path, encoding, isGiven }) => {
     const buffer = await readFile(whole);
     if (isGiven && encoding === null) return inBytes(buffer);
     const text = buffer.toString(encoding ?? 'utf8');
-    return { value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
+    return { path: whole, value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
   } catch (error) {
     return error.code === 'ENOENT' ? { isMissing: true, path: whole } : { problem: error.message, path: whole };
   }
@@ -210,7 +210,7 @@ export const request = async (jar, userAgent, given) => {
     }
     const status = response.statusCode;
     const result = {
-      allRequestResponses: all, headers: response.headers, status, statusText: STATUS_CODES[status] ?? response.statusMessage, isOkStatusCode: status >= 200 && status < 400, requestHeaders: headers, requestBody: typeof body === 'string' ? body : '', duration: Date.now() - started,
+      allRequestResponses: all, headers: response.headers, status, statusText: STATUS_CODES[status] ?? response.statusMessage, isOkStatusCode: status >= 200 && status < 400, requestHeaders: headers, ...(typeof body === 'string' && { requestBody: body }), duration: Date.now() - started,
       ...(redirects.length && { redirects }), ...(location && status >= 300 && status < 400 && { redirectedToUrl: new URL(location, url).href }),
     };
     if (given.encoding === null) return { ...result, bytes: text.toString('base64') };

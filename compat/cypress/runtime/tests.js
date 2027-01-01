@@ -199,6 +199,14 @@ const numbered = () => {
   if (hasOnly) isChosen(root);
   const all = [...root.allTests()];
   all.forEach((test, index) => (test.index = index));
+  // Cypress counts the suites too.
+  let count = 0;
+  const number = (suite) => {
+    count++;
+    for (const test of suite.tests) test.number = ++count;
+    suite.suites.forEach(number);
+  };
+  number(root);
   return all;
 };
 
@@ -599,7 +607,7 @@ const isLastIn = (outer, inner, { chosen }) => {
   return [...inner.allTests()].includes(last);
 };
 
-const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
+const attributesOf = (test) => ({ id: `r${test.number}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
 
 const hooksKnown = [];
 /** Hooks are counted in the order in which they run first. */

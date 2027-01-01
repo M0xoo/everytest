@@ -505,6 +505,7 @@ parent('viewport', async function (width, height) {
   if (typeof width !== 'number' || typeof height !== 'number' || Number.isNaN(width + height)) stop('`cy.viewport()` can only accept a string preset or a `width` and `height` as numbers.');
   if (width < 0 || height < 0) stop('`cy.viewport()` `width` and `height` must be at least 0px.');
   chosenSize = [width, height];
+  tellLater(this, { size: { Width: width, Height: height } });
   sizePage();
   tell('viewport:changed', { viewportWidth: width, viewportHeight: height });
   this.keeps = null;

@@ -259,6 +259,7 @@ const runQuery = async (command, list, at) => {
   const result = await retry(
     () => {
       base = subjectOf(chain);
+      command.found = base;
       // What is said right behind it is asked first, as some of it holds for nothing too.
       if (!mayBeNothing && !assertions.length) checkExistence(command, base, chain);
       if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
@@ -498,7 +499,7 @@ const runList = async (list, outer) => {
       command.isDone = true;
       tell('command:end', command);
       // Cypress takes its time after these, so that the page has asked by then.
-      if (command.left?.point || command.left?.event) asksInLog.mayAsk = true;
+      if (command.left?.point || command.left?.isThere || command.left?.event) asksInLog.mayAsk = true;
       const late = command.nested;
       if (command.definition.isQuery && late.length) await runList(late, command);
     });

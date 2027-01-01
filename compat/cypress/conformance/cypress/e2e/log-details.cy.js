@@ -144,7 +144,7 @@ describe('the details of the log', () => {
     cy.wait('@users').its('response.body');
     cy.get('@users.all').its('length');
   });
-  says('a request of the test', () => { cy.request('/api/users').its('requestBody'); cy.request({ method: 'POST', url: '/api/echo', body: { a: 1 } }).its('status'); cy.request({ url: '/api/status/404', failOnStatusCode: false }); });
+  says('a request of the test', () => { cy.request('/api/users').then((response) => note('has a body', 'requestBody' in response)); cy.request({ method: 'POST', url: '/api/echo', body: { a: 1 } }).its('requestBody'); cy.request({ url: '/api/status/404', failOnStatusCode: false }); });
 
   const session = (options) => cy.session('details', () => { cy.visit('/html'); cy.setCookie('s', '1'); cy.window({ log: false }).then((win) => win.localStorage.setItem('l', '1')); }, options);
   says('a session that is made', () => { session(); });
@@ -190,6 +190,8 @@ describe('the details of the log', () => {
     cy.title();
     cy.url();
     cy.scrollTo('bottom', { ensureScrollable: false });
+    // What the log has yet to say waits for the clock too.
+    cy.wait(50, { log: false });
     cy.clock();
     cy.tick(5);
   }, 0);
@@ -282,7 +284,7 @@ describe('the details of the log', () => {
       if (!['get', 'route'].includes(given.name)) return;
       const { name, ...more } = given;
       const isHook = given.hookId !== given.testId;
-      fields[`${name}${isHook ? ' in a hook' : ''} ${given.ended ? 'after' : 'before'}`] = Object.fromEntries(Object.entries(more).map(([key, value]) => [key, key === 'hookId' ? String(value) : key === 'defaultCollapsedState' ? value : /Timestamp|viewport/.test(key) ? typeof value : kind(value)]));
+      fields[`${name}${isHook ? ' in a hook' : ''} ${given.ended ? 'after' : 'before'}`] = Object.fromEntries(Object.entries(more).sort().map(([key, value]) => [key, key === 'hookId' ? String(value) : key === 'defaultCollapsedState' ? value : /Timestamp|viewport/.test(key) ? typeof value : kind(value)]));
     };
     beforeEach(() => { fields = {}; show(PAGE); cy.on('log:added', keep); cy.on('log:changed', keep); cy.get('#f'); });
     it('of an entry', () => { cy.get('.p'); cy.intercept('/x'); cy.wait(50, { log: false }).then(() => Object.entries(fields).sort().forEach((one) => note(...one))); });

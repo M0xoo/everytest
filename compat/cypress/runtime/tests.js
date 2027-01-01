@@ -583,11 +583,7 @@ const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, t
 
 const hookError = (error, hook) => {
   if (error instanceof Skipped) return error;
-  const which = hook.hookName;
   const suite = hook.parent.title;
-  const what = { 'before all': 'the remaining tests', 'before each': 'the remaining tests', 'after each': 'the remaining tests', 'after all': '' }[which];
-  const about = what
-    ? `Because this error occurred during a \`${which}\` hook we are skipping ${suite ? `${what} in the current suite: \`${suite}\`` : 'all of the remaining tests.'}`
-    : `Because this error occurred during a \`${which}\` hook we are skipping all of the remaining tests.`;
+  const about = `Because this error occurred during a \`${hook.hookName}\` hook we are skipping ${suite ? `the remaining tests in the current suite: \`${suite}\`` : 'all of the remaining tests.'}`;
   return reworded(error, `${error.message}\n\n${about}`);
 };

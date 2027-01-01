@@ -28,3 +28,6 @@ jobs:
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: node selftest/run.mjs machine -- services.spec.ts shop.spec.ts
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      # Without the change this has to be red.
+      - run: git checkout bae477d87 -- crates && cargo build --release --locked && ! node selftest/run.mjs sandbox -- services.spec.ts -g 'says more than'
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

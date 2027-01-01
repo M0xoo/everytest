@@ -4,13 +4,39 @@ on:
     branches: [busy-trial]
 permissions:
   contents: read
-  actions: read
 jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { name: 0-main, ref: 1de98dbee }
+          - { name: 1-git, ref: 8289ec658 }
+          - { name: 2-processors, ref: d6e07af07 }
+          - { name: 3-new-file, ref: 6ac63f772 }
+          - { name: 4-record, ref: f4917ccb6 }
+          - { name: 5-record-ended, ref: a3560bb96 }
+          - { name: 6-december, ref: 540f1ad4 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git checkout -q ${{ matrix.ref }}; git log -1 --format='%H %s'
+          cargo build --release --locked -p everytest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: target/release/everytest
+          retention-days: 14
   measure:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -22,29 +48,9 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: built
-          run-id: 53193174719
-          github-token: ${{ github.token }}
+          path: builds
       - run: |
-          for at in 0-main 1-main-no-git 2-main-not-kept; do mkdir -p "builds/$at"; strip -o "builds/$at/everytest" built/main/everytest; done
-          mkdir -p builds/3-december; strip -o builds/3-december/everytest built/december/everytest
           chmod +x builds/*/everytest
           lscpu | grep 'Model name'
           node bench/trial/ladder.mjs builds | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - if: matrix.machine == 1
-        run: |
-          which strace || { sudo apt-get update -qq; sudo apt-get install -qy strace > /dev/null; }
-          node bench/suites/api/server.mjs & sleep 1
-          unset CI GITHUB_ACTIONS
-          cd playwright-1
-          for which in "0-main/everytest check" "2-main-not-kept/everytest check --record false" "3-december/everytest check"; do
-            run="$GITHUB_WORKSPACE/builds/$which --no-session -g"
-            for i in 1 2 3; do $run 'answers in JSON' > /dev/null; done
-            echo "==== $which"
-            strace -f -r -T -s 60 -o /tmp/calls $run 'answers in JSON' > /dev/null
-            wc -l /tmp/calls; awk '{ print $3 }' /tmp/calls | sed 's/(.*//' | sort | uniq -c | sort -rn | head -25
-            echo "---- in order"; cut -c1-190 /tmp/calls | head -1500
-          done
-        env:
-          EFFECTS: ${{ github.workspace }}/fx

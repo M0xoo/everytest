@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 
 const builds = resolve(process.argv[2]);
-const suites = resolve('bench/suites/api'), effects = resolve('fx'), log = join(effects, 'log'), ROUNDS = 20, COPIES = 125;
+const suites = resolve('bench/suites/api'), effects = resolve('fx'), log = join(effects, 'log'), ROUNDS = 60, COPIES = 125;
 mkdirSync(effects, { recursive: true });
 const env = { ...process.env, EFFECTS: effects, NO_COLOR: '1' };
 delete env.CI;

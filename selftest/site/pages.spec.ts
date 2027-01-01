@@ -37,7 +37,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
   const copy = mkdtempSync('/tmp/everytest-site-');
   cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
   symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
-  for (const file of ['container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
+  for (const file of ['bench/board.json', 'container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
   const build = (features: Record<string, boolean>, show = '') => {
     writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
     return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });
@@ -53,7 +53,9 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
     expect(readdirSync(join(copy, 'site/dist')).filter((name) => name.startsWith('compare'))).toEqual([]);
     expect(readFileSync(join(copy, 'site/dist/search.json'), 'utf8')).not.toContain('compare/');
 
-    expect((await build(none, 'compare')).exitCode).toBe(0);
+    const compare = await build(none, 'compare');
+    expect(compare.exitCode).toBe(0);
+    expect(compare.stdout).not.toContain('is not shown');
     expect(home().match(/href="\.\/compare\/"/g)).toHaveLength(2);
     expect(existsSync(join(copy, 'site/dist/compare/index.html'))).toBe(true);
 
@@ -95,6 +97,24 @@ const serve = (page: Page, site: string) => page.route('**/*', async (route) => 
   const file = join(site, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
   await route.fulfill({ body: readFileSync(file), contentType: TYPES[file.split('.').pop()!] });
 });
+
+for (const width of [390, 900, 1440]) {
+  test(`the cards of the plugins show all that is in them, ${width} pixels`, async ({ page, site }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await serve(page, site);
+    await page.goto('http://site.test/plugins/');
+    const cards = page.locator('.card .printed');
+    await expect(cards).toHaveCount(CATALOG.filter((plugin) => !plugin.picture).length);
+    // Each name and sentence is inside of its card, under the picture.
+    expect(await page.locator('.card').evaluateAll((all) => all.filter((card) => {
+      const edge = card.getBoundingClientRect().bottom, parts = [...card.children].map((part) => part.getBoundingClientRect());
+      return parts.some(({ top, bottom }, i) => bottom > edge || (i > 0 && top < parts[i - 1].bottom));
+    }).map((card) => card.textContent))).toEqual([]);
+    // With larger letters a word may break. As the page comes, none has to.
+    await page.addStyleTag({ content: '.printed { overflow-wrap: normal !important }' });
+    expect(await cards.evaluateAll((all) => all.filter((card) => card.scrollHeight > card.clientHeight || card.scrollWidth > card.clientWidth).map((card) => card.textContent))).toEqual([]);
+  });
+}
 
 for (const width of [390, 1440]) {
   test(`the names above the large picture change it, and the page keeps its height, ${width} pixels`, async ({ page, terminal }) => {

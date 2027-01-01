@@ -57,12 +57,19 @@ function tell(thing) {
   return id;
 }
 
+/** A `Buffer` of more bytes is only sent when someone looks into it. */
+const LARGE = 65_536;
+
+/** What the other side knows of each `Buffer` that both have. */
+const buffers = new Map();
+
 function letGo([id, times]) {
   const left = told.get(id) - times;
   told.set(id, left);
   if (left > 0 || shared.has(id)) return;
   things.delete(id);
   told.delete(id);
+  buffers.delete(id);
 }
 
 const reference = (thing) => ({
@@ -119,7 +126,12 @@ function pack(value, isExported = false) {
     if (seen.has(item)) return { $: 'seen', id: seen.get(item) };
     if (item instanceof Date) return { $: 'date', value: item.getTime() };
     if (item instanceof RegExp) return { $: 'regexp', source: item.source, flags: item.flags };
-    if (Buffer.isBuffer(item)) return { $: 'bytes', value: item.toString('base64') };
+    if (Buffer.isBuffer(item)) {
+      const id = tell(item);
+      if (item.length > LARGE) return { $: 'bytes', id, length: item.length };
+      buffers.set(id, Buffer.from(item));
+      return { $: 'bytes', id, value: item.toString('base64') };
+    }
     if (item instanceof URL) return { $: 'url', value: item.href };
     const isList = Array.isArray(item);
     if (!isList && isElement(item)) return visit(withoutMaker(item));
@@ -146,7 +158,12 @@ function unpack(packed) {
       case 'ref': return things.get(item.id);
       case 'shared': return shared.get(item.id).value;
       case 'callback': return { call(...given) { return callBack(item, this, given); } }.call;
-      case 'bytes': return Buffer.from(item.value, 'base64');
+      case 'bytes': {
+        const buffer = Buffer.from(item.value, 'base64');
+        names.set(buffer, item.id);
+        buffers.set(tell(buffer), Buffer.from(buffer));
+        return buffer;
+      }
       case 'memory': return Uint8Array.from(Buffer.from(item.value, 'base64')).buffer;
       case 'url': return new URL(item.value);
       case 'set': return new Set(item.items.map(visit));
@@ -192,6 +209,17 @@ function changes() {
     if (now === entry.last) continue;
     entry.last = now;
     changed.push([id, packed]);
+  }
+  for (const [id, last] of buffers) {
+    const buffer = things.get(id);
+    if (buffer.equals(last)) continue;
+    if (buffer.length > LARGE) {
+      buffers.delete(id);
+      changed.push([id, null]);
+      continue;
+    }
+    buffer.copy(last);
+    changed.push([id, buffer.toString('base64')]);
   }
   return changed;
 }
@@ -250,6 +278,10 @@ const operations = {
   load,
   global: ({ name }) => ({ ok: reference(globalThis[name]) }),
   get: ({ id, name }) => ({ ok: pack(things.get(id)[name]) }),
+  content({ id }) {
+    buffers.set(id, Buffer.from(things.get(id)));
+    return { ok: things.get(id).toString('base64') };
+  },
   // Some numbers of an array at once, after how many it has.
   part({ id, from, count }) {
     const thing = things.get(id);

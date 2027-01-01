@@ -153,6 +153,21 @@ test('a place in percent is a whole pixel', async ({ check }, info) => {
   await on(page, '- tapOn:\n    point: "50%,50%"\n- assertVisible: 625 512 312\n', info, check);
 });
 
+test('travel goes through the places in between, and walks when no speed is given', async ({ check }, info) => {
+  const page = `<button onclick="watch()">Watch</button><p id="told"></p><script>
+    const been = new Set();
+    function watch() {
+      const began = Date.now();
+      navigator.geolocation.watchPosition(({ coords }) => {
+        been.add(coords.latitude);
+        told.textContent = (been.size > 9 ? 'On the way' : 'Jumped') + (Date.now() - began > 2000 ? ' slowly' : ' at once') + ' to ' + coords.latitude;
+      });
+    }</script>`;
+  const flow = (speed: string) => `- setLocation:\n    latitude: 52\n    longitude: 4\n- tapOn: Watch\n- assertVisible: Jumped.*\n- travel:\n    points:\n      - 52,4\n      - 52.0001,4\n${speed}`;
+  await on(page, `${flow('')}- assertVisible: On the way slowly to 52.0001\n`, info, check);
+  await on(page, `${flow('    speed: 100\n')}- assertVisible: On the way at once to 52.0001\n`, info, check);
+});
+
 test('a flow that records, up to its end at the latest', async ({ check }) => {
   const { exitCode, said } = await check(flow('records'));
   expect(said).toContain('1 passed');

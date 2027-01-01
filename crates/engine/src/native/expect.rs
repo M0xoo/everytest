@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     World,
-    bridge::{Remote, only_local},
+    bridge::{self, Remote, only_local},
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, finish, wait},
@@ -433,7 +433,7 @@ impl Expect {
 
 /// `mergeExpects(…)`
 pub fn merge(expects: &[Value]) -> Flow<Value> {
-    let mut matchers = Fields::new();
+    let mut matchers = Fields::default();
     for expect in expects {
         let Some(expect) = expect.as_host::<Expect>() else { return Err(Stop::type_error("mergeExpects() needs expects")) };
         matchers.extend(expect.matchers.borrow().iter().map(|(name, matcher)| (Arc::clone(name), matcher.clone())));
@@ -582,6 +582,7 @@ impl Expectation {
             }
             (_, received) => received.clone(),
         };
+        bridge::read(world, std::slice::from_ref(&received)).await?;
         let matcher = self.matchers.borrow().get(method).cloned();
         if let Some(matcher) = matcher {
             return self.check_own(world, &matcher, received, method, arguments).await;
@@ -704,7 +705,7 @@ impl Expectation {
             }
             let message = result.field("message");
             let message = if message.is_function() { call_and_wait(world, &message, Vec::new()).await? } else { message };
-            let mut told = if let Value::Object(object) = &result { object.fields.borrow().clone() } else { Fields::new() };
+            let mut told = if let Value::Object(object) = &result { object.fields.borrow().clone() } else { Fields::default() };
             told.insert("name".into(), Value::Text(Arc::clone(name)));
             Err(with_result(&message.to_text(), told))
         };
@@ -915,7 +916,7 @@ async fn retry(world: &World, timeout: u64, pauses: &[Duration], mut attempt: im
 fn page_check(name: &Name, not: bool, arguments: &[Value], is_locator: bool, is_page: bool) -> Option<Check> {
     let options = |at: usize| match arguments.get(at) {
         Some(Value::Object(object)) => object.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     };
     let mut check = Check { matcher: Arc::clone(name), not, expected: None, name: None, options: options(0) };
     match &**name {

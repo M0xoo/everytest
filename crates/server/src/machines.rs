@@ -254,15 +254,15 @@ impl Accounts {
         Ok(!is_needed || clock() >= going.deadline())
     }
 
-    /// Whether this machine can be used by now, and if not, what it waits for.
-    pub async fn is_on(&self, name: &str) -> Result<(bool, Option<String>), PluginError> {
+    /// How it is with this machine, unless it is over.
+    pub async fn going(&self, name: &str) -> Result<Option<Going>, PluginError> {
         let this = Month::at(now());
         for month in [this.before(), this] {
-            if let Some(going) = self.spent(month).await?.1.going.get(name) {
-                return Ok((going.is_on, going.why.clone()));
+            if let Some(going) = self.spent(month).await?.1.going.remove(name) {
+                return Ok(Some(going));
             }
         }
-        Ok((false, None))
+        Ok(None)
     }
 
     /// Starts machines that are written down already. One that does not start costs its run no minutes.
@@ -589,6 +589,7 @@ impl Accounts {
                 seconds: each,
                 most: cost,
                 is_on: false,
+                why: None,
                 failed: 0,
                 why: None,
                 busy: clock() + BUSY,

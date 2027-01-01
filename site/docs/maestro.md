@@ -55,22 +55,35 @@ url: http://localhost:3000/cart
 | 8 of Maestro's own web flows | 8 of 8 | 7 of 8 end the same, 1 end cannot be read |
 | Each command and check on the web | 39 of 39 checks, holding and failing | 30 of 30 |
 | Each command and check on Android 16 | 42 of 42 checks, holding and failing | 57 of 60, the other 3 differ on purpose |
+| 20 flows of our own and 2 of Maestro's, on an iPhone simulator | 19 of 22 | 19 of 22 leave the phone the same |
 
-This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://github.com/M0xoo/everytest/actions/runs/52433677251), and on an emulator in [this run](https://github.com/M0xoo/everytest/actions/runs/52507717326), both of 29 December 2026 on Ubuntu 24.04. The second run is red because of a test of our Android plugin that comes after the comparison.
+This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://github.com/M0xoo/everytest/actions/runs/52433677251), and on an emulator in [this run](https://github.com/M0xoo/everytest/actions/runs/52507717326), both of 29 December 2026 on Ubuntu 24.04. The second run is red because of a test of our Android plugin that comes after the comparison. The iPhone is a 17 Pro in the simulator of Xcode 26.6, on macOS 26: [the results](https://github.com/M0xoo/everytest/actions/runs/53037815681) of 31 December 2026 and [how the phone was left](https://github.com/M0xoo/everytest/actions/runs/53095495734) of 1 January 2027.
 
-- **Same result:** the flow passes or fails in both. The one that differs is about dark mode, where Maestro fails.
+- **Same result:** the flow passes or fails in both. The one that differs on the web is about dark mode, where Maestro fails.
 - **Same effect:** what the page or the app got, such as clicks, keys and text, and how it ended.
 - **Different on purpose, on Android:** `doubleTapOn` is a real double tap, while Maestro's is two single ones there. `scroll` and `swipe` right after a start move the app, while Maestro's move nothing.
+- **Different on an iPhone:** three flows that open Settings fail in Maestro, always or in some rounds. Settings adds a row while it opens, and Maestro taps where the row it looked for was before. EveryTest passes them in all 10 rounds.
+- **How the phone was left:** the picture on the screen, light or dark, the photos and the running apps. Three flows differ here, and not the same three: one could not be compared, as Maestro fails it. One types a random number. The third has the icon of Maestro's helper app on the home screen.
 
-30 of 166 commands and options are not compared on Android yet, such as the speed of `scrollUntilVisible` and of `travel`. On an iPhone the comparison is not finished, so there are no numbers for it here.
+30 of 166 commands and options are not compared on Android yet, such as the speed of `scrollUntilVisible` and of `travel`. On an iPhone, 135 of the 166 have the same effect, 2 differ on purpose, 8 do not exist there and 21 are not compared yet. [A script](https://github.com/M0xoo/everytest/blob/main/compat/maestro/covered.py) counts that from the results of our runs, here those up to 1 January 2027.
+
+### How long it takes on an iPhone
+
+| Flows | Maestro 2.14.0 | EveryTest |
+|---|---|---|
+| Maestro's 2 flows for the Wikipedia app | 183.6 s | 56.8 s |
+| The same, with a start for each | 219.5 s | 59.7 s |
+| 17 flows of our own | 358.8 s | 202.8 s |
+
+This is the median of 10 rounds on the simulator above, on a machine of GitHub with 3 processors, for all of the time, the app's own too. The 17 are those that end the same in both, so the three from above are not among them. Two of the 17 take as long in EveryTest as in Maestro: one starts and stops apps, and one changes settings of the phone.
 
 ## What does not run yet
 
+- **`retryTapIfNoChange` on an iPhone:** it never taps again, as with Maestro 2.14.0, which takes every screen that stands still for a changed one there.
 - **Maestro's cloud:** `assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` are an error. EveryTest sends your screens nowhere.
 - **On the web:** commands that only phones know are skipped with a warning. `startRecording` writes WebM instead of MP4.
 - **`enabled` on the web:** Maestro 2.14.0 does not know whether something on a page is enabled, so `enabled: false` never finds anything there. In EveryTest it does.
 - **On Android:** `clearKeychain` is only for iPhones, and the selector `css` only for web pages.
-- **On an iPhone:** a flow that presses `Home` can fail in EveryTest where Maestro passes it. We are still looking for the cause, so do not rely on flows for iPhones yet.
 
 ## Go further
 

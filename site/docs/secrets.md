@@ -3,7 +3,7 @@ title: Secrets
 description: Give plugins their passwords and keys without writing them down, from the environment or from your password store.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 An option of a plugin that nobody should read is written as the name of a secret:
 

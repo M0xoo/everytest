@@ -75,12 +75,6 @@ test.use({ desktopOptions: { app: 'build/Notes.exe' } });
 
 The apps run on a desktop of their own that nobody sees, so there is no `shown`, and double clicks, dragging and context menus work without it. What an app drags for other apps to take cannot be dropped, and shortcuts with the Windows key are refused. Somebody has to be signed in: a service or an SSH session has no desktop.
 
-To build only what works on Windows so far:
-
-```sh
-cargo build --release -p everytest -p everytest-chromium -p everytest-desktop
-```
-
 An app that shows its pages with WebView2, such as one made with Tauri, gets the rights of a normal user, also where the tests have those of an administrator. Its browser would not start on that desktop otherwise. What the browser keeps, such as cookies, is not that of the app you use yourself: tests that run side by side each have their own, empty at the start of a run. Set `WEBVIEW2_USER_DATA_FOLDER` in `env` to choose the folder.
 
 It is tested on Windows Server 2025, with Windows Forms, WPF, Notepad and Tauri. Other kinds of apps are not tested yet.

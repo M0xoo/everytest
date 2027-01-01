@@ -368,6 +368,17 @@ fn is_style(has: &Value, wanted: &Value) -> bool {
 
 // --- without a terminal ---
 
+/// A program that ends when nobody waits for it any more, as when the run is stopped.
+struct Awaited(Option<Group>);
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        if let Some(group) = &self.0 {
+            group.kill();
+        }
+    }
+}
+
 async fn exec(terminal: &Terminal, given_line: &Value, given: Option<&Value>, limit: Duration) -> Result<Value> {
     let mut given = given.cloned().unwrap_or_default();
     let input = given.as_object_mut().and_then(|given| given.remove("input"));
@@ -377,7 +388,7 @@ async fn exec(terminal: &Terminal, given_line: &Value, given: Option<&Value>, li
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn().map_err(|error| cannot_run(&line, &error))?;
-    let group = Group::of(&child).map_err(PluginError::internal)?;
+    let mut awaited = Awaited(Some(Group::of(&child).map_err(PluginError::internal)?));
     let stdin = child.stdin.take();
     let feed = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input.as_ref().and_then(Value::as_str)) {
@@ -386,10 +397,8 @@ async fn exec(terminal: &Terminal, given_line: &Value, given: Option<&Value>, li
         }
     };
     let work = async { tokio::join!(child.wait_with_output(), feed).0 };
-    let Ok(output) = tokio::time::timeout(limit, work).await else {
-        group.kill();
-        return Err(PluginError::timeout("it is still running"));
-    };
+    let output = tokio::time::timeout(limit, work).await.map_err(|_| PluginError::timeout("it is still running"))?;
+    awaited.0 = None;
     let output = output.map_err(PluginError::internal)?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let (stdout, stderr, code) = (text(&output.stdout), text(&output.stderr), pty::code(output.status));

@@ -91,10 +91,10 @@ impl Accounts {
     pub async fn reach(&self, key: &KeyFor, id: &str) -> Result<OnMachine, Refused> {
         self.step().await;
         let (machines, name) = self.machine_of(key, id).await?;
-        let is_on = self.is_on(&name).await?;
+        let (is_on, why) = self.is_on(&name).await?;
         let reach =
             if is_on { machines.reach(name).await.map_err(|error| refused(&machines.opened.title, error))? } else { None };
-        Ok(OnMachine { is_on, reach })
+        Ok(OnMachine { is_on, reach, why })
     }
 
     /// Starts `command` on the machine of a run, and answers the lines that tell what it does. The first one has the name under
@@ -107,7 +107,7 @@ impl Accounts {
     ) -> Result<impl Stream<Item = String> + Send + use<>, Refused> {
         let (machines, machine) = loop {
             let (machines, name) = self.machine_of(key, id).await?;
-            if self.is_on(&name).await? {
+            if self.is_on(&name).await?.0 {
                 break (machines, name);
             }
             sleep(PAUSE).await;

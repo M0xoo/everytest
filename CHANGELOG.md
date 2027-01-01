@@ -51,7 +51,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
-  `everytest server check` says what is wrong with a server.
+  `everytest server check` says what is wrong with a server, and what to do about it.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.

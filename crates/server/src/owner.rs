@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    accounts::{Accounts, now},
+    accounts::{self, Accounts, now},
     api::{OWNER, Token},
     http::Refused,
     secret::{hash, random},
@@ -21,6 +21,7 @@ pub const GOOD_FOR: u64 = 15;
 const KEY: &str = "owner/link";
 /// Where a way to sign in has its name. No way in `server.yml` can be called that.
 const WAY: &str = "@link";
+const ID: &str = "owner";
 
 #[derive(Serialize, Deserialize)]
 struct Link {
@@ -41,6 +42,15 @@ button { font: inherit; padding: .5rem 1rem }</style>
 <form method=post><button>Sign in</button></form>
 </html>
 ";
+
+/// What whoever runs this server is called, if they were here before.
+pub async fn name(store: &Store) -> Result<Option<String>, PluginError> {
+    if let Some(name) = accounts::name_of(store, WAY, ID).await? {
+        return Ok(Some(name));
+    }
+    // They have a link, and did not use it yet.
+    Ok(store.read::<Link>(KEY.into()).await?.map(|found| found.value.name))
+}
 
 /// Makes the link, for the server that others reach at `address`.
 pub async fn make(store: &Store, address: &Url, name: String) -> Result<String, PluginError> {
@@ -79,7 +89,7 @@ impl Accounts {
             return Err(over());
         }
         // Whoever runs the server is no stranger who gets less.
-        let person = self.person(WAY, Person { id: "owner".into(), name: name.clone(), since: Some(0) }).await?;
+        let person = self.person(WAY, Person { id: ID.into(), name: name.clone(), since: Some(0) }).await?;
         Ok((person, name))
     }
 

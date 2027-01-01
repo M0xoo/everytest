@@ -62,6 +62,7 @@ const actions = {
   offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0, least: options.least ?? 60 }),
   async start({ owner, name, seconds, wants: { region, ...others } }) {
     if (existsSync(file('broken'))) throw new Error('there are no machines today');
+    if (existsSync(file('taken'))) return { is_on: false, why: 'other runs have them' };
     const [unknown] = Object.keys(others);
     if (unknown) throw new Never(`nobody can choose the ${unknown} here`);
     if (region && region !== 'north') throw new Never(`there is no region ${region}`);
@@ -78,6 +79,7 @@ const actions = {
     return { is_on: true };
   },
   stop({ owner, name }) {
+    if (existsSync(file('no-stop'))) throw new Error('nobody answers');
     if (!existsSync(file('on', owner, name))) return {};
     // Whatever runs there, runs from there.
     if (existsSync(file(`${name}.home`))) spawnSync('pkill', ['-9', '-f', home(folder, name)]);

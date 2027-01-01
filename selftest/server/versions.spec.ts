@@ -49,3 +49,14 @@ for (const [what, version, status, error, code, said] of [
     expect([...agents]).toEqual([expect.stringMatching(/^everytest\/\d+\.\d+\.\d+/)]);
     if (error) expect(asked).toHaveLength(1);
   });
+
+test('show says when something else answers at the address', async ({ terminal }) => {
+  // As a proxy does for a name that it does not know.
+  const proxy = createServer((_, response) => response.end());
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const address = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const { exitCode, stderr } = await terminal.exec([everytest, 'show', `${address}/runs/r`], { env: { EVERYTEST_SERVER: address, EVERYTEST_KEY: 'none' } });
+  proxy.close();
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain(`${address} does not answer like a server of EveryTest`);
+});

@@ -78,9 +78,9 @@ impl Machines {
         Ok(Self { opened, offer, owner, shells: Shells::default() })
     }
 
-    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<bool, PluginError> {
+    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<Started, PluginError> {
         let start = Start { owner: self.owner.clone(), name, seconds: going.seconds, wants };
-        Ok(self.opened.ask::<Started>(START, &start).await?.is_on)
+        self.opened.ask(START, &start).await
     }
 
     async fn stop(&self, name: String) -> Result<Option<u64>, PluginError> {
@@ -254,15 +254,15 @@ impl Accounts {
         Ok(!is_needed || clock() >= going.deadline())
     }
 
-    /// Whether this machine can be used by now.
-    pub async fn is_on(&self, name: &str) -> Result<bool, PluginError> {
+    /// Whether this machine can be used by now, and if not, what it waits for.
+    pub async fn is_on(&self, name: &str) -> Result<(bool, Option<String>), PluginError> {
         let this = Month::at(now());
         for month in [this.before(), this] {
             if let Some(going) = self.spent(month).await?.1.going.get(name) {
-                return Ok(going.is_on);
+                return Ok((going.is_on, going.why.clone()));
             }
         }
-        Ok(false)
+        Ok((false, None))
     }
 
     /// Starts machines that are written down already. One that does not start costs its run no minutes.
@@ -271,10 +271,14 @@ impl Accounts {
             let wants = self.known(&going.run).await?.map(|known| known.run.value.wants).unwrap_or_default();
             let mut why = None;
             match machines.start(name.clone(), &going, wants).await {
-                Ok(is_on) => (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + AGAIN }),
+                Ok(Started { is_on, why }) => {
+                    (going.is_on, going.why) = (is_on, why.filter(|_| !is_on));
+                    going.busy = if is_on { 0 } else { clock() + AGAIN };
+                }
                 Err(error) => {
                     eprintln!("  ! machines: {name} does not start: {error}");
                     going.failed += 1;
+                    going.why = Some(format!("it did not start and is tried again: {error}"));
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
                         why = Some((
@@ -282,7 +286,7 @@ impl Accounts {
                             Some(0),
                         ));
                     } else if going.failed >= FAILS {
-                        why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
+                        why = Some((format!("no machine could be started, which is not your fault: {error}"), None));
                     }
                 }
             }
@@ -338,6 +342,11 @@ impl Accounts {
         for ((name, going), ended) in all.iter().zip(ended) {
             match ended {
                 Ok(cost) => self.settle(machines, month, name, going, known.or(cost), why).await?,
+                // It never came, so its run must not wait for it to go.
+                Err(error) if why.is_some() => {
+                    eprintln!("  ! machines: {name} does not stop: {error}");
+                    self.settle(machines, month, name, going, known, why).await?;
+                }
                 Err(error) => problem = Some(error),
             }
         }
@@ -581,6 +590,7 @@ impl Accounts {
                 most: cost,
                 is_on: false,
                 failed: 0,
+                why: None,
                 busy: clock() + BUSY,
             };
             (name, going)

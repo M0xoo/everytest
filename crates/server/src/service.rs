@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt, chown, lchown},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, chown, lchown},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -19,6 +19,45 @@ const VARIABLES: &str = "/etc/everytest.env";
 /// Where the server of a service has its file.
 pub fn config() -> PathBuf {
     Path::new(FOLDER).join("server.yml")
+}
+
+/// The file that is meant where nobody names one: that of the service, if there is one and none is here.
+pub fn named(config: &Path) -> PathBuf {
+    let is_meant = config == Path::new("server.yml") && !config.exists() && Path::new(UNIT).exists();
+    if is_meant { self::config() } else { config.to_owned() }
+}
+
+/// The command that starts the server whose folder this is.
+pub fn start_of(directory: &Path) -> &'static str {
+    if directory == Path::new(FOLDER) { "sudo systemctl restart everytest" } else { "everytest server" }
+}
+
+/// A variable of the service whose folder this is.
+pub fn variable(name: &str, directory: &Path) -> Option<String> {
+    (directory == Path::new(FOLDER)).then(|| fs::read_to_string(VARIABLES).ok()).flatten().and_then(|text| among(&text, name))
+}
+
+/// Checks the service as its own user, with what that user has, such as SSH keys and the right to use Docker. Nothing if `config`
+/// is not that of the service, or somebody else asks.
+pub async fn checked(config: &Path) -> Option<bool> {
+    // SAFETY: it takes nothing and cannot fail.
+    if config != self::config() || unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    let text = fs::read_to_string(VARIABLES).unwrap_or_default();
+    let names = text.lines().filter_map(|line| line.trim().split_once('=')).map(|(name, _)| name);
+    let variables = names.filter(|name| !name.starts_with('#')).filter_map(|name| Some((name, among(&text, name)?)));
+    let mut check = tokio::process::Command::new("runuser");
+    check.args(["-u", USER, "--"]).arg(program().ok()?).args(["server", "check"]).arg(config);
+    let checked = check.envs(variables).env("HOME", FOLDER).current_dir(FOLDER).status().await;
+    checked.ok().map(|status| status.success())
+}
+
+/// As systemd reads them: a line for each, with or without quotes around the value.
+fn among(text: &str, name: &str) -> Option<String> {
+    let value = text.lines().rev().find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))?.trim();
+    let bare = ['"', '\''].iter().find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
+    Some(bare.unwrap_or(value).to_owned())
 }
 
 /// Sees whether this computer can have the service, and makes its user and folder.
@@ -46,7 +85,12 @@ pub fn prepare() -> Result<()> {
     if id("-u").is_err() {
         run(Command::new("useradd").args(["--system", "--user-group", "--home-dir", FOLDER, "--shell", "/bin/false", USER]))?;
     }
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(FOLDER).map_err(failed(FOLDER))
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(FOLDER).map_err(failed(FOLDER))?;
+    // It is there before anybody puts a secret into it, so that no other user can read that.
+    match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(VARIABLES) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        made => made.map(drop).map_err(failed(VARIABLES)),
+    }
 }
 
 /// Gives what root wrote for a server to the user whose folder it is in.
@@ -91,6 +135,8 @@ fn unit(program: &Path) -> String {
 Description=The server of EveryTest that a team shares
 Wants=network-online.target
 After=network-online.target
+# It is tried for as long as it takes, such as until a port is free.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=\"{}\" server
@@ -138,4 +184,18 @@ fn run(command: &mut Command) -> Result<()> {
 fn failed(what: &str) -> impl Fn(std::io::Error) -> Error {
     let context = format!("cannot set up {what}");
     move |source| Error::Io { context: context.clone(), source }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_variables_as_systemd_does() {
+        let text = "# SECRET=no\nSECRET=old\nSECRET_TWO=\"with space\"\n SECRET = no\nSECRET=new\nTHREE='x'\n";
+        assert_eq!(among(text, "SECRET").as_deref(), Some("new"));
+        assert_eq!(among(text, "SECRET_TWO").as_deref(), Some("with space"));
+        assert_eq!(among(text, "THREE").as_deref(), Some("x"));
+        assert_eq!(among(text, "FOUR"), None);
+    }
 }

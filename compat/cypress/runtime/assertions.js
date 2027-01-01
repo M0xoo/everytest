@@ -63,7 +63,9 @@ Object.assign(chai.util, {
 const plainAssert = Assertion.prototype.assert;
 Assertion.prototype.assert = function (holds, message, negated, expected, actual, showsDiff) {
   const isNegated = flagOf(this, 'negate');
-  if (isNegated ? !holds : holds) return;
+  const isRight = Boolean(isNegated ? !holds : holds);
+  sayInLog(this, isRight, isNegated ? negated : message, { expected, actual });
+  if (isRight) return;
   const object = flagOf(this, 'object');
   const put = (text) => {
     if (typeof text === 'function') text = text();
@@ -201,7 +203,9 @@ Assertion.overwriteProperty('exist', (original) =>
     const object = flagOf(this, 'object');
     if (!isJQuery(object)) return original.call(this);
     const isThere = object.length > 0 && object.toArray().every((element) => isAttached(element));
-    const isNegated = flagOf(this, 'negate');
+    const isNegated = Boolean(flagOf(this, 'negate'));
+    const selector = state.current?.args?.[0] ?? state.current?.name;
+    sayInLog(this, isThere !== isNegated, `expected ${isThere ? '#{this}' : `'${selector}'`} ${isNegated ? 'not ' : ''}to exist in the DOM`);
     if (isNegated && isThere) throw new chai.AssertionError(`Expected ${describeElements(object)} not to exist in the DOM, but it was continuously found.`);
     if (!isNegated && !isThere) throw new chai.AssertionError(state.current?.args?.length ? `Expected to find element: \`${state.current.args[0]}\`, but never found it.` : 'Expected the element to exist in the DOM, but never found it.');
   });
@@ -235,6 +239,7 @@ for (const name of ['length', 'lengthOf']) {
       if (typeof wanted !== 'number') stop(`You must provide a valid number to a \`length\` assertion. You passed: \`${wanted}\``);
       const { length } = object;
       const holds = (length === wanted) !== Boolean(flagOf(this, 'negate'));
+      sayInLog(this, holds, `expected #{this} ${flagOf(this, 'negate') ? 'not ' : ''}to have a length of #{exp} but got #{act}`, { expected: wanted, actual: length });
       if (holds) return;
       throw new chai.AssertionError(`${length > wanted ? 'Too many' : 'Not enough'} elements found. Found '${length}', expected '${wanted}'.`);
     }, (original) =>
@@ -330,7 +335,12 @@ const checkAssertion = ({ args: [chainer, ...given], name }, subject) => {
     return subject;
   }
   if (typeof chainer !== 'string') stop(`\`cy.${name}()\` must be passed a chainer or a callback. You passed: \`${describeSubject(chainer)}\``, { isFinal: true });
+  const before = state.said?.length;
   const { _obj: value } = inOldWords(() => apply(subject, chainer, given));
+  // Of several things that one of them says the log has the first.
+  state.said?.splice(before + 1);
+  // What should not be there and is not goes on as `null`.
+  if (/^not(\.\w+)*\.exist$/.test(chainer) && isJQuery(subject) && !subject.length) return null;
   return NOTHING_CHANGES.test(chainer) ? subject : value;
 };
 define('should', { subject: true, isOwn: true, check: checkAssertion });

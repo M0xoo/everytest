@@ -3,6 +3,7 @@ import { StrictMode, useState, version } from 'react';
 import ReactDom from 'react-dom';
 import { Counter as Aliased } from '@parts/Counter';
 import * as theMount from 'the-mount';
+import * as utils from 'cypress/mount-utils';
 import { Broken, BrokenLater, Counter } from './Counter';
 
 const root = () => document.querySelector('[data-cy-root]').innerHTML;
@@ -82,6 +83,20 @@ describe('mount', () => {
     (theMount[name] ? it : it.skip)(`exports ${name}`, () => {
       failsWith();
       theMount[name](() => useState('first'));
+    });
+  }
+  for (const option of ['alias', 'style', 'styles', 'stylesheet', 'stylesheets', 'cssFile', 'cssFiles', 'css']) {
+    it(`is given ${option}`, () => {
+      failsWith();
+      cy.mount(<Counter />, { [option]: 'x' });
+      cy.then(() => note('root', root()));
+    });
+  }
+  it('has these parts for who makes a mount', () => note('utils', Object.keys(utils).sort()));
+  for (const name of ['cleanupStyles', 'injectStylesBeforeElement']) {
+    (utils[name] ? it : it.skip)(`has ${name}`, () => {
+      failsWith();
+      utils[name]({}, document, document.body);
     });
   }
   it('gives unmount', () => {

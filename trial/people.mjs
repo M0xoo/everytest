@@ -41,6 +41,7 @@ const names = Object.keys(tools);
 const each = (make) => Object.fromEntries(names.map((name) => [name, make()]));
 const [seconds, inside, durations] = [each(() => []), each(() => []), new Map()];
 const verdicts = new Map();
+let mine = [];
 console.log(`MACHINE ${cpus().length} x ${cpus()[0].model}`);
 for (const tool of names.slice(0, 2)) console.log(`VERSION ${spawnSync(tools[tool][0], ['--version'], { cwd: folder, env, encoding: 'utf8' }).stdout.trim()}`);
 // The first round warms the project's own server and its caches, and does not count. Without it (COLD), EveryTest goes first.
@@ -49,9 +50,9 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
   for (const tool of [...names.slice(first), ...names.slice(0, first)]) {
     rmSync(report, { force: true });
     const [command, ...before] = tools[tool];
-    const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
+    const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', `--reporter=json${tool === 'playwright' && round === Number(rounds) ? `,${join(import.meta.dirname, 'steps.cjs')}` : ''}`, ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
-    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
+    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report, STEPS_FILE: resolve('steps.jsonl') } });
     const took = (Date.now() - began) / 1000;
     if (tool === 'everytest' && round <= 1) for (const [, why] of (stdout + stderr).matchAll(/Node goes on with a test file[^\n]*\n((?: {4}[^\n]*\n)+)/g)) console.log(`NODE ${round} ${why.trim().replace(/\s+/g, ' ')}`);
     if (!existsSync(report)) {
@@ -62,7 +63,8 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
     if (tool === 'everytest' && round === Number(rounds)) {
       console.log(spawnSync(tools.everytest[0], ['profile'], { cwd: folder, env: testEnv, encoding: 'utf8' }).stdout);
       const last = join(folder, '.everytest/last-run.json');
-      for (const test of existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')).tests : []) {
+      mine = existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')).tests : [];
+      for (const test of mine) {
         if (!test.steps?.length) continue;
         const sums = new Map();
         let end = 0;
@@ -117,4 +119,31 @@ for (const tool of names.slice(1)) {
 const more = [...durations].map(([name, spent]) => [name, middle(spent.playwright) ?? 0, middle(spent.everytest) ?? 0]).sort((a, b) => b[2] - b[1] - (a[2] - a[1]));
 for (const [name, theirs, ours] of more.slice(0, 15)) if (ours > theirs) console.log(`SLOWER ${name}: ${Math.round(ours)} against ${Math.round(theirs)} ms`);
 for (const tool of names) console.log(`TIME ${tool} middle ${middle(seconds[tool])?.toFixed(1)} s of ${seconds[tool].map((one) => one.toFixed(1)).join(', ')}; tests themselves ${middle(inside[tool])?.toFixed(1)} s${process.env.COLD ? ' (one round without a warm-up: no speed)' : ''}`);
-process.exit();
+if (existsSync('steps.jsonl')) {
+  // The same line of the same test in both, added up by what was done there.
+  const theirs = new Map(readFileSync('steps.jsonl', 'utf8').trim().split('\n').map((line) => JSON.parse(line)).map((test) => [`${test.file.split('/').at(-1)}:${test.line}`, test]));
+  const [both, hooks, alone, total] = [new Map(), new Map(), new Map(), { theirs: 0, ours: 0, tests: 0 }];
+  const add = (sums, name, ...times) => sums.set(name, times.map((time, at) => time + (sums.get(name)?.[at] ?? 0)));
+  for (const test of mine) {
+    const other = theirs.get(/([^/ ]+:\d+) ›/.exec(test.title)?.[1]);
+    if (!other || !test.steps?.length) continue;
+    total.tests++;
+    total.theirs += other.duration;
+    total.ours += test.duration;
+    const perLine = (steps) => Map.groupBy(steps, ({ line }) => line);
+    const [a, b] = [perLine(other.steps.filter(({ line }) => line)), perLine(test.steps.map((step) => ({ ...step, line: step.location?.line })))];
+    const sum = (steps) => steps.reduce((all, { duration }) => all + duration, 0);
+    for (const { title, line, duration } of other.steps) if (!line) add(hooks, title, duration);
+    for (const [line, steps] of b) {
+      const name = steps[0].title.replace(/\d+/g, '#').replace(/\(.*\)(?=\.)/, '()').replace(/\('.*'\)/, '()').slice(0, 60);
+      if (a.has(line)) add(both, name, 1, sum(a.get(line)), sum(steps));
+      else add(alone, name, 1, sum(steps));
+    }
+  }
+  console.log(`BOTH ${total.tests} tests: ${Math.round(total.theirs)} ms in Playwright, ${Math.round(total.ours)} in EveryTest`);
+  for (const [name, [times, a, b]] of [...both].sort((x, y) => Math.abs(y[1][2] - y[1][1]) - Math.abs(x[1][2] - x[1][1])).slice(0, 40)) console.log(`LINE ${Math.round(b - a)} ms more in EveryTest, ${Math.round(a)} against ${Math.round(b)}, ${times} x ${name}`);
+  for (const [name, [times, ms]] of [...alone].sort((x, y) => y[1][1] - x[1][1]).slice(0, 20)) console.log(`ONLY OURS ${Math.round(ms)} ms, ${times} x ${name}`);
+  for (const [name, [ms]] of hooks) console.log(`HOOK of Playwright ${Math.round(ms)} ms ${name}`);
+}
+// A pipe takes a moment: what is written last was lost with process.exit() alone.
+process.stdout.write('', () => process.exit());

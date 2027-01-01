@@ -31,31 +31,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { project: next-intl, node: 26.15.1, shard: '', rounds: 3 }
-          - { project: waku, node: 26.15.1, shard: '1/4', rounds: 3 }
-          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 3 }
-          - { project: waku, node: 26.15.1, shard: '3/4', rounds: 3 }
-          - { project: waku, node: 26.15.1, shard: '4/4', rounds: 3 }
-          - { project: survey-library, node: 22, shard: '', rounds: 3 }
-          - { project: documenso-api, node: 24, shard: '', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '1/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '2/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '3/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '4/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '5/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '6/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '7/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '8/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '9/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '10/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '11/12', rounds: 3 }
-          - { project: zag, node: 26.15.1, shard: '12/12', rounds: 3 }
-          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '2/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '4/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '5/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '6/6', rounds: 1 }
+          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 3 }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

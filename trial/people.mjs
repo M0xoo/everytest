@@ -85,6 +85,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
       const last = test.results.at(-1);
       const marks = (last?.stdout ?? []).flatMap(({ text = '' }) => [...text.matchAll(/MARK (\d+) (\d+)(?: ([\d,]+))?/g)].map(([, line, at, used = '']) => [Number(line), Number(at), ...used.split(',').map(Number)])).sort((a, b) => a[1] - b[1]);
       if (!marks.length) continue;
+      if (process.env.SPEED_GC) for (const line of (last.stdout ?? []).map(({ text = '' }) => text).join('').split('\n')) if (/Mark-Compact|Scavenge|^MARK/.test(line)) console.log(`GC ${tool} ${title.slice(10, 30)} | ${line.slice(0, 260)}`);
       console.log(`SEQ ${round} ${tool} ${title} | ${JSON.stringify(marks)}`);
       const spent = {};
       marks.forEach(([line, at], i) => { spent[line] = (spent[line] ?? 0) + (marks[i + 1]?.[1] ?? Date.parse(last.startTime) + last.duration) - at; });

@@ -12,7 +12,6 @@ jobs:
       matrix:
         include:
           - { name: ours, commit: 627db3bb98adb1156b92cdcbc2df6afec5a6e93b }
-          - { name: before, commit: e36b48822256315bf75d6c7d920126650e146f9e }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,7 +43,6 @@ jobs:
       matrix:
         include:
           - { project: documenso-ui, node: 24, shard: '', rounds: 1, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
-          - { project: documenso-ui, node: 24, shard: '', rounds: 10, only: 'envelopes/envelope-alignment envelopes/envelope-content-alignment envelopes/envelope-overflow' }
     name: ${{ matrix.rounds }} ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,11 +65,5 @@ jobs:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
-          SPEED_PROFILE: ${{ matrix.rounds == 1 && format('{0}/profiles', runner.temp) || '' }}
+          SPEED_GC: '1'
           BEFORE: ${{ matrix.rounds != 1 && 'built/before/everytest' || '' }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.rounds == 1
-        with:
-          name: profiles
-          path: ${{ runner.temp }}/profiles
-          retention-days: 3

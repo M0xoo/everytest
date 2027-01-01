@@ -50,7 +50,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const TRIES: usize = 20;
 /// How long whoever starts or ends a machine has for it, in milliseconds. After that they stopped in the middle.
 const BUSY: u64 = 60_000;
-/// How long it is waited before a machine that is not on yet is asked for again, in milliseconds.
+/// How long it is waited before somebody asks again whether a machine is on, in milliseconds. Its run waits for it.
+const SOON: u64 = 100;
+/// The same for one that did not start.
 const AGAIN: u64 = 2_000;
 /// How often a machine may not start.
 const FAILS: u32 = 3;
@@ -271,7 +273,7 @@ impl Accounts {
             let wants = self.known(&going.run).await?.map(|known| known.run.value.wants).unwrap_or_default();
             let mut why = None;
             match machines.start(name.clone(), &going, wants).await {
-                Ok(is_on) => (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + AGAIN }),
+                Ok(is_on) => (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + SOON }),
                 Err(error) => {
                     eprintln!("  ! machines: {name} does not start: {error}");
                     going.failed += 1;

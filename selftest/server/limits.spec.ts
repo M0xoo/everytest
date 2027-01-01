@@ -530,13 +530,15 @@ test('a machine costs until it is given back, and its account only until the tes
   expect(kept(server, 'minutes/')[0].seconds).toBeLessThan(5);
 });
 
-test('a machine that needs a while to start is asked for again, and is one', async ({ limited, person, request }) => {
+test('a machine that needs a while to start is soon asked for again, and is one', async ({ limited, person, request }) => {
   const server = await limited('minutes: 5', ', slow: true');
   const rosa = await enter(server, person, request, 'rosa');
   const run = await Run.begin(server, await keyFor(rosa, 'rosa'), 'a');
-  const isOn = () => Object.values<any>(kept(server, 'spent/')[0].going)[0]?.is_on;
-  expect(isOn()).toBe(false);
-  await expect.poll(isOn, { timeout: 15_000 }).toBe(true);
+  const since = Date.now();
+  const isOn = async () => (await send(server, run.key, `/runs/${run.id}/reach`)).body.is_on;
+  await expect.poll(isOn, { timeout: 15_000, intervals: [50] }).toBe(true);
+  // Its run waits for it.
+  expect(Date.now() - since).toBeLessThan(1500);
   expect(starts(server)).toHaveLength(1);
   await run.finish();
 });

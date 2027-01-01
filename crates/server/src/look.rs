@@ -124,7 +124,11 @@ impl Open {
 
     async fn text(&self, id: &str) -> Result<String> {
         let text = self.ask(Method::GET, &format!("/v1/runs/{id}/text")).await.map_err(|refused| self.problem(refused))?;
-        Ok(String::from_utf8_lossy(&text).into_owned())
+        let text = String::from_utf8_lossy(&text).into_owned();
+        if text.trim().is_empty() {
+            return Err(Error::Setup(format!("{} does not answer like a server of EveryTest", self.server.address)));
+        }
+        Ok(text)
     }
 }
 

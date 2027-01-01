@@ -1,6 +1,5 @@
 // Runs this suite with Cypress and with EveryTest, and prints every test that ends or sees something differently.
-// usage: node compare.mjs <everytest binary>   (with Cypress installed here)
-// PART=tests leaves out the projects with component tests, PART=components all others.
+// usage: node compare.mjs <everytest binary>   (with Cypress installed here; PART as in parts.mjs)
 // What is different and has a reason is in known.json: for all versions, or by version, or only sometimes.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { PROJECTS as COMPONENTS } from './components.mjs';
 import { lines } from './options/lines.mjs';
+import { FILES, HAS_COMPONENTS, HAS_TESTS, isCompared } from './parts.mjs';
 import { serve } from './server.mjs';
 import { begin, forget, seenIn } from './witness.mjs';
 
@@ -17,7 +17,6 @@ const [binary] = process.argv.slice(2);
 if (!binary) throw new Error('usage: node compare.mjs <everytest binary>');
 const output = process.env.OUTPUT ?? tmpdir();
 const cache = join(output, 'cache');
-const [HAS_TESTS, HAS_COMPONENTS] = ['components', 'tests'].map((other) => process.env.PART !== other);
 const PROJECTS = HAS_COMPONENTS ? COMPONENTS : [];
 const NOTHING = { tests: new Map(), seen: [], effects: {}, told: [] };
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -49,10 +48,9 @@ function cypress(tries = 3) {
   return { version, tests: new Map(ends), seen, effects };
 }
 
-const FILES = globSync('cypress/e2e/*.cy.*', { cwd: directory }).sort();
 /** Runs all files at once. When that does not come to an end, each file on its own, so that one does not hide the others. */
 async function everytest() {
-  const all = HAS_TESTS ? await check('everytest', [], 300) : NOTHING;
+  const all = FILES.length ? await check('everytest', FILES, 300) : NOTHING;
   const local = HAS_TESTS ? await check('files', [], 90, join(directory, 'files')) : NOTHING;
   if (!local) unfinished.push('the project without a server');
   const others = [local];
@@ -209,7 +207,7 @@ const settled = (value) =>
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
 
 const major = theirs.version.split('.')[0];
-const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([name, why]) => why && (COMPONENTS.some((one) => name.startsWith(`${one.name}: `)) ? HAS_COMPONENTS : HAS_TESTS)));
+const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([name, why]) => why && isCompared(name, COMPONENTS)));
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);
@@ -294,7 +292,7 @@ for (const { title, steps = [], errors = [], page, duration } of mine.told) {
   if (isStep(steps, 'aB{enter}')) untold.push(`${title}: a step shows what was typed`);
 }
 console.log(`${timelines} tests of a command show it among their steps, ${mine.told.filter(({ page }) => page).length} failed tests show their page`);
-if (!timelines) untold.push('no test has steps');
+if (!timelines && (HAS_TESTS || HAS_COMPONENTS)) untold.push('no test has steps');
 untold.push(...unopened);
 for (const text of untold) console.log(text);
 

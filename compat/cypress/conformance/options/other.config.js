@@ -10,6 +10,8 @@ const written = () => {
       .replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, 'uuid')
       .replace(/(time|timestamp)="[^"]*"/g, '$1="…"')
       .replace(/"(duration|start|end)": ?("[^"]*"|\d+)/g, '"$1":"…"')
+      // Cypress has a Mocha of its own for reporters, EveryTest takes the project's.
+      .replace(/("mocha": \{\s+"version": )"[^"]*"/, '$1"…"')
       // Each prints the code of a test with its own quotes and lines.
       .replace(/("code": )"((?:[^"\\]|\\.)*)"/g, (_, name, code) => `${name}"${code.replace(/\\[nt"]|['()\s]/g, '')}"`)
       .replace(/(\n|\\n)\s+at .*?(?=\n|\\n|"|\]\])/g, '')

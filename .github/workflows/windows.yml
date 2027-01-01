@@ -204,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, components]
+        part: [tests, getby, components]
     defaults:
       run:
         shell: bash

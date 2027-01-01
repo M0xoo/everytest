@@ -140,7 +140,10 @@ jobs:
       fail-fast: false
       matrix:
         version: [16.7.0, 15.21.2, 13.17.0]
-        part: [tests, components]
+        part: [tests, getby, components]
+        exclude:
+          - { version: 15.21.2, part: getby }
+          - { version: 13.17.0, part: getby }
         include:
           - { version: 16.7.0, browser: chrome }
           - { version: 15.21.2, browser: chrome }

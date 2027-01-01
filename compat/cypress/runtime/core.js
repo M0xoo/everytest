@@ -215,7 +215,7 @@ const assertionsBehind = (list, at) => {
   return next === list.length && list.behind ? [...found, ...list.behind()] : found;
 };
 
-/** Whether the last thing said is that there should be none. What there was then is not looked up again. */
+/** Whether the last thing said is that there should be none. */
 const saysGone = (assertions) => /^not(\.\w+)*\.exist$/.test(assertions.at(-1)?.args[0]);
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
@@ -273,7 +273,7 @@ const runQuery = async (command, list, at) => {
   );
   assertions.forEach((assertion) => (assertion.isDone = true));
   [command.subject] = result;
-  if (result[0] !== base || saysGone(assertions)) state.subjects.set(command.chain, [result[0]]);
+  if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
 };
 
 /** Where nobody says otherwise, elements that are asked for have to be there. */
@@ -386,7 +386,7 @@ const runAssertions = async (command, assertions) => {
     return [hold(assertions, base, command)];
   }, looksOnce === 'always' || (looksOnce && !command.nested.length) ? 0 : (command.extra.timeout ?? setting('defaultCommandTimeout')));
   assertions.forEach((assertion) => (assertion.isDone = true));
-  if (result[0] !== base || saysGone(assertions)) state.subjects.set(command.chain, [result[0]]);
+  if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
 };
 
 /** For what is fetched: it is fetched again until the assertions behind it hold. */

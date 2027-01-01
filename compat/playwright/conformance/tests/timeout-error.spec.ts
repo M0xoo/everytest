@@ -12,7 +12,7 @@ test('every call that waits in vain throws a TimeoutError', async ({ page }) => 
     () => page.waitForResponse('**/nothing', { timeout }),
   ]) {
     const error = await wait().catch((error) => error);
-    expect(error, String(wait)).toBeInstanceOf(errors.TimeoutError);
+    expect(error).toBeInstanceOf(errors.TimeoutError);
     expect(error).toBeInstanceOf(Error);
     expect(error.name).toBe('TimeoutError');
   }

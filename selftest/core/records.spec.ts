@@ -29,15 +29,31 @@ const events = (project: Project, name: string) => {
   return lines.slice(0, -1).map(line => JSON.parse(line));
 };
 const count = (project: Project, name: string, event: string) => events(project, name).filter(one => one.event === event).length;
+const canBeRead = (project: Project) => {
+  try {
+    return records(project).every(name => events(project, name));
+  } catch {
+    return false;
+  }
+};
 
 test('a run that is killed can be read up to there, and does not disturb the next one', async ({ project }) => {
-  project.write({ 'a.spec.ts': WAITS('waits', 60) });
+  project.write({
+    'a.spec.ts': WAITS('waits', 0).replace("'-e', 'setTimeout(() => {}, 0)'", "'waits.mjs'"),
+    'waits.mjs': "import { writeFileSync } from 'node:fs'; writeFileSync('waits', `${process.pid}\\n`); setTimeout(() => {}, 60_000);",
+  });
   const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
   const run = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: 'ignore' });
   const ended = once(run, 'exit');
-  await expect.poll(() => records(project).map(name => count(project, name, 'step_began')), { timeout: 30_000 }).toEqual([2]);
+  // Nobody can read a record on Windows before its run is over.
+  await expect.poll(() => existsSync(project.at('waits')) && project.read('waits'), { timeout: 30_000 }).toContain('\n');
+  const program = Number(project.read('waits'));
   run.kill('SIGKILL');
   await ended;
+  // The session that had the run ends with it, and so does what the test started.
+  const look = ['node', '-e', `try { process.kill(${program}, 0); console.log('runs'); } catch { console.log('is gone'); }`];
+  await expect.poll(async () => (await project.run(look)).stdout, { timeout: 10_000 }).toContain('is gone');
+  await expect.poll(() => canBeRead(project), { timeout: 10_000 }).toBe(true);
   const [killed] = records(project);
   const left = events(project, killed);
   expect(left.find(({ event }) => event === 'step_ended')).toMatchObject({ step: 1, error: null });

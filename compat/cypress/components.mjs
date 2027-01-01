@@ -99,10 +99,10 @@ const ours = (project, files, vite) => {
 };
 
 /** Starts the server for all test files of the project. */
-export const serveComponents = async (project, files) => {
+export const serveComponents = async (project, files, specs) => {
   const { root, config, support } = project;
   const { devServer } = config;
-  if (typeof devServer === 'function') throw new Error('a `devServer` of the project\'s own is not supported yet for component tests');
+  if (typeof devServer === 'function') return (await import('./server.mjs')).serveWithTheirs(project, specs);
   const { framework, bundler, viteConfig } = devServer ?? {};
   if (!FRAMEWORKS.includes(framework)) throw new Error(`component tests with ${framework ?? 'no framework'} are not supported yet, only with React and Vue`);
   if (bundler !== 'vite' && bundler !== 'webpack') throw new Error(`component tests with ${bundler ?? 'no bundler'} are not supported yet, only with Vite and webpack`);

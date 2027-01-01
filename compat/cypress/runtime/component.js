@@ -17,11 +17,15 @@ window.__everytest_open = async (spec) => {
   page.renew();
   const { frame } = page;
   const isOpen = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+  const named = component.isTheirs && new Promise((resolve) => (Cypress.onSpecWindow = (_win, loads) => resolve(loads)));
   frame.src = `${component.page}?specPath=${encodeURI(spec.absolute)}`;
   await isOpen;
-  for (const address of [component.support, `${component.files}${encodeURI(spec.absolute)}`].filter(Boolean)) {
+  const loads = named
+    ? await Promise.race([named, new Promise((resolve) => setTimeout(resolve, 10_000, [() => { throw new Error('the page of the `devServer` in the config did not call `Cypress.onSpecWindow`, so no test was loaded'); }]))])
+    : [component.support, `${component.files}${encodeURI(spec.absolute)}`].filter(Boolean).map((address) => () => frame.contentWindow.__everytest_import(address));
+  for (const load of loads) {
     try {
-      await frame.contentWindow.__everytest_import(address);
+      await load();
     } catch (error) {
       loadErrors.push(toError(error));
       return;
@@ -30,6 +34,10 @@ window.__everytest_open = async (spec) => {
 };
 
 if (component) {
+  // The page of a server of the project's own says so before it loads the test file. It is known here already.
+  Cypress.action = (name) => {
+    if (name !== 'app:window:before:load') throw new Error(`\`Cypress.action('${name}')\` is not supported yet`);
+  };
   for (const name of ['visit', 'origin', 'session']) {
     commands.get(name).run = () => {
       throw new Error(`cy.${name} from a component spec is not allowed`);

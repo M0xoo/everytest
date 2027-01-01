@@ -7,6 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
 
@@ -59,6 +60,9 @@ function tell(thing) {
 
 /** A `Buffer` of more bytes is only sent when someone looks into it. */
 const LARGE = 65_536;
+
+/** The functions of tests that ran here, by their code. */
+const counting = new Map();
 
 /** What the other side knows of each `Buffer` that both have. */
 const buffers = new Map();
@@ -292,6 +296,16 @@ const operations = {
     const items = thing.subarray(from, from + count);
     const isOfBytes = items instanceof Uint8Array || items instanceof Uint8ClampedArray;
     return { ok: pack([thing.length, ...(isOfBytes ? [Buffer.from(items.buffer, items.byteOffset, items.length).toString('base64')] : items)]) };
+  },
+  // A function that only looks at what it is given. Where it fails, the other side finds out by itself.
+  count({ code, args }) {
+    try {
+      if (!counting.has(code)) counting.set(code, runInThisContext(`'use strict'; (${code}\n)`));
+      const result = counting.get(code)(...args.map(unpack));
+      return { ok: Object(result) === result ? null : pack([result]) };
+    } catch {
+      return { ok: null };
+    }
   },
   set({ id, name, value }) {
     things.get(id)[name] = unpack(value);

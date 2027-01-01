@@ -12,7 +12,7 @@ use super::{
     World,
     bigint::{self, Big},
     bridge::{self, Remote},
-    browser, builtins,
+    browser, builtins, counting,
     events::Blame,
     iterators::{Generator, Meeting, Steps},
     plugin::Subject,
@@ -199,6 +199,11 @@ async fn run_function(
     let _depth = Depth(world);
     if world.depth.get() > DEEPEST {
         return Err(Stop::named("RangeError", "Maximum call stack size exceeded"));
+    }
+    if counting::is_worth_it(&arguments)
+        && let Some(answer) = Box::pin(counting::answer(world, function, scope, &arguments)).await?
+    {
+        return Ok(answer);
     }
     let inner = enter(world, function, scope, this, owner, arguments).await?;
     run_body(world, function, &inner).await

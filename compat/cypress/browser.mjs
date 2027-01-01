@@ -49,9 +49,10 @@ const OUTER = `(?<![\\w$.])(?:${WHOLE}${member('(?:top|parent)')}|top\\b)`;
 const OWN_WINDOW = `(?<![\\w$.])(?:${WHOLE}${member('(?:self|window)')}|(?:self|window)\\b(?!\\s*[.[(]))`;
 const LEAVES = new RegExp(`${OUTER}(?=${member('location')}|\\s*[!=]==?\\s*${OWN_WINDOW})|(?=[wgt])(?<=${OWN_WINDOW}\\s*[!=]==?\\s*)${OUTER}`, 'g');
 /** A page or script that takes itself for the outermost one also where it looks for frames around it. Its bytes stay as they are otherwise. */
+export const settledText = (text) => text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
 const settled = (bytes) => {
   const text = bytes.toString('latin1');
-  const changed = text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
+  const changed = settledText(text);
   return changed === text ? null : Buffer.from(changed, 'latin1');
 };
 const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);

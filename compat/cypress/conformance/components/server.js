@@ -30,6 +30,12 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
     ['repo', root.startsWith(cypressConfig.repoRoot)],
     ['events', [typeof devServerEvents?.on, typeof devServerEvents?.emit]],
   ]);
+  if (V === 'plain') {
+    const plain = require('node:http').createServer((request, response) => { console.log('ASKED', request.url); response.end('<p>here</p>'); });
+    await new Promise((done) => plain.listen(4610, '127.0.0.1', done));
+    console.log('LISTENS plain');
+    return { port: 4610, close: (done) => plain.close(done) };
+  }
   const { createServer } = await import('vite');
   const route = cypressConfig.devServerPublicPathRoute;
   const page = {
@@ -52,18 +58,18 @@ exports.devServer = (plugin, { alias, words }) => async (given) => {
     base: `${route}/`,
     cacheDir: '../node_modules/.vite/own',
     logLevel: 'silent',
-    server: { port: 4610, hmr: false, watch: null, fs: { allow: [join(__dirname, '..')] } },
+    server: { port: 4610, ...(V === 'four' && { host: '127.0.0.1' }), ...(V === 'all' && { host: true }), hmr: false, watch: null, fs: { allow: [join(__dirname, '..')] } },
     optimizeDeps: { entries: files },
     plugins: [(await import(plugin)).default(), page],
     resolve: { alias },
     define: words,
   });
   await server.listen();
-  console.log('LISTENS', server.config.server.port, V);
+  console.log('LISTENS', JSON.stringify(server.httpServer.address()), V, process.version);
   if (V !== 'silent') devServerEvents.emit('dev-server:compile:success', V === 'bare' ? undefined : { specFile: undefined });
   if (V === 'later') setTimeout(() => devServerEvents.emit('dev-server:compile:success'), 3000);
   return {
-    port: server.config.server.port,
+    port: server.httpServer.address().port,
     close: (done) => server.close().then(() => done?.()),
   };
 };

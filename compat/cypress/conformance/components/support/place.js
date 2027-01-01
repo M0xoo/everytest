@@ -55,6 +55,7 @@ export const place = () => {
   it('in the next test', () => {
     note('kept', [localStorage.getItem('kept'), sessionStorage.getItem('kept'), document.cookie.includes('kept'), window.kept ?? null, document.body.dataset.kept ?? null, document.querySelector('#around').textContent]);
     note('size', [innerWidth, innerHeight]);
+    note('events', window.events.slice(-12));
   });
 
   for (const [name, command] of Object.entries({

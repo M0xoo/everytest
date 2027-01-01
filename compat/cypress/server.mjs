@@ -5,6 +5,7 @@ import { createServer, request as ask } from 'node:http';
 import { SourceMap } from 'node:module';
 import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
+import { settledText } from './browser.mjs';
 import { BASE, inSlashes, OURS, PAGE } from './components.mjs';
 
 const ROUTE = BASE.slice(0, -1);
@@ -25,14 +26,23 @@ export const serveWithTheirs = async (project, specs) => {
   const front = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
     const path = url.pathname === PAGE ? `${ROUTE}/index.html` : request.url;
-    const asked = ask({ host: 'localhost', port, method: request.method, path, headers: { ...request.headers, host: `localhost:${port}` } }, (answer) => {
-      response.writeHead(answer.statusCode, answer.rawHeaders);
-      if (/javascript/.test(answer.headers['content-type'] ?? '') && !answer.headers['content-encoding']) {
-        const parts = [];
-        answer.on('data', (part) => parts.push(part));
-        answer.on('end', () => scripts.set(url.pathname, Buffer.concat(parts)));
+    const asked = ask({ host: 'localhost', port, method: request.method, path, headers: { ...request.headers, host: `localhost:${port}`, 'accept-encoding': 'identity' } }, (answer) => {
+      const isScript = /javascript/.test(answer.headers['content-type'] ?? '');
+      if (!isScript && url.pathname !== PAGE) {
+        response.writeHead(answer.statusCode, answer.rawHeaders);
+        return answer.pipe(response);
       }
-      answer.pipe(response);
+      const parts = [];
+      answer.on('data', (part) => parts.push(part));
+      answer.on('end', () => {
+        // The page is in a frame here, and takes itself for the outermost one.
+        const text = Buffer.concat(parts).toString('latin1');
+        const content = Buffer.from(config.modifyObstructiveCode === false ? text : settledText(text), 'latin1');
+        if (isScript) scripts.set(url.pathname, content);
+        const { 'content-length': _, 'transfer-encoding': __, ...headers } = answer.headers;
+        response.writeHead(answer.statusCode, headers);
+        response.end(content);
+      });
     });
     asked.on('error', (error) => {
       if (!response.headersSent) response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });

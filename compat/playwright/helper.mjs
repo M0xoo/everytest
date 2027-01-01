@@ -248,6 +248,11 @@ const operations = {
   load,
   global: ({ name }) => ({ ok: reference(globalThis[name]) }),
   get: ({ id, name }) => ({ ok: pack(things.get(id)[name]) }),
+  // Some numbers of an array at once, after how many it has.
+  part({ id, from, count }) {
+    const thing = things.get(id);
+    return { ok: pack([thing.length, ...thing.subarray(from, from + count)]) };
+  },
   set({ id, name, value }) {
     things.get(id)[name] = unpack(value);
     return { ok: null };

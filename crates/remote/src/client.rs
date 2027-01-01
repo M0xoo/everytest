@@ -1046,7 +1046,9 @@ impl<'s> Run<'s> {
         } else {
             None
         };
-        link.send(&Order::Open { ports: places.keys().copied().collect(), sign }, &[]).await?;
+        let ports: Vec<u16> = places.keys().copied().collect();
+        let near = if is_apart { link.ends.reach(&ports).await } else { HashMap::new() };
+        link.send(&Order::Open { ports, sign, near }, &[]).await?;
         let unsure = loop {
             if let (Answer::Open(unsure), _) = link.next().await? {
                 break unsure;

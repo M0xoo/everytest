@@ -28,6 +28,7 @@ process.exit();
 `;
 
 const SPEC = `import { test, expect } from 'everytest';
+import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 const { STORE, WORD, CACHE, CACHE_WORD, DECOY } = process.env;
 test('reaches the services alone', async () => {
@@ -47,6 +48,8 @@ test('reaches the services alone', async () => {
     expect(await answer()).toBe('+PONG\\r\\n');
     times.push(performance.now() - began);
   }
+  // Whether a program in here has a connection to the port of redis itself, 6379.
+  console.log('straight:', readFileSync('/proc/net/tcp', 'utf8').includes(':18EB '));
   cache.destroy();
   console.log('a question to redis:', times.sort((a, b) => a - b)[100].toFixed(2), 'ms');
   await expect(fetch(DECOY)).rejects.toThrow();
@@ -65,6 +68,7 @@ const NODE = `
 const PLACES = {
   folder: { machine: '', setup: '', isOpen: true },
   container: { machine: 'machine: { plugin: container, image: "node:24-trixie-slim", network: off }', setup: '', isOpen: false },
+  'container with a network': { machine: 'machine: { plugin: container, image: "node:24-trixie-slim" }', setup: '', isOpen: false },
   machine: { machine: 'machine: vm', setup: NODE, isOpen: false },
 };
 
@@ -113,6 +117,7 @@ for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
       expect(said).not.toContain(PASSWORD);
       // Said after all questions, so only the decoy can fail the test.
       expect(said).toContain('a question to redis:');
+      if (!isOpen) expect(said).toContain(`straight: ${name === 'container with a network'}`);
       expect(said).toContain(isOpen ? '1 failed' : '1 passed');
       expect(exitCode).toBe(isOpen ? 1 : 0);
       expect(project.read('seen')).toBe('open\nclosed\n'.repeat(run));

@@ -18,7 +18,7 @@ use std::{
 use everytest_engine::{Error, Result, connect};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional_with_sizes},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc},
     task::{AbortHandle, JoinSet},
@@ -219,8 +219,9 @@ impl Drop for Doors {
 
 impl Doors {
     /// Opens `ports` for programs of this computer. The agent of a connection that was lost may still have them: `mark` says to it
-    /// that this one is next. Answers also which of them `localhost` may not lead to.
-    pub async fn open(ports: &[u16], mark: &Path, pieces: Pieces) -> Result<(Self, Vec<u16>)> {
+    /// that this one is next. Those in `near` lead to their place there, if it answers. Answers also which of them `localhost` may
+    /// not lead to.
+    pub async fn open(ports: &[u16], mut near: HashMap<u16, String>, mark: &Path, pieces: Pieces) -> Result<(Self, Vec<u16>)> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let name = format!("{} {now:?}", process::id());
         fs::write(mark, &name).map_err(|source| Error::Io { context: format!("cannot write {}", mark.display()), source })?;
@@ -242,14 +243,26 @@ impl Doors {
                 Err(_) => {}
             }
         }
+        for port in ports {
+            if let Some(place) = near.get(port)
+                && connect(place).await.is_none()
+            {
+                near.remove(port);
+            }
+        }
         let tunnel = Arc::new(Tunnel::new(HashMap::new(), pieces));
         let next = Arc::new(AtomicU64::new(0));
         let mut open = JoinSet::new();
         for (port, door) in doors {
-            let (tunnel, next) = (Arc::clone(&tunnel), Arc::clone(&next));
+            let (tunnel, next, near) = (Arc::clone(&tunnel), Arc::clone(&next), near.get(&port).cloned());
             open.spawn(async move {
+                let mut straight = JoinSet::new();
                 loop {
+                    while straight.try_join_next().is_some() {}
                     match door.accept().await {
+                        Ok((socket, _)) if near.is_some() && straight.len() < MOST => {
+                            straight.spawn(lead(socket, near.clone()));
+                        }
                         Ok((socket, _)) => {
                             let stream = next.fetch_add(1, Ordering::Relaxed);
                             tunnel.begin(stream, Some(Piece::Began { stream, port }), ready(Some(socket)));
@@ -269,6 +282,14 @@ impl Doors {
         });
         Ok((Self { tunnel, task: task.abort_handle() }, unsure))
     }
+}
+
+/// Leads a connection to another place that this computer reaches.
+async fn lead(mut socket: TcpStream, place: Option<String>) -> io::Result<()> {
+    let mut there = connect(&place.unwrap_or_default()).await.ok_or(ErrorKind::ConnectionRefused)?;
+    socket.set_nodelay(true)?;
+    there.set_nodelay(true)?;
+    copy_bidirectional_with_sizes(&mut socket, &mut there, PIECE, PIECE).await.map(|_| ())
 }
 
 async fn listen(ip: IpAddr, port: u16, patience: Duration) -> io::Result<TcpListener> {
@@ -294,7 +315,7 @@ mod tests {
         let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
         let (away, mut leaves) = mpsc::channel(16);
         let (back, mut arrives) = mpsc::channel(16);
-        let (doors, _) = Doors::open(&[free], mark, away).await.unwrap();
+        let (doors, _) = Doors::open(&[free], HashMap::new(), mark, away).await.unwrap();
         let here = Tunnel::new(HashMap::from([(free, place)]), back);
         let there = Arc::clone(&doors.tunnel);
         tokio::spawn(async move {
@@ -396,11 +417,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leads_to_a_near_place_itself_if_it_answers() {
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let place = app.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = app.accept().await {
+                let _ = socket.write_all(b"near").await;
+            }
+        });
+        let gone = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+        let mark = mark("near");
+        for (place, is_near) in [(place, true), (gone, false)] {
+            let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+            let (pieces, mut leaves) = mpsc::channel(16);
+            let (_doors, _) = Doors::open(&[free], HashMap::from([(free, place)]), &mark, pieces).await.unwrap();
+            let mut socket = TcpStream::connect(("127.0.0.1", free)).await.unwrap();
+            if is_near {
+                let mut said = String::new();
+                socket.read_to_string(&mut said).await.unwrap();
+                assert_eq!(said, "near");
+                assert!(leaves.try_recv().is_err());
+            } else {
+                assert_eq!(leaves.recv().await.unwrap().0, Piece::Began { stream: 0, port: free });
+            }
+        }
+        fs::remove_file(mark).unwrap();
+    }
+
+    #[tokio::test]
     async fn the_next_agent_gets_the_ports() {
         let mark = mark("next");
         let (_lost, port) = tunnel("127.0.0.1:1".to_owned(), &mark).await;
         let (pieces, _) = mpsc::channel(1);
-        assert!(Doors::open(&[port], &mark, pieces).await.is_ok());
+        assert!(Doors::open(&[port], HashMap::new(), &mark, pieces).await.is_ok());
         fs::remove_file(mark).unwrap();
     }
 }

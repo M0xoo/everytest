@@ -405,7 +405,7 @@ impl Agent {
                 let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
                 self.draft = written.map(|draft| (index, draft));
             }
-            Order::Open { ports, sign } => {
+            Order::Open { ports, sign, near } => {
                 if let Some((port, word)) = sign
                     && is_signed(port, &word).await
                 {
@@ -420,7 +420,7 @@ impl Agent {
                     }
                 });
                 self.doors = None;
-                let (doors, unsure) = Doors::open(&ports, &self.home()?.doors, sender).await?;
+                let (doors, unsure) = Doors::open(&ports, near, &self.home()?.doors, sender).await?;
                 self.doors = Some(doors);
                 self.answer(Answer::Open(unsure)).await;
             }

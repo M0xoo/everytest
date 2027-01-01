@@ -272,6 +272,8 @@ pub struct Cdp {
     next_id: AtomicU64,
     /// It once did not empty its cache in time. A busy Edge can take half a minute.
     pub keeps_cache: AtomicBool,
+    /// It has a window, and so the fonts of its user.
+    pub has_fonts: AtomicBool,
 }
 
 impl Cdp {
@@ -280,7 +282,13 @@ impl Cdp {
     pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (writer, outgoing) = mpsc::unbounded_channel();
         (
-            Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1), keeps_cache: AtomicBool::default() }),
+            Arc::new(Self {
+                writer,
+                routes: Mutex::default(),
+                next_id: AtomicU64::new(1),
+                keeps_cache: AtomicBool::default(),
+                has_fonts: AtomicBool::default(),
+            }),
             outgoing,
         )
     }

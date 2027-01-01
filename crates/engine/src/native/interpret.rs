@@ -20,7 +20,7 @@ use super::{
     World,
     bigint::{self, Big},
     bridge::{self, Remote},
-    browser, builtins,
+    browser, builtins, counting,
     events::Blame,
     iterators::{Generator, Meeting, Steps},
     plugin::Subject,
@@ -210,6 +210,18 @@ async fn run_function(
     if world.depth.get() > DEEPEST {
         return Err(Stop::named("RangeError", "Maximum call stack size exceeded"));
     }
+    if counting::only_looks(function, scope, &arguments) {
+        let inner = enter(world, function, scope, None, None, arguments.clone()).await?;
+        inner.limit_turns(counting::FEW);
+        match run_body(world, function, &inner).await {
+            Err(Stop::Long) => {}
+            ended => return ended,
+        }
+        // Nothing has changed yet, so it can begin again in Node.
+        if let Some(answer) = Box::pin(counting::answer(world, function, scope, &arguments)).await? {
+            return Ok(answer);
+        }
+    }
     let inner = enter(world, function, scope, this, owner, arguments).await?;
     run_body(world, function, &inner).await
 }
@@ -350,6 +362,7 @@ async fn turn(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<bool>
 
 pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -> Flow<()> {
     match &statement.kind {
+        StmtKind::Expr(value) if counted(world, value, scope) => Ok(()),
         StmtKind::Expr(value) => {
             let called = if let ExprKind::Wait(called) = &value.kind { called } else { value };
             if let ExprKind::Call { callee, .. } = &called.kind {
@@ -359,7 +372,7 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
         }
         StmtKind::Let { pattern, value } => {
             let value = match value {
-                Some(value) => evaluate(world, value, scope).await?,
+                Some(value) => now(world, value, scope).await?,
                 None => Value::Undefined,
             };
             bind(world, scope, pattern, value).await.map_err(|stop| stop.at(|| scope.place(statement.at)))
@@ -371,8 +384,8 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             Ok(())
         }
         StmtKind::If { condition, then, otherwise } => {
-            let chosen = if evaluate(world, condition, scope).await?.is_true() { then } else { otherwise };
-            block(world, chosen, scope).await
+            let chosen = if now(world, condition, scope).await?.is_true() { then } else { otherwise };
+            if chosen.is_empty() { Ok(()) } else { block(world, chosen, scope).await }
         }
         StmtKind::ForEach { pattern, list, body } => {
             let list = evaluate(world, list, scope).await?;
@@ -394,17 +407,23 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             let mut scope = Rc::clone(scope);
             loop {
                 if let Some(condition) = condition
-                    && !evaluate(world, condition, &scope).await?.is_true()
+                    && !now(world, condition, &scope).await?.is_true()
                 {
                     return Ok(());
                 }
                 if !turn(world, body, &scope).await? {
                     return Ok(());
                 }
-                if *counts {
+                if !scope.take_turn() {
+                    return Err(Stop::Long);
+                }
+                // Without a closure or work that holds it, nobody can tell this turn's variables from the next one's.
+                if *counts && Rc::strong_count(&scope) > 1 {
                     scope = scope.next_turn();
                 }
-                if let Some(after) = after {
+                if let Some(after) = after
+                    && !counted(world, after, &scope)
+                {
                     evaluate(world, after, &scope).await?;
                 }
             }
@@ -1102,8 +1121,105 @@ fn meeting(scope: &Scope) -> Flow<Rc<Meeting>> {
     scope.get(MEETING).and_then(|value| value.as_host()).ok_or_else(|| Stop::error("nobody goes through this"))
 }
 
+/// The same as `evaluate`, without a future where none is needed.
+async fn now(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flow<Value> {
+    match quick(world, expr, scope) {
+        Some(value) => Ok(value),
+        None => evaluate(world, expr, scope).await,
+    }
+}
+
+/// What an expression is that only looks at variables, numbers, lists and bytes: loops over pixels are made of these.
+/// It changes nothing, so whoever gets no answer can evaluate the whole expression again.
+fn quick(world: &World, expr: &Expr, scope: &Scope) -> Option<Value> {
+    match &expr.kind {
+        ExprKind::Bool(value) => Some(Value::Bool(*value)),
+        ExprKind::Number(value) => Some(Value::Number(*value)),
+        ExprKind::Name(name) => variable(world, scope, name),
+        ExprKind::Member { object, key, optional: false } => {
+            let ExprKind::Name(name) = &object.kind else { return None };
+            let object = scope.get(name)?;
+            if let ExprKind::Text(key) = &key.kind {
+                return match &object {
+                    Value::List(list) if &**key == "length" => Some(list.borrow().len().into()),
+                    Value::Host(host) if &**key == "length" => match object.as_host::<Remote>() {
+                        Some(remote) => remote.at_hand(key, None),
+                        None => object.as_host::<Bytes>().and_then(|_| host.get(key)),
+                    },
+                    _ => None,
+                };
+            }
+            let index = builtins::index(&quick(world, key, scope)?)?;
+            match &object {
+                Value::List(list) => Some(list.borrow().get(index).cloned().unwrap_or_default()),
+                other => {
+                    if let Some(remote) = other.as_host::<Remote>() {
+                        return remote.at_hand("", Some(index));
+                    }
+                    let bytes = other.as_host::<Bytes>().filter(|bytes| !bytes.is_unread())?;
+                    Some(bytes.content().get(index).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
+                }
+            }
+        }
+        ExprKind::Unary(Unary::Not, value) => Some((!quick(world, value, scope)?.is_true()).into()),
+        ExprKind::Binary(operator, a, b) if is_plain(b) => {
+            let (Value::Number(a), Value::Number(b)) = (quick(world, a, scope)?, quick(world, b, scope)?) else { return None };
+            calculate(*operator, a, b)
+        }
+        ExprKind::Logical(operator, a, b) if is_plain(b) => {
+            let first = quick(world, a, scope)?;
+            let is_enough = match operator {
+                Logical::And => !first.is_true(),
+                Logical::Or => first.is_true(),
+                Logical::Default => !first.is_nothing(),
+            };
+            if is_enough { Some(first) } else { quick(world, b, scope) }
+        }
+        _ => None,
+    }
+}
+
+/// Whether it is worth looking at what stands before it.
+fn is_plain(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::Name(_)
+            | ExprKind::Member { .. }
+            | ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Logical(..)
+    )
+}
+
+fn calculate(operator: Binary, a: f64, b: f64) -> Option<Value> {
+    Some(match operator {
+        Binary::Add => (a + b).into(),
+        Binary::Subtract => (a - b).into(),
+        Binary::Multiply => (a * b).into(),
+        Binary::Divide => (a / b).into(),
+        Binary::Less => (a < b).into(),
+        Binary::LessOrEqual => (a <= b).into(),
+        Binary::Greater => (a > b).into(),
+        Binary::GreaterOrEqual => (a >= b).into(),
+        Binary::Equal => (a == b).into(),
+        Binary::NotEqual => (a != b).into(),
+        _ => return None,
+    })
+}
+
+/// Changes a number in a variable, as `i++` and `sum += list[i]` do, and answers whether that was all there was to do.
+fn counted(world: &World, expr: &Expr, scope: &Scope) -> bool {
+    let ExprKind::Update { target, operator, value, .. } = &expr.kind else { return false };
+    let ExprKind::Name(name) = &target.kind else { return false };
+    let Some(Value::Number(old)) = scope.get(name) else { return false };
+    let Some(Value::Number(more)) = quick(world, value, scope) else { return false };
+    calculate(*operator, old, more).is_some_and(|new| scope.assign(name, new))
+}
+
 async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flow<Value> {
-    let two = async |a, b| Flow::Ok((evaluate(world, a, scope).await?, evaluate(world, b, scope).await?));
+    let two = async |a, b| Flow::Ok((now(world, a, scope).await?, now(world, b, scope).await?));
     Ok(match &expr.kind {
         ExprKind::Undefined => Value::Undefined,
         ExprKind::Null => Value::Null,
@@ -1167,11 +1283,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             if is_super(object) {
                 return Err(Stop::gap("reading a member of `super`"));
             }
-            let object = evaluate(world, object, scope).await?;
+            let object = now(world, object, scope).await?;
             if *optional && object.is_nothing() {
                 return Err(Stop::Nothing);
             }
-            let key = evaluate(world, key, scope).await?;
+            let key = now(world, key, scope).await?;
             return match (&object, builtins::index(&key)) {
                 (Value::List(list), Some(index)) => Ok(list.borrow().get(index).cloned().unwrap_or_default()),
                 _ => member(world, &object, &key.to_key()).await,
@@ -1252,13 +1368,13 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             binary(*operator, &a, &b)?
         }
         ExprKind::Logical(operator, a, b) => {
-            let first = evaluate(world, a, scope).await?;
+            let first = now(world, a, scope).await?;
             let is_enough = match operator {
                 Logical::And => !first.is_true(),
                 Logical::Or => first.is_true(),
                 Logical::Default => !first.is_nothing(),
             };
-            if is_enough { first } else { evaluate(world, b, scope).await? }
+            if is_enough { first } else { now(world, b, scope).await? }
         }
         ExprKind::Conditional(parts) => {
             let [condition, then, otherwise] = &**parts;

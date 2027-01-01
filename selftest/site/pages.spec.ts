@@ -65,7 +65,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
     expect(home()).toContain('carry on from that step');
 
     expect((await build(none, 'teams')).exitCode).toBe(0);
-    expect(home()).toContain('teams-fix, light');
+    expect(home()).toContain('teams-run, light');
     expect(home()).not.toContain('Choose what to see');
 
     const { exitCode, stderr } = await build({ ...none, teams: true });

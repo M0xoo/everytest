@@ -182,10 +182,14 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
     }
 }
 
+fn refusal(refused: Refused) -> Answer {
+    json(refused.status, &Refusal { error: refused.message })
+}
+
 async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer {
     let answered = route(accounts, request).await;
     accounts.tell_now().await;
-    let mut answer = answered.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
+    let mut answer = answered.unwrap_or_else(refusal);
     // Addresses and answers have secrets in them.
     answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
     answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
@@ -303,6 +307,36 @@ async fn reading(
     }
 }
 
+/// What a key gets, or a job.
+async fn for_key(
+    accounts: &Arc<Accounts>,
+    key: KeyFor,
+    parts: &[&str],
+    request: Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    match (request.method().as_str(), parts) {
+        ("GET", ["key"]) => Ok(ok(&key)),
+        ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
+        ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
+        ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
+        ("PUT", ["runs", id, "pictures", name]) => Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+        ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
+        ("POST", ["runs", id, "shells"]) => {
+            let Start { command, .. } = body(request).await?;
+            Ok(lines(accounts.shell(&key, id, command).await?))
+        }
+        ("POST", ["runs", id, "shells", name]) => {
+            Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
+        }
+        (
+            "GET",
+            ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+        ) => reading(accounts, Reader::Project(Box::new(key)), parts, &request).await,
+        _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+    }
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
@@ -326,29 +360,22 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         if key.reads && method != Method::GET {
             return Err(Refused::forbidden("this key can only read"));
         }
-        return match (method.as_str(), parts.as_slice()) {
-            ("GET", ["key"]) => Ok(ok(&key)),
-            ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
-            ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
-            ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
-            ("PUT", ["runs", id, "pictures", name]) => {
-                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
-            }
-            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
-            ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
-            ("POST", ["runs", id, "shells"]) => {
-                let Start { command } = body(request).await?;
-                Ok(lines(accounts.shell(&key, id, command).await?))
-            }
-            ("POST", ["runs", id, "shells", name]) => {
-                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
-            }
-            (
-                "GET",
-                ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
-            ) => reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await,
-            _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+        if method != Method::GET {
+            return for_key(accounts, key, &parts, request).await;
+        }
+        let pace = accounts.pace(token).await?;
+        let answered = if pace.is_over() {
+            let (most, next) = (accounts.limits.requests, pace.next);
+            Err(Refused {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                message: format!("a key can read {most} times in a minute. Ask again in {next} seconds"),
+            })
+        } else {
+            for_key(accounts, key, &parts, request).await
         };
+        let mut answer = answered.unwrap_or_else(refusal);
+        pace.tell(answer.headers_mut());
+        return Ok(answer);
     }
     let me = accounts.who(token).await?;
     match (method.as_str(), parts.as_slice()) {

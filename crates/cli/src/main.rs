@@ -767,9 +767,8 @@ impl Sandbox {
         afar: Option<remote::Afar>,
         show: &(dyn Fn(Output) + Sync),
     ) -> Result<remote::Ending> {
-        let Some(sandbox::Machine { plugin, options: sandbox }) = self.machine else {
-            return remote::check_here(directory, options, self.given, show).await;
-        };
+        let machine = self.machine.unwrap_or_else(|| sandbox::Machine { plugin: remote::FOLDER.to_owned(), options: Map::new() });
+        let sandbox::Machine { plugin, options: sandbox } = machine;
         let asked = remote::Asked { plugin, options: sandbox, file: &self.file };
         remote::check_in(asked, directory, options, self.given, afar, show).await
     }
@@ -785,7 +784,7 @@ fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     if recipe.is_empty() {
         return Ok(None);
     }
-    options.ground = recipe.ground()?;
+    options.ground = recipe.ground();
     services::agree(&options.ground, &recipe.folder.join(sandbox::FILE))?;
     let given = recipe.secrets(&options.env)?;
     Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))

@@ -283,8 +283,9 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
 
   const { body } = await rosa.ask('GET', `/accounts/${rosa.account}/runs?limit=2`);
   expect(body).toMatchObject({ more: true, runs: [{ number: 4, branch: 'other', state: 'running' }, { number: 3 }] });
-  const rest = await rosa.ask('GET', `/accounts/${rosa.account}/runs?limit=2&before=${body.runs[1].started}`);
+  const rest = await rosa.ask('GET', `/accounts/${rosa.account}/runs?limit=2&before=${body.next}`);
   expect(rest.body).toMatchObject({ more: false, runs: [{ number: 2 }, { number: 1 }] });
+  expect(rest.body.next).toBeUndefined();
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
 });
 

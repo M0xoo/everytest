@@ -108,6 +108,10 @@ struct Shared {
     /// Requests that may have something in them of which nobody knows yet whether it is a secret.
     held: Mutex<Vec<Event>>,
     mask: Mutex<Mask>,
+    /// Whether tests stop before each step.
+    is_debugged: AtomicBool,
+    /// What somebody at the terminal enters there, once it was asked for.
+    answers: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
 impl Console {
@@ -227,6 +231,7 @@ impl Console {
         self.shared.is_watched.store(options.watch, Ordering::Relaxed);
         self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
         self.shared.is_pictured.store(options.watch || is_kept && options.pictures, Ordering::Relaxed);
+        self.shared.is_debugged.store(options.debug, Ordering::Relaxed);
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
@@ -363,6 +368,29 @@ impl Console {
 
     pub fn is_pictured(&self) -> bool {
         self.shared.is_pictured.load(Ordering::Relaxed)
+    }
+
+    pub fn is_debugged(&self) -> bool {
+        self.shared.is_debugged.load(Ordering::Relaxed)
+    }
+
+    /// Shows the line that is next and waits for somebody at the terminal. Answers whether the test goes on without stopping.
+    pub async fn pause(&self, file: &Path, line: u32) -> bool {
+        let mut answers = self.shared.answers.lock().await;
+        let answers = answers.get_or_insert_with(|| {
+            let (told, answers) = mpsc::unbounded_channel();
+            // Nothing can end this thread while it reads, so no runtime may wait for it.
+            std::thread::spawn(move || {
+                std::io::stdin().lines().map_while(std::io::Result::ok).try_for_each(|line| told.send(line))
+            });
+            answers
+        });
+        let code = std::fs::read_to_string(file).unwrap_or_default();
+        let code = code.lines().nth(line.saturating_sub(1) as usize).unwrap_or_default().trim();
+        let root = self.shared.run.lock().unwrap().as_ref().map(|(_, root)| root.clone()).unwrap_or_default();
+        let file = file.strip_prefix(&root).unwrap_or(file).display();
+        self.error_line(format_args!("\n  {file}:{line}\n  > {code}\n  Enter does this step, c goes on to the end of the test"));
+        answers.recv().await.is_none_or(|answer| answer.trim() == "c")
     }
 
     /// Tells whoever wants to know.

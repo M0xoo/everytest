@@ -284,7 +284,7 @@ describe('the details of the log', () => {
       if (!['get', 'route'].includes(given.name)) return;
       const { name, ...more } = given;
       const isHook = given.hookId !== given.testId;
-      fields[`${name}${isHook ? ' in a hook' : ''} ${given.ended ? 'after' : 'before'}`] = Object.fromEntries(Object.entries(more).map(([key, value]) => [key, key === 'hookId' ? String(value) : key === 'defaultCollapsedState' ? value : /Timestamp|viewport/.test(key) ? typeof value : kind(value)]));
+      fields[`${name}${isHook ? ' in a hook' : ''} ${given.ended ? 'after' : 'before'}`] = Object.fromEntries(Object.entries(more).sort().map(([key, value]) => [key, key === 'hookId' ? String(value) : key === 'defaultCollapsedState' ? value : /Timestamp|viewport/.test(key) ? typeof value : kind(value)]));
     };
     beforeEach(() => { fields = {}; show(PAGE); cy.on('log:added', keep); cy.on('log:changed', keep); cy.get('#f'); });
     it('of an entry', () => { cy.get('.p'); cy.intercept('/x'); cy.wait(50, { log: false }).then(() => Object.entries(fields).sort().forEach((one) => note(...one))); });

@@ -326,6 +326,11 @@ def main():
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
+        for name in names if options.platform == "ios" else []:
+            # Without this nearly nothing would be compared, and only after an hour.
+            first = run(name, options, folder, ["test_sessions.py::test_session[app]"])["test_session[app]"]
+            if first["ends"] != "passes":
+                raise SystemExit(f"{name} cannot install and start the app, so nothing is compared: {first['why']}")
         orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
         rounds = [{name: run(name, options, folder, options.tests) for name in order} for order in orders]
         swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests not in WITHOUT_EFFECTS], swallows=True)

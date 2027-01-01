@@ -18,6 +18,7 @@ use super::{
     steps,
 };
 use crate::{
+    output::Console,
     plugins::Plugins,
     worker::{Call, Doing, FromWorker, Inbox, Notice, Outbox, WorkerId},
 };
@@ -29,6 +30,7 @@ type Waiting = oneshot::Sender<(Answer, Vec<Phase>)>;
 pub struct Line {
     pub plugins: Arc<Plugins>,
     pub worker: WorkerId,
+    pub console: Console,
     pub inbox: Inbox,
     /// Where answers and events arrive, for whoever reads them to hand them to [`Line::answer`] and [`Line::tell`].
     pub outbox: Outbox,
@@ -64,7 +66,7 @@ impl Line {
         let params = Some(to_json(params)?);
         let call = Call { id, plugin: plugin.to_owned(), method, session, action: action.map(Into::into), params };
         let began = Instant::now();
-        self.plugins.call(self.worker, &self.outbox, call, None);
+        self.plugins.call(self.worker, &self.outbox, call, &self.console);
         let Ok((answer, phases)) = answer.await else { return Err(PluginError::closed("the run is over")) };
         steps::note_answer(world, method, began, phases);
         answer

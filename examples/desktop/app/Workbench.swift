@@ -42,6 +42,10 @@ final class Workbench: NSObject, NSApplicationDelegate {
         field.placeholderString = "Copy from here"
         let other = NSTextField(string: "")
         other.placeholderString = "Paste here"
+        let (customer, password) = (NSTextField(string: ""), NSSecureTextField(string: ""))
+        customer.placeholderString = "Customer"
+        password.placeholderString = "Password"
+        [customer, password].forEach { $0.isEnabled = false }
         let web = WKWebView()
         web.loadHTMLString(page, baseURL: nil)
         let (table, tree) = (shelf.view(), folders.view())
@@ -59,7 +63,7 @@ final class Workbench: NSObject, NSApplicationDelegate {
                 button("Ask", #selector(ask)), button("Warn", #selector(warn)), button("New window", #selector(newWindow)),
                 button("Open…", #selector(open)), button("Save…", #selector(save)),
             ]),
-            status, NSStackView(views: [field, other]), table, tree, source, target, web,
+            status, NSStackView(views: [field, other, customer, password]), table, tree, source, target, web,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading

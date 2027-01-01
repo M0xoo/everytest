@@ -95,6 +95,14 @@ test('does all that a server needs', async ({ rack, terminal }) => {
   expect(exitCode, stdout + stderr).toBe(0);
 });
 
+test('a server whose name begins with a dash gets a computer too', async ({ rack }) => {
+  const server = rack.begin(['one']);
+  expect(await server.call('start', run('a', { owner: '-server' }))).toEqual({ is_on: true });
+  expect(await server.call('list', { owner: '-server' })).toEqual(['a']);
+  await server.call('stop', { owner: '-server', name: 'a' });
+  expect(await server.call('list', { owner: '-server' })).toEqual([]);
+});
+
 test('a run finds nothing of the one before, and nothing of it goes on', async ({ rack }) => {
   const server = rack.begin(['one']);
   expect(await server.call('start', run('first'))).toEqual({ is_on: true });
@@ -202,7 +210,16 @@ test('adds up', () => expect(1 + 1).toBe(3));
     await terminal.exec(['git', 'init', '-q'], { cwd: project });
     const env = { ...rack.env, HOME: info.outputPath('home'), EVERYTEST_SERVER: address, EVERYTEST_KEY: server.key };
     mkdirSync(env.HOME);
-    const { stdout, stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: project, env });
+    // Somebody else has both of them at first.
+    const other = rack.begin();
+    for (const name of ['a', 'b']) expect(await other.call('start', run(name))).toEqual({ is_on: true });
+    const checked = terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: project, env });
+    await expect.poll(async () => (await server.ask('GET', '/accounts/acme/runs')).body.runs).toMatchObject([{ state: 'running' }]);
+    // A run says what it waits for after 3 quiet seconds.
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    for (const name of ['a', 'b']) await other.call('stop', { owner: 'server', name });
+    const { stdout, stderr, exitCode } = await checked;
+    expect(stdout + stderr).toContain('other runs have one and two');
     expect(stdout, stderr).toMatch(/at \S+\/(one|two)\/my home\/everytest-run/);
     expect(stdout).toContain('1 failed');
     expect(exitCode).toBe(1);

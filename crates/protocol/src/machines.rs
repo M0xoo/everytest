@@ -82,7 +82,7 @@ pub struct Wants {
     pub labels: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Started {
     /// Whether it can be used. If not, the server asks again a moment later.
     pub is_on: bool,

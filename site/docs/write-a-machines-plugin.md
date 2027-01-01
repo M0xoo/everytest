@@ -3,7 +3,7 @@ title: Write a plugin for machines
 description: Let a server of EveryTest start machines for its runs in a place of your own, such as your cloud or a rack in the office.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 With `everytest check --on everytest`, tests run on a machine that your [server](/docs/server/) starts for them and stops afterwards. The server decides who gets one, for how long, and in which order. Your plugin starts and stops them, and is the way to each.
 
@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-machines.mjs folder=check
 
 The first command writes one in JavaScript that pretends: each of its machines is a file in a folder, and what runs on it runs on your computer. The second one checks that it does all that a server needs, and names what is wrong. It starts two machines for that, says first what they cost at most, and stops them at the end. Options come after the plugin, as `name=value`.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

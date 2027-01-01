@@ -50,6 +50,7 @@ pub const METHODS: &[&str] = &[
     "charCodeAt",
     "clear",
     "clz32",
+    "compare",
     "concat",
     "cos",
     "delete",
@@ -66,6 +67,7 @@ pub const METHODS: &[&str] = &[
     "find",
     "findIndex",
     "findLast",
+    "findLastIndex",
     "flat",
     "flatMap",
     "floor",
@@ -145,6 +147,7 @@ pub const METHODS: &[&str] = &[
     "resolve",
     "reverse",
     "round",
+    "search",
     "set",
     "setDate",
     "setFullYear",
@@ -373,6 +376,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
             }
             Value::Undefined
         }
+        (Value::Host(host), _) if let Some(value) = host.get(name) => value,
         (Value::Function(closure), "name") if let Some(name) = &closure.function.name => Value::Text(Arc::clone(name)),
         (Value::Native(native), name) if native.members.contains_key(name) => native.members[name].clone(),
         // Names of its own that a test gives to one of these are kept above, and all else is not there in JavaScript.
@@ -997,6 +1001,11 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
                 from.map(|from| regex.compiled().find_from(text, from).map(|found| matched(&found, text)).collect::<Vec<_>>());
             Cursor::over(found.unwrap_or_default())
         }
+        "search" => {
+            let Value::Regex(regex) = &first else { return Err(Stop::gap("search() without a regular expression")) };
+            only_loose(regex, text)?;
+            regex.compiled().find(text).map_or(Value::Number(-1.0), |found| units(&text[..found.start()]).into())
+        }
         "replaceAll" if matches!(&first, Value::Regex(regex) if !regex.is_global()) => {
             return Err(Stop::type_error("replaceAll must be called with a global RegExp"));
         }
@@ -1137,8 +1146,20 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
     let first = argument(arguments, 0);
     let length = list.borrow().len();
     let given = list.borrow().clone();
-    if matches!(name, "every" | "filter" | "find" | "findIndex" | "findLast" | "flatMap" | "forEach" | "map" | "reduce" | "some")
-        && !may_be_called(&first)
+    if matches!(
+        name,
+        "every"
+            | "filter"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "flatMap"
+            | "forEach"
+            | "map"
+            | "reduce"
+            | "some"
+    ) && !may_be_called(&first)
     {
         return Err(Stop::type_error(format!("{} is not a function", first.show())));
     }
@@ -1149,6 +1170,7 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
         "find",
         "findIndex",
         "findLast",
+        "findLastIndex",
         "includes",
         "join",
         "keys",
@@ -1304,14 +1326,14 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
                 _ => found.is_none().into(),
             }
         }
-        "findLast" => {
+        "findLast" | "findLastIndex" => {
             for index in (0..length).rev() {
                 let item = now(index).unwrap_or_default();
                 if ask(index, &item).await?.is_true() {
-                    return Ok(Some(item));
+                    return Ok(Some(if name == "findLast" { item } else { index.into() }));
                 }
             }
-            Value::Undefined
+            if name == "findLast" { Value::Undefined } else { Value::Number(-1.0) }
         }
         "reduce" => {
             let mut items = (0..length).filter_map(|index| now(index).map(|item| (index, item)));
@@ -1890,7 +1912,7 @@ fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_firs
                 if object.has_accessors() || object.has("toJSON") {
                     return Err(Stop::gap("the JSON of an object with accessors or toJSON()"));
                 }
-                let mut made = Fields::new();
+                let mut made = Fields::default();
                 for (name, _) in object.shown() {
                     let kept = part(&value, Arc::clone(&name)).await?;
                     if !matches!(kept, Value::Undefined) {
@@ -2131,7 +2153,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         (
             "fromEntries",
             Value::pure("fromEntries", |arguments| {
-                let mut fields = Fields::new();
+                let mut fields = Fields::default();
                 for pair in iterate(&argument(arguments, 0))? {
                     if let Value::Text(_) = pair {
                         return Err(Stop::type_error(format!("Iterator value {} is not an entry object", pair.show())));
@@ -2243,14 +2265,13 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             "parse",
             Value::native("parse", |world, arguments| async move {
                 let text = to_text(&argument(&arguments, 0));
-                let parsed = serde_json::from_str(&text).map_err(|error| {
+                let value = Value::read(text.as_bytes()).map_err(|error| {
                     let message = error.to_string();
                     if ["recursion", "surrogate", "escape", "out of range"].iter().any(|why| message.contains(why)) {
                         return Stop::gap(format_args!("this JSON ({message})"));
                     }
                     Stop::named("SyntaxError", format!("invalid JSON: {message}"))
                 })?;
-                let value = Value::from_json(&parsed);
                 let change = argument(&arguments, 1);
                 if !change.is_function() {
                     return Ok(value);

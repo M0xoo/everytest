@@ -453,10 +453,10 @@ class Flow {
           tries++;
         }
       }
-      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
       if (this.platform === "web") await this.swipe({ direction: towards, waitToSettleTimeoutMs });
       else await this.app.drag({ from: CENTER, to: EDGES[towards], duration: duration + this.longer });
       await this.settle({ waitToSettleTimeoutMs });
+      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
     }
   }
 

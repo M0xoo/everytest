@@ -34,8 +34,8 @@ use crate::{
     run::{Again, Busy, Late},
     runtime,
     worker::{
-        Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestResult, Unloaded,
-        is_unanswered,
+        Config, Failure, LoadError, Location, PageView, Project, Status, Step, SubjectView, Test, TestIndex, TestResult,
+        Unloaded, is_unanswered,
     },
 };
 
@@ -65,6 +65,8 @@ pub struct Report<'a> {
     color: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
+    /// Where the entry of a test is, by its project, its file and its place there.
+    places: HashMap<(usize, &'a Path, TestIndex), usize>,
     /// How many tests are over.
     done: usize,
     /// How many tests may run at once.
@@ -306,6 +308,8 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
+        let place = |(at, test): (usize, &'a Test)| ((test.project, test.file.as_path(), test.index), at);
+        let places = tests.iter().enumerate().map(place).collect();
         Self {
             config,
             reporters,
@@ -314,6 +318,7 @@ impl<'a> Report<'a> {
             color,
             began: SystemTime::now(),
             entries,
+            places,
             done: 0,
             workers: 1,
             again: Again::default(),
@@ -352,9 +357,7 @@ impl<'a> Report<'a> {
 
     /// Adds how a test went. `is_over` says that it is not tried again.
     pub fn record(&mut self, project: usize, file: &Path, run: Run, is_over: bool) {
-        let is_it =
-            |entry: &Entry| entry.test.project == project && entry.test.index == run.result.index && entry.test.file == file;
-        let Some(position) = self.entries.iter().position(is_it) else { return };
+        let Some(&position) = self.places.get(&(project, file, run.result.index)) else { return };
         let duration = run.result.duration;
         let status = run.result.status;
         if self.is_told {

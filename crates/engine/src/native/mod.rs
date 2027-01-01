@@ -74,7 +74,7 @@ use std::{
 };
 
 use everytest_language::Expr;
-use everytest_protocol::mask::Mask;
+use everytest_protocol::mask::{Mask, names_a_secret};
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -145,7 +145,8 @@ impl World {
         let mut mask = Mask::default();
         if let Value::Object(environment) = &self.environment {
             let fields = environment.fields.borrow();
-            let texts: Vec<_> = fields.iter().map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
+            let secrets = fields.iter().filter(|(name, _)| names_a_secret(name));
+            let texts: Vec<_> = secrets.map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
             mask.read_env(texts.iter().map(|(name, value)| (name, value)));
         }
         let mut shown = title.to_owned();

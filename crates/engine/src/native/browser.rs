@@ -1170,7 +1170,7 @@ pub async fn slow_down(world: &World, kind: &str, method: &str) {
 pub fn options(value: Option<&Value>) -> Fields {
     match value {
         Some(Value::Object(object)) => object.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     }
 }
 
@@ -2160,7 +2160,7 @@ impl Host for Locator {
                 }
                 "page" => Value::Host(Rc::clone(&self.page) as _),
                 "all" => {
-                    let count = self.read(&world, "count", &Fields::new(), none()).await?;
+                    let count = self.read(&world, "count", &Fields::default(), none()).await?;
                     let count = super::builtins::index(&count).unwrap_or(0);
                     let each = |index| self.narrowed(json!({ "kind": "nth", "index": index }), &format!("nth({index})"));
                     Value::list((0..count).map(each).collect::<Flow<Vec<_>>>()?)
@@ -2279,7 +2279,7 @@ impl Host for Locator {
                 "getAttribute" => self.read(&world, &method, &second, params([("name", first.to_text().into())])).await?,
                 name if PROPERTIES.iter().any(|(method, _)| *method == name) => {
                     // These answer at once, whatever limit they are given.
-                    let given = if matches!(name, "isVisible" | "isHidden") { Fields::new() } else { own };
+                    let given = if matches!(name, "isVisible" | "isHidden") { Fields::default() } else { own };
                     self.read(&world, name, &given, none()).await?
                 }
                 "screenshot" => {

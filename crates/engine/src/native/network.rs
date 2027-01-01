@@ -16,6 +16,7 @@ use url::Url;
 
 use super::{
     World,
+    bridge::read,
     browser::Page,
     events::Blame,
     frames::Frame,
@@ -753,7 +754,9 @@ impl Route {
             implied = Some(type_of(&path));
             fs::read(&path).map_err(|error| Stop::error(format!("route.fulfill(): {}: {error}", path.display())))?
         } else if let Value::Undefined = body {
-            ask("body").await?.as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default()
+            let body = ask("body").await?;
+            read(world, std::slice::from_ref(&body)).await?;
+            body.as_host::<Bytes>().map(|bytes| bytes.content().clone()).unwrap_or_default()
         } else {
             content_of(&body)
         };

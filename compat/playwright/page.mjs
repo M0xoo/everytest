@@ -251,7 +251,7 @@ class FileChooser {
 }
 
 function thrownError({ exceptionDetails: { exception, text } }) {
-  const description = exception?.description ?? (exception && 'value' in exception ? String(exception.value) : text);
+  const description = exception?.description ?? (exception && 'value' in exception ? String(exception.value) : text.replace(/^Uncaught /, ''));
   const [, name, message] = /^(\w*Error): ([^]*?)(?=\n\s+at |$)/.exec(description) ?? [null, 'Error', description];
   return Object.assign(new Error(message), { name, stack: description });
 }

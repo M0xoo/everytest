@@ -14,6 +14,9 @@ enum Told {
         "text": "", "side": "", "link": "", "keyboard": false, "was dark": false,
     ]
 
+    /// When a finger last let go, or the page last moved.
+    static var rested: Date?
+
     static func tell(_ name: String, _ value: Any) {
         state[name] = value
         try? JSONSerialization.data(withJSONObject: state).write(to: path, options: .atomic)
@@ -56,9 +59,12 @@ final class Watched: UIWindow {
         guard let touch = event.allTouches?.first else { return }
         let at = (touch.timestamp * 1000).rounded()
         switch touch.phase {
-        case .began: (began, moves) = (at, [])
+        case .began:
+            (began, moves) = (at, [])
+            Told.tell("waited", Told.rested.map { Date().timeIntervalSince($0) > 24 } ?? false)
         case .moved: moves.append((at, touch.location(in: nil).y))
         case .ended:
+            Told.rested = Date()
             guard let first = moves.first, let last = moves.last else { return }
             Told.tell("finger", ["rests": first.at - began, "moves": last.at - first.at, "stays": at - last.at])
             Told.tell("finger ends", Int(last.y))
@@ -170,6 +176,20 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        let ticks = UserDefaults.standard.bool(forKey: "ticks")
+        if ticks || UserDefaults.standard.bool(forKey: "flashes") {
+            let clock = UILabel(frame: CGRect(x: 200, y: 70, width: 150, height: 24))
+            var ticked = 0
+            // While the page is moved as well.
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [unowned self] _ in
+                ticked += 1
+                if ticks { clock.text = "Tick \(ticked)" }
+                view.bringSubviewToFront(clock)
+                view.backgroundColor = UIColor(hue: (CGFloat(ticked) * 0.137).truncatingRemainder(dividingBy: 1), saturation: 0.5, brightness: 1, alpha: 1)
+            }
+            view.addSubview(clock)
+            RunLoop.main.add(timer, forMode: .common)
+        }
         // A change that comes while the app starts is none for the page.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] timer in
             guard traitCollection.userInterfaceStyle == .dark else { return }
@@ -252,6 +272,7 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     }
 
     func scrollViewDidScroll(_ page: UIScrollView) {
+        Told.rested = Date()
         Told.tell("scrolled", Int((page.contentOffset.y + page.adjustedContentInset.top).rounded()))
     }
 

@@ -530,13 +530,15 @@ test('a machine costs until it is given back, and its account only until the tes
   expect(kept(server, 'minutes/')[0].seconds).toBeLessThan(5);
 });
 
-test('a machine that needs a while to start is asked for again, and is one', async ({ limited, person, request }) => {
+test('a machine that needs a while to start is soon asked for again, and is one', async ({ limited, person, request }) => {
   const server = await limited('minutes: 5', ', slow: true');
   const rosa = await enter(server, person, request, 'rosa');
   const run = await Run.begin(server, await keyFor(rosa, 'rosa'), 'a');
-  const isOn = () => Object.values<any>(kept(server, 'spent/')[0].going)[0]?.is_on;
-  expect(isOn()).toBe(false);
-  await expect.poll(isOn, { timeout: 15_000 }).toBe(true);
+  const since = Date.now();
+  const isOn = async () => (await send(server, run.key, `/runs/${run.id}/reach`)).body.is_on;
+  await expect.poll(isOn, { timeout: 15_000, intervals: [50] }).toBe(true);
+  // Its run waits for it.
+  expect(Date.now() - since).toBeLessThan(1500);
   expect(starts(server)).toHaveLength(1);
   await run.finish();
 });
@@ -593,6 +595,32 @@ test('a run that is deleted still counts for its project and its key', async ({ 
   await expect.poll(() => log(server)).toContain(`stop ${run.id}-1`);
   await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1, by: [{ projects: { shop: 1 } }] });
   await (await Run.begin(server, key, 'b')).is('refused', 'this key has used 1 of 1 minutes');
+});
+
+test('a key reads so often in a minute, and hears how often it still can', async ({ limited, person, request }) => {
+  const server = await limited('requests: 3');
+  const rosa = await enter(server, person, request, 'rosa');
+  const [key, other] = [await keyFor(rosa, 'rosa'), await keyFor(rosa, 'rosa')];
+  const ask = async (by: string, path = '/accounts/rosa/runs') => {
+    const answer = await fetch(`${server.address}/v1${path}`, { headers: { authorization: `Bearer ${by}` } });
+    const said = (name: string) => answer.headers.get(name);
+    return { status: answer.status, left: said('ratelimit-remaining'), next: said('ratelimit-reset'), later: said('retry-after'), body: (await answer.json()) as any };
+  };
+  // All of it has to be in the same minute.
+  await expect.poll(() => new Date().getUTCSeconds(), { timeout: 30_000 }).toBeLessThan(40);
+  expect(await ask(key)).toMatchObject({ status: 200, left: '2', later: null });
+  // Nobody gets more by asking at the same time. What is not there counts too.
+  const many = await Promise.all(Array.from({ length: 5 }, () => ask(key, '/runs/r_none')));
+  expect(many.map(({ status }) => status).sort()).toEqual([404, 404, 429, 429, 429]);
+  expect(many.filter(({ status }) => status === 404).map(({ left }) => left).sort()).toEqual(['0', '1']);
+  const over = await ask(key);
+  expect(over).toMatchObject({ status: 429, left: '0', later: over.next, body: { error: expect.stringContaining('3 times in a minute') } });
+
+  // What tests tell is never held up.
+  for (const id of ['a', 'b', 'c', 'd']) expect((await send(server, key, '/runs', JSON.stringify({ id }))).status).toBe(200);
+  expect(await ask(other)).toMatchObject({ status: 200, left: '2' });
+  const { status, body } = await rosa.ask('GET', '/accounts/rosa/runs');
+  expect([status, body.runs.length]).toEqual([200, 4]);
 });
 
 test('whoever plays the clock does not make the server ask for its machines each time', async () => {

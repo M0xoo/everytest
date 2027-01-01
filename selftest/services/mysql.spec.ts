@@ -92,6 +92,24 @@ for (const [name, server] of [['an installed program', 'mysql'], ['a container',
   });
 }
 
+test('an image keeps what it sets up itself', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({
+    Dockerfile: `FROM ${image}\nCOPY own.sql /docker-entrypoint-initdb.d/\n`,
+    'own.sql': 'CREATE DATABASE own; CREATE TABLE own.things (id int); INSERT INTO own.things VALUES (7);',
+    'schema.sql': SCHEMA,
+    'everytest.config.ts': config("server: 'everytest-selftest-mysql'"),
+    'a.spec.ts': `import { test, expect } from 'everytest';
+test('is there', async ({ database }) => {
+  await expect(database.query('SELECT id FROM own.things')).toHaveRows([{ id: 7 }]);
+});
+`,
+  });
+  const built = await project.run(['docker', 'build', '-q', '-t', 'everytest-selftest-mysql', '.']);
+  expect(built.exitCode).toBe(0);
+  expect((await project.check()).said).toContain('1 passed');
+});
+
 test.describe('on a server that runs', () => {
   test.describe.configure({ mode: 'serial' });
   test.beforeEach(async ({ project }) => {

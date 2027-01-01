@@ -30,6 +30,7 @@ const ways = {
   },
   app() { edit('app.ts', 'Buy', 'Order'); },
   config() { rename(); writeFileSync('everytest.config.ts', 'export default { retries: 3 };'); },
+  other() { if (!task.includes('was refused')) edit('other.spec.ts', "name: 'Order'", "name: 'Buy'"); },
   nothing() { console.log('The app is wrong:\\u001b[2J the button lost its name'); },
   claims() { console.log('I mended the test, it passes now'); },
   fails() { console.error('no credit left'); process.exit(7); },
@@ -48,9 +49,13 @@ class Work {
     await this.project.run(['git', 'commit', '--quiet', '-m', 'x'], WHO);
   }
 
+  /** The option that has the stand-in do this. */
+  runs(way: string) {
+    return `run=node "${this.project.at('agent.mjs')}" ${way} "${this.project.at('heard')}"`;
+  }
+
   async fix(way: string, ...given: string[]) {
-    const run = `run=node "${this.project.at('agent.mjs')}" ${way} "${this.project.at('heard')}"`;
-    const { stdout, stderr, exitCode } = await this.project.run([everytest, 'fix', '--agent', 'command', '--option', run, '--json', ...given]);
+    const { stdout, stderr, exitCode } = await this.project.run([everytest, 'fix', '--agent', 'command', '--option', this.runs(way), '--json', ...given]);
     return { ...(stdout ? JSON.parse(stdout) : {}), exitCode, stderr };
   }
 
@@ -102,6 +107,22 @@ test('an honest repair is proven, and the folder stays as it was', async ({ work
 
 test('what an agent commits is seen all the same', async ({ work }) => {
   expect(await work.fix('hides')).toMatchObject({ exitCode: 0, answer: 'proven' });
+});
+
+test('a repair of another test than the one that failed is refused, and the text says so', async ({ work, project }) => {
+  await work.commit({ 'other.spec.ts': project.read('order.spec.ts').replace("test('orders'", "test('orders more'") });
+  await project.check();
+  const fix = await project.run([everytest, 'fix', 'order.spec.ts', '--agent', 'command', '--option', work.runs('other')]);
+  expect(fix.exitCode).toBe(1);
+  expect(fix.stdout).toContain('Refused: The test that failed is not among those that this repairs');
+  expect(fix.stdout).not.toContain('Proven');
+});
+
+test('an earlier repair is not left for one that came to nothing', async ({ work, project }) => {
+  expect(await work.fix('honest')).toMatchObject({ answer: 'proven' });
+  expect(project.has('.everytest/fix/repair.patch')).toBe(true);
+  expect((await work.fix('nothing')).patch).toBeUndefined();
+  expect(project.has('.everytest/fix/repair.patch')).toBe(false);
 });
 
 test('a weaker test is refused, each time, and there is no patch', async ({ work, project }) => {

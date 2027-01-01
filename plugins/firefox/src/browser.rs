@@ -66,7 +66,9 @@ const PREFERENCES: &[(&str, &str)] = &[
 ];
 
 /// Has the first document of a window that a page opened wait until we know the window and have set it up.
+/// The menu of the right mouse button stays away: nobody closes it, and it would take the clicks that are for the page.
 pub const HOLD: &str = "() => {
+    ChromeUtils.unregisterWindowActor('ContextMenu');
     const ready = new Set();
     const isReady = (page) => page.isDiscarded || ready.has(String(page.browserId));
     const observe = (subject, topic, id) => {

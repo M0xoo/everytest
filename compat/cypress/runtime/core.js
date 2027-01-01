@@ -215,18 +215,14 @@ const assertionsBehind = (list, at) => {
   return next === list.length && list.behind ? [...found, ...list.behind()] : found;
 };
 
-/** Whether the last thing said is that there should be none. */
-const saysGone = (assertions) => /^not(\.\w+)*\.exist$/.test(assertions.at(-1)?.args[0]);
-
 /** Runs the assertions on `subject`, and answers what the last one gave. */
 const hold = (assertions, subject, command) => {
   for (const assertion of assertions) {
     assertion.before = command;
-    command.holds = assertion;
+    command.holds = { assertion, subject };
     subject = assertion.definition.check(assertion, subject);
   }
-  // What should not be there and is not goes on as `null`.
-  return saysGone(assertions) && isJQuery(subject) && !subject.length ? null : subject;
+  return subject;
 };
 
 /** Whether the test itself says something about how many there are, or whether there is one. */
@@ -264,7 +260,8 @@ const runQuery = async (command, list, at) => {
       try {
         return [hold(assertions, base, command)];
       } catch (error) {
-        if (!mayBeNothing || !asksForExistence([command.holds])) checkExistence(command, base, chain);
+        const { assertion, subject } = command.holds ?? {};
+        if (!mayBeNothing || subject === null || !asksForExistence([assertion])) checkExistence(command, base, chain);
         throw error;
       }
     },

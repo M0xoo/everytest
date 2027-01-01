@@ -1,7 +1,8 @@
 // What plugins hear about each command: `log:added` and `log:changed`.
 
-const FIELDS = ['name', 'displayName', 'message', 'type', 'event', 'instrument', 'alias', 'aliasType', 'referencesAlias', 'ended', 'state', 'visible', 'numElements', 'groupLevel', 'group', 'selector'];
-const shape = (given) => Object.fromEntries(FIELDS.filter((name) => given[name] !== undefined).map((name) => [name, typeof given[name] === 'function' ? 'function' : given[name]]));
+const FIELDS = ['command', 'displayName', 'text', 'type', 'event', 'instrument', 'alias', 'aliasType', 'referencesAlias', 'ended', 'state', 'visible', 'numElements', 'groupLevel', 'group', 'selector'];
+// What has a name and a message is taken for an error by `note`.
+const shape = ({ name: command, message: text, ...given }) => Object.fromEntries(Object.entries({ command, text, ...given }).filter(([name, value]) => FIELDS.includes(name) && value !== undefined).map(([name, value]) => [name, typeof value === 'function' ? 'function' : value]));
 /** Everything said while a test runs, each entry with how it began and how it ended. */
 const listen = () => {
   const entries = new Map();
@@ -90,11 +91,11 @@ describe('the log', () => {
     cy.get('#s').select('y');
     cy.get('#s').select(['x'], { force: true });
     cy.get('#i').focus().blur();
-    cy.get('#f').submit();
     cy.get('#a').trigger('mouseover');
     cy.get('#a').scrollIntoView();
     cy.scrollTo(0, 0, { ensureScrollable: false });
     cy.get('#i').selectFile({ contents: Cypress.Buffer.from('x'), fileName: 'x.txt' }, { force: true, action: 'drag-drop' });
+    cy.get('#f').submit();
   });
   says('assertions', () => {
     cy.get('#a').should('exist');

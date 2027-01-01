@@ -113,6 +113,8 @@ pub struct Remote {
     /// How often the helper told of it. It is kept there until all of them are taken back.
     received: Cell<u64>,
     part: RefCell<Option<Part>>,
+    /// What `Number(…)` makes of it, if that never changes.
+    number: Cell<Option<f64>>,
 }
 
 /// Some numbers of an array, as they are in one turn of the helper.
@@ -512,6 +514,7 @@ impl Helper {
             is_error: false,
             is_pending: false,
             part: RefCell::default(),
+            number: Cell::default(),
         }));
         self.buffers.borrow_mut().insert(id, Rc::downgrade(buffer));
     }
@@ -561,6 +564,7 @@ impl Helper {
             is_error: holds("error"),
             is_pending: holds("thenable"),
             part: RefCell::default(),
+            number: Cell::new(packed.get("number").and_then(Json::as_f64)),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
         Ok(Value::Host(remote))
@@ -739,6 +743,7 @@ impl Remote {
     }
 
     pub async fn set(&self, world: &Rc<World>, name: &str, value: &Value) -> Flow<()> {
+        self.number.set(None);
         let helper = self.helper()?;
         let value = helper.pack(value)?;
         helper.ask(world, "set", json!({ "id": self.id, "name": name, "value": value })).await.map(drop)
@@ -816,7 +821,10 @@ pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
 /// The number that a value stands for, as `Number(…)` makes it.
 pub async fn number(world: &Rc<World>, value: &Value) -> Flow<f64> {
     match value.as_host::<Remote>() {
-        Some(remote) => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        Some(remote) => match remote.number.get() {
+            Some(number) => Ok(number),
+            None => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        },
         None => Ok(super::builtins::to_number(value)),
     }
 }

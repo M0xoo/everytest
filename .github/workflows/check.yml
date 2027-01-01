@@ -185,6 +185,7 @@ jobs:
           path: |
             ${{ runner.temp }}/cypress.json
             ${{ runner.temp }}/everytest.*
+            ${{ runner.temp }}/line-*.txt
             ${{ runner.temp }}/planted.*
             ${{ runner.temp }}/unopened-*
             ${{ runner.temp }}/differences.json

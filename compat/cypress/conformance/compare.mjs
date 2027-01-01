@@ -1,14 +1,15 @@
 // Runs this suite with Cypress and with EveryTest, and prints every test that ends or sees something differently.
 // usage: node compare.mjs <everytest binary>   (with Cypress installed here)
+// PART=tests leaves out the projects with component tests, PART=components all others.
 // What is different and has a reason is in known.json: for all versions, or by version, or only sometimes.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { PROJECTS } from './components.mjs';
+import { PROJECTS as COMPONENTS } from './components.mjs';
 import { lines } from './options/lines.mjs';
 import { serve } from './server.mjs';
-import { begin, seenIn } from './witness.mjs';
+import { begin, forget, seenIn } from './witness.mjs';
 
 const directory = import.meta.dirname;
 const IS_WINDOWS = process.platform === 'win32';
@@ -16,6 +17,9 @@ const [binary] = process.argv.slice(2);
 if (!binary) throw new Error('usage: node compare.mjs <everytest binary>');
 const output = process.env.OUTPUT ?? tmpdir();
 const cache = join(output, 'cache');
+const [HAS_TESTS, HAS_COMPONENTS] = ['components', 'tests'].map((other) => process.env.PART !== other);
+const PROJECTS = HAS_COMPONENTS ? COMPONENTS : [];
+const NOTHING = { tests: new Map(), seen: [], effects: {}, told: [] };
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
 // Cypress says "pending" for a test that is marked, and "skipped" for one that a failed hook left out.
@@ -48,11 +52,12 @@ function cypress(tries = 3) {
 const FILES = globSync('cypress/e2e/*.cy.*', { cwd: directory }).sort();
 /** Runs all files at once. When that does not come to an end, each file on its own, so that one does not hide the others. */
 async function everytest() {
-  const all = await check('everytest', [], 300);
-  const local = await check('files', [], 90, join(directory, 'files'));
+  const all = HAS_TESTS ? await check('everytest', [], 300) : NOTHING;
+  const local = HAS_TESTS ? await check('files', [], 90, join(directory, 'files')) : NOTHING;
   if (!local) unfinished.push('the project without a server');
   const others = [local];
-  for (const [index, words] of lines(theirs.version).entries()) {
+  forget();
+  for (const [index, words] of HAS_TESTS ? lines(theirs.version).entries() : []) {
     const line = `line ${index + 1}, `;
     const one = await check(`line-${index + 1}`, words, 60);
     if (!one) unfinished.push(`line ${index + 1} of the options`);
@@ -169,7 +174,7 @@ const PAGES = ['cypress/e2e/queries.cy.js', 'cypress/e2e/queue.cy.js'];
 const [opens] = globSync('everytest/runtime-*/cypress/browser.mjs', { cwd: cache }).map((path) => join(cache, path));
 const opening = readFileSync(opens, 'utf8');
 const unopened = [];
-for (const [what, turn] of [['read', 1], ['run', 2]]) {
+for (const [what, turn] of HAS_TESTS ? [['read', 1], ['run', 2]] : []) {
   const count = join(output, `opened-${what}`);
   writeFileSync(count, '');
   const asks = "await this.send('Browser.getVersion')";
@@ -185,7 +190,7 @@ for (const [what, turn] of [['read', 1], ['run', 2]]) {
 writeFileSync(opens, opening);
 
 plant();
-const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
+const idle = (HAS_TESTS && (await check('planted', ['cypress/e2e/effects.cy.js'], 180))) || { tests: new Map(), seen: [], effects: {} };
 for (const { name, folder, config, effects: file } of PROJECTS.filter(({ effects }) => effects)) {
   const one = await check(`planted-${name}`, [...asComponents(config), file], 60, join(directory, folder));
   for (const [test, end] of one?.tests ?? []) idle.tests.set(`${name}: ${test}`, end);
@@ -204,7 +209,7 @@ const settled = (value) =>
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
 
 const major = theirs.version.split('.')[0];
-const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([, why]) => why));
+const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([name, why]) => why && (COMPONENTS.some((one) => name.startsWith(`${one.name}: `)) ? HAS_COMPONENTS : HAS_TESTS)));
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);

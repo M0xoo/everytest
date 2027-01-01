@@ -29,7 +29,7 @@ use rmcp::{
     transport::stdio,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::{
     sync::{Mutex, mpsc},
     task,
@@ -444,15 +444,18 @@ impl Server {
             let next = self.next(live.take(), &asked)?;
             let source = source(&next, &asked.code);
             *live = Some(next.clone());
+            let mut overrides = json!({
+                "quiet": false,
+                "reporter": [["list"]],
+                "use": { "actionTimeout": 5000, "screenshot": "off", "trace": "off", "video": "off" },
+            });
+            if next.component {
+                overrides["cypress"] = json!({ "component": true });
+            }
             let options = Options {
                 filters: vec![Filter { file: next.file.to_string_lossy().into_owned(), line: None }],
                 projects: next.project.iter().cloned().collect(),
-                overrides: json!({
-                    "quiet": false,
-                    "reporter": [["list"]],
-                    "use": { "actionTimeout": 5000, "screenshot": "off", "trace": "off", "video": "off" },
-                    "cypress": if next.component { json!({ "component": true }) } else { Value::Null },
-                }),
+                overrides,
                 keep_after: Some(0),
                 live: Some(next.file.clone()),
                 env: text_environment(),

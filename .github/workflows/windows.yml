@@ -198,8 +198,13 @@ jobs:
   # Cypress projects: every test ends, says and sees the same in Cypress itself
   cypress:
     if: ${{ !github.event.pull_request.draft }}
+    name: cypress (${{ matrix.part }})
     runs-on: windows-2025
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, components]
     defaults:
       run:
         shell: bash
@@ -223,12 +228,13 @@ jobs:
         working-directory: compat/cypress/conformance
         timeout-minutes: 15
         env:
+          PART: ${{ matrix.part }}
           EVERYTEST_CHROMIUM: C:\Program Files\Google\Chrome\Application\chrome.exe
           OUTPUT: ${{ runner.temp }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: cypress-windows
+          name: cypress-windows-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/cypress.json
             ${{ runner.temp }}/everytest.*

@@ -325,7 +325,8 @@
       "id": "android-own-flows"
     },
     {
-      "id": "iphone",
+      "effect": true,
+      "app": null,
       "platform": "iphone",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -337,29 +338,33 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "4a9b9dc",
-      "machine": "iphone",
-      "date": "2026-12-28",
-      "run": 52388199741,
+      "commit": "8ae7fd7",
       "same": [
         2,
         2
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 262.14
+          "rounds": 10,
+          "median": 183.61,
+          "low": 157.43,
+          "high": 204.55
         },
         "everytest": {
-          "rounds": 1,
-          "median": 80.65
+          "rounds": 10,
+          "median": 56.755,
+          "low": 50.73,
+          "high": 70.05
         }
       },
-      "app": null
+      "run": 53037815681,
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "id": "iphone"
     },
     {
-      "id": "iphone-each",
+      "effect": true,
+      "app": null,
       "platform": "iphone",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -371,26 +376,29 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "4a9b9dc",
-      "machine": "iphone",
-      "date": "2026-12-28",
-      "run": 52388199741,
+      "commit": "8ae7fd7",
       "same": [
         2,
         2
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 342.46
+          "rounds": 10,
+          "median": 219.51,
+          "low": 203.01,
+          "high": 274.18
         },
         "everytest": {
-          "rounds": 1,
-          "median": 56.47
+          "rounds": 10,
+          "median": 59.65,
+          "low": 52.16,
+          "high": 74.15
         }
       },
-      "app": null
+      "run": 53037815681,
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "id": "iphone-each"
     },
     {
       "id": "bulletproof-react",
@@ -6632,6 +6640,48 @@
         },
         "orders": null
       }
+    },
+    {
+      "effect": null,
+      "app": null,
+      "platform": "iphone",
+      "suite": "Our own flows, for most of its commands",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process, without touching and recording and media, on which the two differ",
+      "count": 17,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "8ae7fd7",
+      "same": [
+        17,
+        17
+      ],
+      "planted": [
+        6,
+        6
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 405.656,
+          "low": 329.245,
+          "high": 497.129
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 206.1015,
+          "low": 199.1859,
+          "high": 245.7981
+        }
+      },
+      "run": 53037815681,
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "id": "iphone-own-flows"
     }
   ],
   "noRival": [

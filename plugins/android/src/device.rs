@@ -49,8 +49,8 @@ pub struct Device {
     hold: Mutex<Option<Hold>>,
     /// Only for a real device.
     ports: Mutex<Option<Ports>>,
-    /// What films the screen right now.
-    film: Mutex<Option<JoinHandle<Result<adb::Output>>>>,
+    /// What films the screen right now, and since when.
+    film: Mutex<Option<(Instant, JoinHandle<Result<adb::Output>>)>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
     /// Only there if it was started for the tests.
@@ -62,6 +62,8 @@ const FILM: &str = "/data/local/tmp/everytest-settings/film.mp4";
 /// The longest side of a video, unless someone asks for another. Emulators encode it on the processor.
 const FILM_SIDE: f64 = 1280.0;
 const FILM_ENDS_WITHIN: Duration = Duration::from_secs(20);
+/// One that ends sooner can be without a single picture.
+const SHORTEST_FILM: Duration = Duration::from_secs(1);
 
 /// Goes to the keyboard while there is one, and not to the app.
 const BACK: i32 = 4;
@@ -634,12 +636,15 @@ impl Driver for Device {
             };
             return Err(PluginError::internal(format!("the device cannot film its screen: {}", said?.trim())));
         }
-        *self.film.lock().await = Some(filming);
+        *self.film.lock().await = Some((Instant::now(), filming));
         Ok(())
     }
 
     async fn end_film(&self, to: Option<&Path>) -> Result<()> {
-        let Some(filming) = self.film.lock().await.take() else { return Ok(()) };
+        let Some((begun, filming)) = self.film.lock().await.take() else { return Ok(()) };
+        if to.is_some() {
+            sleep(SHORTEST_FILM.saturating_sub(begun.elapsed())).await;
+        }
         self.adb.run(&format!("kill -INT $(cat {FILM}.pid)")).await?;
         let ended = timeout(FILM_ENDS_WITHIN, filming).await;
         ended.map_err(|_| PluginError::timeout("the device did not stop filming"))?.map_err(PluginError::internal)??;

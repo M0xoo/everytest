@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::ErrorKind,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -20,7 +21,7 @@ use crate::limits::Limits;
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct File {
     listen: SocketAddr,
-    address: Option<Url>,
+    address: Option<String>,
     #[serde(default = "on")]
     on: String,
     #[serde(default = "keep_runs")]
@@ -104,8 +105,10 @@ impl Config {
 }
 
 pub fn read(file: &Path) -> Result<Config> {
-    let text =
-        fs::read_to_string(file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
+    let text = fs::read_to_string(file).map_err(|source| {
+        let more = if source.kind() == ErrorKind::PermissionDenied { " without sudo in front" } else { "" };
+        Error::Io { context: format!("cannot read {}{more}", file.display()), source }
+    })?;
     let directory = file.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let directory = directory
         .canonicalize()
@@ -123,11 +126,11 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
     }
-    if let Some(address) = &address
-        && !is_safe(address)
-    {
-        return Err(": `address` has to begin with https://, as people send their tokens there".into());
-    }
+    let wrong = || ": `address` has to begin with https://, as people send their tokens there".to_owned();
+    let address = match address {
+        Some(text) => Some(Url::parse(&text).ok().filter(|url| url.has_host() && is_safe(url)).ok_or_else(wrong)?),
+        None => None,
+    };
     let none = [
         ("longest", limits.longest == 0),
         ("requests", limits.requests == 0),
@@ -172,7 +175,7 @@ pub fn client(address: &Url) -> ClientBuilder {
 }
 
 /// Whether it leads to this computer.
-fn is_here(address: &Url) -> bool {
+pub fn is_here(address: &Url) -> bool {
     address.host_str().is_some_and(everytest_protocol::is_here)
 }
 
@@ -200,6 +203,7 @@ sign-in:
     fn says_what_is_wrong() {
         let problem = |text: String| parse(&text, PathBuf::new()).err().unwrap();
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
+        assert!(problem(TEXT.replace("https://", "")).contains("has to begin with https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
         assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
         for name in ["longest", "requests", "runs", "machines"] {

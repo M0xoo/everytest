@@ -410,12 +410,19 @@ impl Helper {
         message["op"] = operation.into();
         let (sender, answer) = oneshot::channel();
         self.waiting.borrow_mut().insert(call, sender);
+        let marks = std::env::var_os("SPEED_MARKS");
+        let about = marks.is_some().then(|| message["name"].to_string());
+        let begun = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
         let from = std::time::Instant::now();
         self.send(world, message)?;
         let sent = from.elapsed();
         let answer = answer.await;
-        if std::env::var_os("SPEED_MARKS").is_some() {
-            eprintln!("ASKED {operation} {call} sent {sent:?} answered {:?}", from.elapsed());
+        if let (Some(file), Ok(answer)) = (marks, &answer) {
+            use std::io::Write;
+            let (total, sent, took) = (from.elapsed().as_micros(), sent.as_micros(), &answer["took"]);
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(file) {
+                let _ = writeln!(file, "ASKED {begun} {operation} {} {total} {sent} {took}", about.unwrap_or_default());
+            }
         }
         let answer = answer.map_err(|_| Stop::error("the helper in Node stopped"))?;
         if let Some(error) = answer.get("error") {

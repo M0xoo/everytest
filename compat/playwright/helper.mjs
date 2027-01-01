@@ -461,8 +461,12 @@ function receive(message) {
     stillness.is_later = true;
     return;
   }
+  const begun = performance.now();
   const reply = (outcome) => {
-    send({ reply: message.call, stands_still: awaited === 0, ...outcome, shared: changes(), env: environmentChanges() });
+    const done = performance.now();
+    const shared = changes();
+    const env = environmentChanges();
+    send({ reply: message.call, stands_still: awaited === 0, ...outcome, shared, env, took: [done - begun, performance.now() - done] });
     standStill();
   };
   const fail = (error) => reply({ error: failure(error) });

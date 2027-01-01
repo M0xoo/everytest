@@ -59,6 +59,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "mount/react-13.js",
     "mount/react-14.js",
     "mount/react.js",
+    "mount/vue.js",
     "node.mjs",
     "places.mjs",
     "project.mjs",
@@ -94,6 +95,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "vendor/lodash.js",
     "vendor/minimatch.js",
     "vendor/sinon.js",
+    "vendor/vue-test-utils.js",
     "worker.mjs",
 ];
 

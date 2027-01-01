@@ -218,6 +218,12 @@ mod tests {
     }
 
     #[test]
+    fn component_tests() {
+        let meant = asked("--component --config-file react.config.js").unwrap().unwrap();
+        assert!(meant.args.iter().any(|one| one.to_string_lossy().contains(r#""component":true"#)));
+    }
+
+    #[test]
     fn what_cannot_be() {
         for line in ["--no-exit", "--browser firefox", "-b /opt/chrome", "--headed --headless"] {
             assert!(asked(line).is_err(), "{line}");

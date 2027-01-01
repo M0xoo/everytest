@@ -134,7 +134,7 @@ const ownError = (error, file = null) => ({ message: String(error?.message ?? er
 
 const specFiles = () => {
   const { specPattern, excludeSpecPattern } = project.config;
-  const excluded = [excludeSpecPattern].flat().filter(Boolean);
+  const excluded = [excludeSpecPattern, project.others].flat().filter(Boolean);
   const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
   const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
   const all = [...new Set(found)].filter((path) => !isExcluded(path) && !path.split(sep).includes('node_modules')).sort().map((path) => join(project.root, path));

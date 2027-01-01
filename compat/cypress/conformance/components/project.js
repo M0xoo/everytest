@@ -9,6 +9,7 @@ exports.project = (framework, plugin, mount, folder = framework) =>
     screenshotOnRunFailure: false,
     defaultCommandTimeout: 1000,
     fixturesFolder: 'support',
+    e2e: { specPattern: '**/pages.cy.js' },
     component: {
       specPattern: `${folder}/*.cy.{js,jsx}`,
       supportFile: 'support/component.js',

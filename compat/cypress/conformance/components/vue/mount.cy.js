@@ -1,4 +1,4 @@
-import { h } from 'vue';
+import { h, Transition } from 'vue';
 import * as theMount from 'the-mount';
 import Aliased from '@parts/Counter.vue';
 import { Broken, BrokenLater } from './broken';
@@ -69,7 +69,14 @@ describe('mount', () => {
     cy.mount(Counter);
     cy.mount(Counter, { log: false });
     cy.mount({ name: 'Named', render: () => h('p') });
+    cy.mount({ render: () => h('p') });
+    cy.mount(() => h('p'));
     cy.then(() => note('logs', logs.filter(([name]) => name !== 'then')));
+  });
+
+  it('shows transitions, and writes itself down', () => {
+    cy.mount({ render: () => h(Transition, null, { default: () => h('p', [h('b', 'one'), h('i', 'two')]) }) }).then(({ wrapper }) => note('html', wrapper.html()));
+    cy.then(() => note('root', root()));
   });
 
   it('is an alias for the bundler', () => { cy.mount(Aliased).get('output').should('exist'); });

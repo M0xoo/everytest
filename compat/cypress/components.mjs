@@ -8,34 +8,35 @@ import { settledText } from './browser.mjs';
 
 const BASE = '/__cypress/src/';
 const PAGE = '/__cypress/iframes/index.html';
-const MOUNTS = fileURLToPath(new URL('./mount', import.meta.url));
+const OURS = fileURLToPath(new URL('.', import.meta.url)).replace(/[/\\]$/, '');
+const MOUNTS = join(OURS, 'mount');
 const inSlashes = (path) => path.replaceAll(sep, '/');
 
 /** A package as the project has it, by its entry for `import`. */
 const importFrom = async (root, name) => {
-  const require = createRequire(join(root, 'package.json'));
-  let found;
-  try {
-    found = require.resolve(`${name}/package.json`);
-  } catch {
-    throw new Error(`the component tests of ${root} are bundled by ${name}, and it is not installed there`);
-  }
+  const found = packageOf(root, name);
+  if (!found) throw new Error(`the component tests of ${root} are bundled by ${name}, and it is not installed there`);
   let entry = JSON.parse(readFileSync(found, 'utf8')).exports?.['.'];
   while (entry && typeof entry === 'object') entry = entry.import ?? entry.node ?? entry.default;
-  return import(pathToFileURL(entry ? join(dirname(found), entry) : require.resolve(name)).href);
+  return import(pathToFileURL(entry ? join(dirname(found), entry) : createRequire(found).resolve(name)).href);
 };
-const majorOf = (root, name) => {
+const packageOf = (root, name) => {
   try {
-    return Number.parseInt(createRequire(join(root, 'package.json'))(`${name}/package.json`).version, 10);
+    return createRequire(join(root, 'package.json')).resolve(`${name}/package.json`);
   } catch {
     return null;
   }
 };
+const majorOf = (root, name) => {
+  const found = packageOf(root, name);
+  return found && Number.parseInt(JSON.parse(readFileSync(found, 'utf8')).version, 10);
+};
 
-const MISSING = ['cypress/vue', 'cypress/vue2', 'cypress/angular', 'cypress/angular-signals', 'cypress/angular-zoneless', 'cypress/svelte'];
+const MISSING = ['cypress/vue2', 'cypress/angular', 'cypress/angular-signals', 'cypress/angular-zoneless', 'cypress/svelte'];
 /** What stands for `cypress/react` and its like. The names in it differ between versions of Cypress. */
 const mountFor = (name, { root, major }) => {
   if (MISSING.includes(name)) throw new Error(`component tests with \`${name}\` are not supported yet`);
+  if (name === 'cypress/vue') return inSlashes(join(MOUNTS, 'vue.js'));
   if (name !== 'cypress/react' && name !== 'cypress/react18') return null;
   if ((majorOf(root, 'react-dom') ?? 18) < 18) throw new Error('component tests with React 17 and older are not supported yet');
   return inSlashes(join(MOUNTS, major < 14 ? 'react-13.js' : 'react-14.js'));
@@ -56,15 +57,17 @@ const ours = (project, files, vite) => {
       root,
       cacheDir: join(home, 'node_modules/.vite', `everytest-${process.env.TEST_PARALLEL_INDEX ?? 0}`),
       clearScreen: false,
-      server: { port: 0, strictPort: false, open: false, hmr: false, watch: null, fs: { allow: [root, home, vite.searchForWorkspaceRoot(root), MOUNTS] } },
+      server: { port: 0, strictPort: false, open: false, hmr: false, watch: null, fs: { allow: [root, home, vite.searchForWorkspaceRoot(root), OURS] } },
       // All that the tests import is made ready before the first of them, as the page cannot be loaded again in between.
       optimizeDeps: { entries: files.map((file) => inSlashes(relative(root, file))) },
     }),
     async resolveId(name, from, options) {
       const mount = mountFor(name, project);
       if (mount) return mount;
-      if (from && inSlashes(from).startsWith(inSlashes(MOUNTS)) && !/^[./]/.test(name)) return this.resolve(name, join(root, 'index.html'), { ...options, skipSelf: true });
-      return null;
+      if (!from || !inSlashes(from).startsWith(inSlashes(OURS)) || /^[./]/.test(name)) return null;
+      // Parts of Vue may be installed next to it alone.
+      const vue = name.startsWith('@vue/') && packageOf(root, 'vue');
+      return this.resolve(name, vue || join(root, 'index.html'), { ...options, skipSelf: true });
     },
     /** The page is in a frame here, and takes itself for the outermost one. */
     transform(code, id) {
@@ -119,9 +122,11 @@ export const serveComponents = async (project, files) => {
       for (const [, address, line, column] of String(stack ?? '').matchAll(/\/__cypress\/src\/([^\s?()]+?)(?:\?[^\s:()]*)?:(\d+):(\d+)/g)) {
         const local = decodeURI(address);
         const file = local.startsWith('@fs/') ? local.slice(3) : inSlashes(join(root, local));
-        if (file.includes('/node_modules/') || file.startsWith(inSlashes(MOUNTS))) continue;
-        const made = [...(graph.getModulesByFile(file) ?? [])].map(({ transformResult }) => transformResult).find((one) => one?.map?.mappings);
+        if (file.includes('/node_modules/') || file.startsWith(inSlashes(OURS))) continue;
+        const made = [...(graph.getModulesByFile(file) ?? [])].map(({ transformResult }) => transformResult).find(Boolean);
         if (!made) continue;
+        // Without a map the lines are where they were.
+        if (!made.map?.mappings) return { file, line: Number(line), column: Number(column) };
         if (!maps.has(made)) maps.set(made, new SourceMap(made.map));
         const entry = maps.get(made).findEntry(Number(line) - 1, Number(column) - 1);
         if (entry.originalLine !== undefined) return { file, line: entry.originalLine + 1, column: entry.originalColumn + 1 };

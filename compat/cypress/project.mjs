@@ -115,6 +115,8 @@ export const loadProject = async (given, directory, overrides = {}, said = {}) =
   const changed = await setupNodeEvents?.(on, config);
   if (changed && typeof changed === 'object') Object.assign(config, changed);
   if (typeof config.retries === 'number') config.retries = { runMode: config.retries, openMode: config.retries };
-  return { root, specs: said.spec, path, config, major, version, handlers, tasks, support: supportIn(root, config.supportFile), Reporter: reporterOf({ root, config }) };
+  // What is for the other kind of test is none of this one.
+  const others = said.component && e2e ? [e2e.specPattern ?? DEFAULTS.specPattern].flat() : [];
+  return { root, others, specs: said.spec, path, config, major, version, handlers, tasks, support: supportIn(root, config.supportFile), Reporter: reporterOf({ root, config }) };
 };
 const KNOWN = ['after:browser:launch', 'after:run', 'after:screenshot', 'after:spec', 'before:browser:launch', 'before:run', 'before:spec', 'dev-server:start', 'file:preprocessor'];

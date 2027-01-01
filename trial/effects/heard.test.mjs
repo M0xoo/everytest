@@ -34,3 +34,17 @@ for (const [what, mine] of Object.entries({
   'one missing': [get], 'one twice': [post, post, get], 'another order': [get, post], 'another body': [{ ...post, body: 'hello' }, get],
   'another cookie': [{ ...post, headers: { ...post.headers, cookie: 'b=3' } }, get], 'another answer': [{ ...post, status: 500 }, get],
 })) test(`finds ${what}`, () => assert.ok(compare([heard, heard, heard], mine).problems.length));
+
+const form = (boundary, text) => ({ ...post, headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, body: `--${boundary} ${text}` });
+test('a boundary may differ, the form may not', () => {
+  const theirs = ['one', 'two', 'three'].map((boundary) => [form(boundary, 'task')]);
+  assert.deepEqual(compare(theirs, [form('four', 'task')]).problems, []);
+  assert.ok(compare(theirs, [form('four', 'tas')]).problems.length);
+});
+test('tells another router state, and not by its hash', () => {
+  const page = (hash, state) => [{ ...get, url: `/en?_rsc=${hash}`, headers: { rsc: '1', 'next-router-state-tree': encodeURIComponent(state) } }];
+  const theirs = [page('a', '["x"]'), page('a', '["x"]'), page('a', '["x"]')];
+  assert.deepEqual(compare(theirs, page('a', '["x"]')).states, []);
+  const { problems, states } = compare(theirs, page('b', '["y"]'));
+  assert.deepEqual([problems.length, states.length], [0, 1]);
+});

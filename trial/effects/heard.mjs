@@ -1,9 +1,18 @@
 // Compares what a server heard during a test in several rounds of Playwright and in EveryTest.
+const withoutHash = (url) => url.replace(/([?&])_rsc=[^&]*/, '$1_rsc');
 const isAsset = ({ method, url }) => method === 'GET' && /^\/(_next\/(static|image)|favicon)/.test(url);
 const isAhead = ({ headers }) => 'next-router-prefetch' in headers;
 /** What a browser fetches by itself, and may not get to before the test ends. */
 const isExtra = (request) => isAsset(request) || isAhead(request);
-const told = ({ number, isWhole, status, ...request }) => JSON.stringify({ ...request, status: isWhole ? status : 'cut off' });
+const STATE = 'next-router-state-tree';
+/** `_rsc` is made from headers that are compared themselves, and a browser makes up the boundary of a form each time. */
+const told = ({ number, at, isWhole, status, ...request }) => {
+  const { [STATE]: state, ...headers } = request.headers;
+  const [, boundary] = /boundary=(\S+)/.exec(headers['content-type'] ?? '') ?? [];
+  const text = JSON.stringify({ ...request, headers, url: withoutHash(request.url), status: isWhole ? status : 'cut off' });
+  return boundary ? text.replaceAll(boundary, '<boundary>') : text;
+};
+const statesOf = (round) => round.filter((request) => !isExtra(request) && request.headers[STATE]).map(({ url, headers }) => `${withoutHash(url)} ${decodeURIComponent(headers[STATE])}`);
 
 const counts = (requests) => {
   const found = new Map();
@@ -25,13 +34,21 @@ export function compare(theirs, mine) {
   const inOrder = (requests) => requests.filter((one) => steady.includes(one)).join('\n');
   const isOrdered = rounds.every((round) => inOrder(round) === inOrder(rounds[0]));
   if (!problems.length && isOrdered && inOrder(got) !== inOrder(rounds[0])) problems.push('the same requests in another order');
-  const extras = (round) => new Set(round.filter(isExtra).map(({ url }) => url.replace(/([?&])_rsc=[^&]*/, '$1_rsc')));
+  const extras = (round) => new Set(round.filter(isExtra).map(({ url }) => withoutHash(url)));
+  const everyExtra = [...extras(theirs[0])].filter((url) => theirs.every((round) => extras(round).has(url)));
+  const fetched = extras(mine);
+  const theirStates = new Set(theirs.flatMap(statesOf));
+  const end = Math.max(...mine.filter((request) => !isExtra(request)).map(({ at }) => at));
   const anyExtra = new Set(theirs.flatMap((round) => [...extras(round)]));
   return {
     steady: steady.reduce((sum, one) => sum + perRound[0].get(one), 0),
     unsteady: all.size - steady.length,
     isOrdered,
     problems,
-    extras: [...extras(mine)].filter((url) => !anyExtra.has(url)).map((url) => `never fetched in Playwright: ${url}`),
+    states: statesOf(mine).filter((state) => !theirStates.has(state)).map((state) => `${state}\n    and in Playwright ${[...theirStates].join(' | ')}`),
+    extras: [
+      ...mine.filter((request) => isExtra(request) && !anyExtra.has(withoutHash(request.url))).map(({ url, at }) => `never fetched in Playwright: ${withoutHash(url)}, ${at - end} ms after the last other request`),
+      ...everyExtra.filter((url) => !fetched.has(url)).map((url) => `always fetched in Playwright: ${url}`),
+    ],
   };
 }

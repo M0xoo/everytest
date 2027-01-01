@@ -78,7 +78,7 @@ for (let round = 0; round < rounds; round++) {
     }
   }
 }
-const count = { same: 0, different: 0, skipped: 0, silent: 0 };
+const count = { same: 0, different: 0, skipped: 0, silent: 0, state: 0 };
 for (const test of tests) {
   const theirs = test.playwright.map(({ requests }) => requests);
   const verdicts = `playwright ${test.playwright.map(({ verdict }) => verdict)} everytest ${test.everytest.map(({ verdict }) => verdict)}`;
@@ -93,12 +93,14 @@ for (const test of tests) {
   const [{ steady, unsteady, isOrdered }] = found;
   if (!steady) count.silent++;
   console.log(`TEST ${isSame ? 'same' : 'DIFFERENT'} ${test.name}: ${steady} requests${isOrdered ? ' in order' : ''}, ${unsteady} that differ between Playwright's own rounds; ${verdicts}`);
-  found.forEach(({ problems, extras }, round) => {
+  if (found.some(({ states }) => states.length)) count.state++;
+  found.forEach(({ problems, extras, states }, round) => {
+    for (const state of states.slice(0, 2)) console.log(`  STATE round ${round}: ${state.slice(0, 2500)}`);
     for (const problem of problems.slice(0, 6)) console.log(`  round ${round}: ${problem.slice(0, 700)}`);
-    for (const extra of extras.slice(0, 3)) console.log(`  EXTRA round ${round}: ${extra}`);
+    for (const extra of extras.slice(0, 8)) console.log(`  EXTRA round ${round}: ${extra}`);
   });
 }
-console.log(`EFFECT the same in ${count.same} of ${tests.length} tests, ${count.different} different, ${count.skipped} skipped in both, ${count.silent} without a steady request; ${rounds} rounds each`);
+console.log(`EFFECT the same in ${count.same} of ${tests.length} tests, ${count.different} different, ${count.skipped} skipped in both, ${count.silent} without a steady request, ${count.state} with a router state that Playwright never had; ${rounds} rounds each`);
 
 for (const action of ACTIONS) {
   const seen = { used: 0, effect: 0, verdict: 0, neither: 0 };
@@ -106,12 +108,12 @@ for (const action of ACTIONS) {
     const result = await play(test, planted, action);
     if (!result.planted) continue;
     seen.used++;
-    const { problems } = compare(test.playwright.map(({ requests }) => requests), result.requests);
+    const { problems, extras } = compare(test.playwright.map(({ requests }) => requests), result.requests);
     const isRed = result.verdict !== 'passed';
     if (problems.length) seen.effect++;
     if (isRed) seen.verdict++;
     if (!problems.length && !isRed) seen.neither++;
-    console.log(`PLANT ${action} ${test.name}: left out ${result.planted}, ${result.verdict}, ${problems[0]?.slice(0, 300) ?? 'the same effect'}`);
+    console.log(`PLANT ${action} ${test.name}: left out ${result.planted}, ${result.verdict}, ${problems[0]?.slice(0, 300) ?? 'the same effect'}${extras.map((extra) => `; ${extra}`).join('').slice(0, 300)}`);
   }
   console.log(`PLANTED ${action}: used by ${seen.used} tests, another effect in ${seen.effect}, the test itself failed in ${seen.verdict}, noticed by neither in ${seen.neither}`);
 }

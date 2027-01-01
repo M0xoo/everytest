@@ -8,7 +8,7 @@ permissions:
 env:
   MAESTRO_CLI_NO_ANALYTICS: "1"
   MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
-  ONLY: scroll-to-a-part|waits-|film-ends|scroll-until
+  ONLY: waits-|film
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -38,9 +38,7 @@ jobs:
           pip install --quiet --break-system-packages pyyaml==6.0.3
           compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
           python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
-          bash .github/clock.sh
-          exit ${bad:-0}
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

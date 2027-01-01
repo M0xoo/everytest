@@ -384,6 +384,7 @@ impl Phone {
             was_asked |= self.device.answer_prompt(Answer::Yes).await?;
             link.follow().await?;
             if link.way == Way::Arrived {
+                self.device.follow_pages(link);
                 return Ok(());
             }
             if Instant::now() >= end {

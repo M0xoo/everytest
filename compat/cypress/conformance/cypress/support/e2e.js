@@ -36,5 +36,6 @@ beforeEach(() => {
   return toBrowser('Emulation.setFocusEmulationEnabled', { enabled: true });
 });
 afterEach(function () {
-  cy.task('facts', { title: this.currentTest.fullTitle(), attempt: Cypress.currentRetry, facts }, { log: false });
+  // The config's short `taskTimeout` is there to be seen by a test. This only writes down, with the limit Cypress has by itself.
+  cy.task('facts', { title: this.currentTest.fullTitle(), attempt: Cypress.currentRetry, facts }, { log: false, timeout: 60_000 });
 });

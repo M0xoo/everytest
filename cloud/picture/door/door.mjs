@@ -36,7 +36,7 @@ function closeNetwork() {
 /** A real test on a machine that AWS starts to try the picture: what it reads is loaded early from then on. */
 let tried;
 function tryPicture() {
-  const env = { PATH: `/opt/everytest:${process.env.PATH}`, HOME: TESTER.cwd };
+  const env = { PATH: process.env.PATH, HOME: TESTER.cwd };
   const test = spawn('everytest', ['check', '--no-session', '--timeout', '120000'], { ...TESTER, cwd: '/home/tester/first', env });
   test.on('close', (code) => (tried = code === 0 ? 200 : 500));
   return 503;
@@ -72,7 +72,7 @@ sockets.on('connection', (socket) => {
   socket.on('close', () => clearInterval(pulse));
   socket.once('message', (first) => {
     const { command } = JSON.parse(first);
-    const env = { PATH: `/opt/everytest:${process.env.PATH}`, HOME: TESTER.cwd, LANG: 'C.UTF-8', SHELL: '/bin/bash' };
+    const env = { PATH: process.env.PATH, HOME: TESTER.cwd, LANG: 'C.UTF-8', SHELL: '/bin/bash' };
     const program = spawn('/bin/sh', ['-c', command], { ...TESTER, env, detached: true });
     const tell = (message) => socket.send(JSON.stringify(message));
     program.on('error', (error) => tell({ ended: { lost: error.message } }));

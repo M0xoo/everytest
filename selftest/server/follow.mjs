@@ -7,14 +7,16 @@ export class Follower {
   }
 
   async #read(run, from, how) {
-    for (;;) {
+    for (let isLast = false; ; ) {
       const lines = this.#said.text.split('\n').length - 1;
       const answer = await fetch(`${run}/events?from=${from + lines}`, how);
       const decoder = new TextDecoder();
       for await (const bytes of answer.body) this.#said.text += decoder.decode(bytes, { stream: true });
-      // An answer may end before the run does.
+      if (isLast) break;
+      // An answer may end before the run does, and the run before this is asked: then the rest is still to be read.
       const { state } = await (await fetch(run, how)).json();
-      if (state !== 'running') break;
+      isLast = state !== 'running';
+      if (isLast) continue;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     this.#said.ended = true;

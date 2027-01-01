@@ -87,6 +87,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. Reporters of your own run through your project's Playwright.
 - `--ui` opens the project in Studio.
+- `--debug` and `PWDEBUG=1` stop before each step until you go on, and `page.pause()` stops there.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - `everytest fix` has an agent of your choice repair a failed test in a copy of the project, and proves the repair. A plugin starts the

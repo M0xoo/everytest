@@ -201,7 +201,7 @@ test('--add-reporter comes on top of the reporters of the config', async ({ proj
 
 test('what there is not says what there is instead', async ({ project }) => {
   test.skip(!!process.env.RECORD_WITH, 'Playwright has them');
-  for (const option of ['--debug', '--run-agents=all', '--update-source-method=patch']) {
+  for (const option of ['--run-agents=all', '--update-source-method=patch']) {
     const { exitCode, stderr } = await run(project, [option], {});
     expect(exitCode, option).toBe(1);
     expect(stderr).toContain(`EveryTest does not have ${option.split('=')[0]}: `);
@@ -246,12 +246,6 @@ test('show-report finds the page of the last run, or of a folder', async ({ proj
   expect((await show('playwright-report')).exitCode).toBe(0);
   expect((await show('elsewhere')).exitCode).toBe(1);
   expect((await show('--port=9323')).stderr).toContain('no server is needed');
-});
-
-test('PWDEBUG does nothing, and the run says so', async ({ project }) => {
-  test.skip(!!process.env.RECORD_WITH, 'Playwright opens its inspector');
-  const says = async (PWDEBUG: string) => (await run(project, ['second'], { PWDEBUG })).stderr.includes('PWDEBUG does nothing here');
-  expect([await says('1'), await says('console'), await says('0'), await says('')]).toEqual([true, true, false, false]);
 });
 
 test('--trace goes before the config', async ({ project }) => {

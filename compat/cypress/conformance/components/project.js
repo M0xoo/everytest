@@ -11,13 +11,13 @@ const withVite = (plugin) => (folder, mount) => {
   const { alias, words } = own(folder, mount, folder);
   return { bundler: 'vite', viteConfig: async () => ({ configFile: false, plugins: [(await import(plugin)).default()], resolve: { alias }, define: words }) };
 };
-const withWebpack = (rules, plugins = []) => (folder, mount) => {
+const withWebpack = (rules, plugins = [], more = {}) => (folder, mount) => {
   const { DefinePlugin } = require('webpack');
   const { alias, words } = own(folder, mount, `${folder}-webpack`);
   const css = { test: /\.css$/, use: ['style-loader', { loader: 'css-loader', options: { modules: { auto: true, namedExport: false } } }] };
   return {
     bundler: 'webpack',
-    webpackConfig: { mode: 'development', resolve: { alias, extensions: ['.js', '.jsx', '.vue'] }, module: { rules: [css, ...rules] }, plugins: [new DefinePlugin(words), ...plugins] },
+    webpackConfig: async () => ({ mode: 'development', resolve: { alias, extensions: ['.js', '.jsx', '.vue'] }, module: { rules: [css, ...rules] }, plugins: [new DefinePlugin(words), ...plugins], ...more }),
   };
 };
 exports.bundlers = { withVite, withWebpack };

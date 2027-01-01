@@ -31,6 +31,12 @@ export const place = () => {
     cy.wrap(null).then(() => fetch('/not/there.json').then((answer) => answer.text().then((text) => note('not there', [answer.status, answer.headers.get('content-type'), /data-cy-root/.test(text)]))));
   });
 
+  it('asks for what only a server of its own would have', () => {
+    for (const path of ['/told.js', '/effect/next']) {
+      cy.wrap(null).then(() => fetch(path).then((answer) => note(path, [answer.status, answer.headers.get('x-own')])));
+    }
+  });
+
   it('answers requests of the page', () => {
     cy.intercept('/api/name', { body: { name: 'from the test' } }).as('name');
     cy.wrap(null).then(() => fetch('/api/name').then((answer) => answer.json())).then((body) => note('answer', body));

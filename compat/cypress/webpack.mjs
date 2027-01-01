@@ -1,8 +1,8 @@
 // Serves tests of components with the webpack of the project.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { SourceMap } from 'node:module';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, packageOf, PAGE, withLoader } from './components.mjs';
 
@@ -107,16 +107,18 @@ export const serveWithWebpack = async (project, html) => {
       response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
       response.end(content);
     };
-    if (pathname === PAGE) return send(200, 'text/html; charset=utf-8', withLoader(readFileSync(html, 'utf8'), `<script src="${BASE}${ENTRY}.js"></script>`));
+    if (pathname === PAGE) return send(200, 'text/html; charset=utf-8', withLoader(readFileSync(html, 'utf8'), `<script src="${BASE}${ENTRY}.js"></script>`, '</head>'));
     const content = pathname.startsWith(BASE) && made(decodeURIComponent(pathname.slice(BASE.length)));
     if (content) return send(200, TYPES[extname(pathname)] ?? 'application/octet-stream', content);
-    send(404, 'text/plain; charset=utf-8', `Cannot GET ${pathname}`);
+    const open = join(root, 'public', decodeURIComponent(pathname));
+    if (open.startsWith(join(root, 'public', sep)) && statSync(open, { throwIfNoEntry: false })?.isFile()) return send(200, TYPES[extname(open)] ?? 'application/octet-stream', readFileSync(open));
+    send(404, 'text/html; charset=utf-8', '<!DOCTYPE html><title>Error</title><pre>Cannot GET this path</pre>');
   });
   await new Promise((done, failed) => server.once('error', failed).listen(0, 'localhost', done));
 
   return {
     origin: `http://localhost:${server.address().port}`,
-    given: { page: PAGE, files: '', support: support && encodeURI(inSlashes(support)) },
+    given: { page: PAGE, files: '', hasNode: false, support: support && encodeURI(inSlashes(support)) },
     base: BASE.slice(0, -1),
     /** Puts together what these files need, next to what is there. */
     async add(files) {

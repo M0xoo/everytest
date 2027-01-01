@@ -47,8 +47,8 @@ export const mountFor = (name, { root, major }) => {
 export const homeOf = (folder) => (existsSync(join(folder, 'node_modules')) || dirname(folder) === folder ? folder : homeOf(dirname(folder)));
 
 /** The page of the project, with what loads the files of a test into it. */
-export const withLoader = (page, loader) => {
-  const end = page.lastIndexOf('</body>');
+export const withLoader = (page, loader, before = '</body>') => {
+  const end = page.lastIndexOf(before);
   return end < 0 ? page + loader : page.slice(0, end) + loader + page.slice(end);
 };
 
@@ -122,7 +122,7 @@ export const serveComponents = async (project, files) => {
   const maps = new WeakMap();
   return {
     origin: `http://localhost:${port}`,
-    given: { page: PAGE, files: `${BASE}@fs`, support: support && `${BASE}@fs${encodeURI(inSlashes(support))}` },
+    given: { page: PAGE, files: `${BASE}@fs`, hasNode: true, support: support && `${BASE}@fs${encodeURI(inSlashes(support))}` },
     base: BASE.slice(0, -1),
     /** Vite reads a file when the page asks for it. */
     add: async () => {},

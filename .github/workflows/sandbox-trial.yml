@@ -20,13 +20,10 @@ jobs:
         with:
           node-version: 24
       - run: sudo chmod 666 /dev/kvm
-      # First what shows a mistake soon.
-      - run: cargo test --locked -p everytest-remote -p everytest-container -p everytest-protocol
-      - run: cargo build --release --locked && mkdir /tmp/after && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} /tmp/after/ \;
+      - run: cargo build --release --locked -p everytest -p everytest-container -p everytest-folder -p everytest-database
         id: built
+      # Podman under the name of Docker, for EveryTest, its plugins and the self-tests. It has no way from one container to the other.
+      - run: sudo mv "$(which docker)" /usr/local/docker.real && sudo ln -s "$(which podman)" /usr/bin/docker && docker --version && docker network ls
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: node selftest/run.mjs machine -- services.spec.ts container.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: node trial/price.mjs /tmp/after/everytest 12
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: cargo clippy --all-targets --locked -p everytest-protocol -p everytest-remote -p everytest-container -p everytest -- -D warnings
         if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

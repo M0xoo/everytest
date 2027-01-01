@@ -9,6 +9,13 @@ export const getContainerEl = () => {
   throw new Error(`No element found that matches selector ${ROOT}. Please add a root element with data-cy-root attribute to your "component-index.html" file so that Cypress can attach your component to the DOM.`);
 };
 
+/** What Cypress 13 still exports, only to say that it is gone. */
+const gone = (name) => () => {
+  throw Object.assign(new Error(`\`${name}\` is no longer supported.\n\nhttps://on.cypress.io/migration-11-0-0-component-testing-updates`), { name: 'CypressError' });
+};
+export const mountHook = gone('mountHook');
+export const unmount = gone('unmount');
+
 export const mounting = (createRoot) => {
   let shown = null;
   let count = 0;
@@ -22,36 +29,18 @@ export const mounting = (createRoot) => {
 
   const nameOf = (type) => (typeof type === 'string' ? type : type?.displayName || type?.name) || 'Unknown';
 
-  const show = (element, options, key) =>
+  const show = (element, options, key, isNew) =>
     cy.then({ log: false }, () => {
+      if (isNew) clear();
       shown ??= createRoot(getContainerEl());
       shown.render(createElement(options.strict ? StrictMode : Fragment, { key }, element));
       if (options.log !== false) Cypress.log({ name: 'mount', message: [`<${nameOf(element?.type)} ... />`] });
       return new Cypress.Promise((resolve) => setTimeout(resolve)).then(() => ({ component: element, rerender: (other) => show(other, options, key), ...(Number.parseInt(Cypress.version, 10) < 14 && { unmount }) }));
     });
 
-  const mount = (element, options = {}) => {
-    cy.then({ log: false }, clear);
-    return show(element, options, `everytest-${count++}`);
-  };
-
-  const unmount = () => cy.then({ log: false }, clear);
+  const mount = (element, options = {}) => show(element, options, `everytest-${count++}`, true);
   const makeMountFn = (_kind, element, options) => mount(element, options);
   const createMount = (defaults) => (element, options) => mount(element, { ...defaults, ...options });
-  const makeUnmountFn = () => unmount();
-  /** Shows what calls a hook, and gives what the hook gave last. */
-  const mountHook = (hook) => {
-    const result = { current: undefined, error: null };
-    const Caller = () => {
-      try {
-        result.current = hook();
-        result.error = null;
-      } catch (error) {
-        result.error = error;
-      }
-      return null;
-    };
-    return mount(createElement(Caller)).then(() => result);
-  };
-  return { createMount, makeMountFn, makeUnmountFn, mount, mountHook, unmount };
+  const makeUnmountFn = () => cy.then({ log: false }, clear);
+  return { createMount, makeMountFn, makeUnmountFn, mount };
 };

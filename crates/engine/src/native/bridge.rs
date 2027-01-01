@@ -83,6 +83,8 @@ struct Helper {
     next: Cell<u64>,
     /// How often Node was given something to do. Until the next time, nothing changes there.
     turn: Cell<u64>,
+    /// Whether Node does nothing until it is asked again.
+    is_still: Cell<bool>,
     waiting: RefCell<HashMap<u64, oneshot::Sender<Json>>>,
     /// Nothing more will come from Node.
     is_gone: Cell<bool>,
@@ -113,6 +115,8 @@ pub struct Remote {
     /// How often the helper told of it. It is kept there until all of them are taken back.
     received: Cell<u64>,
     part: RefCell<Option<Part>>,
+    /// How many numbers an array has, and the turn of the helper that is from.
+    length: RefCell<Option<(u64, Value)>>,
     /// What `Number(…)` makes of it, if that never changes.
     number: Cell<Option<f64>>,
 }
@@ -120,8 +124,6 @@ pub struct Remote {
 /// Some numbers of an array, as they are in one turn of the helper.
 struct Part {
     turn: u64,
-    /// Of the whole array.
-    length: Value,
     from: usize,
     items: Items,
 }
@@ -296,6 +298,7 @@ impl Helper {
             outgoing,
             next: Cell::default(),
             turn: Cell::default(),
+            is_still: Cell::default(),
             waiting: RefCell::default(),
             is_gone: Cell::default(),
             remotes: RefCell::default(),
@@ -335,7 +338,12 @@ impl Helper {
             message["env"] = changed.into();
             *known = environment;
         }
-        self.turn.set(self.turn.get() + 1);
+        // To look at the numbers of one array changes none of another.
+        let only_looks = message["op"] == "part" && message.get("shared").is_none();
+        if !(only_looks && self.is_still.get()) {
+            self.is_still.set(false);
+            self.turn.set(self.turn.get() + 1);
+        }
         self.outgoing.send(message).map_err(|_| Stop::error("the helper in Node is gone"))
     }
 
@@ -520,6 +528,7 @@ impl Helper {
             is_error: false,
             is_pending: false,
             part: RefCell::default(),
+            length: RefCell::default(),
             number: Cell::default(),
         }));
         self.buffers.borrow_mut().insert(id, Rc::downgrade(buffer));
@@ -570,6 +579,7 @@ impl Helper {
             is_error: holds("error"),
             is_pending: holds("thenable"),
             part: RefCell::default(),
+            length: RefCell::default(),
             number: Cell::new(packed.get("number").and_then(Json::as_f64)),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
@@ -621,6 +631,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
         }
         if let Some(call) = message["reply"].as_u64() {
             let stands_still = message["stands_still"] == true;
+            helper.is_still.set(stands_still);
             if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
                 let _ = waiting.send(message);
             }
@@ -631,6 +642,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
             let asked = helper.next.get();
             tokio::task::spawn_local(async move {
                 if helper.next.get() == asked {
+                    helper.is_still.set(false);
                     helper.turn.set(helper.turn.get() + 1);
                     let _ = helper.outgoing.send(json!({ "go_on": true }));
                 }
@@ -705,6 +717,10 @@ impl Remote {
             if let Some(index) = index {
                 return self.item(world, &helper, index).await;
             }
+            if name == "length" {
+                self.look(world, &helper, 0, 0).await?;
+                return Ok(self.length.borrow().as_ref().map(|(_, length)| length.clone()).unwrap_or_default());
+            }
         }
         helper.ask(world, "get", json!({ "id": self.id, "name": name })).await
     }
@@ -721,11 +737,11 @@ impl Remote {
 
     /// An item or the length, if it came along with another item and Node did nothing since.
     fn known(&self, turn: u64, name: &str, index: Option<usize>) -> Option<Value> {
+        if name == "length" {
+            return self.length.borrow().as_ref().filter(|(then, _)| *then == turn).map(|(_, length)| length.clone());
+        }
         let part = self.part.borrow();
         let part = part.as_ref().filter(|part| part.turn == turn)?;
-        if name == "length" {
-            return Some(part.length.clone());
-        }
         part.items.get(index?.checked_sub(part.from)?)
     }
 
@@ -733,24 +749,31 @@ impl Remote {
     async fn item(&self, world: &Rc<World>, helper: &Rc<Helper>, index: usize) -> Flow<Value> {
         const FEWEST: usize = 1 << 10;
         const MOST: usize = 1 << 18;
-        // How often it has to ask depends on what else goes on.
-        helper.cannot_repeat(world);
         // Who walks on behind the last ones gets more each time.
         let count = self.part.borrow().as_ref().map_or(FEWEST, |part| match index.checked_sub(part.from + part.items.len()) {
             Some(0..FEWEST) => (part.items.len() * 4).clamp(FEWEST, MOST),
             _ => FEWEST,
         });
-        let turn = helper.turn.get() + 1;
-        let found = helper.ask(world, "part", json!({ "id": self.id, "from": index, "count": count })).await?;
-        let Value::List(found) = found else { return Ok(Value::Undefined) };
+        let (turn, items) = self.look(world, helper, index, count).await?;
+        let item = items.get(0).unwrap_or_default();
+        *self.part.borrow_mut() = Some(Part { turn, from: index, items });
+        Ok(item)
+    }
+
+    /// Some numbers of an array, and the turn of the helper they are from. Its length comes along.
+    async fn look(&self, world: &Rc<World>, helper: &Rc<Helper>, from: usize, count: usize) -> Flow<(u64, Items)> {
+        // How often it has to ask depends on what else goes on.
+        helper.cannot_repeat(world);
+        let turn = helper.turn.get() + u64::from(!helper.is_still.get());
+        let found = helper.ask(world, "part", json!({ "id": self.id, "from": from, "count": count })).await?;
+        let Value::List(found) = found else { return Ok((turn, Items::Values(Vec::new()))) };
         let (length, items) = match &found.borrow()[..] {
             [length, Value::Text(bytes)] => (length.clone(), Items::Bytes(web::from_base64(bytes))),
             [length, items @ ..] => (length.clone(), Items::Values(items.to_vec())),
-            [] => return Ok(Value::Undefined),
+            [] => (Value::Undefined, Items::Values(Vec::new())),
         };
-        let item = items.get(0).unwrap_or_default();
-        *self.part.borrow_mut() = Some(Part { turn, length, from: index, items });
-        Ok(item)
+        *self.length.borrow_mut() = Some((turn, length));
+        Ok((turn, items))
     }
 
     pub async fn set(&self, world: &Rc<World>, name: &str, value: &Value) -> Flow<()> {

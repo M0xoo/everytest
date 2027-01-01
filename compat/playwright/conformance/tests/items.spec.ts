@@ -67,6 +67,18 @@ test('the number of a decimal from a package', () => {
   expect(Number(made(NaN).price)).toBeNaN();
 });
 
+test('a walk through two arrays at once', () => {
+  const [one, two] = [made(60_000), made(60_000)];
+  write(two, 59_999, 7);
+  let sum = 0;
+  for (let at = 0; at < one.length && at < two.length; at++) {
+    if (at === 30_000) write(one, 30_001, 5);
+    if (at === 40_000) two[40_001] = 6;
+    sum += one[at] - two[at];
+  }
+  expect(sum).toBe(248 - 250 + 249);
+});
+
 test('functions that go through an array', () => {
   const array = made(5000);
   write(array, 4999, 7);

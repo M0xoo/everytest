@@ -241,25 +241,7 @@ async fn reach<'s>(
     if let Some(file) = &run.file {
         agree_to_commands(&place.machines, file)?;
     }
-    let mut problems = Vec::new();
-    let has_choice = place.machines.len() > 1;
-    for machine in place.machines {
-        match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
-            Ok(link) => {
-                if has_choice {
-                    problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
-                    tell(show, format!("  Running on {}", machine.name));
-                }
-                run.machine = Some(machine);
-                run.link = Some(link);
-                break;
-            }
-            Err(trouble) => problems.push(trouble.to_string()),
-        }
-    }
-    if run.link.is_none() {
-        return Err(Error::Setup(problems.join("\n  ")));
-    }
+    run.connect_to_first(place.machines).await?;
     (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.given = given;
@@ -503,6 +485,25 @@ pub async fn attach(directory: &Path, show: &Show<'_>) -> Result<Ending> {
     run.finish().await
 }
 
+/// Shows the run with this address, which another computer began, as [`attach`] does. It can change neither the run nor the
+/// project here.
+pub async fn join(on: &str, address: &str, directory: &Path, show: &Show<'_>) -> Result<Ending> {
+    let is_name = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let (key, name) = address.rsplit_once('-').filter(|(key, name)| is_name(key) && is_name(name)).ok_or_else(|| {
+        Error::Setup(format!("\"{address}\" is not the address of a run: `everytest machine {on}` shows those that go on"))
+    })?;
+    let mut run = Run::new(on, on, directory, name.to_owned(), show)?;
+    (run.project.key, run.project.joins) = (key.to_owned(), Some(name.to_owned()));
+    let place = machines::find(on, &run.directory)?;
+    run.file = place.file;
+    if let Some(file) = &run.file {
+        agree_to_commands(&place.machines, file)?;
+    }
+    run.is_ordered = true;
+    run.connect_to_first(place.machines).await?;
+    run.finish().await
+}
+
 /// Runs tests on a machine whose connection breaks after so many replies, each time as in a crash.
 pub async fn check_breaking(
     machine: Machine,
@@ -614,6 +615,7 @@ impl<'s> Run<'s> {
             name: root.file_name().map_or_else(|| "project".to_owned(), |name| name.to_string_lossy().into_owned()),
             directory: inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
             is_bound: false,
+            joins: None,
         };
         Ok(Self {
             on: on.to_owned(),
@@ -653,6 +655,26 @@ impl<'s> Run<'s> {
         self.link = Some(Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await?);
         self.machine = Some(machine);
         Ok(())
+    }
+
+    async fn connect_to_first(&mut self, machines: Vec<Machine>) -> Result<()> {
+        let show = self.show;
+        let mut problems = Vec::new();
+        let has_choice = machines.len() > 1;
+        for machine in machines {
+            let name = machine.name.clone();
+            match self.connect(machine).await {
+                Ok(()) => {
+                    if has_choice {
+                        problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
+                        tell(show, format!("  Running on {name}"));
+                    }
+                    return Ok(());
+                }
+                Err(trouble) => problems.push(trouble.to_string()),
+            }
+        }
+        Err(Error::Setup(problems.join("\n  ")))
     }
 
     /// A plugin that only connects may take any option without a word, so it has to say that it is one.
@@ -708,7 +730,10 @@ impl<'s> Run<'s> {
             _ = signal::ctrl_c() => true,
         };
         let is_sandbox = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox());
-        if interrupted && !is_sandbox && self.is_ordered && self.finished.is_none() {
+        let is_going_on = interrupted && !is_sandbox && self.is_ordered && self.finished.is_none();
+        if is_going_on && self.project.joins.is_some() {
+            tell(show, format!("  The run on {} goes on", self.machine_name()));
+        } else if is_going_on {
             let stopped = tokio::select! {
                 stopped = timeout(Duration::from_secs(15), self.stop()) => matches!(stopped, Ok(Ok(()))),
                 _ = signal::ctrl_c() => false,
@@ -755,7 +780,9 @@ impl<'s> Run<'s> {
                 if !self.is_ordered {
                     return Err(Error::Setup(problem));
                 }
-                tell(show, format!("  ! {problem}. The run may go on there: `everytest attach` picks it up"));
+                let address = self.project.joins.as_ref().map(|run| format!(" --on {} {}-{run}", self.on, self.project.key));
+                let address = address.unwrap_or_default();
+                tell(show, format!("  ! {problem}. The run may go on there: `everytest attach{address}` picks it up"));
                 return Ok(Ending::Lost);
             }
             let minutes = since.elapsed().as_secs() / 60;
@@ -1165,7 +1192,7 @@ impl<'s> Run<'s> {
             }
         }
         let ignored = ignored(&self.root, &changed.iter().map(|result| result.path.as_str()).collect::<Vec<_>>());
-        let (stay, changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(|result| {
+        let (stay, mut changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(|result| {
             ignored.contains(&result.path) || is_private(&result.path) && !self.sent.contains_key(&result.path)
         });
         let stay: Vec<_> = stay.iter().filter(|result| result.left != Left::Changed).map(|result| result.path.clone()).collect();
@@ -1176,6 +1203,13 @@ impl<'s> Run<'s> {
                     "  ! Not brought back, as Git ignores them and the config here names no such place for results: {}",
                     some(&stay)
                 ),
+            );
+        }
+        if self.project.joins.is_some() && !changed.is_empty() {
+            let names: Vec<_> = changed.drain(..).map(|result| result.path.clone()).collect();
+            tell(
+                show,
+                format!("  Tests on {} changed files, which stay as they are here: {}", self.machine_name(), some(&names)),
             );
         }
         let mut wanted = HashMap::new();

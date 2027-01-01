@@ -58,6 +58,8 @@ struct Home {
     doors: PathBuf,
     /// Whether a run ends when whoever started it is gone.
     is_bound: bool,
+    /// Whether another computer has the files.
+    is_joined: bool,
 }
 
 impl Home {
@@ -70,9 +72,12 @@ impl Home {
         // Not in a folder with a dot, as many tools leave out what is in one.
         let base = home.join("everytest").join(&project.key);
         // Next to it is what EveryTest keeps itself.
+        let runs = base.join("runs");
+        if let Some(run) = &project.joins {
+            return Self::joined(base, run).ok_or_else(|| Error::Setup(format!("it has no run {}-{run}", project.key)));
+        }
         let is_taken = ["runs", USED, SENT, FETCHED, DOORS].contains(&project.name.to_lowercase().as_str());
         let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
-        let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
         // Files and logs are nothing for others who use this machine.
         session::create_private(&base).map_err(failed)?;
@@ -91,6 +96,25 @@ impl Home {
             doors: base.join(DOORS),
             runs,
             is_bound: project.is_bound,
+            is_joined: false,
+        })
+    }
+
+    /// That of a run which another computer began. It makes nothing, so a wrong address leaves nothing behind.
+    fn joined(base: PathBuf, run: &str) -> Option<Self> {
+        let runs = base.join("runs");
+        let is_there = run.chars().all(|c| c.is_ascii_alphanumeric()) && runs.join(run).with_extension("log").is_file();
+        let mut folders = fs::read_dir(&base).ok().filter(|_| is_there)?.flatten().map(|entry| entry.path());
+        let root = paths::canonical(&folders.find(|path| path.is_dir() && *path != runs)?).ok()?;
+        Some(Self {
+            directory: root.clone(),
+            root,
+            sent: base.join(SENT),
+            fetched: base.join(FETCHED),
+            doors: base.join(DOORS),
+            runs,
+            is_bound: false,
+            is_joined: true,
         })
     }
 
@@ -467,8 +491,10 @@ impl Agent {
             Order::Fetch { paths, mut from } => {
                 let home = self.home()?;
                 let fetched = self.changed.drain(..).filter(|entry| paths.contains(&entry.path)).collect();
-                home.remember_fetched(fetched)
-                    .map_err(|source| Error::Io { context: "cannot note which files were fetched".to_owned(), source })?;
+                if !home.is_joined {
+                    home.remember_fetched(fetched)
+                        .map_err(|source| Error::Io { context: "cannot note which files were fetched".to_owned(), source })?;
+                }
                 for path in paths {
                     let mut pieces = Pieces::after(&home.root, &path, std::mem::take(&mut from)).ok();
                     loop {

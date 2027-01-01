@@ -58,9 +58,9 @@ test('goes on with a large result where the connection broke', async ({ office }
   office.write({
     'tests/sums.spec.ts': `import { test } from 'everytest';
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 test('records', ({}, testInfo) => {
-  writeFileSync(testInfo.outputPath('large.bin'), randomBytes(200 << 20));
+  for (let piece = 0; piece < 200; piece++) appendFileSync(testInfo.outputPath('large.bin'), randomBytes(1 << 20));
 });
 `,
   });
@@ -96,6 +96,64 @@ test('is picked up after the terminal was closed', async ({ terminal, office }) 
   const after = await office.run(['attach']);
   expect(counted(after.stdout)).toEqual(upTo(LINES));
   expect(office.has('.everytest/last-run.json')).toBe(true);
+});
+
+test('is joined from another computer, which changes nothing', async ({ terminal, office }) => {
+  office.write({
+    'kept.txt': 'as sent',
+    'tests/sums.spec.ts': `import { test } from 'everytest';
+import { writeFileSync } from 'node:fs';
+test('counts', async ({}, testInfo) => {
+  writeFileSync('kept.txt', 'changed by the test');
+  writeFileSync(testInfo.outputPath('left.txt'), 'left by the test');
+  for (let line = 1; line <= ${LINES * 3}; line++) {
+    console.log('line ' + line);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+});
+`,
+  });
+  // Somebody else with a copy of the project, in a folder with another name.
+  const [home, copy] = [join(office.folder, 'colleague'), join(office.folder, 'copy')];
+  await office.here(`mkdir "${home}" && cp -R . "${copy}"`);
+  const other = { HOME: home, XDG_CACHE_HOME: join(home, '.cache'), XDG_CONFIG_HOME: join(home, '.config') };
+  const attach = (address: string) => office.runIn(copy, ['attach', '--on', 'office', address], other);
+
+  const running = office.run([...AFAR, '--no-session']);
+  const look = async () => (await office.runIn(copy, ['machine', 'office'], other)).stdout;
+  await expect.poll(look, { timeout: 60_000 }).toMatch(/shop, for \d+ s \(\S+\)/);
+  const address = /shop, for \d+ s \((\S+)\)/.exec(await look())![1];
+
+  await terminal.run(['env', '-u', 'CI', ...pairs({ ...office.env, ...other }), office.everytest, 'attach', '--on', 'office', address], {
+    cwd: copy,
+    rows: 200,
+    columns: 160,
+  });
+  await expect(terminal.getByText('line 5', { exact: true })).toBeVisible();
+  await terminal.press('Control+c');
+  await expect(terminal).toHaveExitCode(130);
+  expect(await terminal.output()).toContain('The run on box goes on');
+
+  const [joined, began] = await Promise.all([attach(address), running]);
+  for (const { stdout, stderr, exitCode } of [joined, began]) {
+    expect(exitCode, stdout + stderr).toBe(0);
+    expect(counted(stdout)).toEqual(upTo(LINES * 3));
+  }
+  expect(joined.stdout + joined.stderr).toContain('which stay as they are here: kept.txt');
+  expect(await office.here(`cat "${copy}/kept.txt" && find "${copy}/test-results" -name left.txt -exec cat {} +`)).toBe('as sentleft by the test');
+  expect(office.read('kept.txt')).toBe('changed by the test');
+
+  const before = await office.there('find ~/everytest | sort');
+  const [key, run] = address.split('-');
+  for (const wrong of [`${key}-${'0'.repeat(16)}`, `${'0'.repeat(12)}-${run}`]) {
+    const { stderr, exitCode } = await attach(wrong);
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain(`it has no run ${wrong}`);
+  }
+  for (const wrong of [`../${key}-${run}`, `${key}-../runs/${run}`, key]) {
+    expect((await attach(wrong)).stderr).toContain('is not the address of a run');
+  }
+  expect(await office.there('find ~/everytest | sort')).toBe(before);
 });
 
 test('stops over there when it is interrupted here', async ({ terminal, office }) => {

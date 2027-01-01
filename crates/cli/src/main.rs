@@ -76,7 +76,14 @@ enum Command {
         all: bool,
     },
     /// Show the last run on another machine, and go on with it if it is not over
-    Attach,
+    Attach {
+        /// Where a run is that another computer began, as `check --on` takes it
+        #[arg(long, value_name = "NAME", requires = "run")]
+        on: Option<String>,
+        /// The address of that run, which `everytest machine NAME` shows
+        #[arg(value_name = "RUN", requires = "on")]
+        run: Option<String>,
+    },
     /// See whether tests can run on another machine: how fast it answers, its versions, free disk and who uses it now
     Machine {
         /// What `--on` takes: a name in `machines.yml`, or an address such as `ssh://build-box`
@@ -583,7 +590,10 @@ async fn act(command: Command, again: Again) -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(error) => Err(error),
         },
-        Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
+        Command::Attach { on: Some(on), run: Some(run) } => {
+            until_agreed(|| async { shown_afar(remote::join(&on, &run, &directory, &|output| output.print()).await).await }).await
+        }
+        Command::Attach { .. } => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
         Command::Machine { on } => until_agreed(|| remote::look(&on, &directory)).await,
         Command::Show { address } => server::show(&address).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory).await,

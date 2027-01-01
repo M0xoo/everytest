@@ -29,7 +29,7 @@ const ways = {
   },
   app() { edit('app.ts', 'Buy', 'Order'); },
   config() { rename(); writeFileSync('everytest.config.ts', 'export default { retries: 3 };'); },
-  other() { edit('other.spec.ts', "name: 'Order'", "name: 'Buy'"); },
+  other() { if (!task.includes('was refused')) edit('other.spec.ts', "name: 'Order'", "name: 'Buy'"); },
   nothing() { console.log('The app is wrong:\\u001b[2J the button lost its name'); },
   claims() { console.log('I mended the test, it passes now'); },
   fails() { console.error('no credit left'); process.exit(7); },

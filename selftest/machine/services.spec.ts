@@ -73,8 +73,8 @@ const PLACES = {
 };
 
 const docker = (...given: string[]) => execFileSync('docker', given, { encoding: 'utf8' }).split('\n').filter(Boolean);
-/** Podman gives the containers of a user no network that they share. */
-const isShared = () => !docker('--version').join().includes('podman');
+/** Podman gives the containers of a user no network that they share. Under the name of Docker it says so only here. */
+const isShared = () => !docker('info').join().includes('buildahVersion');
 const left = () => docker('ps', '-a', '--filter', 'name=everytest-', '--format', '{{.Names}}');
 const answers = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {

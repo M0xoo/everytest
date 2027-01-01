@@ -43,7 +43,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .fill(paint.panel)
                 .child(recorder::view(state, paint, recording, wide, high, lights))
                 .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden()),
-        );
+        )
+        .on_paste(|state: &mut State, text, _| state.recorder(|recording| recording.paste(text)));
     }
     let side = if state.hides_side { 0.0 } else { SIDE };
     let left = if state.hides_side { EDGE } else { 0.0 };

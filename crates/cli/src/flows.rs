@@ -1,11 +1,11 @@
 //! Runs the flows of Maestro that the command line names, wherever they are.
 
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
 
-use everytest_engine::{Filter, Options};
+use everytest_engine::{Filter, Options, paths};
 use everytest_maestro::{Workspace, is_flow, workspace};
 use serde_json::{Map, Value, json};
 
@@ -22,8 +22,8 @@ pub struct FlowArgs {
     /// Leave out flows with one of these tags, separated by commas
     #[arg(long, value_name = "TAGS", value_delimiter = ',')]
     exclude_tags: Vec<String>,
-    /// The kind of phone flows run on; the kind the app is for if nothing is said, or else `android`
-    #[arg(short, long, value_parser = ["android", "ios"])]
+    /// What flows run on; if nothing is said, `web` for those with a `url`, and the kind of phone the app is for
+    #[arg(short, long, value_parser = ["android", "ios", "web"])]
     platform: Option<String>,
     /// The phone flows run on, by its serial number or identifier
     #[arg(long, visible_alias = "udid", value_name = "ID")]
@@ -40,7 +40,7 @@ pub fn variable(text: &str) -> Result<(String, String), String> {
 
 /// The flows a filter stands for, if it is the path of a flow or of a folder with some.
 fn found(filter: &Filter, directory: &Path) -> Option<Workspace> {
-    let path = fs::canonicalize(directory.join(&filter.file)).ok()?;
+    let path = paths::canonical(&directory.join(&filter.file)).ok()?;
     if path.is_dir() {
         return Some(workspace(&path)).filter(|found| !found.flows.is_empty());
     }
@@ -49,7 +49,7 @@ fn found(filter: &Filter, directory: &Path) -> Option<Workspace> {
 
 fn tagged(tags: &[String]) -> Option<String> {
     let tags: Vec<_> = tags.iter().map(|tag| tag.trim_start_matches('@').replace('.', "\\.")).collect();
-    (!tags.is_empty()).then(|| format!("@(?:{})(?=\\s|$)", tags.join("|")))
+    (!tags.is_empty()).then(|| format!("/@(?:{})(?=\\s|$)/", tags.join("|")))
 }
 
 impl FlowArgs {
@@ -79,8 +79,8 @@ impl FlowArgs {
         let variables: Map<_, _> = variables.map(|(name, value)| (name, value.into())).collect();
         let app = self.app.map(|app| directory.join(app));
         let is_for_ios = app.as_ref().and_then(|app| app.extension()).is_some_and(|kind| kind == "app" || kind == "ipa");
-        let platform = self.platform.unwrap_or_else(|| if is_for_ios { "ios" } else { "android" }.to_owned());
-        let mut told = json!({ "env": variables, "platform": platform });
+        let phone = if is_for_ios { "ios" } else { "android" };
+        let mut told = json!({ "env": variables, "platform": self.platform, "phone": phone });
         if let Some(app) = app {
             told["app"] = app.to_string_lossy().into();
         }
@@ -88,5 +88,7 @@ impl FlowArgs {
             told["device"] = device.into();
         }
         options.env.insert("EVERYTEST_MAESTRO".to_owned(), told.to_string());
+        // The place of a flow does not say which others make up its workspace.
+        options.again.others = None;
     }
 }

@@ -1,7 +1,7 @@
 //! A Node process that loads test files and runs the tests it is told to.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::PathBuf,
     process::Stdio,
@@ -9,24 +9,27 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, phase, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
     process::{Child, Command},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
 
 use crate::{
     Error, Filter, Result,
+    aside::Aside,
     door::{self, Door},
     event::Area,
-    native, node,
+    format_worker, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
+    selection::Listed,
+    starting,
     web_server::WebServer,
 };
 
@@ -59,7 +62,11 @@ pub struct Call {
 pub enum FromWorker {
     Call(Call),
     Ready(Box<Config>),
+    /// The same from a worker that does not read the config.
+    #[serde(skip)]
+    Up,
     Collected(Collected),
+    Doing(Doing),
     Begin {
         index: TestIndex,
     },
@@ -75,11 +82,26 @@ pub enum FromWorker {
         env: HashMap<String, String>,
     },
     Broken(Failure),
+    /// A fixture that belongs to no single test could not end.
+    NotCleanedUp {
+        why: String,
+    },
+    /// Values to hide from now on.
+    Secrets(Vec<String>),
     /// This worker cannot run what it was asked to, and another kind may.
     #[serde(skip)]
     Untranslatable {
         reasons: Vec<String>,
     },
+}
+
+/// What a worker is busy with until it says something else.
+#[derive(Debug, Deserialize)]
+pub struct Doing {
+    /// Which limit is exceeded when the time is up. Without a limit, what the work is, or nothing if it may take for ever.
+    pub what: String,
+    /// The milliseconds it still has.
+    pub left: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +129,8 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        only_listed: Option<Vec<Listed>>,
+        not_listed: Vec<Listed>,
         /// Scripts that are not here, but on the computer that started the run.
         kept_back: Vec<PathBuf>,
     },
@@ -114,6 +138,9 @@ pub enum ToWorker {
         project: usize,
         file: PathBuf,
         tests: Vec<Turn>,
+        /// Milliseconds that each of them may take, or 0, and how often it is tried again, for a worker that cannot know.
+        #[serde(skip)]
+        limits: Vec<(u64, u32)>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
     },
@@ -194,6 +221,15 @@ pub struct Config {
     /// Which reports to give, as the config says it.
     #[serde(default)]
     pub reporter: serde_json::Value,
+    /// Programs that are plugins by these names.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, String>,
+    /// Plugins that know other formats of test files, each as a report is named.
+    #[serde(default)]
+    pub formats: serde_json::Value,
+    /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
+    #[serde(default)]
+    pub secrets: serde_json::Value,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,
@@ -221,6 +257,9 @@ pub struct Project {
     #[serde(default)]
     pub teardown: Option<String>,
     pub browser: String,
+    /// How many workers may run its tests at once.
+    #[serde(default)]
+    pub workers: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -298,6 +337,16 @@ pub struct Test {
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
+    /// What the project says of it, which no worker knows.
+    #[serde(skip)]
+    pub aside: Option<Aside>,
+}
+
+impl Test {
+    /// Whether it may fail without failing the run.
+    pub fn is_aside(&self) -> bool {
+        self.aside.as_ref().is_some_and(|aside| !aside.is_over)
+    }
 }
 
 fn passed() -> String {
@@ -357,8 +406,6 @@ pub struct CarriedOn {
     /// Why it says nothing about the test, which has to run from the start.
     pub problem: Option<String>,
     pub result: Option<TestResult>,
-    /// Milliseconds of steps that were not run again.
-    pub saved: f64,
     /// Whether it stopped at the same step, and can be tried once more.
     pub stuck: bool,
     /// How many steps were done again, if the app was taken for the one that changed.
@@ -367,7 +414,7 @@ pub struct CarriedOn {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TestResult {
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     pub index: TestIndex,
     pub status: Status,
     pub duration: f64,
@@ -402,6 +449,9 @@ pub struct TestResult {
     /// Trying again would say nothing.
     #[serde(default)]
     pub is_final: bool,
+    /// Its worker tries it again itself.
+    #[serde(default, skip_serializing)]
+    pub tries_again: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,
@@ -418,13 +468,17 @@ impl TestResult {
             step.steps.iter_mut().for_each(|step| clean_step(step, mask));
         }
         self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        if let Some(unloaded) = self.page.as_mut().and_then(|page| page.unloaded.as_mut()) {
+            unloaded.find_step(&self.steps);
+        }
         clean_phases(&mut self.phases, mask);
         for Failure { message, snippet, .. } in &mut self.errors {
             [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
         }
         self.page_errors.iter_mut().for_each(|said| mask.clean(said));
-        if let Some(PageView { url, title, similar, outline, .. }) = self.page.as_deref_mut() {
+        if let Some(PageView { url, title, similar, outline, unloaded, .. }) = self.page.as_deref_mut() {
             [url, title].into_iter().chain(similar).chain(outline).for_each(|said| mask.clean(said));
+            unloaded.iter_mut().for_each(|unloaded| mask.clean(&mut unloaded.url));
         }
         for SubjectView { view: View { title, lines, .. }, .. } in &mut self.views {
             [title].into_iter().chain(lines).for_each(|said| mask.clean(said));
@@ -452,11 +506,39 @@ pub struct SubjectView {
     pub view: View,
 }
 
+/// An address that did not load.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Unloaded {
+    pub url: String,
+    /// The browser's name for the reason, such as `net::ERR_CONNECTION_REFUSED`.
+    pub error: Option<String>,
+    /// When it was asked for: how many milliseconds ago, and in a result since the test began.
+    pub asked: f64,
+    /// The step that asked for it.
+    #[serde(default)]
+    pub step: Option<String>,
+    #[serde(default)]
+    pub location: Option<Location>,
+}
+
+impl Unloaded {
+    fn find_step(&mut self, steps: &[Step]) {
+        let began = |step: &&Step| step.start <= self.asked && !step.title.starts_with("expect(");
+        if let Some(step) = steps.iter().rfind(began) {
+            (self.step, self.location) = (Some(step.title.clone()), step.location.clone());
+            self.find_step(&step.steps);
+        }
+    }
+}
+
 /// What a page showed.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PageView {
     pub url: String,
     pub title: String,
+    /// What should be there, if the browser shows an error instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unloaded: Option<Unloaded>,
     /// Nothing matched what the test was looking for.
     pub missing: bool,
     /// Elements that come close to it, best first.
@@ -498,6 +580,11 @@ pub struct Step {
     pub steps: Vec<Step>,
 }
 
+/// Whether an action was over before the app answered it.
+pub fn is_unanswered(phases: &[Phase]) -> bool {
+    phases.iter().any(|phase| phase.detail.as_deref() == Some(phase::UNANSWERED))
+}
+
 impl FromWorker {
     /// Hands what a test printed to its result, and hides secrets in it. This has to happen where the worker's messages come
     /// from: once they reach the run, the worker may have printed more.
@@ -523,6 +610,8 @@ impl FromWorker {
 pub enum Notice {
     Message(Box<FromWorker>),
     Exited,
+    /// It had to be given up, for this reason.
+    Stuck(String),
 }
 
 pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
@@ -546,6 +635,8 @@ pub enum Runtime {
     Native,
     /// Node, for all others.
     Node,
+    /// The plugin that knows their format, by its place among the formats of the run.
+    Format(usize),
 }
 
 pub struct Worker {
@@ -568,6 +659,12 @@ impl Launcher {
         if runtime == Runtime::Node {
             return self.launch_node(id, script);
         }
+        if let Runtime::Format(at) = runtime {
+            let runner = formats::runner(at).ok_or_else(|| Error::Setup("the plugin of a format is gone".into()))?;
+            let (plugins, inbox) = (Arc::clone(&self.plugins), self.inbox.clone());
+            let (outbox, done) = format_worker::launch(id, runner, plugins, inbox, self.console.of(id));
+            return Ok(Worker { outbox, body: Body::Thread(done) });
+        }
         let (outbox, done) = native::launch(
             id,
             self.directory.clone(),
@@ -581,10 +678,13 @@ impl Launcher {
     }
 
     fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
+        // Only this worker marks in what it prints where its tests begin and end.
+        let is_marked = script == "worker.mjs";
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script(script)?;
-        let mut process = Command::new(&self.node)
+        let mut command = Command::new(&self.node);
+        command
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(runtime::script("start.cjs")?)
             .arg(script)
@@ -594,21 +694,22 @@ impl Launcher {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
+            .kill_on_drop(true);
+        let mut process = starting::start(&mut command).map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
+        let ((out_ends, out_ended), (err_ends, err_ended)) = (watch::channel(0), watch::channel(0));
+        let ended = is_marked.then_some([out_ended, err_ended]);
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
-            printing.spawn(forward(out, Output::Out, self.console.of(id)));
-            printing.spawn(forward(err, Output::Err, self.console.of(id)));
+            printing.spawn(forward(out, Output::Out, self.console.of(id), is_marked.then_some(out_ends)));
+            printing.spawn(forward(err, Output::Err, self.console.of(id), is_marked.then_some(err_ends)));
         }
         let (outbox, outgoing) = mpsc::unbounded_channel();
         let (plugins, inbox, replies) = (Arc::clone(&self.plugins), self.inbox.clone(), outbox.clone());
         let console = self.console.of(id);
         tokio::spawn(async move {
             if let Ok(stream) = door.accept().await {
-                serve(id, stream, outgoing, &replies, &plugins, &inbox, &console).await;
+                serve(id, stream, outgoing, &replies, &plugins, &inbox, (&console, ended)).await;
             }
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
@@ -623,9 +724,8 @@ impl Worker {
         if let Body::Process { process, .. } = &mut self.body { matches!(process.try_wait(), Ok(Some(_))) } else { false }
     }
 
-    /// Lets the worker clean up, then waits until it is gone and everything it printed has arrived.
-    pub async fn stop(self) {
-        let _ = self.outbox.send(ToWorker::Stop {});
+    /// Waits until a worker that has cleaned up is gone and everything it printed has arrived.
+    pub async fn gone(self) {
         match self.body {
             Body::Thread(done) => drop(done.await),
             Body::Process { mut process, mut printing } => {
@@ -637,11 +737,27 @@ impl Worker {
     }
 }
 
-pub async fn forward(from: impl AsyncRead + Unpin, kind: impl Fn(String) -> Output, console: Console) {
+/// Hands on what a process prints. A worker marks in it where a test begins, and where one is over: `ends` counts those.
+pub async fn forward(
+    from: impl AsyncRead + Unpin,
+    kind: impl Fn(String) -> Output,
+    mut console: Console,
+    ends: Option<watch::Sender<usize>>,
+) {
     let mut reader = BufReader::new(from);
     let mut line = Vec::new();
     while matches!(reader.read_until(b'\n', &mut line).await, Ok(count) if count > 0) {
-        console.told(kind(String::from_utf8_lossy(&line).into_owned()));
+        let text = String::from_utf8_lossy(&line);
+        let mark = ends.as_ref().and_then(|ends| Some((ends, text.strip_suffix("\0\n")?.rsplit_once('\0')?)));
+        if let Some((ends, (before, test))) = mark {
+            // A line that the test did not end.
+            if !before.is_empty() {
+                console.told(kind(before.to_owned()));
+            }
+            if test.is_empty() { ends.send_modify(|count| *count += 1) } else { console.turn_to(test, &kind) }
+        } else {
+            console.told(kind(text.into_owned()));
+        }
         line.clear();
     }
 }
@@ -653,7 +769,7 @@ async fn serve(
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,
-    console: &Console,
+    (console, ended): (&Console, Option<[watch::Receiver<usize>; 2]>),
 ) {
     let writing = tokio::spawn(async move {
         let mut writer = BufWriter::new(writer);
@@ -663,7 +779,7 @@ async fn serve(
             }
         }
     });
-    if let Err(error) = receive(id, reader, outbox, plugins, inbox, console).await {
+    if let Err(error) = receive(id, reader, outbox, plugins, inbox, console, ended).await {
         let message = format!("a worker sent something unreadable: {error}");
         let failure = Failure { message, location: None, snippet: None };
         let _ = inbox.send((id, Notice::Message(Box::new(FromWorker::Broken(failure)))));
@@ -678,14 +794,32 @@ async fn receive(
     plugins: &Plugins,
     inbox: &Inbox,
     console: &Console,
+    mut ended: Option<[watch::Receiver<usize>; 2]>,
 ) -> std::io::Result<()> {
+    let mut ends = 0;
     let mut reader = BufReader::with_capacity(64 * 1024, reader);
     let mut buffer = String::new();
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
-            message => drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console)))))),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, console),
+            // What was printed says itself which test it is of.
+            FromWorker::Begin { .. } if ended.is_some() => drop(inbox.send((id, Notice::Message(Box::new(message))))),
+            FromWorker::Secrets(values) => values.iter().for_each(|value| console.mask().add(value)),
+            message => {
+                if let Some(ended) = &mut ended
+                    && matches!(message, FromWorker::End(_) | FromWorker::CarriedOn(_))
+                {
+                    ends += 1;
+                    let all = async {
+                        for ended in ended {
+                            let _ = ended.wait_for(|count| *count >= ends).await;
+                        }
+                    };
+                    let _ = timeout(Duration::from_millis(200), all).await;
+                }
+                drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console))))));
+            }
         }
     }
     Ok(())

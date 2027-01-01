@@ -2,7 +2,9 @@
 
 1. In a pull request, set `version` in `Cargo.toml` (`[workspace.package]`), run `cargo update --workspace`, and rename
    `## [Unreleased]` in `CHANGELOG.md` to `## [0.1.0] - 2027-01-15`, with a new `## [Unreleased]` above it.
-2. Merge it, then push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+2. Merge it. Pull requests do not run everything on a Mac, so the newest nightly run on `main` has to be green in every
+   workflow: `scripts/release/nightly.sh` tells, and publish.yml stops if one is not. Then push the tag:
+   `git tag v0.1.0 && git push origin v0.1.0`.
    [release.yml](../../.github/workflows/release.yml) builds, packs and tries everything and leaves a draft of the release, in
    which the Mac programs are not signed yet.
 3. On a Mac with our Developer ID in its keychain, from the source of the tag:

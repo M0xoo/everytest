@@ -7,6 +7,8 @@
 //! A key is a group, a `/` and a name that has no `/`, such as `run/acme/17` for `17` in the group `run/acme`. Only a whole group
 //! is ever listed. A value has at most 300 KB, and one write at most 100 changes.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,6 +21,29 @@ pub const READ: &str = "read";
 pub const LIST: &str = "list";
 /// Gets [`Write`], answers whether it was done. It does all of the changes or none, also when others write at the same time.
 pub const WRITE: &str = "write";
+
+/// Gets [`Copy`], answers `null` once all that the session has is in that file, as it was at one moment. Others may go on writing.
+/// Can be left out, and so can [`RESTORE`]: then backups are up to whoever runs the service behind the plugin. A plugin that has
+/// them says so in its manifest's actions. One for [`files`](crate::files) has both too; one of both kinds copies all at once.
+pub const COPY: &str = "copy";
+/// Gets [`Restore`], answers `null`. Everything comes back or nothing does.
+pub const RESTORE: &str = "restore";
+/// Gets nothing, answers for how many more bytes there is room, or `null` if nobody has to care. Can be left out, which says the
+/// same. With little room the server takes no new runs, so that there is enough left to delete some.
+pub const ROOM: &str = "room";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Copy {
+    /// It is not there yet.
+    pub file: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Restore {
+    pub file: PathBuf,
+    /// Whether it takes the place of what is there. If not, and there is something, the plugin refuses.
+    pub replace: bool,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Read {

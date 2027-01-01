@@ -2,6 +2,7 @@
 // usage: node compare.mjs <everytest binary>   (with @playwright/test installed here)
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { stripVTControlCharacters } from 'node:util';
 
 const directory = import.meta.dirname;
 const run = (command, args) => {
@@ -13,6 +14,23 @@ const run = (command, args) => {
 };
 
 const reference = new Map();
+/** What went wrong in every attempt of a test, by its name: a test that passes in the end says nothing of it otherwise. */
+const wrong = { playwright: new Map(), everytest: new Map() };
+const collect = (tool, suite, titles = []) => {
+  for (const spec of suite.specs ?? []) {
+    const attempts = spec.tests.flatMap(({ results }) => results.filter(({ status }) => status !== 'passed' && status !== 'skipped'));
+    wrong[tool].set([spec.file, ...titles, spec.title].join(' › '), attempts);
+  }
+  for (const child of suite.suites ?? []) collect(tool, child, [...titles, child.title]);
+};
+const explain = (name) => {
+  for (const [tool, tests] of Object.entries(wrong)) {
+    for (const { status, retry, duration, errors } of tests.get(name) ?? []) {
+      const said = errors.map(({ message, location }) => `${stripVTControlCharacters(message ?? '')}${location ? `\nat line ${location.line}` : ''}`);
+      console.log(`    ${tool}, try ${retry + 1}, ${status} after ${duration} ms: ${said.join('\n').replaceAll('\n', '\n      ')}`);
+    }
+  }
+};
 const NAMES = { expected: 'passed', unexpected: 'failed', flaky: 'flaky', skipped: 'skipped' };
 const visit = (suite, titles) => {
   for (const spec of suite.specs ?? []) {
@@ -26,12 +44,18 @@ const visit = (suite, titles) => {
   for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
 };
 // Pictures look different on every system, so Playwright stores the ones that both compare with.
-run('node_modules/.bin/playwright', ['test', 'pictures', '--update-snapshots=missing']);
-const theirs = run('node_modules/.bin/playwright', ['test']);
-for (const file of JSON.parse(theirs.stdout).suites) visit(file, []);
+const playwright = ['node_modules/@playwright/test/cli.js', 'test'];
+run(process.execPath, [...playwright, 'pictures', '--update-snapshots=missing']);
+const theirs = run(process.execPath, playwright);
+for (const file of JSON.parse(theirs.stdout).suites) {
+  visit(file, []);
+  collect('playwright', file);
+}
 
 const mine = run(process.argv[2], ['check', ...process.argv.slice(3)]);
 if (!existsSync(`${directory}/.everytest/last-run.json`)) throw new Error(mine.stdout + mine.stderr);
+// Another reporter may have been asked for.
+if (mine.stdout.startsWith('{')) for (const file of JSON.parse(mine.stdout).suites) collect('everytest', file);
 const verdicts = new Map(
   JSON.parse(readFileSync(`${directory}/.everytest/last-run.json`, 'utf8')).tests.map(({ title, verdict }) => {
     return [[title.match(/(?:tests\/)?([\w.-]+\.(?:tsx?|mjs)):\d+/)[1], title.split(' › ').slice(2).join(' › ')].join(' › '), verdict];
@@ -41,25 +65,30 @@ const verdicts = new Map(
 const onlyNative =
   process.env.EVERYTEST_RUNTIME === 'node'
     ? [
-        'aria.spec.ts › writes what is on the page', 'frames.spec.ts', 'handles.spec.ts', 'info.spec.ts',
-        'matchers.spec.ts › properties of elements', 'matchers.spec.ts › classes', 'matchers.spec.ts › chosen options',
-        'matchers.spec.ts › descriptions and complaints', 'pictures.spec.ts', 'slow.spec.ts › waits after what it does, not after what it reads',
-        'time.spec.ts › counts a browser that the test starts itself', 'windows.spec.ts',
+        'aria.spec.ts › writes what is on the page', 'info.spec.ts', 'pictures.spec.ts',
+        'slow.spec.ts › waits after what it does, not after what it reads', 'time.spec.ts › counts a browser that the test starts itself',
       ]
     : [];
 // Playwright looks by the clock and types without waiting for the drawing. If it looks in the few milliseconds between an element
 // and its drawing, it fails here and passes when it tries again.
-const isByChance = (name) => name.startsWith('late.spec.ts') && reference.get(name) === 'flaky' && verdicts.get(name) === 'passed';
+// So does a check that nobody waits for, if its page closes before its first look.
+// And so does a click in a tab in the background, which may draw too little for it to see that the button stands still.
+const mayBeFlaky = ['late.spec.ts', 'front.spec.ts › clicks in a tab in the background'];
+const isByChance = (name) =>
+  verdicts.get(name) === 'passed' &&
+  ((mayBeFlaky.some((start) => name.startsWith(start)) && reference.get(name) === 'flaky') || name.startsWith('not-awaited.spec.ts'));
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((start) => name.startsWith(start))) continue;
   if (reference.get(name) === verdicts.get(name)) continue;
   if (isByChance(name)) {
-    console.log(`${name}: flaky in Playwright, which does not wait for the drawing`);
+    console.log(`${name}: ${reference.get(name)} in Playwright, by chance`);
+    explain(name);
     continue;
   }
   differences++;
   console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);
+  explain(name);
 }
 console.log(`${reference.size} tests, ${differences} judged differently`);
 process.exitCode = differences ? 1 : 0;

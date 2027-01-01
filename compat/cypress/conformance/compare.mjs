@@ -17,6 +17,7 @@ const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
 // Cypress says "pending" for a test that is marked, and "skipped" for one that a failed hook left out.
 const STATES = { expected: 'passed', unexpected: 'failed', flaky: 'passed', skipped: 'left out', pending: 'left out' };
+const atTry = (state, tries) => (tries > 1 ? `${state} at try ${tries}` : state);
 /** What is said in the first paragraph, without colours, times and the place in the code. */
 const said = (error) =>
   error
@@ -26,12 +27,18 @@ const said = (error) =>
     .replace(/(\n\n|\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
     .trim() ?? null;
 
-function cypress() {
+function cypress(tries = 3) {
   const path = join(output, 'cypress.json');
   const { status, stderr } = spawnSync('node', ['run.mjs', path], { cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (!existsSync(path)) throw new Error(`Cypress did not finish (${status}): ${stderr}`);
   const { version, tests, seen, effects } = read(path);
-  const ends = Object.entries(tests).map(([name, { state, error }]) => [name, { state: STATES[state] ?? state, error: said(error) }]);
+  // Then Cypress left out the rest of the file, so there is nothing to compare with.
+  if (tries > 1 && Object.values(tests).some(({ error }) => error?.includes('Renderer process just crashed'))) {
+    console.log("Cypress's own browser crashed: Cypress runs again");
+    rmSync(path);
+    return cypress(tries - 1);
+  }
+  const ends = Object.entries(tests).map(([name, { state, attempts, error }]) => [name, { state: atTry(STATES[state] ?? state, attempts.length), error: said(error) }]);
   return { version, tests: new Map(ends), seen, effects };
 }
 
@@ -96,7 +103,7 @@ async function check(name, files, seconds) {
     for (const { title, tests: found } of suite.specs ?? []) {
       const [{ status, results }] = found;
       const error = results.at(-1)?.errors?.[0]?.message;
-      tests.set([...titles, title].join(' › '), { state: STATES[status], error: said(error) });
+      tests.set([...titles, title].join(' › '), { state: atTry(STATES[status], results.length), error: said(error) });
     }
     for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
   };

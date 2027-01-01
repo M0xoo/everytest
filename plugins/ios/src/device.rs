@@ -24,7 +24,7 @@ use crate::{ahead, keys, permissions, screen, simctl};
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
 
-/// What would change the text that a test types, or make it wait.
+/// What would change the text that a test types, make it wait, or cover the page that it opens in Safari.
 const SETTINGS: &[(&str, &str, bool)] = &[
     ("com.apple.keyboard.preferences", "KeyboardAutocorrection", false),
     ("com.apple.keyboard.preferences", "KeyboardAutocapitalization", false),
@@ -35,6 +35,8 @@ const SETTINGS: &[(&str, &str, bool)] = &[
     ("com.apple.keyboard.preferences", "KeyboardPeriodShortcut", false),
     ("com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", true),
     ("com.apple.Accessibility", "ReduceMotionEnabled", true),
+    // For Safari alone: an app that is tested keeps its tips.
+    ("com.apple.mobilesafari", "com.apple.TipKit.HideAllTips", true),
 ];
 
 /// A swipe or a long text takes a while.
@@ -49,8 +51,10 @@ const RECEIVED: &str = "Received action(s)";
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
 const SHOWS_WITHIN: Duration = Duration::from_millis(300);
+/// How long an app may take to erase a text.
+const ERASES_WITHIN: Duration = Duration::from_secs(1);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
-const STARTS_WITHIN: Duration = Duration::from_secs(20);
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
 
 pub struct Device {
@@ -138,6 +142,7 @@ pub enum Answer {
 struct App {
     bundle: String,
     built: SystemTime,
+    /// Whether it was given all, so that it asks for nothing.
     grants: bool,
     /// Whether it did not run since it was installed.
     is_untouched: bool,
@@ -194,6 +199,12 @@ fn directory() -> Result<PathBuf> {
     let directory = env::temp_dir().join(format!("everytest-ios-{}", std::process::id()));
     fs::create_dir_all(&directory).map_err(PluginError::internal)?;
     Ok(directory)
+}
+
+/// What runs in a simulator is a process of this computer.
+pub async fn is_running(pid: u64) -> bool {
+    let said = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await;
+    said.map_or(true, |said| said.status.success())
 }
 
 /// The path without the points on the way from one to the next. The system adds those itself, and loses some that come
@@ -324,6 +335,9 @@ impl Device {
         if clean {
             // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
             simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+            if known.is_some_and(|app| !app.grants) {
+                permissions::end_questions(&self.udid).await?;
+            }
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
@@ -404,11 +418,24 @@ impl Device {
         self.remark.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// Starts the app, and answers its process once it is in front.
-    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+    /// Notes that an app is no longer as it was installed.
+    async fn differs(&self, bundle: &str) {
         if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
             app.is_untouched = false;
         }
+    }
+
+    pub async fn allow(&self, bundle: &str, wanted: &Value) -> Result<()> {
+        if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
+            app.is_untouched = false;
+            app.grants = false;
+        }
+        permissions::set(&self.udid, bundle, wanted).await
+    }
+
+    /// Starts the app, and answers its process once it is in front.
+    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+        self.differs(bundle).await;
         self.touched();
         let mut command = vec!["launch"];
         command.extend(anew.then_some("--terminate-running-process"));
@@ -436,9 +463,27 @@ impl Device {
             if seen["pid"].as_u64() == Some(pid) || !screen::buttons_of_alert(&seen["root"]).is_empty() {
                 return Ok(pid);
             }
+            if !is_running(pid).await {
+                return Err(PluginError::closed(format!("{bundle} ended right after it started; it may have crashed")));
+            }
             sleep(Duration::from_millis(20)).await;
         }
-        Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
+        Err(PluginError::timeout(format!("{bundle} did not come to the front within {} s", STARTS_WITHIN.as_secs())))
+    }
+
+    /// Whether the screen is soon as `is_so` says.
+    async fn shows(&self, limit: Duration, is_so: impl Fn(&Screen) -> bool) -> Result<bool> {
+        let end = Instant::now() + limit;
+        loop {
+            let screen = self.look().await?;
+            if is_so(&screen) {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                return Ok(false);
+            }
+            self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
+        }
     }
 
     /// Whether the field shows `text` behind what was in it, instead of in its place.
@@ -525,6 +570,21 @@ impl Driver for Device {
     async fn hide_keyboard(&self) -> Result<bool> {
         // There is no key for it.
         Ok(false)
+    }
+
+    async fn erase(&self, count: usize) -> Result<bool> {
+        let length = |screen: &Screen| written(screen).chars().count();
+        let left = length(&self.look().await?).saturating_sub(count);
+        let mut more = count;
+        for _ in 0..3 {
+            self.type_text(&"\u{8}".repeat(more)).await?;
+            if self.shows(ERASES_WITHIN, |screen| length(screen) <= left).await? {
+                return Ok(true);
+            }
+            // A busy app misses keys.
+            more = length(&self.look().await?).saturating_sub(left);
+        }
+        Err(PluginError::timeout("the field keeps what was in it"))
     }
 
     fn idle(&self) -> Duration {

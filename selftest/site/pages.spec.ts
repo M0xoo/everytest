@@ -37,7 +37,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
   const copy = mkdtempSync('/tmp/everytest-site-');
   cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
   symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
-  for (const file of ['install.ps1', 'install.sh']) cpSync(join(ROOT, file), join(copy, file));
+  for (const file of ['container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
   const build = (features: Record<string, boolean>, show = '') => {
     writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
     return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });
@@ -87,7 +87,7 @@ test('the guides from other tools all have the same parts', () => {
   }
 });
 
-const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp' };
+const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp', woff2: 'font/woff2' };
 
 const serve = (page: Page, site: string) => page.route('**/*', async (route) => {
   const url = new URL(route.request().url());
@@ -106,9 +106,10 @@ for (const width of [390, 1440]) {
       await page.goto('http://site.test/');
       const height = () => page.evaluate(() => document.documentElement.scrollHeight);
       const before = await height();
-      for (const name of ['Profiler', 'Teams', 'Studio']) {
+      for (const [name, head] of [['Profiler', 'It was slow. Here is why.'], ['Teams', 'It failed. Here is why.'], ['Studio', 'It failed. Here is why.']]) {
         await page.locator('#look').getByRole('button', { name }).press('Enter');
         await expect(page.locator('#look .view:visible')).toHaveCount(1);
+        await expect(page.locator('#look').getByRole('heading', { level: 2 })).toHaveText(head);
         await expect(page.locator('#look').getByRole('link', { name: `${name} guide` })).toBeVisible();
         expect(await height()).toBe(before);
       }
@@ -118,8 +119,8 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark']] as const) {
-  test(`every page fits ${width} pixels, ${theme}`, async ({ site, page }) => {
+for (const [width, theme, text = 100] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark'], [390, 'dark', 200]] as const) {
+  test(`every page fits ${width} pixels, ${theme}, text at ${text} %`, async ({ site, page }) => {
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(`${page.url()}: ${error.message}`));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
@@ -128,6 +129,7 @@ for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1
     for (const path of PATHS) {
       await page.goto(`http://site.test/${path}`);
       expect(await page.locator('html').getAttribute('data-theme')).toBe(theme);
+      await page.addStyleTag({ content: `html { font-size: ${text}% }` });
       const wide = await page.evaluate(() => {
         for (const part of document.querySelectorAll<HTMLElement>('[hidden]')) if (part.dataset.way) part.hidden = false;
         const scrolls = [...document.querySelectorAll('pre')].filter((code) => code.scrollWidth > code.clientWidth + 1);

@@ -1,0 +1,141 @@
+//! A server that starts with the computer: a service of systemd, with a user and a folder of its own.
+
+use std::{
+    env, fs,
+    io::ErrorKind,
+    os::unix::fs::{DirBuilderExt, MetadataExt, chown, lchown},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use everytest_engine::{Error, Result};
+
+const USER: &str = "everytest";
+const FOLDER: &str = "/var/lib/everytest";
+const UNIT: &str = "/etc/systemd/system/everytest.service";
+/// Where the variables are that `server.yml` names, for secrets.
+const VARIABLES: &str = "/etc/everytest.env";
+
+/// Where the server of a service has its file.
+pub fn config() -> PathBuf {
+    Path::new(FOLDER).join("server.yml")
+}
+
+/// Sees whether this computer can have the service, and makes its user and folder.
+pub fn prepare() -> Result<()> {
+    if !Path::new("/run/systemd/system").exists() {
+        return Err(Error::Setup(
+            "a service needs Linux with systemd. Leave --service out, and start the server yourself".into(),
+        ));
+    }
+    // SAFETY: it takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return Err(Error::Setup("only root can add a service: put sudo in front of the same command".into()));
+    }
+    if Path::new(UNIT).exists() {
+        return Err(Error::Setup(format!("{UNIT} is there already, and stays as it is")));
+    }
+    let program = program()?;
+    if program.starts_with("/home") || program.starts_with("/root") {
+        return Err(Error::Setup(format!(
+            "{} is in the folder of one user, where a service cannot start it. Install it for all of them:\n\n    \
+             curl -fsSL https://everytest.dev/install.sh | sudo EVERYTEST_INSTALL=/usr/local sh",
+            program.display()
+        )));
+    }
+    if id("-u").is_err() {
+        run(Command::new("useradd").args(["--system", "--user-group", "--home-dir", FOLDER, "--shell", "/bin/false", USER]))?;
+    }
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(FOLDER).map_err(failed(FOLDER))
+}
+
+/// Gives what root wrote for a server to the user whose folder it is in.
+pub fn hand_over(config: &Path) -> Result<()> {
+    // SAFETY: it takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    let folder = config.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let shown = folder.display().to_string();
+    let owner = fs::metadata(folder).map_err(failed(&shown))?;
+    if owner.uid() == 0 { Ok(()) } else { give(folder, owner.uid(), owner.gid()) }
+}
+
+/// Gives a folder and what is right in it to somebody.
+fn give(folder: &Path, user: u32, group: u32) -> Result<()> {
+    let shown = folder.display().to_string();
+    chown(folder, Some(user), Some(group)).map_err(failed(&shown))?;
+    for entry in fs::read_dir(folder).map_err(failed(&shown))?.flatten() {
+        match lchown(entry.path(), Some(user), Some(group)) {
+            // What the storage only had while it was open.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            owned => owned.map_err(failed(&shown))?,
+        }
+    }
+    Ok(())
+}
+
+/// Starts the service, now and with the computer.
+pub fn start() -> Result<()> {
+    give(Path::new(FOLDER), id("-u")?, id("-g")?)?;
+    fs::write(UNIT, unit(&program()?)).map_err(failed(UNIT))?;
+    let started = run(Command::new("systemctl").arg("daemon-reload"))
+        .and_then(|()| run(Command::new("systemctl").args(["enable", "--quiet", "--now", "everytest"])));
+    // So that the same command can be tried again.
+    started.inspect_err(|_| drop(fs::remove_file(UNIT)))
+}
+
+fn unit(program: &Path) -> String {
+    format!(
+        "[Unit]
+Description=The server of EveryTest that a team shares
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=\"{}\" server
+User={USER}
+WorkingDirectory={FOLDER}
+EnvironmentFile=-{VARIABLES}
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={FOLDER}
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+",
+        program.display()
+    )
+}
+
+fn program() -> Result<PathBuf> {
+    env::current_exe()
+        .and_then(|program| program.canonicalize())
+        .map_err(|source| Error::Io { context: "cannot find this program".into(), source })
+}
+
+fn id(which: &str) -> Result<u32> {
+    let said = Command::new("id").args([which, USER]).output().map_err(failed("id"))?;
+    let known = String::from_utf8_lossy(&said.stdout).trim().parse();
+    known.map_err(|_| Error::Setup(format!("there is no user {USER}")))
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let output = command.output().map_err(failed(&name))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(Error::Setup(format!("{name} failed: {}", String::from_utf8_lossy(&output.stderr).trim())))
+}
+
+fn failed(what: &str) -> impl Fn(std::io::Error) -> Error {
+    let context = format!("cannot set up {what}");
+    move |source| Error::Io { context: context.clone(), source }
+}

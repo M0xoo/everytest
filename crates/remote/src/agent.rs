@@ -8,24 +8,28 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader as Lines, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, made, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, session, session::Reply};
 use tokio::{
-    io::BufReader,
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
     sync::mpsc,
     task::spawn_blocking,
-    time::{interval, sleep},
+    time::{interval, sleep, timeout},
 };
 
 use crate::{
-    files::{compare, left, pack, unpack, write},
+    files::{Draft, Pieces, compare, left},
+    plugin::{apart, is_ours, locate},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
+/// How long a plugin may take to end what it started once the connection is gone.
+const FAREWELL: Duration = Duration::from_secs(10);
 /// How often it says that it is there.
 const PULSE: Duration = Duration::from_secs(2);
 /// How often it looks for news of a run.
@@ -72,9 +76,7 @@ impl Home {
         // First, so that nobody takes this one for unused.
         File::create(base.join(USED)).map_err(failed)?;
         forget_unused(&home.join("everytest"), UNUSED);
-        let root = root.canonicalize().map_err(failed)?;
-        #[cfg(windows)]
-        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = paths::canonical(&root).map_err(failed)?;
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
         Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })
@@ -112,6 +114,7 @@ impl Home {
             let _ = fs::remove_file(session::mark(log));
             let _ = fs::remove_file(stopped(log));
             let _ = fs::remove_file(told(log));
+            let _ = fs::remove_file(list(log));
             let _ = fs::remove_file(log);
         }
     }
@@ -156,12 +159,14 @@ pub enum Act {
     Leave,
     /// Says whether another one of these is still running.
     Alone,
+    /// Starts a plugin that came with EveryTest, and passes on what goes to it and comes from it.
+    Plugin,
 }
 
 impl Act {
     /// How many bytes [`Act::Leave`] writes.
     pub const LAST_WORDS: usize = 300_000;
-    const ALL: [Self; 5] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone];
+    const ALL: [Self; 6] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::Plugin];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -170,6 +175,7 @@ impl Act {
             Self::Silence => "silence",
             Self::Leave => "leave",
             Self::Alone => "alone",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -180,6 +186,9 @@ pub async fn act(name: &str) -> Result<()> {
     let act = act.ok_or_else(|| Error::Setup(format!("there is no agent \"{name}\"")))?;
     if act == Act::Serve {
         return serve().await;
+    }
+    if act == Act::Plugin {
+        return pass_on().await;
     }
     println!("{GREETING}{{\"variables\":[]}}");
     let (mut stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
@@ -202,7 +211,7 @@ pub async fn act(name: &str) -> Result<()> {
         Act::Silence => {
             let _ = std::io::copy(&mut stdin, &mut std::io::sink());
         }
-        Act::Echo | Act::Serve => {
+        Act::Echo | Act::Serve | Act::Plugin => {
             let mut buffer = vec![0; 64 * 1024];
             while let Ok(count @ 1..) = std::io::Read::read(&mut stdin, &mut buffer) {
                 stdout.write_all(&buffer[..count]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -210,6 +219,54 @@ pub async fn act(name: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Passes everything between the other side and the plugin that it names in its first line, until one of them hangs up.
+async fn pass_on() -> Result<()> {
+    let failed = |source| Error::Io { context: "the connection is gone".to_owned(), source };
+    println!("{GREETING}{{\"variables\":[]}}");
+    let (mut stdin, mut stdout) = (BufReader::new(tokio::io::stdin()), tokio::io::stdout());
+    let mut name = String::new();
+    stdin.read_line(&mut name).await.map_err(failed)?;
+    let started = beside_us(name.trim());
+    let mut answer = serde_json::to_vec(&started.as_ref().err()).unwrap_or_default();
+    answer.push(b'\n');
+    stdout.write_all(&answer).await.map_err(failed)?;
+    stdout.flush().await.map_err(failed)?;
+    let Ok(mut plugin) = started else { return Ok(()) };
+    let (Some(mut input), Some(mut output)) = (plugin.stdin.take(), plugin.stdout.take()) else { return Ok(()) };
+    let there = async move {
+        let _ = tokio::io::copy_buf(&mut stdin, &mut input).await;
+    };
+    let back = async {
+        let mut piece = vec![0; 64 * 1024];
+        while let Ok(count @ 1..) = output.read(&mut piece).await {
+            if stdout.write_all(&piece[..count]).await.is_err() || stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::pin!(back);
+    tokio::select! {
+        () = &mut back => {}
+        // Its machine has to end before it does, and it hears that nobody is there any more.
+        () = there => {
+            let _ = timeout(FAREWELL, back).await;
+        }
+    }
+    let _ = timeout(FAREWELL, plugin.wait()).await;
+    // Someone may still hold the other end of stdin, and reading from it cannot be given up.
+    std::process::exit(0)
+}
+
+/// Starts the plugin `name`, or says why not. Only one that came with EveryTest: nobody agreed to run another one here.
+fn beside_us(name: &str) -> std::result::Result<Child, String> {
+    let program = locate(name, Path::new(".")).filter(|program| is_ours(program));
+    let program = program.ok_or_else(|| format!("no plugin `{name}` came with EveryTest"))?;
+    let mut command = Command::new(program);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+    apart(&mut command);
+    command.spawn().map_err(|error| format!("the plugin `{name}` does not start: {error}"))
 }
 
 /// Does what the other side orders, over stdin and stdout, until it hangs up.
@@ -236,7 +293,7 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), outbox: outbox.clone() };
+        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -266,6 +323,8 @@ struct Agent {
     wanted: Vec<Entry>,
     /// What tests changed in the run that was asked for last.
     changed: Vec<Entry>,
+    /// The file that is arriving, and which of the expected ones it is.
+    draft: Option<(usize, Draft)>,
     outbox: Outbox,
 }
 
@@ -307,11 +366,16 @@ impl Agent {
                 // It gets ready while the files arrive.
                 tokio::spawn(async move { session::ensure(&home.directory, true).await });
             }
-            Order::Content { index, .. } => {
+            Order::Content { index, is_more, .. } => {
                 let home = self.home()?;
                 let entry = self.wanted.get(index).ok_or_else(|| Error::Setup("a file arrived that nobody asked for".into()))?;
-                let written = unpack(&bytes).and_then(|content| write(&home.root, &entry.path, entry.kind, &content));
-                written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+                let draft = self.draft.take().filter(|(of, _)| *of == index).map(|(_, draft)| draft);
+                let written = draft.map_or_else(|| Draft::new(&home.root, &entry.path), Ok).and_then(|mut draft| {
+                    draft.add(&bytes)?;
+                    if is_more { Ok(Some(draft)) } else { draft.put(entry.kind).map(|()| None) }
+                });
+                let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+                self.draft = written.map(|draft| (index, draft));
             }
             Order::Run { run, from, options, tells } => {
                 let home = self.home()?;
@@ -321,6 +385,14 @@ impl Agent {
                         .map_err(|source| Error::Io { context: "nothing can tell the server about this run".into(), source })?;
                 }
                 tokio::spawn(follow(home.log(&run), from, self.outbox.clone()));
+            }
+            Order::Tests { run, from, lines } => {
+                let list = list(&self.home()?.log(&run));
+                // One that is not there belongs to a run that never began.
+                if list.is_file() {
+                    add(&list, from, &lines)
+                        .map_err(|source| Error::Io { context: format!("cannot write {}", list.display()), source })?;
+                }
             }
             Order::Follow { run, from } => {
                 let log = self.home()?.log(&run);
@@ -354,11 +426,19 @@ impl Agent {
                 home.remember_fetched(fetched)
                     .map_err(|source| Error::Io { context: "cannot note which files were fetched".to_owned(), source })?;
                 for path in paths {
-                    let (home, asked) = (Arc::clone(&home), path.clone());
-                    let packed = spawn_blocking(move || pack(&home.root, &asked)).await;
-                    // One that is gone by now is told as empty.
-                    let packed = packed.ok().and_then(std::result::Result::ok).unwrap_or_default();
-                    let _ = self.outbox.send((Answer::Content { path, bytes: packed.len() }, packed)).await;
+                    let mut pieces = Pieces::of(&home.root, &path).ok();
+                    loop {
+                        let next =
+                            spawn_blocking(move || pieces.and_then(|mut pieces| Some((pieces.next().ok()?, pieces)))).await;
+                        // One that is gone by now is told as nothing at all.
+                        let ((packed, is_more), rest) =
+                            next.ok().flatten().map_or_else(Default::default, |(piece, rest)| (piece, Some(rest)));
+                        pieces = rest;
+                        let answer = Answer::Content { path: path.clone(), bytes: packed.len(), is_more };
+                        if self.outbox.send((answer, packed)).await.is_err() || !is_more {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -371,11 +451,38 @@ async fn start(home: &Home, run: &str, mut options: Options) -> Result<()> {
     options.ground.root = Some(home.root.clone());
     let log = home.log(run);
     home.forget_old_runs();
+    if options.part.is_some() {
+        let list = list(&log);
+        File::options()
+            .create(true)
+            .append(true)
+            .open(&list)
+            .map_err(|source| Error::Io { context: format!("cannot write {}", list.display()), source })?;
+        options.part = Some(list);
+    }
     // Another connection may have been faster with the same folder.
     while !log.is_file() && !session::run_afar(&home.directory, options.clone(), log.clone()).await? {
         sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+
+/// The names of the tests that the run with this log does, if it is one of several.
+fn list(log: &Path) -> PathBuf {
+    log.with_extension("tests")
+}
+
+/// Adds the lines that `list` does not have yet. The first of them has the number `from`.
+fn add(list: &Path, from: usize, lines: &[Line]) -> io::Result<()> {
+    let has = fs::read(list)?.iter().filter(|byte| **byte == b'\n').count();
+    let mut new = Vec::new();
+    for line in lines.iter().skip(has.saturating_sub(from)) {
+        if let Some(names) = line {
+            serde_json::to_writer(&mut new, names)?;
+        }
+        new.push(b'\n');
+    }
+    File::options().append(true).open(list)?.write_all(&new)
 }
 
 /// Is there once something tells a server about the run with this log.
@@ -389,7 +496,7 @@ fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
         begun => begun?,
     };
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = std::process::Command::new(env::current_exe()?);
     let mut process = session::detached(command.arg("tell").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))?;
     let telling = serde_json::to_vec(&Telling { tells, log })?;
     process.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(&telling))

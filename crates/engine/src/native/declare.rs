@@ -278,6 +278,10 @@ impl Host for TestFunction {
         "test"
     }
 
+    fn type_name(&self) -> &'static str {
+        "function"
+    }
+
     /// The next test or file must not be declared before a group is, whatever that waits for.
     fn takes_time(&self, method: &str) -> bool {
         method == "step" || self.path.starts_with("step")
@@ -343,10 +347,12 @@ impl Host for TestFunction {
                     return step(&world, &first.to_text(), &body).await;
                 }
                 "step.skip" => {}
-                "setTimeout" => match world.test() {
-                    Some(test) => test.set_limit(duration(&first)),
-                    None => suite_being_declared(&world, "test.setTimeout()")?.timeout.set(Some(duration(&first))),
-                },
+                "setTimeout" => {
+                    let time = duration(&first);
+                    if !world.set_limit(time) {
+                        suite_being_declared(&world, "test.setTimeout()")?.timeout.set(Some(time));
+                    }
+                }
                 "info" => match world.test() {
                     Some(test) => return Ok(test.info.clone()),
                     None => return Err(Stop::error("test.info() can only be called while a test is running")),
@@ -468,9 +474,7 @@ pub fn info_members() -> Vec<(Name, Value)> {
         (Arc::from(name), Value::native(name, body))
     });
     let limit = Value::native("setTimeout", |world, arguments| {
-        if let Some(test) = world.test() {
-            test.set_limit(duration(&arguments.first().cloned().unwrap_or_default()));
-        }
+        world.set_limit(duration(&arguments.first().cloned().unwrap_or_default()));
         std::future::ready(Ok(Value::Undefined))
     });
     let snapshot = Value::native("snapshotPath", |world, arguments| std::future::ready(snapshots::path(&world, &arguments)));

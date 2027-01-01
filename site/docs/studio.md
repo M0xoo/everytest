@@ -19,7 +19,9 @@ On a Mac, `studio/bundle.sh` makes an app of it.
 
 Pick a test and press `⌘R`. You see its screen as it changes, its steps in plain words, and a time line with the steps, the screen and the requests. Drag the yellow line to see how it looked at any moment.
 
-`Code` shows the same run in the test file: how long each line took, and where it stopped.
+`Code` shows the same run in the test file: how long each line took, and where it stopped. `Output` is what the whole run printed.
+
+A test that failed before it passed is `flaky`. One with `test.fail()` is right when it fails and wrong when it passes, as on the command line. One that is [set aside](/docs/failures/) says until when, and why.
 
 ## Open an earlier run
 
@@ -29,7 +31,13 @@ The line at the bottom left, such as `11 passed, 1 failed`, opens the list of ea
 
 Runs are kept in `.everytest/runs` of the project, which git ignores. All together they take up to 256 MB, then the oldest go. `everytest check --record false` keeps nothing, which is the default when `CI` is set and neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is.
 
-> What a test types into password fields is left out of the steps, messages and addresses. The code is kept as it is, so read secrets from the environment instead of writing them into a test.
+> What a test types into password fields or expects there, and what an address says after names such as `?token=`, is left out of the steps, messages and addresses. The code is kept as it is, so read secrets from the environment instead of writing them into a test.
+
+## See the runs of your team
+
+After `everytest login`, `Team` shows the runs on your [server](/docs/server/): those that go on now, and those that are over. Choose one, and Studio says what went wrong in it, with the screen where the test failed. `Open run` opens it as it was, without the code, as the server is not sent any.
+
+`To fix` lists what the newest run of each branch failed for, one line for each reason. At the left and at the top you limit the runs to a project, a branch, a result, or to people, agents or CI.
 
 ## Fix a failure
 

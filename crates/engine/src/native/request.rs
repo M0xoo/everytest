@@ -14,12 +14,12 @@ use everytest_protocol::phase;
 use reqwest::{Client, Method, NoProxy, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use url::Url;
 
 use super::{
     World,
-    bridge::only_local,
+    bridge::{Remote, only_local},
     browser::Context,
     journal::perform,
     steps::{record, spend},
@@ -144,6 +144,14 @@ pub enum Jar {
 }
 
 impl Jar {
+    /// How a request introduces itself: as the browser it belongs to, or as us.
+    async fn user_agent(&self, world: &World) -> Flow<String> {
+        match self {
+            Self::Own(_) => Ok("EveryTest".to_owned()),
+            Self::Browser(context) => context.user_agent(world).await,
+        }
+    }
+
     async fn read(&self, world: &World) -> Flow<Vec<Cookie>> {
         match self {
             Self::Own(cookies) => {
@@ -172,11 +180,17 @@ impl Jar {
 /// How long a connection may wait for its next request. Servers of Node close it after 5 seconds, and a request that is sent
 /// just then is lost.
 const IDLE: Duration = Duration::from_secs(4);
+/// How much sooner than a server says a connection is not used any more, as in Node.
+const SPARE: Duration = Duration::from_secs(1);
+/// How long to wait before a request is sent for the second time. It doubles each time after that.
+const BACKOFF: Duration = Duration::from_millis(250);
 
 /// The connections of a worker, which its requests share.
 #[derive(Default)]
 pub struct Clients {
-    known: RefCell<HashMap<(bool, bool, String), Client>>,
+    known: RefCell<HashMap<(bool, bool, String, Duration), Client>>,
+    /// How long a connection to a server may wait, by its origin, if that is shorter than usual.
+    idle: RefCell<HashMap<String, Duration>>,
 }
 
 impl Clients {
@@ -184,13 +198,15 @@ impl Clients {
         let failed = |error: reqwest::Error| Stop::error(format!("cannot send requests: {error}"));
         // The certificates of the system are many files, which nobody asks for on the way to a plain address.
         let is_plain = url.scheme() == "http" && proxy.is_nothing();
-        let key = (is_plain, is_trusting, proxy.show());
+        let idle = self.idle.borrow().get(&url.origin().ascii_serialization()).copied().unwrap_or(IDLE);
+        let key = (is_plain, is_trusting, proxy.show(), idle);
         if let Some(client) = self.known.borrow().get(&key) {
             return Ok(client.clone());
         }
         let mut client =
             Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
-        client = client.pool_idle_timeout(IDLE);
+        // Zero would be forever.
+        client = if idle.is_zero() { client.pool_max_idle_per_host(0) } else { client.pool_idle_timeout(idle) };
         if is_plain {
             client = client.tls_certs_only([]);
         }
@@ -207,6 +223,25 @@ impl Clients {
         self.known.borrow_mut().insert(key, client.clone());
         Ok(client)
     }
+
+    /// Takes in a header `keep-alive`, such as `timeout=5, max=100`.
+    fn hear(&self, url: &Url, header: &str) {
+        let seconds = header.split(',').find_map(|part| part.trim().strip_prefix("timeout=")?.parse().ok());
+        if let Some(idle) = seconds.map(|seconds| Duration::from_secs(seconds).saturating_sub(SPARE))
+            && idle < IDLE
+        {
+            self.idle.borrow_mut().insert(url.origin().ascii_serialization(), idle);
+        }
+    }
+}
+
+/// Whether the server closed the connection instead of answering.
+fn is_cut(error: &reqwest::Error) -> bool {
+    let causes = std::iter::successors(Some(error as &dyn std::error::Error), |error| error.source());
+    causes.into_iter().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset)
+            || cause.downcast_ref::<hyper::Error>().is_some_and(hyper::Error::is_incomplete_message)
+    })
 }
 
 /// Headers in the order they were given. A later one replaces its namesake, whatever its case.
@@ -258,10 +293,17 @@ fn decompress(encoding: Option<&str>, body: Vec<u8>) -> std::io::Result<Vec<u8>>
 type Body = Option<(String, Vec<u8>)>;
 
 /// The body of a request, and what type it is unless the headers say so.
-fn encode_body(options: &Value, headers: &Headers) -> Flow<Body> {
+async fn encode_body(world: &Rc<World>, options: &Value, headers: &Headers) -> Flow<Body> {
     let [data, form, multipart] = ["data", "form", "multipart"].map(|name| options.field(name));
     if [&data, &form, &multipart].iter().filter(|body| !matches!(body, Value::Undefined)).count() > 1 {
         return Err(Stop::error("only one of \"data\", \"form\" and \"multipart\" can be given"));
+    }
+    for (name, form) in [("form", &form), ("multipart", &multipart)] {
+        if let Some(remote) = form.as_host::<Remote>() {
+            let encoded = remote.form(world, name).await?;
+            let body = encoded.field("body").as_host::<Bytes>().map(|bytes| bytes.0.clone()).unwrap_or_default();
+            return Ok(Some((encoded.field("type").to_text(), body)));
+        }
     }
     for body in [&data, &form, &multipart] {
         only_local(body, "sending")?;
@@ -413,7 +455,7 @@ impl Requests {
         Some(format!("Basic {}", web::to_base64(pair.as_bytes())))
     }
 
-    async fn send(&self, world: &World, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
+    async fn send(&self, world: &Rc<World>, address: &str, mut method: Method, options: &Value) -> Flow<Rc<Answer>> {
         if self.is_disposed.get() {
             return Err(Stop::error("the request context has been disposed"));
         }
@@ -425,13 +467,16 @@ impl Requests {
             url.query_pairs_mut().extend_pairs(params);
         }
         let mut headers = Headers::default();
-        let agent = self.options.get("userAgent").and_then(Value::as_text).map_or("EveryTest", |agent| agent);
-        for (name, value) in [("user-agent", agent), ("accept", "*/*"), ("accept-encoding", "gzip,deflate,br")] {
+        let agent = match self.options.get("userAgent").and_then(Value::as_text) {
+            Some(agent) => agent.to_string(),
+            None => self.jar.user_agent(world).await?,
+        };
+        for (name, value) in [("user-agent", &*agent), ("accept", "*/*"), ("accept-encoding", "gzip,deflate,br")] {
             headers.set(name, value.to_owned());
         }
         headers.add(self.options.get("extraHTTPHeaders").unwrap_or(&Value::Undefined));
         headers.add(&options.field("headers"));
-        let mut body = encode_body(options, &headers)?;
+        let mut body = encode_body(world, options, &headers).await?;
         if let Some((kind, _)) = &body
             && headers.get("content-type").is_none()
         {
@@ -449,16 +494,17 @@ impl Requests {
         }
 
         let allowed = super::builtins::index(&self.option(options, "maxRedirects")).unwrap_or(20);
+        let retries = super::builtins::index(&self.option(options, "maxRetries")).unwrap_or(0);
         let is_trusting = self.option(options, "ignoreHTTPSErrors").is_true();
         let proxy = super::settings::proxy(&self.option(options, "proxy"));
         for redirects in 0.. {
             let client = &world.clients.get(&url, is_trusting, &proxy)?;
-            let mut answer = self.ask(world, client, &url, &method, &headers, &body, None).await?;
+            let mut answer = self.ask(world, client, &url, &method, &headers, &body, None, retries).await?;
             if answer.status == 401
                 && headers.get("authorization").is_none()
                 && let Some(authorization) = self.authorization(&url)
             {
-                answer = self.ask(world, client, &url, &method, &headers, &body, Some(authorization)).await?;
+                answer = self.ask(world, client, &url, &method, &headers, &body, Some(authorization), retries).await?;
             }
             let location =
                 answer.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("location")).map(|(_, to)| to.clone());
@@ -498,6 +544,7 @@ impl Requests {
         headers: &Headers,
         body: &Body,
         authorization: Option<String>,
+        retries: usize,
     ) -> Flow<Answer> {
         let failed = |error: reqwest::Error| {
             // The cause says more than "error sending request".
@@ -505,7 +552,7 @@ impl Requests {
             while let Some(deeper) = cause.source() {
                 cause = deeper;
             }
-            Stop::error(cause.to_string())
+            cause.to_string()
         };
         let mut request = client.request(method.clone(), url.clone());
         for (name, value) in headers.0.iter().filter(|(name, _)| !name.eq_ignore_ascii_case("content-length")) {
@@ -530,7 +577,27 @@ impl Requests {
         } else if !matches!(*method, Method::GET | Method::HEAD) {
             request = request.header("content-length", "0");
         }
-        let response = request.send().await.map_err(failed)?;
+        let request = request.build().map_err(|error| Stop::error(failed(error)))?;
+        let mut tried = 0;
+        let (response, raw) = loop {
+            let sent = async {
+                let mut response = client.execute(request.try_clone().expect("its body is no stream")).await?;
+                let mut raw = Vec::new();
+                while let Some(part) = response.chunk().await? {
+                    raw.extend(part);
+                }
+                reqwest::Result::Ok((response, raw))
+            };
+            match sent.await {
+                Ok(answered) => break answered,
+                Err(error) if tried < retries && is_cut(&error) => sleep(BACKOFF * 2_u32.saturating_pow(tried as u32)).await,
+                Err(error) if retries > 0 && tried == retries => {
+                    return Err(Stop::error(format!("Failed after {} attempt(s): {}", tried + 1, failed(error))));
+                }
+                Err(error) => return Err(Stop::error(failed(error))),
+            }
+            tried += 1;
+        };
         let status = response.status();
         let reason = response
             .extensions()
@@ -540,7 +607,9 @@ impl Requests {
         let received: Vec<_> =
             received.map(|(name, value)| (name.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
         let encoding = received.iter().find(|(name, _)| name == "content-encoding").map(|(_, encoding)| encoding.clone());
-        let raw = response.bytes().await.map_err(failed)?.to_vec();
+        if let Some((_, header)) = received.iter().find(|(name, _)| name == "keep-alive") {
+            world.clients.hear(url, header);
+        }
         for (_, header) in received.iter().filter(|(name, _)| name == "set-cookie") {
             if let Some(cookie) = Cookie::parse(header, url) {
                 self.jar.write(world, cookie).await;

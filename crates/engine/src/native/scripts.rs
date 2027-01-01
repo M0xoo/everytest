@@ -283,7 +283,7 @@ impl Page {
                 ask("evaluate", own(world, EXPECT_MULTIPLE, "elements[0]", Value::Undefined)?).await?;
             }
             if !paths.is_empty() {
-                let paths: Vec<_> = paths.iter().map(|path| world.directory.join(&***path)).collect();
+                let paths: Vec<_> = paths.iter().map(|path| snapshots::normal(&world.directory.join(&***path))).collect();
                 if let Some(missing) = paths.iter().find(|path| !path.exists()) {
                     return Err(Stop::error(format!("{title}: there is no file {}", missing.display())));
                 }

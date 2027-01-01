@@ -10,7 +10,10 @@ use std::{
 };
 
 use everytest_app_sdk::{Area, Driver, Element, Finger, Point, Screen};
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{
+    PluginError, Result,
+    phases::{self, note},
+};
 use tokio::{
     task::spawn_blocking,
     time::{Instant, sleep, timeout},
@@ -174,7 +177,9 @@ impl App {
         let process = Arc::clone(&self.process);
         blocking(move || front_of(&process).map_or(Ok(()), Window::listen)).await??;
         let before = windows_of(&self.process);
-        let mut end = Instant::now() + ACTS_WITHIN;
+        let began = Instant::now();
+        let mut end = began + ACTS_WITHIN;
+        let mut has_reacted = false;
         let mut acting = spawn_blocking(act);
         loop {
             tokio::select! {
@@ -182,9 +187,13 @@ impl App {
                 () = sleep(SHORT_PAUSE) => {}
             }
             if windows_of(&self.process) != before {
+                has_reacted = true;
                 end = end.min(Instant::now() + ENDS_ACTING_WITHIN);
             }
             if Instant::now() >= end {
+                if !has_reacted {
+                    note(phases::HANDLE, Some(phases::UNANSWERED.into()), began, began.elapsed());
+                }
                 return Ok(None);
             }
         }
@@ -471,6 +480,7 @@ impl Look {
             is_editable,
             is_secret: known.is_password,
             is_scrollable: known.is_scrollable || (known.window.exists() && known.window.has_scroll_bars()),
+            ..Element::default()
         });
         self.about.push((known.window, known.is_focused));
         let narrows = is_list || matches!(role, "window" | "dialog" | "menu") || self.screen.elements[index].is_scrollable;
@@ -553,17 +563,34 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
         let known = node.know();
         let window = window_around(&nodes[at..]).unwrap_or_default();
         let is_window = window.exists() && window == known.window;
+        // Controls that WPF draws get the focus with the mouse, and keys then go to them.
+        let takes_focus =
+            matches!(role(&known), "option" | "row" | "treeitem" | "tab" | "radio" | "checkbox" | "switch" | "button");
+        if takes_focus && window.is_from_wpf() && node.can_take_focus() {
+            focus(node);
+        }
         let is_done = match role(&known) {
             "button" | "checkbox" | "radio" if is_window && (window.is_kind("BUTTON") || window.is_from_forms()) => {
                 window.press_button().is_ok()
             }
             // These would change what is chosen, but not tell the app.
             "option" if window.is_kind("LISTBOX") => window.click_inside(point, 1).is_ok(),
+            // Chosen in another way, keys go on from the row that had them before.
+            "option" if window.is_kind("SYSLISTVIEW32") => {
+                let is_clicked = window.click_inside(point, 1).is_ok();
+                // Some lists only take a click on the name.
+                if is_clicked && !node.is_selected() && !node.select_with_focus() {
+                    node.select();
+                }
+                is_clicked
+            }
             "tab" if window.is_kind("TABCONTROL") => window.click_inside(point, 1).is_ok(),
             "columnheader" if window.is_kind("SYSHEADER") => window.click_inside(point, 1).is_ok(),
             "button" | "menuitem" if !is_window && window.is_from_forms() && window.is_inside(point) => {
                 window.click_inside(point, 1).is_ok()
             }
+            // A name that can be changed, not yet a field: the click is for its row.
+            "textbox" if window.is_kind("SYSLISTVIEW32") => false,
             "textbox" | "searchbox" | "spinbutton" | "slider" => return Some((!focus(node)).then(|| node.clone())),
             "combobox" => node.open(!node.is_open()),
             "option" | "row" | "treeitem" | "tab" | "radio" => {

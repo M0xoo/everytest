@@ -23,7 +23,7 @@
       "about": "Installs your app on an emulator and uses it the way a person does. Every test gets a fresh copy of the app.",
       "needs": "macOS or Linux, with the Android SDK",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ androidOptions: { app: 'build/app-debug.apk' } });", "", "test('keeps the address', async ({ android }) => {", "  await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');", "  await android.getByRole('button', { name: 'Save' }).tap();", "  await android.launch();", "  await expect(android.getByText('me@studio')).toBeVisible();", "});"],
-      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
+      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["leavesRunning", "Leave the app as it is when the test ends"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
     },
     {
       "id": "ios", "picture": "ios", "name": "iPhone and iPad", "program": "everytest-ios", "fixture": "ios", "guide": "ios", "actions": true, "tags": ["phone", "mobile", "simulator", "xcode", "app", "ios"],
@@ -97,11 +97,5 @@
       "example": ["import { test, expect } from 'everytest';", "", "test('keeps the bill of order 1', async ({ s3 }) => {", "  await s3.put('bills/1.json', { total: 12.5 });", "  await expect(s3.object('bills/1.json')).toHaveValue({ total: 12.5 });", "});"],
       "options": { "under": "s3Options", "list": [["server", "A server that runs already, or an image to start one from"], ["url", "The one bucket that all tests use"], ["fresh", "Deletes all that is in the bucket at the url before each test"]] }
     }
-  ],
-  "ideas": [
-    { "name": "Postgres", "summary": "Check what your app wrote to its database.", "sample": "await expect(postgres).toHaveRow(\n  'orders', { id: 1042, state: 'placed' });" },
-    { "name": "Redis", "summary": "Fill a cache, then look for keys.", "sample": "await redis.seed({ 'cart:42': '2 mugs' });\nawait expect(redis).toHaveKey('order:1042');" },
-    { "name": "Email", "summary": "Catch the mail your app sends and read it.", "sample": "const mail = inbox.getBySubject('Your order');\nawait expect(mail).toContainText('1042');" },
-    { "name": "Message queues", "summary": "Publish an event and see who reacts.", "sample": "await queue.publish('order.placed',\n  { id: 1042 });\nawait expect(queue).toBeEmpty();" }
   ]
 }

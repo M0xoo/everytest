@@ -50,6 +50,7 @@ pub const METHODS: &[&str] = &[
     "charCodeAt",
     "clear",
     "clz32",
+    "compare",
     "concat",
     "cos",
     "delete",
@@ -66,6 +67,7 @@ pub const METHODS: &[&str] = &[
     "find",
     "findIndex",
     "findLast",
+    "findLastIndex",
     "flat",
     "flatMap",
     "floor",
@@ -145,6 +147,7 @@ pub const METHODS: &[&str] = &[
     "resolve",
     "reverse",
     "round",
+    "search",
     "set",
     "setDate",
     "setFullYear",
@@ -997,6 +1000,11 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
                 from.map(|from| regex.compiled().find_from(text, from).map(|found| matched(&found, text)).collect::<Vec<_>>());
             Cursor::over(found.unwrap_or_default())
         }
+        "search" => {
+            let Value::Regex(regex) = &first else { return Err(Stop::gap("search() without a regular expression")) };
+            only_loose(regex, text)?;
+            regex.compiled().find(text).map_or(Value::Number(-1.0), |found| units(&text[..found.start()]).into())
+        }
         "replaceAll" if matches!(&first, Value::Regex(regex) if !regex.is_global()) => {
             return Err(Stop::type_error("replaceAll must be called with a global RegExp"));
         }
@@ -1137,8 +1145,20 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
     let first = argument(arguments, 0);
     let length = list.borrow().len();
     let given = list.borrow().clone();
-    if matches!(name, "every" | "filter" | "find" | "findIndex" | "findLast" | "flatMap" | "forEach" | "map" | "reduce" | "some")
-        && !may_be_called(&first)
+    if matches!(
+        name,
+        "every"
+            | "filter"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "flatMap"
+            | "forEach"
+            | "map"
+            | "reduce"
+            | "some"
+    ) && !may_be_called(&first)
     {
         return Err(Stop::type_error(format!("{} is not a function", first.show())));
     }
@@ -1149,6 +1169,7 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
         "find",
         "findIndex",
         "findLast",
+        "findLastIndex",
         "includes",
         "join",
         "keys",
@@ -1304,14 +1325,14 @@ async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &
                 _ => found.is_none().into(),
             }
         }
-        "findLast" => {
+        "findLast" | "findLastIndex" => {
             for index in (0..length).rev() {
                 let item = now(index).unwrap_or_default();
                 if ask(index, &item).await?.is_true() {
-                    return Ok(Some(item));
+                    return Ok(Some(if name == "findLast" { item } else { index.into() }));
                 }
             }
-            Value::Undefined
+            if name == "findLast" { Value::Undefined } else { Value::Number(-1.0) }
         }
         "reduce" => {
             let mut items = (0..length).filter_map(|index| now(index).map(|item| (index, item)));

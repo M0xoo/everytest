@@ -299,6 +299,19 @@ const seenBy = ({ name, args, chain, definition, subject }) => {
   return isJQuery(subject) ? { numElements: subject.length, visible: isSeen(subject) } : {};
 };
 
+/** What plugins read beside the name of a command. */
+const detailsOf = (command) => {
+  const { name, args, definition, subject, isOver } = command;
+  const isFound = isJQuery(subject);
+  if (!isOver) return definition.isQuery && name === 'get' ? {} : { Yielded: undefined };
+  return {
+    ...(definition.isQuery && typeof args[0] === 'string' && isFound && { Selector: args[0] }),
+    ...(isFound && { Elements: subject.length }),
+    Yielded: isFound ? inConsole(subject) : subject,
+  };
+};
+const inConsole = ($found) => ($found.length === 1 ? $found[0] : $found.toArray());
+
 /** Tells who listens that a command begins, and answers how to tell its end. */
 const logCommand = (command, next) => {
   if (!isLogHeard()) return null;
@@ -322,7 +335,7 @@ const logCommand = (command, next) => {
     name, message: messageFor(command), type: typeFor(command), instrument: 'command', event: false, hidden: false, chainerId: command.chain, url: page.window?.location.href ?? '',
     timeout: command.extra.timeout ?? setting('defaultCommandTimeout'), viewportWidth: setting('viewportWidth'), viewportHeight: setting('viewportHeight'), wallClockStartedAt: begun.toJSON(), createdAtTimestamp: begun.getTime(),
     ...(name === 'wait' && typeof args[0] !== 'number' && { aliasType: 'route' }),
-    testId: state.test && attributesOf(state.test).id, testCurrentRetry: state.test?.attempt ?? 0, updatedAtTimestamp: begun.getTime(), renderProps: () => ({}), consoleProps: () => ({ name, type: 'command', props: {} }),
+    testId: state.test && attributesOf(state.test).id, testCurrentRetry: state.test?.attempt ?? 0, updatedAtTimestamp: begun.getTime(), renderProps: () => ({}), consoleProps: () => detailsOf(command),
   };
   const before = about.type === 'child' && !definition.isQuery && !command.isFirst ? subjectOf(chainOf(command.chain)) : null;
   const elements = isElements(before) ? $(before).toArray() : [];
@@ -333,6 +346,7 @@ const logCommand = (command, next) => {
   if (name === 'session') [command.sessionInLog] = logs;
   return {
     passed() {
+      command.isOver = true;
       const seen = seenBy(command);
       for (const log of logs) log.set({ ...seen, state: command.warns ? 'warned' : 'passed', ended: true });
       endGroup(logs[0]);

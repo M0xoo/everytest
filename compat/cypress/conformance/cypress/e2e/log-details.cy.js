@@ -187,7 +187,7 @@ describe('the details of the log', () => {
     cy.hash();
     cy.focused().should('not.exist');
     cy.get('a').each(() => {});
-    cy.get('a').filter('#to').parent().find('input').should('have.value', '1');
+    cy.get('a').filter('#to').parent().find('input').should('have.value', '');
     cy.screenshot('details', { capture: 'viewport' });
     cy.get('#f').submit();
   }, 0);

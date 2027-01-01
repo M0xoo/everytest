@@ -157,7 +157,8 @@ test('clicks', async ({ page }) => {
     const [first, ...limits] = project.read('state').trim().split(' ').map(Number);
     expect(first).toBe(16000);
     // The limit grows with the time that the steps before the hang took.
-    expect(limits).toEqual(Array(again).fill(limits[0]));
+    expect(limits).toHaveLength(again);
+    expect(limits).toEqual(limits.map(() => limits[0]));
     expect(limits[0]).toBeGreaterThanOrEqual(5000);
     expect(limits[0]).toBeLessThanOrEqual(8000);
     const text = expect(project.read('.everytest/case/case.md'));

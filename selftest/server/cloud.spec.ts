@@ -150,7 +150,7 @@ test('a new machine has the files of the last run, and only what changed is sent
   writeTexts(shop);
   expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
   shop.write({ 'in/7.txt': 'changed' });
-  const changed = TEXTS.with(7, 'changed');
+  const changed = TEXTS.map((text, at) => (at === 7 ? 'changed' : text));
   expect(await reads(shop, key)).toEqual({ all: false, none: true, texts: changed });
   // Another project has nothing of them, and they go with their own.
   expect((await reads(shop, await keyFor(rosa, 'office'))).all).toBe(true);
@@ -200,7 +200,11 @@ test('the server itself removes files whose day has come', async ({ cloud, shop,
   expect(await left()).toBeGreaterThan(0);
   await cloud.stop();
   await cloud.start();
-  await expect.poll(async () => (await request.post(`${cloud.address}/v1/clock`), await left()), { timeout: 30_000 }).toBe(0);
+  const afterClock = async () => {
+    await request.post(`${cloud.address}/v1/clock`);
+    return await left();
+  };
+  await expect.poll(afterClock, { timeout: 30_000 }).toBe(0);
   // The next run has to send them again, and is fine.
   expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
 });

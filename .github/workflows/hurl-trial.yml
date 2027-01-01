@@ -1,4 +1,4 @@
-name: What keeping a run costs
+name: The record of a run, before and after
 on:
   push:
     branches: [record-trial]
@@ -9,8 +9,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: december, ref: 540f1ad4 }
           - { name: main, ref: 93123d138 }
+          - { name: together, ref: record-together }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: |
-          git checkout -q ${{ matrix.ref }}; git log -1 --format='%H %s'
+          git checkout -q "$(git rev-parse --verify -q origin/${{ matrix.ref }} || echo ${{ matrix.ref }})"; git log -1 --format='%H %s'
           cargo build --release --locked -p everytest
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -48,10 +48,9 @@ jobs:
         with:
           path: built
       - run: |
-          for name in december main; do strip -o "$name" "built/$name/everytest"; done
-          mkdir -p builds/0-december builds/1-main builds/2-main-not-kept builds/3-main-again
-          cp december builds/0-december/everytest
-          for at in 1-main 2-main-not-kept 3-main-again; do cp main "builds/$at/everytest"; done
+          mkdir -p builds/0-main builds/1-together builds/2-main-not-kept builds/3-together-not-kept
+          for at in 0-main 2-main-not-kept; do strip -o "builds/$at/everytest" built/main/everytest; done
+          for at in 1-together 3-together-not-kept; do strip -o "builds/$at/everytest" built/together/everytest; done
           chmod +x builds/*/everytest built/*/everytest
           lscpu | grep 'Model name'
           node bench/trial/ladder.mjs builds | tee -a "$GITHUB_STEP_SUMMARY"
@@ -61,9 +60,9 @@ jobs:
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           node bench/suites/api/server.mjs & sleep 1
           unset CI GITHUB_ACTIONS
-          main="$PWD/built/main/everytest"; december="$PWD/built/december/everytest"
+          main="$PWD/built/main/everytest"; together="$PWD/built/together/everytest"
           cd playwright-125
-          for which in "$main check" "$main check --record false" "$december check"; do
+          for which in "$together check" "$together check --record false"; do
             echo "==== $which"
             perf record -q -F 4999 -g -o /tmp/perf -- sh -c "for i in 1 2 3 4 5 6 7 8; do $which --no-session -j 4 > /dev/null; done"
             perf report -i /tmp/perf --no-children --sort comm,symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 60 { print substr($0, 1, 170) }'

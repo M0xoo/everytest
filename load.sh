@@ -3,4 +3,4 @@ n=$1; shift
 pids=()
 for _ in $(seq "$n"); do node -e 'for(;;);' & pids+=($!); done
 "$@" || echo "exit $?"
-kill "${pids[@]}"
+[ "$n" = 0 ] || kill "${pids[@]}"

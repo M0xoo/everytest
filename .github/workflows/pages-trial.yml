@@ -8,35 +8,6 @@ concurrency:
   group: windows-pages-trial
   cancel-in-progress: true
 jobs:
-  quiet:
-    name: a quiet network
-    runs-on: windows-2025
-    timeout-minutes: 30
-    env:
-      EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
-      - run: cargo test --locked -p everytest-chromium --test drives_a_page --no-run
-      - timeout-minutes: 10
-        run: node again.mjs "$(find target/debug -name 'drives_a_page-*.exe' | head -1)" 25
-      - name: Only the browser says when it is quiet, which a busy page keeps it from
-        if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: |
-          sed -i 's/is_unseen: false,/is_unseen: true,/; s/self.is_unseen = !is_followed;/let _ = is_followed; self.is_unseen = true;/' plugins/chromium/src/tab.rs
-          git diff --stat
-          for _ in 1 2 3; do cargo test --locked -p everytest-chromium --test drives_a_page -- --exact the_network_is_quiet_half_a_second_after_the_last_request 2>&1 | grep -E '^test |^[0-9.]+m?s$|error' || true; done
   powershell:
     name: the start of PowerShell
     runs-on: windows-2025

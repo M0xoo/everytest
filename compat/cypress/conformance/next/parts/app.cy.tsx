@@ -53,7 +53,7 @@ describe('a part of an app', () => {
 
 describe('what Next.js gives', () => {
   it('words of the config and of .env', () => {
-    note('words', [process.env.OF_THE_CONFIG, process.env.NEXT_PUBLIC_OPEN, process.env.NEXT_PUBLIC_KIND, process.env.KEPT_BACK, process.env.NODE_ENV]);
+    note('words', [process.env.OF_THE_CONFIG, process.env.PHASE, process.env.NEXT_PUBLIC_OPEN, process.env.NEXT_PUBLIC_KIND, process.env.KEPT_BACK, process.env.NODE_ENV]);
     note('built', __BUILT__);
     note('react', version);
   });

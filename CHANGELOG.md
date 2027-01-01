@@ -46,6 +46,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   an agent tries steps with a component that stays.
 - The reporter of a Cypress project, its own or one from npm, hears of each test what it hears in Cypress.
 - Plugins that listen to Cypress's command log get page loads, requests, sessions and the details of each command, as in Cypress.
+- Cypress plugins with commands that ask again themselves run, as `cypress-xpath` and `cypress-pipe` do. A command or a `then` of a
+  Cypress project may return a promise next to `cy` commands.
 - In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
   and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of

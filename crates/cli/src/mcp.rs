@@ -101,6 +101,7 @@ const PAGES: &[(&str, &str)] = pages![
     "mcp",
     "extend",
     "write-a-plugin",
+    "write-a-browser",
     "write-a-connection",
     "write-a-report",
     "secrets",
@@ -269,6 +270,7 @@ struct ReadDocs {
     /// - mcp
     /// - extend
     /// - write-a-plugin
+    /// - write-a-browser
     /// - write-a-connection
     /// - write-a-report
     /// - secrets
@@ -629,7 +631,7 @@ part, and the actions after it are about that. `expect` waits until something is
 
 /// What [`actions`] are for a browser, for somebody who writes another one.
 const ASKED_BY_PAGE: &str = "\
-Tests do not call these actions: `page` sends them to the browser. Somebody who writes another browser has to answer them.
+Tests do not call these actions: `page` sends them to the browser. Somebody who writes another browser has to answer them: see `write-a-browser`.
 ";
 
 /// A test file with these steps.

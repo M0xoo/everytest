@@ -7,9 +7,13 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { setFlagsFromString } from 'node:v8';
 import { runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
+
+// With a fixed limit of 64 MB outside the heap, V8 goes through all of a large heap again for every two pictures.
+setFlagsFromString('--external-memory-accounted-in-global-limit');
 
 const FROM = 'everytest-from:';
 

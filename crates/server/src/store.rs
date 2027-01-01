@@ -20,7 +20,7 @@ use everytest_protocol::{
     storage::{self, COPY, Change, Copy, Entry, LIST, List, READ, RESTORE, ROOM, Read, Restore, WRITE, Write},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::{
     sync::{Mutex, mpsc::UnboundedReceiver},
     time::timeout,
@@ -140,7 +140,8 @@ impl Opened {
         machine: &str,
         command: String,
     ) -> std::result::Result<(Joined, UnboundedReceiver<Event>), PluginError> {
-        let options = Map::from_iter([("machine".to_owned(), machine.into())]);
+        let mut options = self.target.options.clone();
+        options.insert("machine".to_owned(), machine.into());
         let target = Target { directory: self.target.directory.clone(), options };
         let running = self.running().await?;
         let (session, events) = running.answer(running.plugin.open(&target)).await?;

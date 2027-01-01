@@ -54,6 +54,13 @@ test('skips itself', () => { test.skip(true, 'not here'); throw new Error('ran')
 test('is expected to fail', () => { test.fail(); expect(1).toBe(2); });
 test('fails: expected to fail but passes', () => { test.fail(); });
 
+test.describe('after a skip', () => {
+  let seen: unknown[] = [];
+  test.afterEach(({}, info) => { seen = [info.status, info.expectedStatus]; });
+  test('skips itself on its way', () => test.skip(true, 'not here'));
+  test('a skipped test was expected to be skipped', () => expect(seen).toEqual(['skipped', 'skipped']));
+});
+
 test('returns values from steps', async () => {
   expect(await test.step('outer', () => test.step('inner', async () => 42))).toBe(42);
 });

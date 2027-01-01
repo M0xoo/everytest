@@ -8,6 +8,8 @@ use std::{
 
 use crate::plugin::is_program;
 
+use everytest_protocol::program::output_blocking;
+
 /// The variable that names another one than that on the path.
 pub const NAMED: &str = "EVERYTEST_NODE";
 
@@ -25,7 +27,7 @@ pub fn locate(program: &str, path: &str, directory: &Path) -> Option<PathBuf> {
 
 /// The version of the Node that would be used, if it starts.
 pub fn version(named: Option<&str>) -> Option<String> {
-    let said = Command::new(program(named)).arg("--version").output().ok().filter(|said| said.status.success())?;
+    let said = output_blocking(Command::new(program(named)).arg("--version")).ok().filter(|said| said.status.success())?;
     Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 
@@ -33,7 +35,7 @@ pub fn version(named: Option<&str>) -> Option<String> {
 pub fn complaint(program: &str) -> String {
     const WANTED: &str = "this needs Node.js 22.15 or newer";
     let other = format!("name another one with {NAMED}=/path/to/node");
-    match Command::new(program).arg("--version").output() {
+    match output_blocking(Command::new(program).arg("--version")) {
         Err(_) => format!("{WANTED}, and there is no `{program}` here; {other}"),
         Ok(said) => {
             let version = String::from_utf8_lossy(&said.stdout).trim().trim_start_matches('v').to_owned();

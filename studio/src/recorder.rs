@@ -563,7 +563,7 @@ fn lines(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
                     )
                     .w(wide - 40.0 - 60.0)
                     .shrink()
-                    .wrap(),
+                    .wrap_anywhere(),
                 )
                 .child(row().w(60.0).shrink().pr(14.0).justify_end().child(label(
                     took.map_or_else(String::new, words::time),

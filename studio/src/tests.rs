@@ -12,6 +12,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod looks;
+
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCES};
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit};

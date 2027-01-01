@@ -1,6 +1,7 @@
 //! EveryTest Studio: the tests of a project, and what each of them does.
 //! `cargo run -- <folder>` opens the window; `cargo run -- --snap a.png --scene steps` draws it without one.
 
+mod aside;
 mod board;
 mod code;
 mod history;
@@ -145,7 +146,10 @@ fn main() {
             ("earlier", opened),
             ("team", |state| team(state, Page::Runs)),
             ("fixes", |state| team(state, Page::Fixes)),
-            ("tests", |state| team(state, Page::Tests)),
+            ("tests", |state| {
+                state.root = env::var_os("EVERYTEST_SCENE").map(Into::into);
+                team(state, Page::Tests);
+            }),
             ("code", |state| {
                 ran(state);
                 state.panel = Panel::Code;

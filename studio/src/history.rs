@@ -6,6 +6,7 @@ use jiff::ZonedDateTime;
 use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::{
+    aside::{self, Aside},
     board::{clock, line, marked},
     past,
     server::{OverTime, Problem, Run, Tests, Verdict},
@@ -27,7 +28,36 @@ pub struct History {
     pub problem: Option<Problem>,
     /// The id of the test that is told about; the first one that fails if it is not there.
     pub chosen: Option<String>,
+    pub only: Option<Only>,
+    pub aside: Aside,
     asked: Option<Question>,
+}
+
+/// Which tests are shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Only {
+    Fail,
+    SecondTry,
+    Slower,
+    Aside,
+}
+
+impl Only {
+    pub const ALL: [(Self, &str, Icon); 4] = [
+        (Self::Fail, "Fail now", Icon::Cross),
+        (Self::SecondTry, "Pass on a second try", Icon::Round),
+        (Self::Slower, "Get slower", Icon::Clock),
+        (Self::Aside, "Set aside", Icon::Pause),
+    ];
+
+    fn lets_in(self, test: &OverTime) -> bool {
+        match self {
+            Self::Fail => matches!(test.trend(), Trend::Fails(..)),
+            Self::SecondTry => matches!(test.trend(), Trend::SecondTry(..)),
+            Self::Slower => test.slower().is_some(),
+            Self::Aside => test.trend() == Trend::Aside,
+        }
+    }
 }
 
 /// In the words of people, how a test does.
@@ -73,6 +103,24 @@ impl OverTime {
         }
     }
 
+    /// What it took before and what it takes now, in the middle of several runs each, if that is much more.
+    pub fn slower(&self) -> Option<(f64, f64)> {
+        const LATE: usize = 5;
+        let passed = self.runs.iter().flatten().filter(|went| went.verdict == Verdict::Passed);
+        let times: Vec<f64> = passed.filter_map(|went| went.duration).collect();
+        if times.len() < 2 * LATE {
+            return None;
+        }
+        let middle = |times: &[f64]| {
+            let mut times = times.to_vec();
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
+        };
+        let (now, before) = (middle(&times[..LATE]), middle(&times[LATE..]));
+        // A few milliseconds more say nothing.
+        (now >= before * 1.5 && now - before >= 200.0).then_some((before, now))
+    }
+
     /// Of its last run to the end.
     fn time(&self) -> Option<f64> {
         let (at, _) = self.told().next()?;
@@ -99,6 +147,7 @@ impl History {
     fn found(&self, wanted: &str) -> (Vec<&OverTime>, Option<&OverTime>) {
         let wanted = wanted.trim().to_lowercase();
         let tests = self.tests.iter().flat_map(|tests| &tests.tests).filter(|test| test.is_called(&wanted));
+        let tests = tests.filter(|test| self.only.is_none_or(|only| only.lets_in(test)));
         let mut tests: Vec<_> = tests.collect();
         // Those of a file stay together, whichever run named them first.
         let mut files: Vec<&str> = Vec::new();
@@ -112,6 +161,13 @@ impl History {
         let fails = || tests.iter().find(|test| matches!(test.trend(), Trend::Fails(..)));
         let chosen = chosen.or_else(fails).or(tests.first()).copied();
         (tests, chosen)
+    }
+}
+
+impl History {
+    pub fn count(&self, only: Option<Only>) -> usize {
+        let tests = self.tests.iter().flat_map(|tests| &tests.tests);
+        tests.filter(|test| only.is_none_or(|only| only.lets_in(test))).count()
     }
 }
 
@@ -132,6 +188,9 @@ impl State {
     }
 
     pub fn ask_history(&mut self) {
+        if self.team.page == Page::Tests {
+            self.read_aside();
+        }
         let (Some(project), Some(place)) = (self.project_shown(), self.team.here().cloned()) else { return };
         let branch = self.team.only.branch.clone();
         let over = self.team.runs.iter().find(|run| run.project == project && !run.state.goes_on());
@@ -175,8 +234,15 @@ impl State {
         let at = tests.iter().position(|test| chosen.is_some_and(|chosen| chosen.test == test.test)).unwrap_or_default();
         let next = if is_down { at + 1 } else { at.saturating_sub(1) };
         if let Some(next) = tests.get(next).map(|test| test.test.clone()) {
-            self.team.history.chosen = Some(next);
+            self.choose_test(next);
         }
+    }
+
+    fn choose_test(&mut self, id: String) {
+        if self.team.history.chosen.as_ref() != Some(&id) {
+            self.forget_aside();
+        }
+        self.team.history.chosen = Some(id);
     }
 
     /// Opens the last run in which the test that is told about failed, or its last one.
@@ -346,6 +412,7 @@ fn note(test: &OverTime, runs: &[Run], paint: Paint) -> (String, Color) {
         Trend::Aside => ("set aside".into(), paint.soft),
         Trend::SecondTry(some, all) => (format!("second try, {some} of {all}"), paint.soft),
         Trend::Failed(some, all) => (format!("failed, {some} of {all}"), paint.soft),
+        Trend::Passes(_) if let Some((before, _)) = test.slower() => (format!("slower, was {}", words::time(before)), paint.soft),
         Trend::Passes(_) | Trend::Unknown => (String::new(), paint.soft),
     }
 }
@@ -362,7 +429,7 @@ fn test_row(paint: Paint, test: &OverTime, runs: &[Run], is_chosen: bool, wide: 
         .child(row().w(TIME).shrink().justify_end().child(label(time, SMALL, paint.faint)));
     let id = test.test.clone();
     line(paint, format!("test-{}", test.test), said, is_chosen, ROW, inside)
-        .on_press(move |state: &mut State| state.team.history.chosen = Some(id.clone()))
+        .on_press(move |state: &mut State| state.choose_test(id.clone()))
 }
 
 fn sentence(test: &OverTime, runs: &[Run]) -> String {
@@ -393,6 +460,10 @@ pub fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
         let said = text(said).font(BODY.lh(18.0)).color(paint.ink).max_lines(3).wrap().grow(1.0).min_w(0.0);
         let often = label(format!("{count} of {all}"), SMALL, paint.faint).shrink();
         top = top.child(row().w_full().gap(12.0).child(said).child(often));
+    }
+    if let Some((before, now)) = test.slower() {
+        let said = format!("It takes {} in its last runs, and took {} before.", words::time(now), words::time(before));
+        top = top.child(text(said).font(BODY.lh(18.0)).color(paint.ink).wrap());
     }
     if test.told().next().is_some() {
         top = top.child(row().pt(4.0).child(button(paint, "open-last", "Open the last one", None, "↵", true, |state, _| {
@@ -441,5 +512,11 @@ pub fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
         );
     }
     let inside = col().key("test-story-inside").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
-    whole.child(inside.child(top).child(el().w_full().h(1.0).shrink().fill(paint.line)).child(runs))
+    let line = || el().w_full().h(1.0).fill(paint.line);
+    let inside = inside.child(top);
+    let inside = match aside::view(state, paint, test) {
+        Some(aside) => inside.child(line()).child(aside),
+        None => inside,
+    };
+    whole.child(inside.child(line()).child(runs))
 }

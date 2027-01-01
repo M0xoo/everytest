@@ -41,6 +41,10 @@ After `everytest login`, `Team` shows the runs on your [server](/docs/server/): 
 
 `Tests` shows how each test of a project went in its last runs, 50 at most: a mark for each run, and how long it takes. Choose a test, and Studio says since which run it fails, why, and what each run made of it. Press a run to open the test there.
 
+At the left you see only the tests that fail now, that pass on a second try, that take longer than they did, or that are set aside. A test got slower if its last 5 passed runs took at least half as long again as those before, and 0.2 seconds more.
+
+If the project is open on this computer, `Set it aside` lets a test fail without failing the run: say why, and until which day. Studio writes it into [`everytest.aside.json`](/docs/failures/#set-a-flaky-test-aside), for you to commit. `Take it back` removes it.
+
 ## Fix a failure
 
 1. Studio says what the failed step looked for, and what is closest to it on the screen.

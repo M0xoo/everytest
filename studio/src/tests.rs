@@ -829,6 +829,68 @@ fn a_test_over_time_says_since_when_it_fails_and_opens_there() {
 }
 
 #[test]
+fn tests_over_time_can_be_limited_and_set_aside() {
+    let (mut answers, root) = team_answers();
+    let went = |verdict: &str, time: f64| json!({ "verdict": verdict, "duration": time, "error": null });
+    let test = |id: &str, title: &str, how: fn(usize) -> (&'static str, f64)| {
+        let runs: Vec<_> = (0..12).map(how).map(|(verdict, time)| went(verdict, time)).collect();
+        json!({ "test": id, "project": "phone", "file": "a.spec.ts", "line": 5, "titles": ["shop", title], "runs": runs })
+    };
+    let runs: Vec<_> = (0..12).map(|at| team_run(&format!("r_{at}"), 12 - at, 60 * u64::from(at), &json!({}))).collect();
+    let tests = json!({ "runs": runs, "tests": [
+        test("pays", "pays", |at| ("passed", if at < 6 { 2400.0 } else { 1200.0 })),
+        test("adds", "adds", |at| ("passed", if at == 3 { 2400.0 } else { 1200.0 })),
+        test("saves", "saves", |at| (if at < 2 { "failed" } else { "passed" }, 900.0)),
+        test("finds", "finds", |at| (if at == 4 { "flaky" } else { "passed" }, 900.0)),
+    ] });
+    answers.insert(0, ("/v1/accounts/tinmug/tests?project=shop", tests));
+    let mut window = team_window(answers);
+    window.update(|state, _| state.root = Some(root.clone()));
+    window.click_by_role("button", "Tests");
+    window.frame(1.0);
+    for part in ["All, 4", "Fail now, 1", "Pass on a second try, 1", "Get slower, 1", "Set aside"] {
+        assert!(shows(&window, "button", part), "{part}");
+    }
+    window.click_by_role("button", "Get slower, 1");
+    window.frame(2.0);
+    assert!(shows(&window, "option", "pays, slower, was 1.20s") && !shows(&window, "option", "adds, passes"));
+    assert!(reads(&window, "It takes 2.40s in its last runs, and took 1.20s before."));
+
+    let other = json!([{ "test": "b.spec.ts › opens", "why": "It is late", "until": "2099-01-12" }]);
+    let file = root.join("everytest.aside.json");
+    fs::write(&file, other.to_string()).unwrap();
+    window.click_by_role("button", "Fail now, 1");
+    window.frame(3.0);
+    // A reason is needed.
+    window.click_by_role("button", "Set it aside");
+    window.frame(4.0);
+    assert!(reads(&window, "Say why"));
+    let fill = |window: &mut Runtime<State>, until: &str| {
+        window.update(|state, _| state.team.history.aside.fill("The total comes late", until));
+        window.click_by_role("button", "Set it aside");
+        window.frame(5.0);
+    };
+    fill(&mut window, "2001-01-12");
+    assert!(reads(&window, "That day is over."));
+    fill(&mut window, "2099-02-01");
+    assert!(reads(&window, "It still runs, and fails no run until 1 Feb 2099: The total comes late"));
+    let written = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let mine =
+        json!({ "test": "a.spec.ts › shop › saves", "project": "phone", "why": "The total comes late", "until": "2099-02-01" });
+    assert_eq!(written(), json!([other[0], mine]));
+    window.click_by_role("button", "Take it back");
+    window.frame(6.0);
+    assert_eq!(written(), other);
+    // What cannot be read stays as it is.
+    fs::write(&file, "[{").unwrap();
+    window.update(|state, _| state.show_tests());
+    window.frame(7.0);
+    assert!(reads(&window, "everytest.aside.json cannot be read") && !shows(&window, "button", "Take it back"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "[{");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn says_what_to_do_when_nobody_is_signed_in() {
     let mut state = State::default();
     state.team.places = Some(Vec::new());

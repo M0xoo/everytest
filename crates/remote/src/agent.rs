@@ -18,13 +18,14 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::mpsc,
-    task::spawn_blocking,
+    task::{JoinHandle, spawn_blocking},
     time::{interval, sleep, timeout},
 };
 
 use crate::{
     about::About,
     files::{Draft, Pieces, compare, left},
+    pack,
     plugin::{apart, is_ours, locate},
     tunnel::Doors,
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
@@ -56,6 +57,8 @@ struct Home {
     runs: PathBuf,
     /// Says which agent has the ports of the other computer.
     doors: PathBuf,
+    /// Where the files of the last run are that its server keeps.
+    pack: PathBuf,
     /// Whether a run ends when whoever started it is gone.
     is_bound: bool,
 }
@@ -70,7 +73,7 @@ impl Home {
         // Not in a folder with a dot, as many tools leave out what is in one.
         let base = home.join("everytest").join(&project.key);
         // Next to it is what EveryTest keeps itself.
-        let is_taken = ["runs", USED, SENT, FETCHED, DOORS].contains(&project.name.to_lowercase().as_str());
+        let is_taken = ["runs", USED, SENT, FETCHED, DOORS, PACK].contains(&project.name.to_lowercase().as_str());
         let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
@@ -89,6 +92,7 @@ impl Home {
             sent: base.join(SENT),
             fetched: base.join(FETCHED),
             doors: base.join(DOORS),
+            pack: base.join(PACK),
             runs,
             is_bound: project.is_bound,
         })
@@ -134,10 +138,14 @@ impl Home {
 
 /// Which files a project was sent.
 const SENT: &str = "sent.json";
+/// The files that a server had of it.
+const PACK: &str = "pack";
 /// Which files it changed itself, that were fetched.
 const FETCHED: &str = "fetched.json";
 /// Which agent has the ports of the other computer.
 const DOORS: &str = "doors";
+/// The server gets the files anew if more than one of so many was not in its pack.
+const RENEWS: usize = 10;
 /// Its time says when a project was last asked for.
 const USED: &str = "used";
 
@@ -316,8 +324,16 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent =
-            Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, doors: None, outbox: outbox.clone() };
+        let mut agent = Agent {
+            home: None,
+            wanted: Vec::new(),
+            changed: Vec::new(),
+            draft: None,
+            doors: None,
+            outbox: outbox.clone(),
+            pack: None,
+            is_new: false,
+        };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -352,6 +368,10 @@ struct Agent {
     /// The ports of the other computer that are open here.
     doors: Option<Doors>,
     outbox: Outbox,
+    /// Brings what the server has of the files.
+    pack: Option<JoinHandle<()>>,
+    /// Whether the server should keep those of this run.
+    is_new: bool,
 }
 
 impl Agent {
@@ -370,6 +390,10 @@ impl Agent {
                 self.answer(Answer::Here(home.root.clone())).await;
                 self.home = Some(Arc::new(home));
             }
+            Order::Pack(tells) => {
+                let folder = self.home()?.pack.clone();
+                self.pack = Some(tokio::spawn(pack::fetch(tells, folder)));
+            }
             Order::Files(entries) => {
                 let home = self.home()?;
                 if home.is_in_use() {
@@ -379,7 +403,15 @@ impl Agent {
                     }
                 }
                 self.wanted.clone_from(&entries);
+                let fetched = self.pack.take();
+                let has_pack = fetched.is_some();
+                if let Some(fetched) = fetched {
+                    let _ = fetched.await;
+                }
                 let wants = spawn_blocking(move || {
+                    if has_pack {
+                        pack::unpack(&home.pack, &home.root, &entries);
+                    }
                     let wants = compare(&home.root, &home.shared(), &entries)?;
                     fs::write(&home.sent, serde_json::to_vec(&entries)?)?;
                     let _ = fs::remove_file(&home.fetched);
@@ -388,6 +420,7 @@ impl Agent {
                 });
                 let failed = |source| Error::Io { context: "cannot compare the files of the project".to_owned(), source };
                 let (wants, home) = wants.await.map_err(|error| Error::Setup(error.to_string()))?.map_err(failed)?;
+                self.is_new = has_pack && wants.len() * RENEWS > self.wanted.len();
                 self.answer(Answer::Wants(wants)).await;
                 // It gets ready while the files arrive.
                 tokio::spawn(async move { session::ensure(&home.directory, true).await });
@@ -425,6 +458,9 @@ impl Agent {
                 let home = self.home()?;
                 start(&home, &run, *options).await?;
                 if let Some(tells) = tells {
+                    if std::mem::take(&mut self.is_new) {
+                        tokio::spawn(keep(tells.clone(), Arc::clone(&home), std::mem::take(&mut self.wanted)));
+                    }
                     tell(tells, home.log(&run))
                         .map_err(|source| Error::Io { context: "nothing can tell the server about this run".into(), source })?;
                 }
@@ -527,6 +563,15 @@ fn add(list: &Path, from: usize, lines: &[Line]) -> io::Result<()> {
         new.push(b'\n');
     }
     File::options().append(true).open(list)?.write_all(&new)
+}
+
+/// Gives the server the files of this run for the next one. Without it, that one only takes longer.
+async fn keep(tells: Tells, home: Arc<Home>, entries: Vec<Entry>) {
+    let folder = home.pack.clone();
+    let packed = spawn_blocking(move || pack::pack(&home.pack, &home.root, &entries)).await;
+    if matches!(packed, Ok(Ok(true))) {
+        let _ = pack::carry(tells, folder, true).await;
+    }
 }
 
 /// Is there once something tells a server about the run with this log.

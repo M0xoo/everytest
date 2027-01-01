@@ -107,6 +107,41 @@ test('knows where it is', async () => { writeFileSync('where.txt', [process.env.
   expect(passes(shop)).toEqual([]);
 });
 
+test('a new machine has the files of the last run, and only what changed is sent', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  const all = Array.from({ length: 250 }, (_, at) => at);
+  shop.write(Object.fromEntries(all.map(at => [`in/${at}.txt`, `text ${at}`])));
+  shop.write({
+    'a.spec.ts': `import { test, expect } from 'everytest';
+import { readFileSync, writeFileSync } from 'node:fs';
+test('reads them', async () => {
+  const texts = Array.from({ length: 250 }, (_, at) => readFileSync('in/' + at + '.txt', 'utf8'));
+  writeFileSync('texts.json', JSON.stringify(texts));
+  await new Promise(done => setTimeout(done, 3000));
+});
+`,
+  });
+  const run = async () => {
+    const { exitCode, stdout, stderr } = await shop.check(key);
+    expect(exitCode, stdout + stderr).toBe(0);
+    return { sent: /Sending (\d+) files/.exec(stdout + stderr)?.[1], texts: JSON.parse(shop.read('texts.json')) };
+  };
+  const texts = all.map(at => `text ${at}`);
+  const first = await run();
+  expect(Number(first.sent)).toBeGreaterThan(250);
+  expect(first.texts).toEqual(texts);
+  shop.write({ 'in/7.txt': 'changed' });
+  const second = await run();
+  expect(second.sent).toBe(undefined);
+  expect(second.texts).toEqual(texts.with(7, 'changed'));
+  // They go with the project.
+  expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/projects/shop`)).status).toBe(200);
+  const again = await keyFor(rosa, 'shop');
+  const { stdout, stderr } = await shop.check(again);
+  expect(stdout + stderr).toContain('Sending 25');
+});
+
 test('a test that fails there fails here, and is among what is to fix', async ({ cloud, shop, person, request }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
   const key = await keyFor(rosa, 'shop');
@@ -305,6 +340,8 @@ test('what a machine tells the server with can do nothing else', async ({ cloud,
   for (const [method, path] of [
     ['POST', `/runs/${second}/events?from=0`],
     ['POST', '/runs'],
+    ['GET', `/runs/${second}/pack`],
+    ['PUT', `/runs/${second}/pack`],
     ['POST', `/runs/${id}/token`],
     ['POST', `/runs/${id}/stop`],
     ['POST', `/runs/${id}/shells`],

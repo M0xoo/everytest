@@ -313,6 +313,14 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("PUT", ["runs", id, "pictures", name]) if *id == its => {
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
             }
+            ("GET", ["runs", id, "pack"]) if *id == its => Ok(ok(&accounts.pack(&key).await?)),
+            ("PUT", ["runs", id, "pack"]) if *id == its => Ok(ok(&accounts.take_pack(&key, id, body(request).await?).await?)),
+            ("GET", ["runs", id, "pack", pack, number]) if *id == its => {
+                Ok(typed("application/octet-stream", whole(accounts.piece(&key, pack, number).await?)))
+            }
+            ("PUT", ["runs", id, "pack", pack, number]) if *id == its => {
+                Ok(ok(&accounts.take_piece(&key, id, pack, number, &part(request).await?).await?))
+            }
             _ => Err(Refused::forbidden("this key can only tell what happens in one run")),
         };
     }

@@ -162,7 +162,7 @@ With a key, `everytest check` runs your tests where it is, and sends the run to 
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. Unless the tests run [on its machines](#machines-and-limits), it does not get your code. It never gets the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
@@ -231,7 +231,9 @@ With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on suc
 everytest check --on everytest
 ```
 
-It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can do nothing else. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends; the command names that page when the run begins. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
+It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can only do that and reach the files of its project. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends; the command names that page when the run begins. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
+
+Each run has a new machine. So that not every file has to be sent each time, the server keeps the files of your project for the next one, and then only gets those whose content changed. It keeps them for 30 days at most, and removes them with the project. Only runs of the same project can read them. What looks like a secret and is not in Git is never sent.
 
 ```yaml server.yml
 machines: { plugin: ./our-machines.mjs }

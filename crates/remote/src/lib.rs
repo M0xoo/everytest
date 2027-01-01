@@ -7,6 +7,7 @@ mod files;
 mod kit;
 mod launch;
 mod machines;
+mod pack;
 mod paths;
 mod programs;
 mod stream;
@@ -23,7 +24,8 @@ pub use client::{
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine, read_option};
 pub use machines::{names, read_yaml};
-pub use wire::{Telling, Tells};
+pub use pack::{PIECES, pieces};
+pub use wire::{Packing, Telling, Tells};
 
 /// A SHA-256 as text.
 fn as_text(hash: &[u8]) -> String {

@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-ci.mjs key=anything
 
 The first command writes a plugin in JavaScript for a CI service that signs its tokens with a key. The second one checks it as far as that goes without a job: above all that it refuses a token that nobody signed. Then try it with a server and a real job.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

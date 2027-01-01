@@ -591,7 +591,6 @@ impl Accounts {
                 is_on: false,
                 why: None,
                 failed: 0,
-                why: None,
                 busy: clock() + BUSY,
             };
             (name, going)

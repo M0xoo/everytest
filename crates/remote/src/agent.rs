@@ -25,6 +25,7 @@ use tokio::{
 use crate::{
     files::{Draft, Pieces, compare, left},
     plugin::{apart, is_ours, locate},
+    tunnel::Doors,
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
@@ -52,6 +53,8 @@ struct Home {
     /// What tests changed since then, and went to the other computer.
     fetched: PathBuf,
     runs: PathBuf,
+    /// Says which agent has the ports of the other computer.
+    doors: PathBuf,
     /// Whether a run ends when whoever started it is gone.
     is_bound: bool,
 }
@@ -66,7 +69,7 @@ impl Home {
         // Not in a folder with a dot, as many tools leave out what is in one.
         let base = home.join("everytest").join(&project.key);
         // Next to it is what EveryTest keeps itself.
-        let is_taken = ["runs", USED, SENT, FETCHED].contains(&project.name.to_lowercase().as_str());
+        let is_taken = ["runs", USED, SENT, FETCHED, DOORS].contains(&project.name.to_lowercase().as_str());
         let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
@@ -79,7 +82,15 @@ impl Home {
         let root = paths::canonical(&root).map_err(failed)?;
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
-        Ok(Self { root, directory, sent: base.join(SENT), fetched: base.join(FETCHED), runs, is_bound: project.is_bound })
+        Ok(Self {
+            root,
+            directory,
+            sent: base.join(SENT),
+            fetched: base.join(FETCHED),
+            doors: base.join(DOORS),
+            runs,
+            is_bound: project.is_bound,
+        })
     }
 
     fn log(&self, run: &str) -> PathBuf {
@@ -124,6 +135,8 @@ impl Home {
 const SENT: &str = "sent.json";
 /// Which files it changed itself, that were fetched.
 const FETCHED: &str = "fetched.json";
+/// Which agent has the ports of the other computer.
+const DOORS: &str = "doors";
 /// Its time says when a project was last asked for.
 const USED: &str = "used";
 
@@ -293,7 +306,8 @@ async fn serve() -> Result<()> {
     };
     let bound = OnceLock::new();
     let listen = async {
-        let mut agent = Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, outbox: outbox.clone() };
+        let mut agent =
+            Agent { home: None, wanted: Vec::new(), changed: Vec::new(), draft: None, doors: None, outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
         let mut line = String::new();
         while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
@@ -325,6 +339,8 @@ struct Agent {
     changed: Vec<Entry>,
     /// The file that is arriving, and which of the expected ones it is.
     draft: Option<(usize, Draft)>,
+    /// The ports of the other computer that are open here.
+    doors: Option<Doors>,
     outbox: Outbox,
 }
 
@@ -376,6 +392,24 @@ impl Agent {
                 });
                 let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
                 self.draft = written.map(|draft| (index, draft));
+            }
+            Order::Open(ports) => {
+                let outbox = self.outbox.clone();
+                let (sender, mut pieces) = mpsc::channel(16);
+                tokio::spawn(async move {
+                    while let Some((piece, bytes)) = pieces.recv().await {
+                        let _ = outbox.send((Answer::App(piece), bytes)).await;
+                    }
+                });
+                self.doors = None;
+                let (doors, unsure) = Doors::open(&ports, &self.home()?.doors, sender).await?;
+                self.doors = Some(doors);
+                self.answer(Answer::Open(unsure)).await;
+            }
+            Order::App(piece) => {
+                if let Some(doors) = &self.doors {
+                    doors.tunnel.take(piece, bytes);
+                }
             }
             Order::Run { run, from, options, tells } => {
                 let home = self.home()?;

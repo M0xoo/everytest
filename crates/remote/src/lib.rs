@@ -9,12 +9,15 @@ mod machines;
 mod paths;
 mod programs;
 mod stream;
+mod tunnel;
 mod wire;
 
 use std::fmt::Write;
 
 pub use agent::act;
-pub use client::{Afar, Asked, Ending, Variables, attach, check, check_here, check_in, several::check_several, why_no_sandbox};
+pub use client::{
+    Afar, Asked, Ending, Variables, attach, check, check_app_here, check_here, check_in, several::check_several, why_no_sandbox,
+};
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine, read_option};
 pub use machines::{names, read_yaml};

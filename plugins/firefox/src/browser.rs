@@ -39,6 +39,9 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("browser.formfill.enable", "false"),
     ("browser.link.open_newwindow", "2"),
     ("browser.link.open_newwindow.restriction", "0"),
+    // Each window would get such a page ready.
+    ("browser.newtab.preload", "false"),
+    ("browser.newtabpage.enabled", "false"),
     ("browser.sessionhistory.max_total_viewers", "0"),
     ("browser.shell.checkDefaultBrowser", "false"),
     ("browser.startup.homepage", "\"about:blank\""),
@@ -93,6 +96,8 @@ pub struct Launch {
 
 pub struct Browser {
     pub bidi: Arc<Bidi>,
+    /// The page it started with, whose window stays when all others are gone.
+    pub first: String,
     process: Mutex<Child>,
     profile: PathBuf,
 }
@@ -113,10 +118,13 @@ impl Browser {
         let started = async {
             let mut process = spawn(&executable, launch, &profile)
                 .map_err(|error| PluginError::internal(format!("{}: {error}", executable.display())))?;
-            Ok((join(&mut process).await?, process))
+            let bidi = join(&mut process).await?;
+            let Tree { contexts } = bidi.request("browsingContext.getTree", json!({ "maxDepth": 0 })).await?;
+            let first = contexts.into_iter().next().ok_or_else(|| PluginError::internal("the browser has no page"))?;
+            Ok((bidi, first.context, process))
         };
         match started.await {
-            Ok((bidi, process)) => Ok(Self { bidi, process: Mutex::new(process), profile }),
+            Ok((bidi, first, process)) => Ok(Self { bidi, first, process: Mutex::new(process), profile }),
             Err(error) => {
                 let _ = fs::remove_dir_all(&profile);
                 Err(error)

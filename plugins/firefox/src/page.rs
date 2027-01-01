@@ -22,7 +22,7 @@ use crate::{
     bidi::{Bidi, Pending},
     browser::CHANNEL,
     input::Held,
-    settings::forced,
+    settings::{AS_IT_WAS, forced},
     tab::{State, Tab, World},
 };
 
@@ -78,10 +78,17 @@ pub struct Context {
 }
 
 impl Page {
-    /// Opens a page in the user context `user`. One in the background leaves the focus where it is.
-    pub async fn open(bidi: &Arc<Bidi>, user: &str, background: bool) -> Result<Self> {
-        let asked = json!({ "type": "window", "userContext": user, "background": background });
+    /// Opens a page in the user context `user`: in the window of the page `beside`, which takes far less than one of its own.
+    /// Only one page of a window can be seen, and Firefox hardly ever draws the others.
+    pub async fn open(bidi: &Arc<Bidi>, user: &str, beside: Option<&str>) -> Result<Self> {
+        let mut asked = json!({ "type": "window", "userContext": user });
+        if let Some(beside) = beside {
+            (asked["type"], asked["referenceContext"]) = ("tab".into(), beside.into());
+        }
         let page = Self::of(bidi.create(asked).await?);
+        if beside.is_some() {
+            page.chrome(AS_IT_WAS, &Value::Null).await?;
+        }
         page.make_room().await?;
         Ok(page)
     }

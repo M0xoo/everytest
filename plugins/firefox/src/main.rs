@@ -47,15 +47,16 @@ struct Prepared {
     accepts_insecure: bool,
 }
 
-async fn prepare(bidi: &Arc<Bidi>, accepts_insecure: bool) -> Result<Prepared> {
+async fn prepare(browser: &Browser, accepts_insecure: bool) -> Result<Prepared> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Created {
         user_context: String,
     }
+    let bidi = &browser.bidi;
     let asked = json!({ "acceptInsecureCerts": accepts_insecure });
     let Created { user_context: user } = bidi.request("browser.createUserContext", asked).await?;
-    let page = Page::open(bidi, &user, true).await?;
+    let page = Page::open(bidi, &user, Some(&browser.first)).await?;
     // Unlike all else, they belong to the browser and not to the user context.
     page.grant(&[]).await?;
     Ok(Prepared { user, page, accepts_insecure })
@@ -69,7 +70,7 @@ struct Idle {
 
 async fn get_ready(launch: Launch) -> Result<Idle> {
     let browser = Arc::new(Browser::launch(&launch).await?);
-    let prepared = Some(prepare(&browser.bidi, false).await?);
+    let prepared = Some(prepare(&browser, false).await?);
     Ok(Idle { browser, prepared })
 }
 
@@ -183,7 +184,7 @@ impl Firefox {
         let bidi = &session.browser.bidi;
         match action {
             "new_page" => {
-                let page = Page::open(bidi, &session.user, false).await?;
+                let page = Page::open(bidi, &session.user, None).await?;
                 return to_json(&session.pages.add(page, &session.events));
             }
             // Firefox tells nobody what its service workers ask for.
@@ -346,7 +347,7 @@ impl Plugin for Firefox {
         let accepts_insecure = settings.ignore_https_errors;
         let prepared = match prepared.filter(|prepared| prepared.accepts_insecure == accepts_insecure) {
             Some(prepared) => prepared,
-            None => prepare(bidi, accepts_insecure).await?,
+            None => prepare(&browser, accepts_insecure).await?,
         };
         let Prepared { user, page, .. } = prepared;
         keep_downloads(bidi, &user, downloads.as_deref()).await?;
@@ -370,7 +371,7 @@ impl Plugin for Firefox {
             if !bidi.is_closed() {
                 bidi.send("browser.removeUserContext", json!({ "userContext": user })).await?;
             }
-            let prepared = prepare(bidi, accepts_insecure).await.ok();
+            let prepared = prepare(&browser, accepts_insecure).await.ok();
             Ok(Idle { browser, prepared })
         });
         self.idle.lock().unwrap().entry(session.launch.clone()).or_default().push_back(next);

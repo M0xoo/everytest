@@ -42,8 +42,16 @@ const MAKE_ROOM: &str = "({ embedderElement: page }) => {
     const { right, bottom } = page.getBoundingClientRect();
     const window = page.ownerDocument.defaultView;
     const [wider, higher] = [Math.ceil(right) - window.innerWidth, Math.ceil(bottom) - window.innerHeight];
+    if (wider > 0 || higher > 0) window.everytest ??= [window.outerWidth, window.outerHeight];
     if (wider > 0 || higher > 0) window.resizeBy(Math.max(wider, 0), Math.max(higher, 0));
     page.focus();
+}";
+
+/// Gives the browser's window the size back that it had before the pages of other tests.
+pub const AS_IT_WAS: &str = "({ embedderElement: page }) => {
+    const window = page.ownerDocument.defaultView;
+    if (window.everytest) window.resizeTo(...window.everytest);
+    delete window.everytest;
 }";
 
 impl Page {

@@ -147,7 +147,7 @@ for (const tool of tools.filter((tool) => !tool.binary)) {
       platform: suite.platform, suite: `${suite.name}${copies > 1 ? ', long' : ''}`, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length * copies,
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
-      ...ours, total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest }, app: appOf(theirs, mine),
+      ...ours, total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest }, app: appOf(theirs, of('EveryTest', mode, atOnce)),
       ...(suite.platform === 'web' && { shared: { ...against(SHARED), orders: mode === 'failure' ? null : SEEDS.length } }),
     };
     results.push({ id: rowId(row), ...row });

@@ -125,8 +125,11 @@ pub enum Order {
     Results {
         run: String,
     },
-    /// Answered with [`Answer::Content`] for each.
-    Fetch(Vec<String>),
+    /// Answered with [`Answer::Content`] for each. Of the first, this many bytes came before.
+    Fetch {
+        paths: Vec<String>,
+        from: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

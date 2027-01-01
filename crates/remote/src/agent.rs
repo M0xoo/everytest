@@ -464,13 +464,13 @@ impl Agent {
                     .collect();
                 self.answer(Answer::Results(found)).await;
             }
-            Order::Fetch(paths) => {
+            Order::Fetch { paths, mut from } => {
                 let home = self.home()?;
                 let fetched = self.changed.drain(..).filter(|entry| paths.contains(&entry.path)).collect();
                 home.remember_fetched(fetched)
                     .map_err(|source| Error::Io { context: "cannot note which files were fetched".to_owned(), source })?;
                 for path in paths {
-                    let mut pieces = Pieces::of(&home.root, &path).ok();
+                    let mut pieces = Pieces::after(&home.root, &path, std::mem::take(&mut from)).ok();
                     loop {
                         let next =
                             spawn_blocking(move || pieces.and_then(|mut pieces| Some((pieces.next().ok()?, pieces)))).await;

@@ -389,7 +389,8 @@ class Flow {
     const target = selects ? this.find(rest) : this.app;
     const place = given.point === undefined ? CENTER : point(given.point);
     const times = taps ?? count(repeat, 1);
-    const before = isTrue(retryTapIfNoChange) ? await this.app.outline() : undefined;
+    // On an iPhone, Maestro 2.14.0 takes every screen that stands still for a changed one, and never taps again.
+    const before = isTrue(retryTapIfNoChange) && this.platform !== "ios" ? await this.app.outline() : undefined;
     const touch = async () => {
       await target.tapAt({ ...place, held, times, apart: Number(delay), rest: this.platform === "web" ? TAPS_APART : 0 }, patience(given));
       await this.settle(given);

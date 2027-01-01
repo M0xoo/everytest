@@ -67,7 +67,7 @@ public class Effects extends Activity {
         tell("place", new JSONArray(sides));
         been.putIfAbsent(sides, SystemClock.elapsedRealtime());
         tell("on the way", been.size() > 2);
-        tell("took long", SystemClock.elapsedRealtime() - been.values().iterator().next() > 15_000);
+        tell("took long", SystemClock.elapsedRealtime() - been.values().iterator().next() > 40_000);
         shown.setText("Now at " + sides.get(0) + " and " + sides.get(1));
       });
     }

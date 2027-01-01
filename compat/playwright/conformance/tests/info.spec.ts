@@ -94,3 +94,13 @@ test('keeps time', async () => {
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(calls).toEqual(['soon', 'a+b', 'tick 1', 'tick 2', 'tick 3']);
 });
+
+test('does what is next before a timer, however late it is', async () => {
+  const calls: string[] = [];
+  setTimeout(() => calls.push('timer'), 1);
+  const until = Date.now() + 5;
+  while (Date.now() < until);
+  setImmediate(() => calls.push('next'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(calls).toEqual(['next', 'timer']);
+});

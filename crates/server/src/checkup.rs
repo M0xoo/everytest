@@ -104,7 +104,7 @@ async fn reach(address: &Url) -> (Found, Option<Found>) {
 }
 
 /// What it began with, which says more than that something failed.
-fn reason(error: &dyn std::error::Error) -> String {
+pub fn reason(error: &dyn std::error::Error) -> String {
     let mut reason = error;
     while let Some(source) = reason.source() {
         reason = source;

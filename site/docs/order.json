@@ -21,6 +21,7 @@
   ] },
   { "title": "Coming from", "pages": [
     "playwright",
+    "cypress",
     "maestro",
     "appium"
   ] },

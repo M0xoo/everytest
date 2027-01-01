@@ -593,6 +593,6 @@ const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, t
 const hookError = (error, hook) => {
   if (error instanceof Skipped) return error;
   const suite = hook.parent.title;
-  const about = `Because this error occurred during a \`${hook.hookName}\` hook we are skipping ${suite ? `the remaining tests in the current suite: \`${suite}\`` : 'all of the remaining tests.'}`;
+  const about = `Because this error occurred during a \`${hook.hookName}\` hook we are skipping ${suite ? `the remaining tests in the current suite: \`${lodash.truncate(suite)}\`` : 'all of the remaining tests.'}`;
   return reworded(error, `${error.message}\n\n${about}`);
 };

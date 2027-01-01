@@ -30,7 +30,7 @@ jobs:
           npm pkg set dependencies.cypress=${{ matrix.version }}
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
-      - run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/{getby,retry}.cy.js'
+      - run: node run.mjs "$RUNNER_TEMP/cypress-${{ matrix.version }}.json" 'cypress/e2e/{log,retry}.cy.js'
         env:
           BROWSER: ${{ startsWith(matrix.version, '13') && 'electron' || 'chrome' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

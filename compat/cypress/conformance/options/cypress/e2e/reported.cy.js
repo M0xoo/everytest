@@ -31,6 +31,17 @@ describe('an after behind skipped tests alone', () => {
   it.skip('only', () => {});
 });
 
+describe('a before in front of skipped tests alone', () => {
+  before(() => { throw new Error('before all'); });
+  it.skip('only', () => {});
+});
+
+describe('hooks around an empty test', () => {
+  before(() => { throw new Error('before all'); });
+  it('has no body');
+  it('first', () => {});
+});
+
 describe('an after around skipped tests', () => {
   after(() => { throw new Error('after all'); });
   it('first', () => {});

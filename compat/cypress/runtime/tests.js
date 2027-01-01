@@ -341,16 +341,13 @@ class Run {
     // The hooks behind it can make it fail, though it does not run.
     this.letGo();
     this.latest = test;
+    Object.assign(test, { duration: 0, attempt: 0 });
     this.held = { test, errors: [], attempts: [], steps: [], isSkipped: true };
   }
 
   /** Whether a hook runs behind this test that it takes the blame for. */
   isBeforeAfter(test) {
-    const isChosen = (one) => this.chosen.has(one.index);
-    return suitesAbove(test.parent).some((suite) => {
-      const tests = [...suite.allTests()].filter(isChosen);
-      return suite.hooks.after.length && tests.at(-1) === test && tests.some((one) => !one.isPending() && isForHere(one));
-    });
+    return suitesAbove(test.parent).some((suite) => suite.hooks.after.length && [...suite.allTests()].findLast((one) => this.chosen.has(one.index)) === test);
   }
 
   isAnyIn(suite) {
@@ -393,18 +390,16 @@ class Run {
         for (const test of inner.allTests()) if (this.chosen.has(test.index)) this.report.leave(test);
       } else stopped = await this.suite(inner);
     }
-    if (first) {
-      // The last test waits for the hooks behind it, as they can still make it fail.
-      for (const hook of suite.hooks.after) {
-        const error = await this.hook(hook, this.latest ?? first);
-        if (error && this.held) this.held.errors.push(error);
-        if (error) break;
-      }
-      if (!suitesAbove(suite.parent).some((outer) => outer.hooks.after.length && isLastIn(outer, suite, this))) this.letGo();
+    // The last test waits for the hooks behind it, as they can still make it fail.
+    for (const hook of suite.hooks.after) {
+      const error = await this.hook(hook, this.latest ?? first ?? tests.at(-1));
+      if (error && this.held) this.held.errors.push(error);
+      if (error) break;
     }
+    if (!suitesAbove(suite.parent).some((outer) => outer.hooks.after.length && isLastIn(outer, suite, this))) this.letGo();
     this.tellEnd();
-    // The end of a test is told before that of its suite.
-    if (this.held && !this.held.isTold) this.ended.push(suite);
+    // The end of a test that ran is told before that of its suite.
+    if (this.held && !this.held.isTold && !this.held.isSkipped) this.ended.push(suite);
     else tellReporter('suite end', { suite });
     return stopped && stopped !== suite ? stopped : undefined;
   }

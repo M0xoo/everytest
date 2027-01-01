@@ -120,7 +120,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
 
   if (shows('compare')) {
     const comparison = 'EveryTest against other test tools, on the same tests and the same machine: the times, and where we lose.';
-    page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), read('src/compare.html'), GITHUB)) });
+    page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), JSON.parse(readFileSync(join(here, '../bench/board.json'), 'utf8')), read('src/compare.html'), GITHUB)) });
     index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
   }
 

@@ -70,8 +70,9 @@ test('is alone', async () => {
   const seen = new Set();
   for (const end = Date.now() + 40_000; Date.now() < end; ) {
     await Promise.all([2, 3, 4, 5].map(last => new Promise<void>(done => {
-      get({ host: others + last, port: 8080, timeout: 1000 }, answer => answer.on('data', data => seen.add(String(data))).on('end', done))
-        .on('error', () => done()).on('timeout', function () { this.destroy(); });
+      const asked = get({ host: others + last, port: 8080, timeout: 1000 }, answer => answer.on('data', data => seen.add(String(data))).on('end', done));
+      asked.on('error', () => done());
+      asked.on('timeout', () => asked.destroy());
     })));
     await new Promise(next => setTimeout(next, 1000));
   }

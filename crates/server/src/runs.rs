@@ -801,7 +801,9 @@ impl Accounts {
         let project = self.project_of(reader, account, project).await?;
         let is_meant = |run: &Kept| project.is_none_or(|project| run.project == project);
         let (runs, more) = self.newest_runs(account, before, limit, is_meant).await?;
-        Ok(Runs { runs: runs.into_iter().map(|run| run.shown(account)).collect(), more })
+        let runs: Vec<_> = runs.into_iter().map(|run| run.shown(account)).collect();
+        let next = runs.last().filter(|_| more).map(|run| run.started);
+        Ok(Runs { runs, more, next })
     }
 
     /// Of which project somebody sees the runs, if not of all.

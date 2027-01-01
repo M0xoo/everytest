@@ -50,7 +50,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 13] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -63,6 +63,7 @@ const KINDS: [&str; 12] = [
     studio::KIND,
     agent::KIND,
     MACHINES,
+    browser::KIND,
 ];
 
 /// Writes a plugin that works, for someone to change.
@@ -80,6 +81,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         studio::KIND => include_str!("studio.mjs"),
         agent::KIND => include_str!("agent.mjs"),
         MACHINES => include_str!("machines.mjs"),
+        browser::KIND => include_str!("browser.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
@@ -183,6 +185,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
         println!("    machines: {{ plugin: {shown}, folder: machines }}");
+        return Ok(());
+    }
+    if kind == browser::KIND {
+        println!(
+            "  {shown} leaves the work to our browser, and sees all that goes past. Change `actions` and `answered` in it, and see \
+             whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown}\n\n  Then name it in the config:\n");
+        println!("    plugins: {{ chromium: '{shown}' }},");
         return Ok(());
     }
     if kind == report::KIND {

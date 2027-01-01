@@ -13,6 +13,9 @@ final class Shop: UIResponder, UIApplicationDelegate {
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         note("started")
+        for (name, event) in [("keyboard", UIResponder.keyboardDidShowNotification), ("no keyboard", UIResponder.keyboardDidHideNotification)] {
+            NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { _ in note(name) }
+        }
         window = UIWindow(frame: UIScreen.main.bounds)
         window?.rootViewController = Main()
         window?.makeKeyAndVisible()

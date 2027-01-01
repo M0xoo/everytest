@@ -302,6 +302,25 @@ mod tests {
     }
 
     #[test]
+    fn tells_the_way_of_one_finger() {
+        let step = |kind: &str, x: u32, takes: u32| json!({ "type": kind, "x": x, "y": 5, "duration": takes });
+        let finger = json!({ "type": "pointer", "actions": [
+            step("pointerMove", 10, 0), { "type": "pointerDown" }, { "type": "pause", "duration": 300 }, { "type": "pointerUp" },
+            { "type": "pause", "duration": 50 }, step("pointerMove", 20, 0), { "type": "pointerDown" }, { "type": "pointerUp" },
+        ] });
+        let (gesture, _) = read(&json!([finger]), &HashMap::new()).unwrap();
+        let paths = gesture.paths().unwrap();
+        // The second touch has times of its own.
+        assert_eq!(
+            paths.iter().map(|path| path[0].clone()).collect::<Vec<_>>(),
+            [json!([10.0, 5.0, 0.0]), json!([20.0, 5.0, 0.0])]
+        );
+        assert_eq!(paths[0].as_array().unwrap().last().unwrap(), &json!([10.0, 5.0, 300.0]));
+        let (two, _) = read(&json!([finger, finger]), &HashMap::new()).unwrap();
+        assert!(two.paths().is_err());
+    }
+
+    #[test]
     fn refuses_what_it_cannot_do() {
         assert!(read(&json!([{ "type": "wheel", "actions": [{ "type": "scroll" }] }]), &HashMap::new()).is_err());
         assert!(read(&json!([{ "type": "pointer", "actions": [{ "type": "pointerDown" }] }]), &HashMap::new()).is_err());

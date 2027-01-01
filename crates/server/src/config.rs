@@ -9,9 +9,10 @@ use std::{
 
 use everytest_engine::{Error, Result};
 use everytest_remote::read_yaml;
+use reqwest::{Client, ClientBuilder, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use url::{Host, Url};
+use url::Url;
 
 use crate::limits::Limits;
 
@@ -163,14 +164,15 @@ pub fn is_safe(address: &Url) -> bool {
     address.scheme() == "https" || (address.scheme() == "http" && is_here(address))
 }
 
+/// What asks `address`. On this computer it does not go through a proxy.
+pub fn client(address: &Url) -> ClientBuilder {
+    let client = Client::builder().redirect(Policy::none());
+    if is_here(address) { client.no_proxy() } else { client }
+}
+
 /// Whether it leads to this computer.
 fn is_here(address: &Url) -> bool {
-    match address.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+    address.host_str().is_some_and(everytest_protocol::is_here)
 }
 
 #[cfg(test)]

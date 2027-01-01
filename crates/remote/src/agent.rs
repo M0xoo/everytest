@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, room_in, session, session::Reply};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use crate::{
+    about::About,
     files::{Draft, Pieces, compare, left},
     plugin::{apart, is_ours, locate},
     tunnel::Doors,
@@ -144,7 +145,7 @@ fn listed(file: &Path) -> Vec<Entry> {
     fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
-fn logs(runs: &Path) -> Vec<PathBuf> {
+pub fn logs(runs: &Path) -> Vec<PathBuf> {
     let logs = fs::read_dir(runs).into_iter().flatten().flatten().map(|file| file.path());
     logs.filter(|path| path.extension().is_some_and(|extension| extension == "log")).collect()
 }
@@ -172,6 +173,8 @@ pub enum Act {
     Leave,
     /// Says whether another one of these is still running.
     Alone,
+    /// Says what there is to know about the machine, and then sends back what it gets.
+    About,
     /// Starts a plugin that came with EveryTest, and passes on what goes to it and comes from it.
     Plugin,
 }
@@ -179,7 +182,7 @@ pub enum Act {
 impl Act {
     /// How many bytes [`Act::Leave`] writes.
     pub const LAST_WORDS: usize = 300_000;
-    const ALL: [Self; 6] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::Plugin];
+    const ALL: [Self; 7] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone, Self::About, Self::Plugin];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -188,6 +191,7 @@ impl Act {
             Self::Silence => "silence",
             Self::Leave => "leave",
             Self::Alone => "alone",
+            Self::About => "about",
             Self::Plugin => "plugin",
         }
     }
@@ -206,6 +210,9 @@ pub async fn act(name: &str) -> Result<()> {
     println!("{GREETING}{{\"variables\":[]}}");
     let (mut stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
     let failed = |source| Error::Io { context: "the connection is gone".to_owned(), source };
+    if act == Act::About {
+        println!("{}", serde_json::to_string(&About::here()).map_err(|error| Error::Setup(error.to_string()))?);
+    }
     match act {
         Act::Leave => {
             stdout.write_all(&vec![b'x'; Act::LAST_WORDS]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -224,7 +231,7 @@ pub async fn act(name: &str) -> Result<()> {
         Act::Silence => {
             let _ = std::io::copy(&mut stdin, &mut std::io::sink());
         }
-        Act::Echo | Act::Serve | Act::Plugin => {
+        Act::Echo | Act::About | Act::Serve | Act::Plugin => {
             let mut buffer = vec![0; 64 * 1024];
             while let Ok(count @ 1..) = std::io::Read::read(&mut stdin, &mut buffer) {
                 stdout.write_all(&buffer[..count]).and_then(|()| stdout.flush()).map_err(failed)?;
@@ -284,7 +291,10 @@ fn beside_us(name: &str) -> std::result::Result<Child, String> {
 
 /// Does what the other side orders, over stdin and stdout, until it hangs up.
 async fn serve() -> Result<()> {
-    let hello = Hello { variables: env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect() };
+    let hello = Hello {
+        variables: env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect(),
+        room: env::home_dir().and_then(|home| room_in(&home)),
+    };
     let hello = serde_json::to_string(&hello).map_err(|error| Error::Setup(error.to_string()))?;
     println!("{GREETING}{hello}");
     let (outbox, mut outgoing) = mpsc::channel::<(Answer, Vec<u8>)>(16);

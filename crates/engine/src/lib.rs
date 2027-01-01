@@ -1,6 +1,7 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
 mod aside;
+mod disk;
 mod door;
 mod event;
 pub mod for_node;
@@ -38,9 +39,11 @@ use std::fmt::Write;
 
 use everytest_protocol::mask::Mask;
 
+pub use disk::{ENOUGH_ROOM, room_in};
 pub use event::{Event, run as describe};
 pub use ground::{Ground, Server, Service, Step, made};
 pub use native::is_script;
+pub use node::version as node_version;
 pub use output::Output;
 pub use report::show::show;
 pub use run::{Again, Engine, Filter, KEEP_AFTER, Options};

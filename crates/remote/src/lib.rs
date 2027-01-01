@@ -1,5 +1,6 @@
 //! Runs tests on another machine: finds it, sends what changed, and shows what happens there.
 
+mod about;
 mod agent;
 mod client;
 mod files;
@@ -14,6 +15,7 @@ mod wire;
 
 use std::fmt::Write;
 
+pub use about::look;
 pub use agent::act;
 pub use client::{
     Afar, Asked, Ending, Variables, attach, check, check_app_here, check_here, check_in, several::check_several, why_no_sandbox,

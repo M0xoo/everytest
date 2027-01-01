@@ -216,6 +216,7 @@ pub fn detached(command: &mut Command) -> io::Result<Child> {
 /// sees: without one, Windows makes new ones for the programs it starts, which takes time.
 #[cfg(windows)]
 pub fn detached(command: &mut Command) -> io::Result<Child> {
+    use std::ffi::c_void;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
@@ -223,13 +224,29 @@ pub fn detached(command: &mut Command) -> io::Result<Child> {
     const ERROR_ACCESS_DENIED: i32 = 5;
     const HANDLE_FLAG_INHERIT: u32 = 1;
     unsafe extern "system" {
-        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
-        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessHandleCount(process: *mut c_void, count: *mut u32) -> i32;
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
     }
-    // Windows would hand it our own output too, and whoever reads that would wait for the session to end.
-    for which in [-10_i32, -11, -12] {
-        // SAFETY: only says that new processes do not get these. Rust makes copies for those that should.
-        unsafe { SetHandleInformation(GetStdHandle(which as u32), HANDLE_FLAG_INHERIT, 0) };
+    // Windows would hand it all that we were given, and whoever reads our output would wait for the session to end. That is not
+    // only what we write to: Windows PowerShell 5.1 gives us its own output too, beside the pipe it reads from us.
+    let mut left = 0;
+    // SAFETY: only counts our own handles.
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut left) };
+    // Handles are multiples of four.
+    for handle in (4..0x10_0000_usize).step_by(4).map(std::ptr::without_provenance_mut) {
+        if left == 0 {
+            break;
+        }
+        let mut flags = 0;
+        // SAFETY: only says that new processes do not get it. Rust makes copies of those that should.
+        unsafe {
+            if GetHandleInformation(handle, &raw mut flags) != 0 {
+                left -= 1;
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
     }
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {

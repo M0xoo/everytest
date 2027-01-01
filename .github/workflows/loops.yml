@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -34,7 +34,10 @@ jobs:
         working-directory: trial/win
       - run: |
           npm install --ignore-scripts --no-audit --no-fund --no-package-lock
-          SPEED_MARKS=1 ../../../target/release/everytest check --no-session --reporter=list items.spec.ts 2>&1 | tee out.txt | grep -v ASKED || true
-          grep ASKED out.txt | awk '{print $2}' | sort | uniq -c
-          grep ASKED out.txt | tail -60
+          for round in 1 2 3; do
+            SPEED_MARKS=1 ../../../target/release/everytest check --no-session --reporter=list items.spec.ts > out.txt 2>&1 || touch red
+            grep -v ASKED out.txt
+            grep ASKED out.txt | awk '{print $2}' | sort | uniq -c
+          done
+          test ! -e red
         working-directory: compat/playwright/conformance

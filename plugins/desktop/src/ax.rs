@@ -55,6 +55,10 @@ const WINDOWS: [u32; 3] = [51, 91, 92];
 const ALL_WINDOWS: u32 = 0;
 /// The layer of what is dragged from one place to another.
 const PICTURES_UNDER_POINTER: i64 = 500;
+/// How far the mouse has to move until all apps take it for a drag.
+const BEGINS_AFTER: f64 = 5.0;
+/// How long an app may take to hand something over. The slowest of 330 took 63 ms.
+const BEGINS_WITHIN: Duration = Duration::from_millis(250);
 /// How long an app may take until something is dropped, or has gone back to where it was.
 const DROPS_WITHIN: Duration = Duration::from_secs(3);
 
@@ -572,16 +576,18 @@ impl Mouse {
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
         let began = Instant::now();
-        for (point, at) in &path[1..] {
+        // All apps take the first move for a drag, as it is more than a shaky hand. A next one would end what an app is about
+        // to hand over.
+        let is_near = |(point, _): &&(Point, Duration)| (point.x - from.x).hypot(point.y - from.y) < BEGINS_AFTER;
+        let near = path[1..path.len() - 1].iter().take_while(is_near).count();
+        let mut at_least = BEGINS_WITHIN;
+        for (point, at) in &path[1 + near..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
-            // Right after the last move, its picture may not be there yet.
-            if let Some(picture) = self.begins_to_hand_over() {
+            self.send(LEFT_DRAGGED, *point, 1);
+            if let Some(picture) = self.begins_to_hand_over(at_least) {
                 return self.hand_over(picture, *to);
             }
-            self.send(LEFT_DRAGGED, *point, 1);
-        }
-        if let Some(picture) = self.begins_to_hand_over() {
-            return self.hand_over(picture, *to);
+            at_least = Duration::ZERO;
         }
         self.send(LEFT_UP, *to, 1);
         true
@@ -596,7 +602,7 @@ impl Mouse {
             shown = self.picture();
         }
         // It had ended before, and that move began another one.
-        let begins_over = shown != Some(picture) && shown.or_else(|| self.begins_to_hand_over()).is_some();
+        let begins_over = shown != Some(picture) && shown.or_else(|| self.begins_to_hand_over(Duration::ZERO)).is_some();
         while begins_over && self.picture().is_some() && Instant::now() < end {
             thread::sleep(Duration::from_millis(5));
         }
@@ -604,9 +610,10 @@ impl Mouse {
         !begins_over
     }
 
-    /// Waits until the app has taken in what was sent, and answers the picture of what it hands over. Meanwhile it answers
-    /// nothing.
-    fn begins_to_hand_over(&self) -> Option<i64> {
+    /// Waits until the app has taken in what was sent, for `at_least` in any case, and answers the picture of what it hands
+    /// over. Meanwhile it answers nothing.
+    fn begins_to_hand_over(&self, at_least: Duration) -> Option<i64> {
+        let began = Instant::now();
         let (answers, answered) = mpsc::channel();
         let app = Node::app(self.pid);
         // It has taken in what was sent before the first answer by the time of the second.
@@ -617,9 +624,16 @@ impl Mouse {
                 return picture;
             }
             if answered.recv_timeout(Duration::from_millis(5)) != Err(RecvTimeoutError::Timeout) {
-                return self.picture();
+                break;
             }
         }
+        // Now and then its answer overtakes a move.
+        let mut picture = self.picture();
+        while picture.is_none() && began.elapsed() < at_least {
+            thread::sleep(Duration::from_millis(5));
+            picture = self.picture();
+        }
+        picture
     }
 
     fn picture(&self) -> Option<i64> {

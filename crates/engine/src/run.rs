@@ -21,11 +21,12 @@ use crate::{
     ground::Ground,
     keeper, native, node,
     output::{Console, Output},
+    pages,
     parts::{self, Given},
     plugins::{Need, Plugins},
     report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
     runtime,
-    schedule::{Group, Schedule},
+    schedule::{Group, Left, Queue, Schedule},
     secrets::Secrets,
     selection::{
         Listed, changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, shuffle,
@@ -482,6 +483,27 @@ impl Engine {
             self.crew.servers.extend(started?);
         }
         Ok(places)
+    }
+
+    /// What the config has for Studio.
+    pub(crate) async fn for_studio(&mut self, mut options: Options) -> Result<pages::Config> {
+        options.ground.settle(Vec::new(), &mut options.env)?;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(&options));
+        let read = read_config(&mut self.crew, &options).await;
+        self.abandon().await;
+        let config = read?.config;
+        let by = native::config_file(options.config.as_deref(), &self.crew.launcher.directory);
+        let all = match &config.studio {
+            serde_json::Value::Array(all) => all.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        Ok(pages::Config {
+            plugins: all.iter().filter_map(|one| Chosen::read(one, "studio").transpose()).collect::<Result<_>>()?,
+            secrets: Chosen::read(&config.secrets, "secrets")?,
+            by: by.unwrap_or_else(|| config.root.join("everytest.config.ts")),
+            root: config.root,
+        })
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.
@@ -1209,7 +1231,7 @@ struct Work<'r> {
 
 /// Runs the tests to the end and prints the report.
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
-    let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
+    let Work { mut idle, config, tests, for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
     report.again.clone_from(&options.again);
@@ -1253,68 +1275,67 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     if let Some(run) = &mut crew.run {
         run.plugins = plugins.into_keys().cloned().collect();
     }
+    let queue = Queue::new(schedule, for_node, has_goal);
+    // However this ends, as when somebody interrupts it.
+    let _end = Ending(&queue);
     let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
     let mut starting: HashSet<WorkerId> = HashSet::new();
     let mut failures = 0;
     let mut kept = None;
 
     loop {
-        for worker in std::mem::take(&mut idle) {
-            let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
-                idle.push(worker);
-                continue;
-            };
-            let Group { project, file, tests } = group.clone();
-            let allowed = |index: usize| known.get(&(project, file.as_path(), index)).map_or(0, |test| test.retries);
-            // The last attempt at the last test: nothing else will want this worker or what it uses.
-            let keep =
-                has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
-            let limits = tests.iter().map(|turn| {
-                known.get(&(project, file.as_path(), turn.index)).map_or((0, 0), |test| (test.timeout, test.retries))
-            });
-            let limits = limits.collect();
-            crew.send(worker, ToWorker::Run { project, file, tests, limits, keep, follow: console.follow() });
-            busy.insert(
-                worker,
-                Assignment {
-                    group,
-                    running: None,
-                    has_ended: false,
-                    began: SystemTime::now(),
-                    failed: None,
-                    ended: HashSet::new(),
-                    tries: HashMap::new(),
-                    broken: 0,
-                    aside: 0,
-                },
-            );
-        }
-        if schedule.is_done() {
-            break;
-        }
-        let at_work = busy.len() + idle.len() + starting.len();
-        let mut leaving = crew.testing().saturating_sub(at_work);
-        let runtimes = [Runtime::Node, Runtime::Native].into_iter().chain((0..formats::count()).map(Runtime::Format));
-        // Counting what waits takes long with thousands of files.
-        let is_hiring = crew.testing() < count || !idle.is_empty();
-        for runtime in runtimes.filter(|_| is_hiring) {
-            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
-            let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
-            let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
-            for _ in on_the_way..waiting.min(share) {
-                if crew.testing() < count {
-                    starting.insert(crew.hire(runtime)?);
-                } else if leaving > 0 {
-                    // Its successor starts once it is gone, as that one takes over its index and whatever tests keep there.
-                    leaving -= 1;
-                } else if let Some(unfit) = idle.pop() {
-                    crew.send(unfit, ToWorker::Stop {});
+        {
+            let mut left = queue.left();
+            let Left { schedule, for_node, .. } = &mut *left;
+            for worker in std::mem::take(&mut idle) {
+                let runtime = crew.runtime(worker);
+                let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(for_node, file))) else {
+                    idle.push(worker);
+                    continue;
+                };
+                let Group { project, file, tests } = group.clone();
+                let allowed = |index: usize| known.get(&(project, file.as_path(), index)).map_or(0, |test| test.retries);
+                // The last attempt at the last test: nothing else will want this worker or what it uses.
+                let keep = has_goal
+                    && busy.is_empty()
+                    && schedule.is_last()
+                    && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
+                let limits = tests.iter().map(|turn| {
+                    known.get(&(project, file.as_path(), turn.index)).map_or((0, 0), |test| (test.timeout, test.retries))
+                });
+                let limits = limits.collect();
+                crew.send(
+                    worker,
+                    ToWorker::Run { project, file, tests, limits, keep, follow: console.follow(), queue: queue.clone() },
+                );
+                busy.insert(worker, Assignment::new(group));
+            }
+            if schedule.is_done() {
+                break;
+            }
+            let at_work = busy.len() + idle.len() + starting.len();
+            let mut leaving = crew.testing().saturating_sub(at_work);
+            // With everybody at work there is nobody to start or to stop.
+            let is_settled = crew.testing() >= count && idle.is_empty();
+            let runtimes = [Runtime::Node, Runtime::Native].into_iter().chain((0..formats::count()).map(Runtime::Format));
+            for runtime in runtimes.filter(|_| !is_settled) {
+                let waiting = schedule.waiting(|file| runtime_for(for_node, file) == runtime);
+                let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
+                let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
+                for _ in on_the_way..waiting.min(share) {
+                    if crew.testing() < count {
+                        starting.insert(crew.hire(runtime)?);
+                    } else if leaving > 0 {
+                        // Its successor starts once it is gone, as that one takes over its index and whatever tests keep there.
+                        leaving -= 1;
+                    } else if let Some(unfit) = idle.pop() {
+                        crew.send(unfit, ToWorker::Stop {});
+                    }
                 }
             }
         }
 
-        if schedule.is_idle() && told != Some(lines) {
+        if queue.left().schedule.is_idle() && told != Some(lines) {
             console.idle(count, lines);
             told = Some(lines);
         }
@@ -1357,7 +1378,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 for line in new {
                     lines += 1;
                     let Some(names) = line else {
-                        schedule.give_no_more();
+                        queue.left().schedule.give_no_more();
                         given = None;
                         break;
                     };
@@ -1366,11 +1387,11 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     };
                     let together: Vec<&Test> = names.iter().map(find).collect::<Result<_>>()?;
                     let Some(first) = together.first() else {
-                        schedule.abandon_all();
+                        queue.left().schedule.abandon_all();
                         continue;
                     };
                     let places: Vec<_> = together.iter().map(|test| test.index).collect();
-                    schedule.give(first.project, &first.file, &places);
+                    queue.left().schedule.give(first.project, &first.file, &places);
                 }
                 continue;
             }
@@ -1395,6 +1416,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     }
                     failures += usize::from(!test.is_some_and(Test::is_aside)) + assignment.broken - assignment.aside;
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
+                    let schedule = &mut queue.left().schedule;
                     if !is_retried {
                         schedule.abandon_dependents(assignment.group.project);
                     }
@@ -1484,6 +1506,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 } else {
                     (usize::from(failed && !is_retried), usize::from(failed && !is_retried && is_aside))
                 };
+                let schedule = &mut queue.left().schedule;
                 if broken > 0 {
                     failures += broken - aside;
                     schedule.abandon_dependents(assignment.group.project);
@@ -1500,6 +1523,12 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     crew.send(worker, ToWorker::Stop {});
                 }
             }
+            FromWorker::GoesOn(group) => {
+                let Some(assignment) = busy.insert(worker, Assignment::new(group)) else { continue };
+                for test in assignment.lost(&[], &known) {
+                    console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
+                }
+            }
             FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
             FromWorker::Untranslatable { reasons } => {
                 let Some(assignment) = busy.remove(&worker) else { return Err(Error::Setup(reasons.join("\n"))) };
@@ -1509,8 +1538,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     &crew.launcher.directory,
                     &console,
                 );
-                for_node.insert(assignment.group.file.clone());
-                schedule.finish(assignment.group.project, Some(assignment.rest(&known)));
+                let mut left = queue.left();
+                left.for_node.insert(assignment.group.file.clone());
+                left.schedule.finish(assignment.group.project, Some(assignment.rest(&known)));
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_)
@@ -1538,6 +1568,15 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
 /// The tests by where they are.
 type Known<'a> = HashMap<(usize, &'a Path, TestIndex), &'a Test>;
 
+/// Ends a queue once nobody looks after the run any more.
+struct Ending<'q>(&'q Queue);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// What a worker is doing.
 struct Assignment {
     group: Group,
@@ -1556,6 +1595,20 @@ struct Assignment {
 }
 
 impl Assignment {
+    fn new(group: Group) -> Self {
+        Self {
+            group,
+            running: None,
+            has_ended: false,
+            began: SystemTime::now(),
+            failed: None,
+            ended: HashSet::new(),
+            tries: HashMap::new(),
+            broken: 0,
+            aside: 0,
+        }
+    }
+
     fn test<'k>(&self, index: TestIndex, known: &'k Known) -> Option<&'k Test> {
         known.get(&(self.group.project, self.group.file.as_path(), index)).copied()
     }

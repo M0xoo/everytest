@@ -3,7 +3,7 @@ title: Another machine
 description: Run tests on a machine you have, with the output, results and reports of a local run.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 Name the machine in `machines.yml`, next to your project:
 

@@ -3,7 +3,7 @@ title: Write a way to sign in
 description: Let people sign in to a server of EveryTest with whatever knows them already.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 People sign in to an [`everytest server`](/docs/server/) in their browser. The plugin `oauth` does that with GitHub, GitLab, Google, Microsoft and every other service that speaks OAuth 2. For anything else, such as SAML or a page of your own, write a plugin.
 
@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-sign-in.mjs page=https://acme.com/sign-in key
 
 The first command writes a plugin in JavaScript for a page of your own that knows people already and signs what it says with a key. The second one checks it as far as that goes without a person: above all that nobody is signed in who brings no proof. Then try it with a server: opening `/v1/sign-in/acme` there begins a sign-in with `acme`, and `/v1/me` says who is signed in. With curl, keep the cookies.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

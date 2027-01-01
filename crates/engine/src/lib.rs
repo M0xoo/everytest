@@ -12,6 +12,7 @@ pub mod keeper;
 mod native;
 mod node;
 mod output;
+pub mod pages;
 pub mod parts;
 pub mod paths;
 pub mod plugin;

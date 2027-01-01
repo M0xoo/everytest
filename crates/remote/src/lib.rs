@@ -21,7 +21,7 @@ pub use client::{
     Afar, Asked, Ending, Variables, attach, check, check_app_here, check_here, check_in, several::check_several, why_no_sandbox,
 };
 use everytest_engine::{hash, keeper, plugin, trust};
-pub use kit::{create, examine};
+pub use kit::{create, examine, read_option};
 pub use machines::{names, read_yaml};
 pub use wire::{Telling, Tells};
 

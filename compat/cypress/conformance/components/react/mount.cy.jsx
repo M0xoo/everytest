@@ -6,6 +6,7 @@ import { Broken, BrokenLater, Counter } from './Counter';
 
 const root = () => document.querySelector('[data-cy-root]').innerHTML;
 const orderSince = (from) => window.order.slice(from);
+const isOld = Number.parseInt(version, 10) < 18;
 
 describe('mount', () => {
   it('has these parts', () => note('exports', Object.keys(theMount).sort()));
@@ -97,7 +98,7 @@ describe('mount', () => {
   });
 
   // With React 17 Cypress waits without an end before the test behind one that took the root away.
-  const itHasRoot = Number.parseInt(version, 10) < 18 ? it.skip : it;
+  const itHasRoot = isOld ? it.skip : it;
   itHasRoot('has its root in the page', () => {
     failsWith();
     document.querySelector('[data-cy-root]').removeAttribute('data-cy-root');
@@ -119,7 +120,9 @@ describe('the order of things', () => {
 });
 
 describe('must fail', () => {
-  it('a component that breaks', () => { cy.mount(<Broken />); });
+  // React 17 throws the error out of `render` too. Cypress then fails the hook behind the test and skips the rest of the file.
+  const breaks = () => it('a component that breaks', () => { cy.mount(<Broken />); });
+  if (!isOld) breaks();
   it('a component that breaks later', () => {
     cy.mount(<BrokenLater />);
     cy.wait(200);
@@ -133,4 +136,5 @@ describe('must fail', () => {
     note('root', root());
     cy.mount(<Counter />).get('output').should('have.text', '0');
   });
+  if (isOld) breaks();
 });

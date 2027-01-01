@@ -37,6 +37,10 @@ const all = (suite, titles = []) => [
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const tools = { playwright: ['playwright', 'test'], everytest: [resolve(everytest), 'check', '--no-session'] };
 if (process.env.SHARED) tools['shared browser'] = [...tools.everytest, '--isolate', 'false'];
+if (process.env.SHUFFLED) {
+  tools['another order'] = [...tools.everytest];
+  tools['another order, shared browser'] = [...tools.everytest, '--isolate', 'false'];
+}
 const names = Object.keys(tools);
 const each = (make) => Object.fromEntries(names.map((name) => [name, make()]));
 const [seconds, inside, durations] = [each(() => []), each(() => []), new Map()];
@@ -49,7 +53,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
   for (const tool of [...names.slice(first), ...names.slice(0, first)]) {
     rmSync(report, { force: true });
     const [command, ...before] = tools[tool];
-    const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
+    const args = [...before, ...(tool.startsWith('another order') ? [`--shuffle=round-${round}`] : []), ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
     const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
     const took = (Date.now() - began) / 1000;

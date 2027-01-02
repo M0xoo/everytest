@@ -58,7 +58,7 @@
       let left;
       const heard = ({ coords }) => {
         state.place = `${coords.latitude}, ${coords.longitude}`;
-        now.textContent = `Now at ${coords.latitude.toFixed(4)} and ${coords.longitude.toFixed(4)}`;
+        now.textContent = `Now at ${coords.latitude.toFixed(5)} and ${coords.longitude.toFixed(5)}`;
         left ??= Date.now();
         state["took long"] = Date.now() - left > 40_000;
         const isBetween = coords.latitude > 52.3677 && coords.latitude < 52.3695;

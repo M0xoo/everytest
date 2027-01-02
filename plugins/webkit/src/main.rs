@@ -3,6 +3,7 @@
 mod browser;
 mod host;
 mod inspector;
+mod tab;
 
 use std::process::ExitCode;
 

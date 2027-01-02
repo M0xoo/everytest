@@ -17,6 +17,7 @@ export async function keys(server, me, account, places) {
   const keyList = h('ul', { class: 'table' });
   const made = h('div', { class: 'made', hidden: true });
   const choice = h('select', { name: 'project' });
+  const about = h('p', { class: 'soft hint' }, `Files that are kept make the next run on a machine start sooner. They stay for up to 7 days after their last use, and only runs of the same project can read them.${isOwner ? ' Turning it off deletes them.' : ''}`);
 
   const load = () => Promise.all([ask(`${path}/projects`), isMember ? ask(`${path}/keys`) : []]);
   const redraw = async () => {
@@ -29,7 +30,22 @@ export async function keys(server, me, account, places) {
     say(said);
   }
 
-  const project = ({ id, minutes }, keys) => h('li', {}, h('p', {}, h('b', {}, id)), h('span', {}, minutes !== undefined && `${count(minutes, 'minute')} a month`), h('span', {}, isMember && count(keys.filter(key => key.project === id).length, 'key')),
+  /** Whether the files of a project wait for its next run on a machine. */
+  const keeps = (id, isOn) => h('label', { class: 'keeps' }, h('input', { type: 'checkbox', checked: isOn, 'aria-label': `Keep the files of ${id}`, onchange: async event => {
+    const box = event.target;
+    box.disabled = true;
+    try {
+      await ask(`${path}/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: { keeps_files: box.checked } });
+      say(box.checked ? `The files of ${id} are kept` : `The files of ${id} are not kept, and those that were are deleted`);
+    } catch (error) {
+      box.checked = !box.checked;
+      say(error.message);
+    }
+    box.disabled = false;
+    box.focus();
+  } }), 'keep files');
+
+  const project = ({ id, minutes, keeps_files: isKept }, keys) => h('li', {}, h('p', {}, h('b', {}, id), ' ', minutes !== undefined && h('small', {}, `${count(minutes, 'minute')} a month`)), isOwner ? keeps(id, isKept) : h('span', {}, isKept ? 'files are kept' : 'files are not kept'), h('span', {}, isMember && count(keys.filter(key => key.project === id).length, 'key')),
     isOwner && h('button', { class: 'link', 'aria-label': `Delete ${id}`, onclick: () => sure(`Delete ${id}?`, 'This cannot be taken back.', 'Delete', async () => {
       await ask(`${path}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await gone(`${id} is deleted`);
@@ -73,6 +89,7 @@ export async function keys(server, me, account, places) {
   function draw(projects, keys) {
     title.textContent = `${count(projects.length, 'project')}${isMember ? `, ${count(keys.length, 'key')}` : ''}`;
     list.replaceChildren(...projects.map(one => project(one, keys)));
+    about.hidden = !projects.length;
     keyList.replaceChildren(...keys.map(key));
     const chosen = choice.value;
     choice.replaceChildren(...projects.map(({ id }) => h('option', {}, id)));
@@ -83,6 +100,6 @@ export async function keys(server, me, account, places) {
 
   draw(...await load());
   show('Projects and keys', side(me, account, places, 'keys'), panel(title, h('div', { class: 'body' },
-    h('section', { class: 'chapter' }, h('h2', {}, 'Projects'), list, isMember ? newProject : h('p', { class: 'soft' }, 'Members of the team make projects, and keys for them.'), isMember && !isOwner && h('p', { class: 'soft hint' }, 'Only an owner can delete a project, or withdraw the keys of others.')),
+    h('section', { class: 'chapter' }, h('h2', {}, 'Projects'), list, about, isMember ? newProject : h('p', { class: 'soft' }, 'Members of the team make projects, and keys for them.'), isMember && !isOwner && h('p', { class: 'soft hint' }, 'Only an owner can delete a project, or withdraw the keys of others.')),
     isMember && h('section', { class: 'chapter' }, h('h2', {}, 'Keys'), keyList, first, newKey, made))));
 }

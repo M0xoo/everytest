@@ -8,6 +8,11 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Commands run after the code around them, and commands inside a callback run before those that come after it.
 - `then` gives what its callback returns; `undefined` keeps the subject, `null` replaces it. With commands inside and nothing
   returned it gives what the last of them gave. A value returned next to commands fails: "you are mixing up async and sync code".
+- A command of the project or a `then` may return a promise next to commands: the promise ends first, then the commands run. `then`
+  hands on what was promised, if that is not `undefined`, else what the last command gave; a command of the project always the latter.
+- In `then` a promise that is given a chain, as by `await cy.wrap(1)`, goes on at once with `undefined`. One that waits for a command
+  otherwise never ends, as the command waits for it: `then` fails when its time is up. In a command of the project both are stuck. 16
+  ends the test some time, 15 and 13 stand still for ever; EveryTest fails when the time of the command is up.
 - `wrap` and `then` wait for a promise as long as a command may take, and fail with the reason it was rejected with.
 - `each` gives the list. If its callback runs commands, it gives what the last of them gave.
 - After an action that replaces its element, a chain that goes on fails with "the page updated as a result of this command". It
@@ -24,6 +29,15 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   always.
 - What a `should` callback returns is ignored, and commands in it are refused.
 - After `should('not.exist')` the subject is `null` at once. What is asserted behind it in the same chain fails with "never found it".
+
+## Commands that ask again themselves (`upcoming.cy.js`)
+
+- `cy.verifyUpcomingAssertions(value, options, { onRetry, onFail, ensureExistenceFor })` holds the assertions right behind the command
+  against the value. If one fails, it tells `onFail` and calls `onRetry` in a while, until `options.timeout` is over. What the last
+  assertion hands on goes on behind it, but the promise itself gives the value. Without `onRetry` it fails at once.
+- Elements have to be there unless an assertion speaks of that or `ensureExistenceFor` is `false`.
+- If the command has put commands in line, the assertions belong to the last of those.
+- `cy.retry(ask, options)` calls `ask` in a while. When the time is up, it fails with `options.error`.
 
 ## Finding (`queries.cy.js`)
 
@@ -54,8 +68,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Keys pressed together, as `{shift+alt+q}`, type nothing. With `{ctrl}` held, a letter that follows is still typed.
 - Typing sends `beforeinput`, `textInput`, `input`; the last has no `inputType`.
 - A right click sends `contextmenu` before `pointerup`, and no `auxclick`. `buttons` is 0 on release in 16, and still 2 before.
-- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
-  mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
+- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between. With
+  60 frames a second it gives up on what a script never stops moving (179 of 180 times); where a frame takes 50 ms it clicks (60 of
+  60). What CSS moves for longer than the time limit, 13 and 15 click about every second time. Here an element has to stand still for
+  a frame, or for 20 ms where a frame takes longer, unless its animation never ends.
 - `select` presses the menu twice, and an `option` never.
 - When the browser window does not have the focus, the browser sends no `focus`, `focusin`, `blur` and `focusout`. Cypress sends them
   itself then, also when the page moves the focus: not trusted, not `composed`, without a `relatedTarget`, and made in its own window.
@@ -120,7 +136,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 ## Errors and hooks (`errors.cy.js`)
 
 - An error of the page fails the running test, also from a timer or a rejected promise, unless a listener of `uncaught:exception`
-  returns `false`. `console.error` and missing files do not fail it.
+  returns `false`. `console.error` and missing files do not fail it. A listener of `fail` that lets the error pass hears the next one too.
 - If a `beforeEach` or `afterEach` fails, the rest of its block is left out. If an `after` fails, the last test of the block fails.
 - If a `before` fails, the first test of its block fails and the rest is left out.
 - Hooks of a test run again when the test does; `before` does not.

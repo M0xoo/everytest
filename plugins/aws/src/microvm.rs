@@ -68,6 +68,9 @@ struct Known {
 struct Machine {
     id: String,
     endpoint: String,
+    /// When AWS has ended it for sure, in seconds since 1970.
+    #[serde(default)]
+    over: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +131,7 @@ impl Microvms {
             start: options.start,
             minute: options.minute,
             least: 0,
+            problems: Vec::new(),
         };
         let table = Table::new(aws.clone(), options.table);
         let Options { image, image_version, processor, .. } = options;
@@ -228,7 +232,8 @@ impl Microvms {
             }
         };
         let is_on = told.is_on()?;
-        let on = Some(Machine { id: told.microvm_id, endpoint: told.endpoint });
+        let over = Some(now() + u64::from(known.seconds));
+        let on = Some(Machine { id: told.microvm_id, endpoint: told.endpoint, over });
         if !self.note(&at, Some(version), Some(&Known { seconds: known.seconds, on })).await? {
             return Err(late());
         }
@@ -256,20 +261,30 @@ impl Microvms {
         const MANY: usize = 1000;
         let group = format!("microvm/{owner}");
         let mut names = Vec::new();
+        let mut after = None;
         loop {
-            let after = names.last().cloned();
             let some = self.table.list(storage::List { group: group.clone(), after, limit: MANY }).await?;
             let is_last = some.len() < MANY;
-            names.extend(some.into_iter().filter_map(|entry| Some(entry.key.rsplit_once('/')?.1.to_owned())));
+            let mut last = None;
+            for Entry { key, value, .. } in some {
+                let Some((_, name)) = key.rsplit_once('/') else { continue };
+                last = Some(name.to_owned());
+                let known: Known = serde_json::from_value(value).map_err(PluginError::internal)?;
+                // The name is kept for longer than the machine.
+                if known.on.and_then(|machine| machine.over).is_none_or(|over| over > now()) {
+                    names.push(name.to_owned());
+                }
+            }
             if is_last {
                 return Ok(names);
             }
+            after = last;
         }
     }
 
     pub async fn reach(&self, at: &Find) -> Result<Reach> {
         let known = self.known(at).await?.and_then(|(known, _)| known.on);
-        let Machine { id, endpoint } = known.ok_or_else(|| PluginError::invalid("there is no such machine"))?;
+        let Machine { id, endpoint, .. } = known.ok_or_else(|| PluginError::invalid("there is no such machine"))?;
         let body = json!({ "expirationInMinutes": LETS_IN_FOR, "allowedPorts": [{ "port": DOOR }] });
         let token = self.ask(Method::POST, &format!("/{id}/auth-token"), Some(body)).await?;
         let Token { auth_token: mut headers } = read(&token?)?;

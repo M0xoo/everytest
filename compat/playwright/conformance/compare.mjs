@@ -3,6 +3,8 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
+import * as api from '@playwright/test';
+import { ERRORS, EXPORTS } from './tests/exported.mjs';
 
 const directory = import.meta.dirname;
 const run = (command, args) => {
@@ -32,16 +34,20 @@ const explain = (name) => {
   }
 };
 const NAMES = { expected: 'passed', unexpected: 'failed', flaky: 'flaky', skipped: 'skipped' };
-const visit = (suite, titles) => {
+/** Where each test is, for a run of it alone. */
+const places = new Map();
+const visit = (suite, titles, found = reference) => {
   for (const spec of suite.specs ?? []) {
     for (const test of spec.tests) {
       const ran = test.results.some((result) => result.status !== 'skipped');
       const asked = test.annotations.some(({ type }) => type === 'skip' || type === 'fixme');
       const verdict = test.status === 'skipped' && !ran && !asked ? 'did_not_run' : NAMES[test.status];
-      reference.set([spec.file, ...titles, spec.title].join(' › '), verdict);
+      const name = [spec.file, ...titles, spec.title].join(' › ');
+      found.set(name, verdict);
+      places.set(name, `${spec.file}:${spec.line}`);
     }
   }
-  for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
+  for (const child of suite.suites ?? []) visit(child, [...titles, child.title], found);
 };
 // Pictures look different on every system, so Playwright stores the ones that both compare with.
 const playwright = ['node_modules/@playwright/test/cli.js', 'test'];
@@ -77,6 +83,16 @@ const mayBeFlaky = ['late.spec.ts', 'front.spec.ts › clicks in a tab in the ba
 const isByChance = (name) =>
   verdicts.get(name) === 'passed' &&
   ((mayBeFlaky.some((start) => name.startsWith(start)) && reference.get(name) === 'flaky') || name.startsWith('not-awaited.spec.ts'));
+/**
+ * Whether Playwright passes at once when it has the machine for itself. A shared machine stands still for seconds at times, and then
+ * Playwright needs a second try. What fails at first for a reason of its own does so again.
+ */
+const passesAlone = (name) => {
+  const alone = new Map();
+  const { stdout } = run(process.execPath, [...playwright, places.get(name), '--workers=1']);
+  for (const file of JSON.parse(stdout).suites) visit(file, [], alone);
+  return alone.get(name) === 'passed';
+};
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((start) => name.startsWith(start))) continue;
@@ -86,9 +102,16 @@ for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
     explain(name);
     continue;
   }
+  if (reference.get(name) === 'flaky' && verdicts.get(name) === 'passed' && passesAlone(name)) {
+    console.log(`${name}: flaky in Playwright, which passes it at once when it runs alone`);
+    explain(name);
+    continue;
+  }
   differences++;
   console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);
   explain(name);
 }
+const unlisted = [...Object.keys(api).filter((name) => !EXPORTS.includes(name)), ...Object.keys(api.errors).filter((name) => !ERRORS.includes(name))];
+if (unlisted.length) console.log(`Playwright exports more than tests/exported.mjs lists: ${unlisted.join(', ')}`);
 console.log(`${reference.size} tests, ${differences} judged differently`);
-process.exitCode = differences ? 1 : 0;
+process.exitCode = differences || unlisted.length ? 1 : 0;

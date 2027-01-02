@@ -34,4 +34,7 @@ pub struct Fetch {
 pub struct Drop {
     /// What the names begin with.
     pub prefix: String,
+    /// Whether nothing of them may be left, also where old versions are kept for a while.
+    #[serde(default)]
+    pub for_good: bool,
 }

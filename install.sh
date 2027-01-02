@@ -7,11 +7,13 @@
 #
 #   EVERYTEST_VERSION         what to install: a version such as 0.1.0, `latest`, or `preview`, which is what you get if not set
 #   EVERYTEST_INSTALL         where to: the programs go into its folder `bin`; ~/.everytest if not set
+#   EVERYTEST_STUDIO          set to 1 to install the app EveryTest Studio too; run it again so to update both
 #   EVERYTEST_NO_MODIFY_PATH  set to 1 to leave the files of your shell alone
 #   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own: an address, or a folder that begins with /
-#   EVERYTEST_SYSTEM          for another computer than this one, such as linux-arm64
+#   EVERYTEST_SYSTEM          for another computer than this one, such as linux-arm64; without Studio
 #
-# To uninstall: delete ~/.everytest, and the line with `# everytest` that this added to the file of your shell.
+# To uninstall: delete ~/.everytest, and the line with `# everytest` that this added to the file of your shell. Studio is
+# ~/Applications/EveryTest Studio.app on a Mac; on Linux delete dev.everytest.studio.* in ~/.local/share too.
 set -eu
 
 say() { printf '%s\n' "$*"; }
@@ -80,6 +82,58 @@ add() {
   say "  $1"
 }
 
+# Whether a version such as 13.6 is at least another.
+at_least() { awk -v has="$1" -v needs="$2" 'BEGIN { split(has, a, "."); split(needs, b, "."); exit !(a[1] > b[1] || a[1] == b[1] && a[2] + 0 >= b[2] + 0) }'; }
+
+# Stops before anything is downloaded.
+can_run_studio() {
+  without="; without EVERYTEST_STUDIO=1 you get the rest"
+  case $name in
+    *-macos-*)
+      has=$(sw_vers -productVersion)
+      at_least "$has" 13.0 || fail "Studio needs macOS 13 or newer, and this is $has$without"
+      ;;
+    *)
+      has=$(getconf GNU_LIBC_VERSION 2>/dev/null) || fail "Studio needs a Linux with glibc$without"
+      at_least "${has#glibc }" 2.31 || fail "Studio needs glibc 2.31 or newer, and this is ${has#glibc }$without"
+      ;;
+  esac
+}
+
+# Downloads an archive, and unpacks it if it is what SHA256SUMS says.
+fetch() {
+  say "Downloading $1$(size "$from/$1.tar.gz") from $from"
+  download "$from/$1.tar.gz" "$draft/$1.tar.gz"
+  expected=$(awk -v file="$1.tar.gz" '$2 == file { print $1 }' "$draft/SHA256SUMS")
+  [ -n "$expected" ] || fail "$from/SHA256SUMS does not list $1.tar.gz"
+  [ "$(checksum "$draft/$1.tar.gz")" = "$expected" ] || fail "the download of $1.tar.gz is damaged; try again"
+  tar -xzf "$draft/$1.tar.gz" -C "$draft" || fail "cannot unpack $1.tar.gz"
+}
+
+put_studio_in_place() {
+  case $name in
+    *-macos-*)
+      app="$HOME/Applications/EveryTest Studio.app"
+      mkdir -p "$HOME/Applications"
+      # One that is open goes on with the files it has.
+      [ ! -e "$app" ] || mv "$app" "$draft/old.app"
+      mv "$draft/$studio/EveryTest Studio.app" "$app" || fail "cannot write $app"
+      say "Installed EveryTest Studio in $HOME/Applications"
+      ;;
+    *)
+      share=${XDG_DATA_HOME:-$HOME/.local/share}
+      mkdir -p "$share/applications" "$share/icons/hicolor/256x256/apps"
+      mv -f "$draft/$studio/everytest-studio" "$bin/"
+      mv -f "$draft/$studio/dev.everytest.studio.png" "$share/icons/hicolor/256x256/apps/"
+      # The desktop does not read the PATH of a shell.
+      path=$(printf '%s' "$bin/everytest-studio" | sed 's/[&|\\]/\\&/g')
+      sed "s|^Exec=everytest-studio|Exec=\"$path\"|" "$draft/$studio/dev.everytest.studio.desktop" >"$draft/entry"
+      mv -f "$draft/entry" "$share/applications/dev.everytest.studio.desktop"
+      say "Installed EveryTest Studio in $bin, and in the menu of your desktop"
+      ;;
+  esac
+}
+
 put_on_path() {
   case ":$PATH:" in *":$bin:"*) return ;; esac
   # Written with $HOME, so that the line is still right on another computer.
@@ -117,6 +171,11 @@ main() {
   bin=${EVERYTEST_INSTALL:-$HOME/.everytest}/bin
   case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
   name=everytest-$(system)
+  studio=
+  if [ "${EVERYTEST_STUDIO:-}" = 1 ] && [ -z "${EVERYTEST_SYSTEM:-}" ]; then
+    studio=everytest-studio-${name#everytest-}
+    can_run_studio
+  fi
   # Until the release there are only previews. Then this is `latest`.
   wanted=${EVERYTEST_VERSION:-preview}
   case $wanted in
@@ -132,17 +191,13 @@ main() {
   trap 'rm -rf "$draft"' EXIT
   trap 'exit 1' HUP INT TERM
 
-  say "Downloading $name$(size "$from/$name.tar.gz") from $from"
   download "$from/SHA256SUMS" "$draft/SHA256SUMS"
   # Only the newest preview is kept.
   case $wanted in
     *-preview.*) grep -q "^# .* commit ${wanted##*.} " "$draft/SHA256SUMS" || fail "a newer preview took the place of $wanted; update EveryTest" ;;
   esac
-  download "$from/$name.tar.gz" "$draft/$name.tar.gz"
-  expected=$(awk -v file="$name.tar.gz" '$2 == file { print $1 }' "$draft/SHA256SUMS")
-  [ -n "$expected" ] || fail "$from/SHA256SUMS does not list $name.tar.gz"
-  [ "$(checksum "$draft/$name.tar.gz")" = "$expected" ] || fail "the download of $name.tar.gz is damaged; try again"
-  tar -xzf "$draft/$name.tar.gz" -C "$draft" || fail "cannot unpack $name.tar.gz"
+  fetch "$name"
+  [ -z "$studio" ] || fetch "$studio"
   if [ -n "${EVERYTEST_SYSTEM:-}" ]; then
     version="everytest for $EVERYTEST_SYSTEM"
   else
@@ -156,10 +211,11 @@ main() {
   say "Installed $version in $bin"
   # A preview says there which commit it is.
   sed -n 's/^# //p' "$draft/SHA256SUMS"
+  [ -z "$studio" ] || put_studio_in_place
   [ -z "${EVERYTEST_SYSTEM:-}" ] || return 0
   put_on_path
   say
-  say "Then, in your project: everytest check"
+  say "Then, in your project: everytest check${studio:+, or everytest check --ui for Studio}"
   # Until the release the guide is only there.
   say "How to begin: https://github.com/M0xoo/everytest/blob/main/site/docs/getting-started.md#write-a-first-test"
 }

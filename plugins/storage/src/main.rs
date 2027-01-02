@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -32,14 +32,24 @@ const TABLES: &str = "
     INSERT INTO versions SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM versions);
 ";
 
+const OLD_ENTRIES: &str = "DELETE FROM entries WHERE expires <= ?1";
+const OLD_FILES: &str = "DELETE FROM files WHERE expires <= ?1";
+
 /// How many changes one write can have. This plugin could do more, but not every other one.
 const MOST: usize = 100;
 
 struct Storage;
 
-struct Entries(Mutex<Connection>);
+struct Entries(Arc<Mutex<Connection>>);
+
+fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+}
 
 fn told(error: rusqlite::Error) -> PluginError {
+    if is_full(&error) {
+        return PluginError::internal("the disk of the server is full. Make room there, and it goes on by itself");
+    }
     PluginError::internal(error)
 }
 
@@ -56,7 +66,21 @@ impl Entries {
         connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         connection.execute_batch(TABLES)?;
         connection.pragma_update(None, "user_version", FORMAT)?;
-        Ok(Self(Mutex::new(connection)))
+        Ok(Self(Arc::new(Mutex::new(connection))))
+    }
+
+    /// Removes what is too old, also if nobody writes anything.
+    fn sweep(&self) {
+        let connection = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            let mut hours = tokio::time::interval(Duration::from_secs(60 * 60));
+            loop {
+                hours.tick().await;
+                let Some(connection) = connection.upgrade() else { return };
+                // It is tried again in an hour.
+                let _ = remove_old(&connection.lock().unwrap());
+            }
+        });
     }
 
     fn read(&self, key: &str) -> rusqlite::Result<Option<Entry>> {
@@ -79,7 +103,7 @@ impl Entries {
     fn write(&self, changes: &[Change]) -> rusqlite::Result<bool> {
         let mut connection = self.0.lock().unwrap();
         let writing = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        writing.execute("DELETE FROM entries WHERE expires <= ?1", [now()])?;
+        writing.execute(OLD_ENTRIES, [now()])?;
         for change in changes {
             let sql = "SELECT version FROM entries WHERE key = ?1";
             let version: Option<u64> = writing.query_row(sql, [&change.key], |row| row.get(0)).optional()?;
@@ -104,7 +128,7 @@ impl Entries {
 
     fn keep(&self, name: &str, bytes: &[u8], expires: Option<u64>) -> rusqlite::Result<()> {
         let connection = self.0.lock().unwrap();
-        connection.execute("DELETE FROM files WHERE expires <= ?1", [now()])?;
+        connection.execute(OLD_FILES, [now()])?;
         connection
             .execute("INSERT OR REPLACE INTO files (name, bytes, expires) VALUES (?1, ?2, ?3)", params![name, bytes, expires])?;
         Ok(())
@@ -137,13 +161,23 @@ impl Entries {
             "DELETE FROM files WHERE name >= ?1 AND name < ?1 || char(0x10ffff) AND substr(name, 1, length(?1)) = ?1",
             [prefix],
         )?;
-        // Gives the room back to the disk, one page with each step.
-        let mut giving = connection.prepare("PRAGMA incremental_vacuum")?;
-        let mut pages = giving.query([])?;
-        while pages.next()?.is_some() {}
-        // Until then the file beside the database still has what was removed.
-        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        give_back(&connection)
     }
+}
+
+fn remove_old(connection: &Connection) -> rusqlite::Result<()> {
+    let removed = connection.execute(OLD_ENTRIES, [now()])? + connection.execute(OLD_FILES, [now()])?;
+    if removed > 0 { give_back(connection) } else { Ok(()) }
+}
+
+/// Gives the room of what was removed back to the disk.
+fn give_back(connection: &Connection) -> rusqlite::Result<()> {
+    // One page with each step.
+    let mut giving = connection.prepare("PRAGMA incremental_vacuum")?;
+    let mut pages = giving.query([])?;
+    while pages.next()?.is_some() {}
+    // Until then the file beside the database still has what was removed.
+    connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 /// How many bytes the disk of this file still takes.
@@ -237,7 +271,12 @@ impl Plugin for Storage {
         let Target { directory, options } = from_json(config)?;
         let file = options.get("file").and_then(|file| file.as_str());
         let file = directory.join(file.ok_or_else(|| PluginError::invalid("storage needs a `file`"))?);
-        Entries::open(&file).map_err(|error| PluginError::invalid(format!("cannot open {}: {error}", file.display())))
+        let entries = Entries::open(&file).map_err(|error| {
+            let more = if is_full(&error) { ". Make room there, and it goes on by itself" } else { "" };
+            PluginError::invalid(format!("cannot open {}: {error}{more}", file.display()))
+        })?;
+        entries.sweep();
+        Ok(entries)
     }
 
     async fn call(&self, entries: &Entries, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -338,6 +377,19 @@ mod tests {
     }
 
     #[test]
+    fn what_is_too_old_is_removed_without_a_write() {
+        let entries = Entries::open(Path::new(":memory:")).unwrap();
+        entries.keep("new", b"new", Some(now() + 60)).unwrap();
+        entries.keep("old", b"old", Some(now() - 1)).unwrap();
+        entries.write(&[Change { expires: Some(now() - 1), ..change("a", None, Some(1)) }]).unwrap();
+        let connection = entries.0.lock().unwrap();
+        remove_old(&connection).unwrap();
+        let count = |sql| connection.query_row(sql, [], |row| row.get::<_, u64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM files"), 1);
+        assert_eq!(count("SELECT count(*) FROM entries"), 0);
+    }
+
+    #[test]
     fn a_file_is_there_until_it_is_dropped_or_too_old() {
         let entries = Entries::open(Path::new(":memory:")).unwrap();
         entries.keep("run/a/1.png", b"old", None).unwrap();
@@ -360,5 +412,12 @@ mod tests {
         let problem = Entries::open(&file).err().unwrap().to_string();
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(problem.contains("newer version"), "{problem}");
+    }
+
+    #[test]
+    fn says_what_to_do_when_the_disk_is_full() {
+        let full = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None);
+        assert!(told(full).message.contains("Make room"));
+        assert!(!told(rusqlite::Error::InvalidQuery).message.contains("Make room"));
     }
 }

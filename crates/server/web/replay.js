@@ -67,7 +67,7 @@ export function replay(run, test, one, goesOn) {
   const text = h('pre', { class: 'terminal', tabindex: 0 });
   /** The frames whose picture the server does not have any more. */
   const lost = new Set();
-  const gone = h('p', { class: 'soft', hidden: true }, 'This picture is not there any more.');
+  const gone = h('p', { class: 'soft', hidden: true }, 'The server does not have this picture. It was over 4 MB, or is removed by now.');
   image.addEventListener('error', () => {
     lost.add(shown);
     shot.hidden = true;
@@ -75,7 +75,7 @@ export function replay(run, test, one, goesOn) {
   });
   const early = h('p', { class: 'soft' }, 'Only the last screen was kept. ', RECORD, ' keeps those of all steps.');
   const screen = h('div', { class: frames.length ? 'screen' : 'no-screen' }, frames.length ? [shot, gone, text, early]
-    : h('p', { class: 'soft' }, isBad || goesOn ? 'This test showed no screen.' : ['No screens are kept of tests that pass. ', RECORD, ' keeps them.']));
+    : h('p', { class: 'soft' }, one.unseen ? `There is no picture of this failure. ${one.unseen}` : isBad || goesOn ? 'This test showed no screen.' : ['No screens are kept of tests that pass. ', RECORD, ' keeps them.']));
 
   const reasons = isBad && why(test, one, failed);
   const above = h('div', { class: 'above', hidden: true });

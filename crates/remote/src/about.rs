@@ -40,6 +40,8 @@ pub struct About {
 #[derive(Debug, Serialize, Deserialize)]
 struct Going {
     project: String,
+    /// What `attach` takes.
+    address: String,
     seconds: u64,
 }
 
@@ -67,7 +69,8 @@ fn going_on(projects: &Path) -> Vec<Going> {
         for log in logs(&project.join("runs")).iter().filter(|log| session::is_going_on(log)) {
             let began = fs::metadata(session::mark(log)).and_then(|about| about.modified()).ok();
             let seconds = began.and_then(|began| began.elapsed().ok()).unwrap_or_default().as_secs();
-            all.push(Going { project: name.clone(), seconds });
+            let [key, run] = [project.file_name(), log.file_stem()].map(|name| name.unwrap_or_default().to_string_lossy());
+            all.push(Going { project: name.clone(), address: format!("{key}-{run}"), seconds });
         }
     }
     all
@@ -119,8 +122,8 @@ async fn ask(machine: &Machine, file: Option<&Path>) -> Attempt<(About, Duration
 
 fn shown(name: &str, about: &About, answer: Duration) -> String {
     let runs = about.runs.iter().map(|run| match run.seconds / 60 {
-        0 => format!("{}, for {} s", run.project, run.seconds),
-        minutes => format!("{}, for {minutes} min", run.project),
+        0 => format!("{}, for {} s ({})", run.project, run.seconds, run.address),
+        minutes => format!("{}, for {minutes} min ({})", run.project, run.address),
     });
     let runs = runs.collect::<Vec<_>>().join("; ");
     let room = about.room.map_or_else(|| "not known".to_owned(), size);
@@ -150,12 +153,18 @@ mod tests {
 
     #[test]
     fn says_what_to_know_first() {
-        let runs = vec![Going { project: "shop".to_owned(), seconds: 200 }, Going { project: "blog".to_owned(), seconds: 9 }];
+        let going =
+            |project: &str, address: &str, seconds| Going { project: project.to_owned(), address: address.to_owned(), seconds };
+        let runs = vec![going("shop", "1a-2b", 200), going("blog", "3c-4d", 9)];
         let mut about =
             About { system: "linux x86_64".to_owned(), version: "1".to_owned(), node: None, room: Some(300 << 20), runs };
         let said = shown("box", &about, Duration::from_micros(23_400));
-        for part in ["in  23.4 ms", "! only 300 MB are free", "shop, for 3 min; blog, for 9 s", "none that the login shell finds"]
-        {
+        for part in [
+            "in  23.4 ms",
+            "! only 300 MB are free",
+            "shop, for 3 min (1a-2b); blog, for 9 s (3c-4d)",
+            "none that the login shell finds",
+        ] {
             assert!(said.contains(part), "{part} is not in:\n{said}");
         }
         (about.room, about.runs) = (Some(48 << 30), Vec::new());

@@ -7,6 +7,8 @@ import { people } from './people.js';
 import { run } from './run.js';
 import { runs } from './runs.js';
 import { signIn } from './sign-in.js';
+import { tests } from './tests.js';
+import { webhooks } from './webhooks.js';
 
 const LAST = 'last account';
 
@@ -25,7 +27,7 @@ async function open() {
   if (first === 'join' && rest.length === 2) return join(server, me, ...rest);
   if (first === 'new-team' && !rest.length) return newTeam(server, me, own);
   const account = first === undefined ? own : me.accounts.find(account => account.id === first);
-  const view = { undefined: runs, runs, keys, machines, people: account?.own ? undefined : people }[rest[0]];
+  const view = { undefined: runs, runs, tests, keys, webhooks: account?.role === 'owner' ? webhooks : undefined, machines, people: account?.own ? undefined : people }[rest[0]];
   if (!account || !view || rest.length > 1) return nothing('There is no such page', 'It may be gone, or you may not see it with this account.');
   localStorage.setItem(LAST, account.id);
   return view(server, me, account, await projectsOf(account));

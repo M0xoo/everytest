@@ -4,17 +4,14 @@
 
 mod way;
 
-use std::{
-    process::Stdio,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{self, Data, Target, WRITE},
     from_json,
     machines::{self, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
-    serve, to_json,
+    program, serve, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -72,13 +69,24 @@ enum Session {
 
 /// Has Docker do something, and answers what it printed.
 async fn docker(words: &[&str]) -> Result<String> {
-    let output = Command::new("docker").args(words).stdin(Stdio::null()).kill_on_drop(true).output().await;
+    let output = program::output(Command::new("docker").args(words).kill_on_drop(true)).await;
     let output = output.map_err(|error| PluginError::internal(format!("cannot run `docker`: {error}")))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
     let said = String::from_utf8_lossy(&output.stderr);
     Err(PluginError::internal(format!("docker {}: {}", words.first().unwrap_or(&""), said.trim())))
+}
+
+/// What keeps containers from starting.
+async fn problem(image: &str) -> Option<String> {
+    if let Err(error) = docker(&["version", "--format", "{{.Server.Version}}"]).await {
+        let is_denied = error.message.contains("permission denied");
+        let allow = ". Let the user of the server use Docker: sudo usermod --append --groups docker everytest";
+        return Some(format!("{}{}", error.message, if is_denied { allow } else { "" }));
+    }
+    let is_there = docker(&["image", "inspect", "--format", "{{.Id}}", image]).await.is_ok();
+    (!is_there).then(|| format!("the image {image} is not on this computer yet. `docker pull {image}` gets it, or says why not"))
 }
 
 /// What Docker calls the machine `name`.
@@ -142,7 +150,10 @@ impl Containers {
         }
         let called = called(&name)?;
         if !self.has(&options.image).await? {
-            return Ok(Started { is_on: false, why: Some(format!("{} is being downloaded", options.image)) });
+            return Ok(Started {
+                is_on: false,
+                why: Some(format!("the image {} is on its way to the computer of the server", options.image)),
+            });
         }
         // It fails if there is one already.
         let no_talk = "com.docker.network.bridge.enable_icc=false";
@@ -267,7 +278,8 @@ impl Plugin for Containers {
             Session::Place(options) => match action {
                 OFFER => {
                     let (processors, memory) = (options.processors, options.memory);
-                    to_json(&Offer { processors, memory, start: 0.0, minute: 0.0, least: 0 })
+                    let problems = problem(&options.image).await.into_iter().collect();
+                    to_json(&Offer { processors, memory, start: 0.0, minute: 0.0, least: 0, problems })
                 }
                 START => to_json(&self.start(options, from_json(params)?).await?),
                 STOP => {

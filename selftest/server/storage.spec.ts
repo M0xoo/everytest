@@ -3,17 +3,8 @@ import { mkdtempSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { place } from './aws';
-import { Plugin } from './plugin';
+import { Store } from './plugin';
 import { expect, test as base } from './team';
-
-interface Entry { key: string; value: any; version: number }
-interface Change { key: string; version?: number | null; value?: any; expires?: number }
-
-class Store extends Plugin {
-  read = (key: string): Promise<Entry | null> => this.call('read', { key });
-  list = (group: string, limit = 1000, after?: string): Promise<Entry[]> => this.call('list', { group, limit, after });
-  write = (...changes: Change[]): Promise<boolean> => this.call('write', { changes: changes.map(change => ({ version: null, value: null, ...change })) });
-}
 
 const test = base.extend<{ open: (more?: { storage?: string }) => Promise<Store> }>({
   open: async ({ shape }, use) => {
@@ -106,7 +97,7 @@ test('a write whose answer is lost was done once, and is said to be', async ({ s
     const body = Buffer.concat(parts);
     const { host, connection, 'content-length': _, ...headers } = from.headers as Record<string, string>;
     const answer = await fetch(process.env.SELFTEST_DYNAMODB!, { method: 'POST', headers, body });
-    const said = Buffer.from(await answer.arrayBuffer());
+    const said = await answer.text();
     const isWrite = /PutItem|Transact/.test(headers['x-amz-target']);
     if (isWrite && !lost.has(String(body))) {
       lost.add(String(body));

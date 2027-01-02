@@ -24,7 +24,7 @@ use tokio::time::sleep;
 use crate::{
     accounts::{Accounts, now},
     api::{Bounds, Happened, Role, Share, State, Use},
-    config::Chosen,
+    config::{Chosen, client},
     http::Refused,
     limits::{Going, Left, Month, Part, Spent, Used, lasts, left, length, millionths, minutes, most, seconds},
     news::Details,
@@ -179,6 +179,7 @@ impl Accounts {
         let Some(machines) = &self.machines else { return Ok(()) };
         if is_whole {
             self.end_lost(machines).await?;
+            self.forget_old_packs().await?;
         }
         let this = Month::at(now());
         for month in [this.before(), this] {
@@ -277,11 +278,13 @@ impl Accounts {
                 Ok(Started { is_on, why }) => {
                     // One that says what it waits for can take long.
                     let pause = if why.is_some() { AGAIN } else { SOON };
-                    (going.is_on, going.why, going.busy) = (is_on, why, if is_on { 0 } else { clock() + pause });
+                    (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + pause });
+                    going.why = why.filter(|_| !is_on);
                 }
                 Err(error) => {
                     eprintln!("  ! machines: {name} does not start: {error}");
                     going.failed += 1;
+                    going.why = Some(format!("it did not start and is tried again: {error}"));
                     going.busy = clock() + AGAIN;
                     if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
                         why = Some((
@@ -289,7 +292,7 @@ impl Accounts {
                             Some(0),
                         ));
                     } else if going.failed >= FAILS {
-                        why = Some(("no machine could be started, which is not your fault. Try again".into(), None));
+                        why = Some((format!("no machine could be started, which is not your fault: {error}"), None));
                     }
                 }
             }
@@ -345,6 +348,11 @@ impl Accounts {
         for ((name, going), ended) in all.iter().zip(ended) {
             match ended {
                 Ok(cost) => self.settle(machines, month, name, going, known.or(cost), why).await?,
+                // It never came, so its run must not wait for it to go.
+                Err(error) if why.is_some() => {
+                    eprintln!("  ! machines: {name} does not stop: {error}");
+                    self.settle(machines, month, name, going, known, why).await?;
+                }
                 Err(error) => problem = Some(error),
             }
         }
@@ -624,7 +632,7 @@ impl Accounts {
         eprintln!("  ! {text}");
         let Some(url) = self.limits.tell.clone() else { return };
         let sent = async {
-            let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
+            let http = client(&url).timeout(PATIENCE).build()?;
             let body = serde_json::json!({ "text": text }).to_string();
             http.post(url).header("content-type", "application/json").body(body).send().await?.error_for_status()
         };

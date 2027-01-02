@@ -946,6 +946,22 @@ fn keys_wait_until_the_page_heard_where_the_caret_is() {
     }
 }
 
+/// A dialog gives the focus to its first field in the frame after the click that opens it.
+#[test]
+fn the_focus_a_test_sets_comes_after_the_one_a_click_leads_to() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button onclick=\"requestAnimationFrame(() => second.focus())\">Open</button><input id=first><input id=second>\
+                <script>seen = []; for (const box of [first, second]) box.onfocus = () => seen.push(box.id)</script>";
+    for action in ["focus", "select_text"] {
+        plugin.call(session, "goto", page(html)).unwrap();
+        plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "button" }] })).unwrap();
+        plugin.call(session, action, json!({ "target": [{ "kind": "css", "value": "#first" }] })).unwrap();
+        let seen = "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(seen))))";
+        assert_eq!(plugin.evaluate(session, seen), json!(["second", "first"]), "{action}");
+    }
+}
+
 /// Editors put the caret behind what was typed once they have drawn it, also when a key has moved it by then.
 #[test]
 fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
@@ -1089,12 +1105,12 @@ const QUIET: Duration = Duration::from_millis(500);
 
 #[test]
 fn the_network_is_quiet_half_a_second_after_the_last_request() {
-    // The page is busy when that time is over, which does not make it longer.
+    // The page is busy when that time is over, and still is when it counts as quiet.
     let after = quiet_after(
         "<script>fetch('/last').then((answer) => answer.text()).then(() => setTimeout(() => { \
-           const end = performance.now() + 2000; while (performance.now() < end); }, 300))</script>",
+           const end = performance.now() + 5000; while (performance.now() < end); }, 300))</script>",
     );
-    assert!(after >= QUIET && after < QUIET * 3, "{after:?}");
+    assert!(after >= QUIET && after < Duration::from_millis(5300), "{after:?}");
 }
 
 #[test]

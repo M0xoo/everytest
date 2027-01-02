@@ -16,8 +16,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Map;
 use tokio::time::{Duration, Instant, sleep, timeout, timeout_at};
 
-use super::{Checked, Checks, KIND, close, later, open, options_of, stranger, ways};
-use crate::plugin::Plugin;
+use super::{Checked, Checks, KIND, close, door::Door, later, open, options_of, stranger, ways};
+use crate::plugin::{Plugin, locate};
 
 type Answer<T> = std::result::Result<T, String>;
 
@@ -30,6 +30,8 @@ const LONG: u32 = 900;
 const SHORT: u32 = 20;
 /// How much later that one may end.
 const LATE: Duration = Duration::from_secs(40);
+/// Our way to a machine that a server has.
+const OURS: &str = "cloud";
 /// Nobody has a machine with this label.
 const NOWHERE: &str = "everytest-plugin-check-nowhere";
 
@@ -77,19 +79,19 @@ pub async fn examine(program: &Path, name: &str, target: &Target) -> Result<bool
         let began = Instant::now();
         checks.tell("starts it once, however often it is asked", place.once(&first).await);
         checks.tell("keeps the machines of two servers apart", place.apart(&first).await);
+        // Whatever goes wrong here, the machines are stopped below.
         if is_way {
             let mut options = target.options.clone();
             options.insert("machine".into(), first.clone().into());
-            // Whatever goes wrong here, the machines are stopped below.
             println!("  On the machine:");
-            let done = match Plugin::start(program, name).await {
-                Ok(way) => ways(way, program, name, Target { directory: target.directory.clone(), options }).await,
-                Err(error) => Err(error),
-            };
-            match done {
-                Ok(are_fine) => checks.are_fine &= are_fine,
-                Err(error) => checks.tell("opens a way to the machine", Err(error.to_string())),
-            }
+            on_it(&mut checks, program, name, Target { directory: target.directory.clone(), options }).await;
+        }
+        let is_open = matches!(place.reach(&first).await, Ok(Some(_)));
+        if is_open {
+            println!("  On the machine, at the address of `{REACH}`:");
+            place.straight(&mut checks, &first, &target.directory).await;
+        }
+        if is_way || is_open {
             println!("  And then:");
         }
         checks.tell("still knows it after it was started again", known(program, name, target, &owner, &first).await);
@@ -120,6 +122,18 @@ pub async fn examine(program: &Path, name: &str, target: &Target) -> Result<bool
     let ended = plugin.hang_up(super::SOON).await;
     checks.tell("ends when its stdin does", ended.then(String::new).ok_or_else(|| "it still runs after 10 s".to_owned()));
     Ok(checks.are_fine)
+}
+
+/// What goes over the way that `plugin` has to a machine.
+async fn on_it(checks: &mut Checks, program: &Path, plugin: &str, target: Target) {
+    let done = match Plugin::start(program, plugin).await {
+        Ok(way) => ways(way, program, plugin, target).await,
+        Err(error) => Err(error),
+    };
+    match done {
+        Ok(are_fine) => checks.are_fine &= are_fine,
+        Err(error) => checks.tell("opens a way to the machine", Err(error.to_string())),
+    }
 }
 
 async fn known(program: &Path, plugin: &str, target: &Target, owner: &str, name: &str) -> Checked {
@@ -229,6 +243,23 @@ impl Place<'_> {
             Some(_) => Err(format!("the `url` of `{REACH}` has to begin with https://, or everyone on the way can read along")),
             None if is_way => Ok("through the server".into()),
             None => Err(format!("it needs an answer to `{REACH}`, or \"connection\" among its `kinds`")),
+        }
+    }
+
+    /// Gets to the machine as whoever began a run does: with our own way, which asks a server for the address.
+    async fn straight(&self, checks: &mut Checks, name: &str, directory: &Path) {
+        let opened = async {
+            let program = locate(OURS, directory).ok_or_else(|| format!("there is no plugin \"{OURS}\""))?;
+            Ok::<_, String>((program, Door::open().await.map_err(|error| error.to_string())?))
+        };
+        let (program, door) = match opened.await {
+            Ok(opened) => opened,
+            Err(problem) => return checks.tell("opens a way to the machine", Err(problem)),
+        };
+        let target = Target { directory: directory.to_owned(), options: door.options(false) };
+        tokio::select! {
+            () = on_it(checks, &program, OURS, target) => {}
+            () = door.answer(async || self.reach(name).await) => {}
         }
     }
 

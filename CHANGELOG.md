@@ -10,7 +10,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   Node, and the run says why.
 - Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
 - Tests of command line programs in a terminal, full-screen ones too.
-- Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
+- Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name by its serial number or address.
+  A phone that is connected but not named is left alone, and one that is named is left as it was, also when the run is killed.
 - Tests of iPhone and iPad apps, in simulators.
 - Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.

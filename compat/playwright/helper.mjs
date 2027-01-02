@@ -288,6 +288,7 @@ function environmentChanges() {
 }
 
 function applyEnvironment(changed) {
+  if (changed.length === 0) return; // to read all of it takes longer than most questions
   for (const [name, value] of changed) {
     if (value === null) delete process.env[name];
     else process.env[name] = value;

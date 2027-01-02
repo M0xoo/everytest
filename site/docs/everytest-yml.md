@@ -140,7 +140,7 @@ sandbox:
 
 The image is yours to choose, and needs `sh`, `tar` and `gzip`. The setup runs in it once and is kept, as for the machine, for the last five setups; `docker image ls everytest-kept` shows them. `processors`, `memory`, `processes` and `minutes` are as above. `network` is `on` or `off`: with `on`, tests reach all that your computer reaches. A container cannot hold `disk` and `may-leave`, so it refuses them. With `network: on` and Docker, they reach a [service](#services) straight; with `off`, EveryTest passes on each question, which takes longer. It keeps tests from your files, but shares the kernel with your computer. Code that means harm belongs in `vm`.
 
-`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](/docs/write-a-connection/) that also has `sandbox` among its `kinds`.
+`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. [Write a sandbox](/docs/write-a-sandbox/) says how.
 
 ## Write it for a project you do not know
 

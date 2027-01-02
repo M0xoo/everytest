@@ -50,7 +50,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 13] = [
+const KINDS: [&str; 14] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -63,6 +63,7 @@ const KINDS: [&str; 13] = [
     studio::KIND,
     agent::KIND,
     MACHINES,
+    SANDBOX,
     browser::KIND,
 ];
 
@@ -81,6 +82,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         studio::KIND => include_str!("studio.mjs"),
         agent::KIND => include_str!("agent.mjs"),
         MACHINES => include_str!("machines.mjs"),
+        SANDBOX => include_str!("sandbox.mjs"),
         browser::KIND => include_str!("browser.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
@@ -185,6 +187,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
         println!("    machines: {{ plugin: {shown}, folder: machines }}");
+        return Ok(());
+    }
+    if kind == SANDBOX {
+        println!(
+            "  {shown} pretends that folders of this computer are machines, so it protects nothing yet. Change `create`, \
+             `connect`, `keep` and `remove` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in everytest.yml:\n");
+        println!("    sandbox:\n      machine: {{ plugin: {shown} }}");
         return Ok(());
     }
     if kind == browser::KIND {

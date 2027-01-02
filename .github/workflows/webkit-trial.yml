@@ -32,15 +32,7 @@ jobs:
         run: |
           npm install --ignore-scripts --no-audit --no-fund --no-package-lock > /dev/null
           set +e
-          (while sleep 10; do echo "$SECONDS s: $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(pgrep -fc 'everytest-webkit|WebKit') processes"; done > /tmp/memory.txt) &
+          (while sleep 10; do echo "$SECONDS s: $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(ps -eo comm | grep -iE 'webki|xvfb' | sort | uniq -c | tr -s ' \n' ' ')"; done > /tmp/memory.txt) &
           timeout -k 5 400 "$EVERYTEST" check --retries 0 --no-session --reporter list 2>&1 | cut -c1-900
           kill %1; cat /tmp/memory.txt
           sleep 1; echo "left: $(pgrep -fc 'everytest-webkit|WebKit')"
-      - name: a closer look
-        if: ${{ !cancelled() }}
-        working-directory: compat/playwright/conformance
-        env:
-          COMPARED_DEVICE: Desktop Safari
-        run: |
-          EVERYTEST_WEBKIT_TRACE=/tmp/trace.txt timeout -k 5 40 "$EVERYTEST" check --retries 0 --no-session --reporter list -g 'a context of its own is without' settings.spec || true
-          grep -vE "INJECTED|<l" /tmp/trace.txt | cut -c1-400 | tail -150

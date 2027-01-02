@@ -99,6 +99,12 @@ test('drags', async ({ page }) => {
   await page.locator('#a').dragTo(page.locator('#b'));
   await expect(page.locator('#b')).toHaveText('it');
 });
+test('leaves the background out', async ({ page }) => {
+  await page.setContent('<p>a</p>');
+  const white = await page.screenshot();
+  expect(white.equals(await page.screenshot({ omitBackground: true }))).toBe(false);
+  expect(white.equals(await page.screenshot())).toBe(true);
+});
 test.describe('with a finger', () => {
   test.use({ hasTouch: true });
   test('taps', async ({ page, at }) => {

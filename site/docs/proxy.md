@@ -61,6 +61,8 @@ It replaces the others, so put all that you need into it. On macOS and Windows o
 
 Browsers decide for themselves whom they trust. For an app with a certificate that the browser refuses, set `ignoreHTTPSErrors: true` under `use`.
 
+Some proxies open encrypted connections and sign them with the company's certificate. On Linux, the installer, `request`, a `page` with `ignoreHTTPSErrors` and `--on` a machine with another processor were tried behind one. macOS and Windows were not.
+
 ## Your own server
 
 [Your server](/docs/server/) reads the same variables from its own environment. [Webhooks](/docs/webhooks/#addresses-in-your-own-network) do not go through the proxy unless you set `private-webhooks: true`: the server must see for itself that an address is not inside your network.

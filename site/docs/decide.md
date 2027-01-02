@@ -51,6 +51,5 @@ EveryTest is free, under the [Apache License 2.0](https://github.com/M0xoo/every
 
 - A list of who did what in a team.
 - A way to move single projects from one server to another. A backup moves the whole server.
-- A trial behind a proxy that opens encrypted connections and signs them with a certificate of its own. [It should work](/docs/proxy/), but nobody has tried it for us.
 
 Something else you need to know? [Ask in an issue](https://github.com/M0xoo/everytest/issues).

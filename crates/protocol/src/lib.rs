@@ -5,6 +5,7 @@
 //! routes calls without parsing what only the plugin understands.
 
 pub mod agent;
+pub mod alert;
 pub mod chat;
 pub mod ci;
 pub mod connection;

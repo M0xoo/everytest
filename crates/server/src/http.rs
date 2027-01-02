@@ -152,6 +152,10 @@ pub async fn serve(file: &Path) -> Result<()> {
     for (name, chosen) in config.chats {
         chats.insert(name, Opened::open(chosen, everytest_protocol::chat::KIND, &config.directory).await?);
     }
+    let mut alerts = BTreeMap::new();
+    for (name, (watched, chosen)) in config.alerts {
+        alerts.insert(name, (watched, Opened::open(chosen, everytest_protocol::alert::KIND, &config.directory).await?));
+    }
     let machines = match config.machines {
         Some(chosen) => {
             let machines = Machines::open(chosen, &config.directory, &store).await?;
@@ -168,6 +172,7 @@ pub async fn serve(file: &Path) -> Result<()> {
         ci,
         connections,
         chats,
+        alerts,
         address,
         on,
         keep_runs,

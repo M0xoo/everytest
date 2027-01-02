@@ -1305,6 +1305,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-pagerduty"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-playwright"
 version = "0.0.1"
 dependencies = [

@@ -62,19 +62,31 @@ More comes with it:
 
 | What | Same result | Same effect |
 |---|---|---|
-| Our own suite, Cypress 16.7.0 | 955 of 957 tests | 40 of 41 commands |
-| Our own suite, Cypress 15.21.2 | 959 of 961 tests | 40 of 42 commands |
-| Our own suite, Cypress 13.17.0 | 956 of 959 tests | 40 of 41 commands |
-| The same on Windows, Cypress 16.7.0 | 990 of 993 tests | 40 of 41 commands |
-| A payments app, Cypress 16.7.0 | 119 of 119 tests | 90 of 91 pages |
+| Our own suite, Cypress 16.7.0 | 1913 of 1916 tests | 40 of 41 commands |
+| Our own suite, Cypress 15.21.2 | 1917 of 1920 tests | 40 of 42 commands |
+| Our own suite, Cypress 13.17.0 | 1913 of 1918 tests | 40 of 41 commands |
+| The same on Windows, Cypress 16.7.0 | 1913 of 1916 tests | 40 of 41 commands |
+| Our component tests, Cypress 16.7.0 | 275 of 275 tests | 5 of 5 commands |
+| A payments app, Cypress 16.7.0 | 119 of 119 tests | 90 of 92 pages |
 | A parts library, Cypress 14.5.4 | 521 of 521 tests | 96 of 101 pages |
-| An editor, Cypress 16.4.0 | 120 of 120 tests | all 165 requests |
+| An editor, Cypress 16.4.0 | 120 of 120 tests | all 165 requests, with a pause behind each test |
 
-Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in December 2026 and January 2027: [our suite](https://github.com/M0xoo/everytest/actions/runs/53028326507), [on Windows](https://github.com/M0xoo/everytest/actions/runs/53078966175), [the payments app](https://github.com/M0xoo/everytest/actions/runs/52921137867), [the parts library](https://github.com/M0xoo/everytest/actions/runs/52848848835) and [the editor](https://github.com/M0xoo/everytest/actions/runs/52962479046). Our suite runs again on every change.
+Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in December 2026 and January 2027: [our suite](https://github.com/M0xoo/everytest/actions/runs/53270264556), [on Windows](https://github.com/M0xoo/everytest/actions/runs/53270264597), [the payments app](https://github.com/M0xoo/everytest/actions/runs/52921137867), [the parts library](https://github.com/M0xoo/everytest/actions/runs/52848848835) and [the editor](https://github.com/M0xoo/everytest/actions/runs/53285055516). Our suite runs again on every change.
 
 - **Same result:** passed, failed or left out, as Cypress says.
 - **Same effect:** for a command, what a server and the page saw of it, once and twice. For a page, the events it got, in their order. For the editor, what its server was asked.
 - **Different:** `cy.screenshot` takes its picture without resizing or scrolling the page, which Cypress does. Behind a suite whose `beforeEach` fails, Cypress passes one test that fails in Cypress too when it runs alone. Every difference is in [known.json](https://github.com/M0xoo/everytest/blob/main/compat/cypress/conformance/known.json) with its reason.
+
+### How long it takes
+
+| Project | Cypress | EveryTest |
+|---|---|---|
+| The editor, 120 tests | 100.8 s | 60.5 s |
+| The payments app, 119 tests | 100.5 s | 59.8 s |
+
+This is the median of five rounds in turns, for the whole command, in the runs above: on a machine of GitHub with Ubuntu 24.04 and Google Chrome 158. For 50.0 s of the editor's 60.5 s and 37.3 s of the payments app's 59.8 s the app itself works. With faults planted in the apps, 9 tests of the editor and 11 of the payments app failed in both tools.
+
+A test that does not wait for the app can be ahead of it. In 3 of 10 runs of the editor in EveryTest, and in none of Cypress's, one of its 165 requests was missing or refused, and every test passed all the same. We ran the tests where it happens [40 times alone](https://github.com/M0xoo/everytest/actions/runs/53292554608). Three times a request was never sent, as the test ended or opened the next page right after the click. Twice the click came before the editor had loaded what it needs to complete the query. With a wait for each answer all 40 runs sent what Cypress's did.
 
 ## What does not run yet
 

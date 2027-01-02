@@ -422,7 +422,12 @@ impl Plugin for WebKit {
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
-        phases::spend(whole(action), self.answer(session, action, params)).await
+        {
+            trace("=>", &format!("{action} {}", params.map_or("", RawValue::get)));
+            let answer = phases::spend(whole(action), self.answer(session, action, params)).await;
+            trace("<=", &format!("{action} {:?}", answer.as_ref().map(|answer| answer.get().to_owned())));
+            answer
+        }
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
@@ -756,6 +761,17 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
 fn from_borrowed<'a, T: Deserialize<'a>>(params: Option<&'a RawValue>) -> Result<T> {
     serde_json::from_str(params.map_or("null", RawValue::get))
         .map_err(|e| PluginError::invalid(format!("invalid parameters: {e}")))
+}
+
+pub fn trace(way: &str, text: &str) {
+    use std::io::Write;
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let Ok(path) = std::env::var("EVERYTEST_WEBKIT_TRACE") else { return };
+    let at = BEGAN.get_or_init(std::time::Instant::now).elapsed().as_millis();
+    let text: String = text.chars().take(700).collect();
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(format!("{at:>6} {way} {text}\n").as_bytes());
+    }
 }
 
 #[tokio::main]

@@ -187,6 +187,7 @@ impl Browser {
     /// Has the host do something. What is asked first is done first.
     pub async fn ask(&self, ask: &Ask) -> Result<Option<Number>> {
         let mut line = serde_json::to_vec(ask).map_err(PluginError::internal)?;
+        crate::trace("h>", &String::from_utf8_lossy(&line));
         line.push(b'\n');
         let (sender, receiver) = oneshot::channel();
         {
@@ -255,6 +256,7 @@ async fn paths(place: &str) -> Result<Vec<(u64, String)>> {
         stream.read_to_string(&mut answer).await.map(|_| answer)
     };
     let answer = asked.await.map_err(PluginError::internal)?;
+    crate::trace("<l", &answer.split("<body").last().unwrap_or_default().replace('\n', " "));
     let number = |rest: &str| {
         let mut parts = rest.split('/');
         let (connection, number) = (parts.next()?, parts.next()?.parse().ok()?);
@@ -322,6 +324,7 @@ async fn last_words(errors: ChildStderr) -> String {
     let mut lines = BufReader::new(errors).lines();
     let mut last = String::from("WebKitGTK ended at once");
     while let Ok(Some(line)) = lines.next_line().await {
+        crate::trace("!!", &line);
         if !line.trim().is_empty() {
             last = line;
         }
@@ -331,6 +334,7 @@ async fn last_words(errors: ChildStderr) -> String {
 
 async fn listen(mut lines: Lines<BufReader<ChildStdout>>, waiting: Arc<Mutex<Waiting>>, routes: Arc<Mutex<Routes>>) {
     while let Ok(Some(line)) = lines.next_line().await {
+        crate::trace("<h", &line);
         let answer = match serde_json::from_str(&line) {
             Ok(Say::Done { page }) => Ok(page),
             Ok(Say::Failed { why }) => Err(PluginError::internal(why)),

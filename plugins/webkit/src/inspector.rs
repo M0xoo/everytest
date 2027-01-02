@@ -139,6 +139,7 @@ impl Inspector {
     }
 
     fn take_in(&self, message: &[u8]) {
+        crate::trace("<i", &String::from_utf8_lossy(message));
         let Ok(Incoming { id, method, params, error, .. }) = serde_json::from_slice(message) else { return };
         if let (Some(id), Some(error)) = (id, error) {
             // The process was gone before the command came.
@@ -284,7 +285,10 @@ impl Inspector {
             method: &'a str,
             params: P,
         }
-        serde_json::to_vec(&Outgoing { id, method, params }).is_ok_and(|bytes| self.writer.send(bytes).is_ok())
+        serde_json::to_vec(&Outgoing { id, method, params }).is_ok_and(|bytes| {
+            crate::trace("i>", &String::from_utf8_lossy(&bytes));
+            self.writer.send(bytes).is_ok()
+        })
     }
 
     /// The command and its envelope have the same number, as only one of them is answered with what matters.

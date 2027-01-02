@@ -32,9 +32,15 @@ jobs:
         if: failure()
         working-directory: trial
         run: |
-          for name in 'follows a link' downloads 'moves within' scrolls tells; do
+          for name in 'moves within' 'moves in a frame'; do
             rm -f trace.txt
             if EVERYTEST_WEBKIT_TRACE=$PWD/trace.txt timeout -k 5 20 "$EVERYTEST" check --no-session --retries 0 -g "$name" > out.txt 2>&1; then echo "GOOD $name"; else
               echo "BAD $name"; grep -vE "INJECTED|<l" trace.txt | cut -c1-400 | tail -150; fi
             pkill -f everytest-webkit || true
           done
+      - name: the comparison's tests
+        if: ${{ !cancelled() }}
+        working-directory: compat/playwright/conformance
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock > /dev/null
+          COMPARED_DEVICE='Desktop Safari' timeout -k 5 540 "$EVERYTEST" check --retries 0 --no-session --reporter list

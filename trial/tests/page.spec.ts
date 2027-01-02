@@ -44,7 +44,13 @@ test('tells', async ({ page, at }) => {
   await page.goto(at);
   expect(await page.evaluate(() => (globalThis as any).told(1))).toBe(2);
 });
-test('asks', async ({ page, at }) => {
+test('moves in a frame', async ({ page, at }) => {
   await page.goto(at);
-  expect(await page.evaluate(() => [typeof (globalThis as any).navigation, typeof (globalThis as any).requestIdleCallback, navigator.userAgent].join())).toBe('');
+  const frame = page.frame('f')!;
+  await frame.evaluate(() => history.pushState(null, '', '/else'));
+  expect(frame.url()).toBe(`${at}/else`);
+  await frame.evaluate(() => void (location.hash = 'there'));
+  await expect.poll(() => frame.url()).toBe(`${at}/else#there`);
+  await page.evaluate(() => history.replaceState(null, '', '/third'));
+  expect(page.url()).toBe(`${at}/third`);
 });

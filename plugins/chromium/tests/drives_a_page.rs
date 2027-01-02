@@ -350,8 +350,8 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
     for _ in 0..10 {
         let began = Instant::now();
         plugin.call(session, "goto", json!({ "url": address })).unwrap();
-        let took = began.elapsed();
         plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        let took = began.elapsed();
         if plugin.evaluate(session, "() => o.textContent") == "heard" {
             return;
         }
@@ -359,6 +359,28 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
         assert!(took >= Duration::from_millis(200), "the page did not listen yet after {took:?}");
     }
     panic!("the page never listened");
+}
+
+/// What a page does once it has loaded goes on beside the test, until the test looks at the page.
+#[test]
+fn a_page_comes_to_life_beside_the_test() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button onclick=\"o.textContent = 'heard'\">Pay</button><p id=o>-</p><script>\
+                const { port1, port2 } = new MessageChannel(); \
+                port1.onmessage = () => { const end = performance.now() + 5; while (performance.now() < end); port2.postMessage(0) }; \
+                onload = () => { at = performance.now(); port2.postMessage(0) }</script>";
+    let mut shortest = Duration::MAX;
+    for _ in 0..5 {
+        let began = Instant::now();
+        plugin.call(session, "goto", page(html)).unwrap();
+        shortest = shortest.min(began.elapsed());
+        let busy = plugin.evaluate(session, "() => performance.now() - at").as_f64().unwrap();
+        assert!(busy >= 190.0, "looked at after {busy} ms");
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard");
+    }
+    assert!(shortest < Duration::from_millis(190), "it took {shortest:?} to load");
 }
 
 /// Clicks a button in a menu that `begin` moves, right after the click that begins it.

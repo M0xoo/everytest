@@ -1,67 +1,36 @@
-name: The gate against Hurl
+name: Requests that are cut, with Node and Rust
 on:
   push:
     branches: [all-trial]
 permissions:
   contents: read
-  actions: read
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: 639bbbcde9f3700aaf34e6af3146cc34c470f418
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-cache: false
-      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
-        with:
-          tool: cargo-zigbuild@0.24.1
-      - run: rustup target add x86_64-unknown-linux-musl
-      # as scripts/release/build.sh does
-      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p everytest
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: old
-          path: target/x86_64-unknown-linux-musl/release/everytest
-          if-no-files-found: error
-          retention-days: 14
-  measure:
-    needs: build
+  compare:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4, 5, 6]
+        program: [cut-in-node, land-together-19]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: gate-hurl
+          ref: ${{ matrix.program }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: main
-          path: built/main
-          run-id: 53284168106
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: old
-          path: built/old
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: cargo build --release --locked
+      # the tests are those of the mend, whichever program runs them
+      - run: git fetch -q --depth=1 origin cut-in-node && git checkout -q FETCH_HEAD -- compat/playwright/conformance
       - run: |
-          lscpu | grep 'Model name'
-          for name in main old; do mkdir -p "builds/$name"; strip -o "builds/$name/everytest" "built/$name/everytest"; chmod +x "builds/$name/everytest"; done
-          cp -r builds/main builds/again
-          for after in again old again; do
-            code=0; node bench/gate.mjs builds/main/everytest "builds/$after/everytest" --suites api-long > said || code=$?
-            echo "== $after ends with $code"; grep -v '^$' said
+          for runtime in rust node; do
+            echo "== $runtime"; if [ $runtime = node ]; then export EVERYTEST_RUNTIME=node; else unset EVERYTEST_RUNTIME; fi
+            xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest" || bad=yes
           done
+          for script in watch mask cases; do echo "== $script, node"; EVERYTEST_RUNTIME=node node $script.mjs "$GITHUB_WORKSPACE/target/release/everytest" || bad=yes; done
+          test -z "$bad"
+        working-directory: compat/playwright/conformance
         shell: bash

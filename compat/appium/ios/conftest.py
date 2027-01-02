@@ -1,6 +1,7 @@
 import contextlib
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -41,17 +42,24 @@ def simctl(command, *arguments):
     return subprocess.run(["xcrun", "simctl", command, os.environ["DEVICE"], *arguments], capture_output=True, text=True, timeout=120)
 
 
+# The simulator's own files and processes are this Mac's too. To ask simctl for them takes seconds on a busy Mac, and every test looks often.
+CONTAINERS = Path.home() / "Library/Developer/CoreSimulator/Devices" / os.environ["DEVICE"] / "data/Containers"
+
+
 def folder():
     """Where the app keeps its files, on the disk of this Mac."""
-    found = simctl("get_app_container", SHOP, "data")
-    return Path(found.stdout.strip()) if found.returncode == 0 else None
+    for about in CONTAINERS.glob("Data/Application/*/.com.apple.mobile_container_manager.metadata.plist"):
+        with contextlib.suppress(FileNotFoundError):
+            if plistlib.loads(about.read_bytes())["MCMMetadataIdentifier"] == SHOP:
+                return about.parent
+    return None
 
 
 def process():
     """The number of the process of the app, if it runs."""
-    for line in simctl("spawn", "launchctl", "list").stdout.splitlines():
-        number, _, name = line.split("\t")
-        if name.startswith(f"UIKitApplication:{SHOP}[") and number != "-":
+    for line in subprocess.run(["ps", "-Axo", "pid=,comm="], capture_output=True, text=True, check=True).stdout.splitlines():
+        number, name = line.split(maxsplit=1)
+        if f"/{os.environ['DEVICE']}/" in name and name.endswith("/Shop.app/Shop"):
             return number
     return None
 
@@ -96,7 +104,7 @@ class Outside:
         """The same twice in a row."""
         before = self.look()
         for _ in range(15):
-            time.sleep(0.6)
+            time.sleep(1.5)
             now = self.look()
             if now == before:
                 break

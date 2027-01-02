@@ -42,9 +42,18 @@ jobs:
           device=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries | sort_by(.key) | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           echo "DEVICE=$device" >> "$GITHUB_ENV"
+      # Otherwise the first session does it, and its time is taken from the tests
+      - name: Build what Appium runs in the simulator
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          read -r version name < <(xcrun simctl list devices available --json | jq -r --arg device "$DEVICE" '.devices | to_entries[] | (.key | sub(".*iOS-"; "") | gsub("-"; ".")) as $version | .value[] | select(.udid == $device) | "\($version) \(.name)"')
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" driver run xcuitest build-wda -- --sdk="$version" --name="$name"
+        env:
+          APPIUM_HOME: ${{ runner.temp }}/appium
       - name: Compare
         run: >
-          "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --platform ios --device "$DEVICE" --rounds "$ROUNDS"
+          "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --platform ios --device "$DEVICE" --rounds "$ROUNDS" --minutes 80
           --everytest "$GITHUB_WORKSPACE/target/release/everytest"
           --appium "$RUNNER_TEMP/appium/node_modules/.bin/appium" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

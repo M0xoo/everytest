@@ -155,6 +155,8 @@ def run(name, options, folder, tests, swallows=False):
             "seconds": float(case.get("time")),
             "said": on_keyboard(name, answers.get(case.get("name"), {})) if case.get("name").startswith(TAKES_KEYBOARD) else answers.get(case.get("name"), {}),
         }
+    slowest = sorted(found, key=lambda test: -found[test]["seconds"])[:8]
+    print(f"  {len(found)} tests, the slowest: " + ", ".join(f"{test} {found[test]['seconds']:.0f} s" for test in slowest), file=sys.stderr, flush=True)
     return found
 
 
@@ -319,7 +321,9 @@ def main():
     parser.add_argument("--appium", required=True)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--tests", nargs="+")
+    parser.add_argument("--minutes", type=int, default=1000, help="after these it only tells what it has, and looks no further at what differs")
     options = parser.parse_args()
+    began = time.monotonic()
     options.tests = options.tests or TESTS[options.platform]
     names = list(PORTS)
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", SWALLOWING), Swallowing)
@@ -338,7 +342,12 @@ def main():
         passed = [test for test in rounds[0]["Appium"] if test.startswith(PROVEN_BY_EFFECT) and all(tests[name].get(test, {}).get("ends") == "passes" for tests in rounds for name in names)]
         differing, _, own = judge(passed, rounds, swallowed)
         again = [rounds[0]["Appium"][test]["id"] for test in {**differing, **own}]
-        looks = [{name: run(name, options, folder, again) for name in order} for order in (names, names[::-1], names)] if again else []
+        looks = []
+        for order in (names, names[::-1], names) if again else []:
+            if time.monotonic() - began > options.minutes * 60:
+                print(f"No time was left to look at these more than {len(rounds) + len(looks)} times: {', '.join(again)}")
+                break
+            looks.append({name: run(name, options, folder, again) for name in order})
     everyone = {**{name: rounds + looks for name in names}, "EveryTest that does nothing": [{"EveryTest that does nothing": swallowed}]}
     unprepared = {test: f"with {name}: {found['why']}" for name, runs in everyone.items() for tests in runs for test, found in tests[name].items() if UNPREPARED in found["why"]}
     different, stumbles = {}, {}

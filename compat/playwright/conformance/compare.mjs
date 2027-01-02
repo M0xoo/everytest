@@ -3,6 +3,8 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
+import * as api from '@playwright/test';
+import { ERRORS, EXPORTS } from './tests/exported.mjs';
 
 const directory = import.meta.dirname;
 const run = (command, args) => {
@@ -119,5 +121,7 @@ for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   console.log(`${name}\n    playwright: ${theirs}   everytest: ${mine}${reason ? `   known: ${known}, ${ours}` : ''}`);
   explain(name);
 }
+const unlisted = [...Object.keys(api).filter((name) => !EXPORTS.includes(name)), ...Object.keys(api.errors).filter((name) => !ERRORS.includes(name))];
+if (unlisted.length) console.log(`Playwright exports more than tests/exported.mjs lists: ${unlisted.join(', ')}`);
 console.log(`${reference.size} tests, ${differences} judged differently`);
-process.exitCode = differences ? 1 : 0;
+process.exitCode = differences || unlisted.length ? 1 : 0;

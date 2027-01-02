@@ -71,6 +71,31 @@ test('a job of a repository that was allowed on the command line sends its run',
   const fork = await project.run([everytest, 'check'], without);
   expect(fork.exitCode, fork.said).toBe(0);
   expect(fork.stderr).toContain('id-token: write');
+  const gitlab = await project.run([everytest, 'check'], { CI: '1', GITLAB_CI: 'true', EVERYTEST_SERVER: server.address, EVERYTEST_PROJECT: 'mia-ci/shop' });
+  expect(gitlab.stderr).toContain('EVERYTEST_ID_TOKEN below `id_tokens`');
+  const { EVERYTEST_PROJECT, ...nameless } = job;
+  expect((await project.run([everytest, 'check'], nameless)).stderr).toContain('as EVERYTEST_PROJECT is not set: the project that gets it');
+});
+
+test('the command shows which repositories are allowed, and takes that back', async ({ server, person, request }) => {
+  const mia = await enter(server, person, request, 'mia-lists');
+  const cloud = (...rest: string[]) => person('mia-lists').run(['cloud', ...rest]);
+  expect((await cloud('allowed')).stdout).toContain('mia-lists allows no repository');
+  await allowing(mia, 'mia-lists', 'mug/lists');
+  expect((await cloud('allowed')).stdout).toContain('mug/lists on stand-in, allowed by mia-lists, no job of it came yet');
+  const job = async () => show(server, await tokenOf(server, { repository: 'mug/lists', repository_id: '8' }), 'mia-lists/shop');
+  expect((await job()).status).toBe(200);
+  expect((await cloud('allowed')).stdout).not.toContain('no job');
+
+  const gone = await cloud('disallow', 'Mug/lists');
+  expect(gone.exitCode, gone.stderr).toBe(0);
+  expect(gone.stdout).toContain('CI jobs of Mug/lists on stand-in can not send runs to mia-lists any more');
+  expect((await job()).status).toBe(403);
+  expect((await cloud('allowed')).stdout).toContain('allows no repository');
+  const again = await cloud('disallow', 'mug/lists');
+  expect(again.exitCode).not.toBe(0);
+  expect(again.stderr).toContain('mia-lists does not allow mug/lists');
+  expect((await cloud('disallow', 'mug/../../keys')).stderr).toContain('is no repository');
 });
 
 test('only a token of the service, for this server and still good, opens anything', async ({ server, person, request }) => {
@@ -79,6 +104,7 @@ test('only a token of the service, for this server and still good, opens anythin
   const claims = { repository: 'mug/tokens', repository_id: '1' };
   const good = await tokenOf(server, claims);
   expect((await show(server, good, 'mia-tokens/shop')).status).toBe(200);
+  expect((await show(server, await tokenOf(server, claims, `${server.address}/`), 'mia-tokens/shop')).status).toBe(200);
   const past = `${Math.floor(Date.now() / 1000) - 600}`;
   const [head, , signature] = good.split('.');
   const other = (await tokenOf(server, { ...claims, repository: 'mug/other' })).split('.')[1];

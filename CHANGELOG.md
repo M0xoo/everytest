@@ -59,7 +59,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
   minute.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
-  `everytest server check` says what is wrong with a server.
+  `everytest server check` says what is wrong with a server, and what to do about it.
 - A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.

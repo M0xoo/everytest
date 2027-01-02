@@ -29,6 +29,7 @@ use everytest_engine::{
 };
 use everytest_proof::{
     fix::Repairer,
+    propose::Publisher,
     prove::{Answer, Asked, TIMES, Wait},
 };
 use everytest_remote as remote;
@@ -323,7 +324,7 @@ enum ServerCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci` or `agent`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `agent` or `publisher`
         kind: String,
         /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
@@ -394,6 +395,12 @@ struct FixArgs {
     /// How often it may try, as it hears why a repair is refused
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
     tries: u32,
+    /// Who opens a draft pull request with a repair that is proven: a plugin, such as `github`
+    #[arg(long, value_name = "NAME")]
+    propose: Option<String>,
+    /// What that plugin needs, such as `repository=owner/name`; can be there more than once
+    #[arg(long = "propose-option", value_name = "NAME=VALUE", value_parser = flows::variable, requires = "propose")]
+    propose_options: Vec<(String, String)>,
     /// The answer and its reasons, for programs
     #[arg(long)]
     json: bool,
@@ -905,6 +912,7 @@ fn prove(args: ProveArgs) -> Result<u8> {
         times: args.times,
         only_code: args.only_code,
         wait: Wait::Whole,
+        hidden: Vec::new(),
     };
     let proof = everytest_proof::prove::prove(&asked)?;
     print!("{}", if args.json { json!(proof).to_string() + "\n" } else { proof.to_string() });
@@ -921,8 +929,10 @@ fn code_of(answer: Answer) -> u8 {
 
 async fn fix(args: FixArgs) -> Result<u8> {
     let directory = env::current_dir().unwrap_or_default();
-    let options = args.options.iter().map(|(name, value)| (name.clone(), remote::read_option(value))).collect();
-    let by = Repairer { agent: args.agent, options, limit: args.minutes, tries: args.tries };
+    let read =
+        |given: &[(String, String)]| given.iter().map(|(name, value)| (name.clone(), remote::read_option(value))).collect();
+    let publisher = args.propose.map(|name| Publisher { name, options: read(&args.propose_options) });
+    let by = Repairer { agent: args.agent, options: read(&args.options), limit: args.minutes, tries: args.tries, publisher };
     let show = |line: &str| eprintln!("  {line}");
     let fix = everytest_proof::fix::fix(&directory, args.test.as_deref(), &by, &show).await?;
     print!("{}", if args.json { json!(fix).to_string() + "\n" } else { fix.to_string() });

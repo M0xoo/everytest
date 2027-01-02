@@ -21,7 +21,7 @@ use std::{
 pub use everytest_protocol::{
     Action, ActionKind, Destination, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected,
     SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, agent, ci, connection, event, files, from_json, is_here, machines,
-    report, sign_in, storage, to_json,
+    publisher, report, sign_in, storage, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, TYPING_INTO, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -56,6 +56,11 @@ pub trait Plugin: Send + Sync + 'static {
     /// For a sandbox: what people read about it before a run.
     fn about(&self) -> &str {
         ""
+    }
+
+    /// Variables of the environment that are for it alone, such as a token.
+    fn keeps(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// What can be set where it is named. EveryTest refuses everything else, unless this is `None`.
@@ -221,6 +226,7 @@ impl<P: Plugin> Server<P> {
                 protocol: PROTOCOL_VERSION,
                 kinds: self.plugin.kinds(),
                 about: self.plugin.about().to_owned(),
+                keeps: self.plugin.keeps(),
                 options: self.plugin.options(),
                 actions: self.plugin.actions(),
             }),

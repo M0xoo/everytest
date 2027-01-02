@@ -20,10 +20,23 @@ jobs:
         with:
           node-version: 24
       - run: sudo chmod 666 /dev/kvm
+      - run: cargo clippy --locked -p everytest-remote --all-targets -- -D warnings
       - run: cargo build --release --locked
         id: built
+        if: ${{ !cancelled() }}
+      - run: node selftest/run.mjs sandbox -- plugins.spec.ts
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
       - run: |
-          XDG_CACHE_HOME= npx -y playwright@1.66.1 install --with-deps chromium-headless-shell > /dev/null
-          python3 trial/touch.py $PWD/target/release/everytest
-        env:
-          XDG_CACHE_HOME: ${{ runner.temp }}/cache
+          docker pull -q node:24-alpine
+          target/release/everytest plugin check container image=node:24-alpine
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: target/release/everytest plugin check vm
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: docker ps -a; ps aux | grep -E "everytest|firecracker" | grep -v grep || echo nothing is left
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - name: The new tests are red without the change
+        run: |
+          git checkout -q origin/main -- crates/remote/src
+          cargo build --release --locked
+          ! node selftest/run.mjs sandbox -- plugins.spec.ts
+        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}

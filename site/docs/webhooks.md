@@ -3,7 +3,7 @@ title: Webhooks
 description: Have your server tell other programs when a run fails, passes again or is stopped.
 ---
 
-> This is not in a release yet. What is described here works, and can still change.
+> This is new and can still change.
 
 A webhook is an address of yours that [your server](/docs/server/) calls when something happens in the runs of a project. A project can have 5, and only owners see and change them.
 

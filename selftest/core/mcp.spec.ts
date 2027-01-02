@@ -141,6 +141,22 @@ test('running tests', async ({ client }) => {
   });
 });
 
+test('a failure without a picture says why', async ({ client, project }) => {
+  project.write({
+    'b.spec.ts': `import { test } from 'everytest';
+test('asks @main', async ({ page }) => {
+  page.on('dialog', () => {});
+  const asked = page.waitForEvent('dialog');
+  await page.setContent('<script>setTimeout(() => confirm("Sure?"))</script>');
+  await asked;
+  throw new Error('on purpose');
+});`,
+  });
+  const why = 'There is no picture of this failure. The page showed a dialog when the test failed, so it was not drawn.';
+  expect((await client.call('run_tests', { tests: ['b.spec.ts'] })).text).toContain(why);
+  expect((await client.call('failure')).text).toContain(why);
+});
+
 test('a test that waits can be run from the start', async ({ client, project }) => {
   project.write({
     'b.spec.ts': `import { test, expect } from '@playwright/test';

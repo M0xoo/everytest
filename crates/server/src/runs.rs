@@ -11,7 +11,10 @@ use std::{
 };
 
 use everytest_protocol::{PluginError, event::Event, machines::Wants, storage::Change};
-use futures_util::{Stream, stream::unfold};
+use futures_util::{
+    Stream, StreamExt, TryStreamExt,
+    stream::{iter, unfold},
+};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
@@ -35,7 +38,7 @@ use crate::{
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
 /// What stays free on the disk, in bytes: deleting takes room too, before it gives some back.
-const SPARE: u64 = 64 << 20;
+pub const SPARE: u64 = 64 << 20;
 /// How often one run may end or find its tests again, as all of it is read each time.
 const ROUNDS: usize = 100;
 /// How many fixes are told at once. More come once some of them are fixed.
@@ -54,6 +57,8 @@ const LONGEST: usize = 200;
 const MACHINES: usize = 100;
 /// How many entries are removed at once.
 const AT_ONCE: usize = 50;
+/// How many files with events are fetched at once. Each has up to 4 MB.
+const FETCHED: usize = 16;
 /// What the key of a machine begins with that tells about its run.
 pub const TELLER: &str = "everytest_run_";
 /// How long it may tell the rest after the longest run, in seconds.
@@ -118,11 +123,11 @@ impl Kept {
     }
 
     /// Whether events and pictures of it still count. One without machines of the server may be carried on with until somebody stops it.
-    fn takes_more(&self) -> bool {
+    pub fn takes_more(&self) -> bool {
         if self.wanted == 0 { !self.is_let_go } else { self.state == State::Running && !self.machines.is_empty() }
     }
 
-    fn takes_nothing(&self) -> Refused {
+    pub fn takes_nothing(&self) -> Refused {
         let problem = if self.state == State::Waiting { "has not begun" } else { "is over" };
         Refused::conflict(format!("this run {problem}"))
     }
@@ -375,7 +380,7 @@ impl Accounts {
         Ok(known)
     }
 
-    async fn has_room(&self, needed: u64) -> Result<(), Refused> {
+    pub async fn has_room(&self, needed: u64) -> Result<(), Refused> {
         if self.store.room().await?.is_none_or(|room| room >= needed) {
             return Ok(());
         }
@@ -649,8 +654,9 @@ impl Accounts {
     /// All that happened in a run, with `text` as the last of it.
     async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
         let mut story = Story::default();
-        for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
-            let text = self.store.bring(lines.value.text).await?;
+        let all = self.store.list::<Lines>(&format!("events/{id}/")).await?;
+        let mut texts = iter(all).map(|(_, lines)| self.store.bring(lines.value.text)).buffered(FETCHED);
+        while let Some(text) = texts.try_next().await? {
             events_in(&text).for_each(|event| story.hear(event));
         }
         events_in(text).for_each(|event| story.hear(event));
@@ -1065,7 +1071,7 @@ impl Accounts {
         for id in meant {
             self.forget(&id).await?;
         }
-        Ok(())
+        self.forget_packs(account, project).await
     }
 
     /// What lets an account count its runs from 1 again.

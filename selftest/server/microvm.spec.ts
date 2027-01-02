@@ -5,7 +5,7 @@ import { place } from './aws';
 import { Plugin } from './plugin';
 import { ended, expect, lambda, removeMachines, started, test as base } from './team';
 
-const test = base.extend<{ at: { folder: string; open: (more?: object) => Promise<Plugin>; log: () => string[] } }>({
+const test = base.extend<{ at: { folder: string; env: Record<string, string>; options: object; open: (more?: object) => Promise<Plugin>; log: () => string[] } }>({
   at: async ({ shape }, use) => {
     test.skip(shape !== 'aws', 'only AWS has them');
     const folder = mkdtempSync('/tmp/em-');
@@ -13,15 +13,17 @@ const test = base.extend<{ at: { folder: string; open: (more?: object) => Promis
     const door = await started(['node', join(__dirname, 'door.mjs'), folder], folder, {});
     const service = await lambda(folder);
     const plugins: Plugin[] = [];
+    const options = { image: 'arn:aws:lambda:us-east-1:none:microvm-image:tests', table: kept.name, processor: 'arm64', memory: 4, start: 0, minute: 0, endpoint: service.address };
     await use({
       folder,
+      env: kept.env,
+      options,
       log: () => readFileSync(join(folder, 'machines.log'), 'utf8').trim().split('\n'),
       async open(more = {}) {
         const plugin = new Plugin('aws', kept.env);
         plugins.push(plugin);
         await plugin.ask('hello', { params: { protocol: 1 } });
-        const options = { image: 'arn:aws:lambda:us-east-1:none:microvm-image:tests', table: kept.name, processor: 'arm64', memory: 4, start: 0, minute: 0, endpoint: service.address, ...more };
-        plugin.session = await plugin.ask('open', { params: { directory: folder, options } });
+        plugin.session = await plugin.ask('open', { params: { directory: folder, options: { ...options, ...more } } });
         return plugin;
       },
     });
@@ -51,6 +53,17 @@ test('a machine is started once, whoever asks and however often', async ({ at })
   expect(await b.call('list', { owner: 'me' })).toEqual([]);
   expect(at.log()).toEqual(['start one 5', 'stop one']);
   await expect(a.call('reach', one)).rejects.toThrow('there is no such machine');
+});
+
+test('aws passes the checks of a plugin for machines', async ({ at, terminal }) => {
+  test.setTimeout(180_000);
+  const given = Object.entries(at.options).map(([name, value]) => `${name}=${value}`);
+  const { stdout, stderr, exitCode } = await terminal.exec([process.env.EVERYTEST_UNDER_TEST!, 'plugin', 'check', 'aws', ...given], { cwd: at.folder, env: at.env });
+  expect(stdout + stderr).not.toContain('✗');
+  expect(stdout).toContain('On the machine, at the address of `reach`:');
+  expect(exitCode).toBe(0);
+  // The one that nobody stopped.
+  expect(at.log().join('\n')).toMatch(/^over check/m);
 });
 
 test('one of which nobody heard whether it started is ended all the same', async ({ at }) => {

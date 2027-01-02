@@ -14,7 +14,7 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     process::{self, Child, Command, Stdio},
-    thread::{JoinHandle, available_parallelism, sleep, spawn},
+    thread::{JoinHandle, sleep, spawn},
     time::{Duration, SystemTime},
 };
 
@@ -28,9 +28,9 @@ pub use told::{Chosen, Known, Told};
 use crate::{
     Error, Result,
     aside::Aside,
-    event::{Annotation, Attachment, Event, Problem},
+    event::{Annotation, Attachment, Event, NO_PICTURE, Problem},
     output::{Console, Output},
-    parts,
+    parts, processors,
     run::{Again, Busy, Late},
     runtime,
     worker::{
@@ -654,6 +654,10 @@ impl<'a> Report<'a> {
             text += &outline(page, &self.config.root);
         }
         text.extend(result.views.iter().map(sight));
+        for note in result.annotations.iter().filter(|note| note["type"] == NO_PICTURE) {
+            let why = note["description"].as_str().unwrap_or_default();
+            let _ = writeln!(text, "\n    There is no picture of this failure. {why}");
+        }
         let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
             let others =
@@ -806,7 +810,7 @@ impl<'a> Report<'a> {
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
             .collect();
-        let processors = available_parallelism().map_or(1, usize::from);
+        let processors = processors();
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
         let config = self.config_file.as_deref().and_then(Path::file_name).map(Path::new);

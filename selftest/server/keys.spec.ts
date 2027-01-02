@@ -109,7 +109,7 @@ test('members make projects and keys, viewers only look, strangers see nothing',
   const { id: byOwner } = await make(owner, 'mill');
   const { id: byMember } = await make(member, 'mill');
 
-  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop' }]);
+  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop', keeps_files: true }]);
   expect(await status(viewer, 'GET', '/keys')).toBe(403);
   expect(await status(viewer, 'POST', '/keys', { name: 'mine', project: 'shop' })).toBe(403);
   expect(await status(viewer, 'DELETE', `/keys/${byMember}`)).toBe(403);
@@ -118,7 +118,13 @@ test('members make projects and keys, viewers only look, strangers see nothing',
   expect(await status(member, 'PATCH', '/projects/shop', { minutes: 10 })).toBe(403);
   expect(await status(member, 'DELETE', '/projects/shop')).toBe(403);
   expect(await status(owner, 'PATCH', '/projects/shop', { minutes: 10 })).toBe(200);
-  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop', minutes: 10 }]);
+  expect(await status(member, 'PATCH', '/projects/shop', { keeps_files: false })).toBe(403);
+  // What is left out stays as it is.
+  const change = async (asked: object) => (await owner.ask('PATCH', '/accounts/mill/projects/shop', asked)).body;
+  expect(await change({ keeps_files: false })).toEqual({ id: 'shop', minutes: 10, keeps_files: false });
+  expect(await change({ minutes: null })).toEqual({ id: 'shop', keeps_files: false });
+  expect(await change({ minutes: 10, keeps_files: true })).toEqual({ id: 'shop', minutes: 10, keeps_files: true });
+  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop', minutes: 10, keeps_files: true }]);
 
   const asked: [string, string, object?][] = [
     ['GET', '/projects'],

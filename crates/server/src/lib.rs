@@ -15,8 +15,11 @@ mod look;
 mod machines;
 mod mcp;
 mod news;
+#[cfg(test)]
+mod openapi;
 mod owner;
 mod pace;
+mod pack;
 mod projects;
 mod public;
 mod pulls;
@@ -41,5 +44,6 @@ pub use client::{allow, allowed, disallow, login, login_by_link, logout};
 pub use cloud::{NAME as CLOUD, check};
 pub use http::serve;
 pub use look::{runs, show, stop, tests, wait};
+pub use pack::carry;
 pub use send::{Proof, Sender, tell, tell_if_kept_back};
 pub use setup::{Answers, link, setup};

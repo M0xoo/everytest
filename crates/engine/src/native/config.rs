@@ -426,7 +426,7 @@ impl Config {
     }
 
     fn to_value(&self) -> Value {
-        let workers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
+        let workers = crate::processors().div_ceil(2);
         let fields: [(&str, Value); 8] = [
             ("rootDir", self.test_root().display().to_string().into()),
             ("projects", Value::list(self.projects.iter().map(|project| describe(project)))),

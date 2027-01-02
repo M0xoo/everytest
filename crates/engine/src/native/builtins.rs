@@ -7,7 +7,6 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
-    thread::available_parallelism,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,6 +25,7 @@ use super::{
     value::{Fields, Flow, Host, List, Local, Native, Place, Promise, Regex, Stop, Thrown, Value, is_space, miss},
     web::{Address, Bytes, Query},
 };
+use crate::processors;
 
 /// Every method below, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
@@ -2129,7 +2129,7 @@ fn navigator() -> [(&'static str, Value); 5] {
         _ => "Linux x86_64",
     };
     [
-        ("hardwareConcurrency", available_parallelism().map_or(1, usize::from).into()),
+        ("hardwareConcurrency", processors().into()),
         ("language", "en-US".into()),
         ("languages", Value::list(["en-US".into()])),
         ("platform", platform.into()),

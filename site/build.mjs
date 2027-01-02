@@ -46,13 +46,16 @@ function lines(code, lang) {
 const fold = html => html.replace(/(<pre[^>]*>)([\s\S]*?)(<\/pre>)/g, (_, open, code, close) => code.includes('class="cl"') || !code ? open + code + close
   : open + code.split('\n').map(line => `<span class="cl" style="--i:${line.search(/\S|$/)}">${line.trimStart().replace(/(?<!github|\.)\.(?=[a-z<])/gi, '<wbr>.')}</span>`).join('') + close);
 
+const addresses = new Set();
 function page(path, { title, description, body, here: tab, script = '', kind = '' }) {
   const root = '../'.repeat(path.split('/').length - 1) || './';
   const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', compare: tab === 'compare' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
   let html = read('src/frame.html');
   for (const name of ['body', ...Object.keys(fill)]) html = html.replaceAll(`{{${name}}}`, () => fill[name]);
   if (!shows('compare')) html = html.replace(/<a href="\{\{root\}\}compare\/"[^>]*>Compare<\/a>/g, '');
-  write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', path.replace(/index\.html$/, '')));
+  const address = path.replace(/index\.html$/, '');
+  addresses.add(ADDRESS + address);
+  write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', address));
 }
 
 async function make() {
@@ -124,8 +127,10 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
     index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
   }
 
-  page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, phone and desktop apps, with the databases, queues and mails behind them, tested the same way.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look).replace('{{order}}', () => order(lines, GITHUB)))) });
+  page('index.html', { title: 'EveryTest: open-source e2e testing for web, mobile and terminal', description: 'Open-source end-to-end testing for web, Android, iPhone, desktop and terminal. Runs Playwright tests too, and shows you and your coding agent why a test failed.', kind: 'home', script: read('src/home.head.html').trim(), body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look).replace('{{order}}', () => order(lines, GITHUB)))) });
   write('search.json', JSON.stringify(index));
+  write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...addresses].map(address => `  <url><loc>${address}</loc></url>\n`).join('')}</urlset>\n`);
+  cpSync(join(here, 'src/root'), out, { recursive: true });
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name) && (name !== 'compare.css' || shows('compare')))) cpSync(join(here, 'src', file), join(out, file));
   cpSync(join(here, 'src/fonts'), join(out, 'fonts'), { recursive: true });
   for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));

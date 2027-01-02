@@ -129,6 +129,16 @@ A run that reaches a limit says which one. When `minutes` are over, the run ends
 
 What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. That can be 4 GB for one project with a browser: the disk, and the memory of the machine that is ready to go on. What no run has used for 7 days is removed. EveryTest keeps 10 of these at most, and 20 GB of them together.
 
+The machine costs some time in each run, most of it at the start. We ran `everytest check` with 100 short tests of a page and one worker, in turns in the machine and in the folder you get without `machine`:
+
+| | In a folder | In the machine |
+|---|---|---|
+| The whole command | 6.2 s | 8.2 s |
+| All 100 tests | 6.0 s | 6.9 s |
+| The first test | 78 ms | 483 ms |
+
+Tests 1 to 25 took 42 % longer in the machine, and tests 51 to 100 took 3 to 4 % longer. Each number is the median of 8 runs, with the setup done before. The computer was an `ubuntu-24.04` runner of GitHub Actions with 4 processors (AMD EPYC 9V74), and the machine had as many, with 6144 MB. Node was 22.24 in the machine and 24 outside. Measured on 2 January 2027 with EveryTest at commit `7454654`.
+
 With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
 
 Where there is Docker or Podman, a container can take its place, also on a Mac:

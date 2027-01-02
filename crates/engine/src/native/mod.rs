@@ -85,7 +85,7 @@ use tokio::{
 use crate::{
     output::Console,
     plugins::Plugins,
-    worker::{FromWorker, Inbox, Notice, Outbox, ToWorker, WorkerId},
+    worker::{FromWorker, Inbox, Notice, Outbox, ToWorker, Work, WorkerId},
 };
 use declare::{Suite, TestFunction};
 use fixtures::{Pool, Table, Tables};
@@ -279,6 +279,7 @@ pub fn launch(
     plugins: Arc<Plugins>,
     translated: Arc<Translated>,
     inbox: Inbox,
+    doing: Work,
     console: Console,
 ) -> std::io::Result<(Outbox, oneshot::Receiver<()>)> {
     let (finished, is_finished) = oneshot::channel();
@@ -290,7 +291,7 @@ pub fn launch(
             plugins: Arc::clone(&plugins),
             worker: id,
             console: console.clone(),
-            inbox: inbox.clone(),
+            work: Arc::clone(&doing),
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),
@@ -301,8 +302,12 @@ pub fn launch(
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             let world = World::new(directory.clone(), console.clone(), line, translated);
             let local = LocalSet::new();
-            let send =
-                move |message: FromWorker| drop(inbox.send((id, Notice::Message(Box::new(message.with_output(&console))))));
+            let send = move |message: FromWorker| {
+                if !matches!(message, FromWorker::NotCleanedUp { .. }) {
+                    *doing.lock().unwrap() = None;
+                }
+                let _ = inbox.send((id, Notice::Message(Box::new(message.with_output(&console)))));
+            };
             let work = work(world, directory, mail, send);
             // Rust has told about the panic; the engine only has to know that this worker is gone.
             let _ = catch_unwind(AssertUnwindSafe(|| local.block_on(&runtime, work)));

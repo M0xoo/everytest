@@ -51,10 +51,17 @@ fn path() -> &'static str {
             return own;
         }
         let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let asked = Command::new(shell).args(["-lic", "printf '\\n%s' \"$PATH\""]).stdin(Stdio::null()).output();
+        let asked = rune::process::command(shell).args(["-lic", "printf '\\n%s' \"$PATH\""]).stdin(Stdio::null()).output();
         let said = asked.map(|asked| String::from_utf8_lossy(&asked.stdout).into_owned()).unwrap_or_default();
         said.lines().last().filter(|last| last.contains('/')).map_or(own, ToOwned::to_owned)
     })
+}
+
+/// The whole path of a file or folder that is there, in the way that Node and others can read on Windows too.
+pub fn whole(path: &Path) -> Option<PathBuf> {
+    let found = path.canonicalize().ok()?;
+    let plain = found.to_str().and_then(|path| path.strip_prefix(r"\\?\")).filter(|path| !path.starts_with(r"UNC\"));
+    Some(plain.map_or_else(|| found.clone(), PathBuf::from))
 }
 
 /// The engine of the project, or else the one that is installed.
@@ -63,7 +70,9 @@ fn engine(root: &Path) -> Option<PathBuf> {
         return Some(given.into());
     }
     let name = format!("everytest{}", env::consts::EXE_SUFFIX);
-    let of_project = root.ancestors().map(|folder| folder.join("node_modules/.bin"));
+    // What npm puts into .bin on Windows is a script, and stopping that would not stop the engine.
+    let of_npm = if cfg!(windows) { ["everytest-win32-arm64/bin", "everytest-win32-x64/bin"].as_slice() } else { &[".bin"] };
+    let of_project = root.ancestors().flat_map(|folder| of_npm.iter().map(move |of| folder.join("node_modules").join(of)));
     let next_to_me = env::current_exe().ok().and_then(|me| Some(me.parent()?.to_owned()));
     let home = env::home_dir();
     let home = [".everytest/bin", ".cargo/bin"].into_iter().filter_map(|folder| Some(home.as_ref()?.join(folder)));
@@ -72,7 +81,7 @@ fn engine(root: &Path) -> Option<PathBuf> {
 }
 
 fn command(root: &Path) -> Option<Command> {
-    let mut command = Command::new(engine(root)?);
+    let mut command = rune::process::command(engine(root)?);
     command.current_dir(root).env("PATH", path());
     Some(command)
 }

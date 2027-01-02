@@ -916,11 +916,14 @@ impl Attempt<'_> {
     }
 
     /// Runs a part of the test for as long as the test may take.
-    async fn guard(&self, work: impl Future<Output = Flow<()>>) -> Flow<()> {
-        tokio::select! {
-            biased;
-            outcome = self.running.watch(work, &self.world().is_looping) => outcome,
-            reason = self.running.over() => Err(reason),
+    fn guard(&self, work: impl Future<Output = Flow<()>>) -> impl Future<Output = Flow<()>> {
+        let work = Box::pin(work);
+        async move {
+            tokio::select! {
+                biased;
+                outcome = self.running.watch(work, &self.world().is_looping) => outcome,
+                reason = self.running.over() => Err(reason),
+            }
         }
     }
 
@@ -1283,6 +1286,13 @@ impl Attempt<'_> {
         list.borrow().iter().filter_map(Value::to_json).collect()
     }
 
+    /// What the test says about itself, and why its failure has no picture.
+    fn annotations(&self) -> Vec<serde_json::Value> {
+        let lacks =
+            self.running.lacks_picture.get().map(|why| serde_json::json!({ "type": event::NO_PICTURE, "description": why }));
+        self.told("annotations").into_iter().chain(lacks).collect()
+    }
+
     /// What the test attached, with bodies in base64.
     fn attachments(&self) -> Vec<serde_json::Value> {
         let mut told = self.told("attachments");
@@ -1304,7 +1314,7 @@ impl Attempt<'_> {
             page_errors: if is_shown { self.page_errors.clone() } else { Vec::new() },
             page: self.page.clone().filter(|_| is_shown),
             views: if is_shown { self.views.clone() } else { Vec::new() },
-            annotations: self.told("annotations"),
+            annotations: self.annotations(),
             attachments: self.attachments(),
             video_starts: super::artifacts::video_starts(&self.running),
             timeout: self.running.info.field("timeout").as_number().map(|limit| limit as u64),

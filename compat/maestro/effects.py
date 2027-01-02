@@ -8,8 +8,9 @@
 Each tool runs every flow of effects/effects.yaml twice in a row, from the same beginning. After each run the state is read
 from outside both tools: from the phone itself, from the log of an app, or from what a page tells its server. An effect is
 proven when that state is the same for both after each run, and another one once the command is taken out of the flow. The
-last is how a command is found that says it passed and does nothing. Where the tools differ on purpose, the file says what each
-of them has to leave.
+last is how a command is found that says it passed and does nothing. What is left without the command or the option has to be
+the same for both as well, unless `left to itself` says why it cannot be. Where the tools differ on purpose, the file says what
+each of them has to leave.
 
 What changes nothing is in effects/both-ways.yaml: it has to pass in both tools where the screen is as it says, and to fail in
 both where it is not. --planted instead sees to it that the bugs of effects/planted.yaml are found. It needs PyYAML.
@@ -206,8 +207,8 @@ def seconds_of(film):
     """As the head of an MP4 or of a WebM of ours says it, or 0."""
     data = film.read_bytes()
     if film.suffix == ".webm":
-        said = data.find(b"\x44\x89\x88")
-        return struct.unpack(">d", data[said + 3 : said + 11])[0] / 1000 if said > 0 else 0
+        said = re.search(rb"\x44\x89(?:\x88|\x01\0{6}\x08)(.{8})", data, re.DOTALL)
+        return struct.unpack(">d", said[1])[0] / 1000 if said else 0
     at = data.find(b"mvhd") + 4
     if at < 4:
         return 0
@@ -359,8 +360,12 @@ def find_planted(options, phone, effects):
     raise SystemExit(missed > 0)
 
 
+def because(why):
+    return f" ({' '.join(why.split())[:300]})" if why else ""
+
+
 def compared(options, phone, effect):
-    found = {"name": effect["name"], "proves": effect["proves"], "runs": {}, "without": {}, "wrong": []}
+    found = {"name": effect["name"], "proves": effect["proves"], "runs": {}, "without": {}, "left to itself": [], "wrong": []}
     for tool in TOOLS:
         phone.begin()
         found["runs"][tool] = [run(options, phone, tool, effect, effect["commands"]) for _ in range(2)]
@@ -377,7 +382,7 @@ def compared(options, phone, effect):
             found["wrong"].append(f"after run {at + 1} Maestro leaves {json.dumps(theirs[at][1])}, EveryTest {json.dumps(ours[at][1])}")
     for wanted in effect["proves"]:
         phone.begin()
-        _, state = run(options, phone, "EveryTest", effect, without(effect["commands"], wanted))
+        why, state = run(options, phone, "EveryTest", effect, without(effect["commands"], wanted))
         found["without"][wanted] = state
         if is_same(state, ours[0][1]):
             found["wrong"].append(f"without {wanted} the state is the same: {json.dumps(state)}")
@@ -385,9 +390,13 @@ def compared(options, phone, effect):
             continue
         # What is left when it is not said has to be the same as well.
         phone.begin()
-        _, other = run(options, phone, "Maestro", effect, without(effect["commands"], wanted))
-        if not is_same(other, state):
-            found["wrong"].append(f"without {wanted} Maestro leaves {json.dumps(other)}, EveryTest {json.dumps(state)}")
+        their_why, other = run(options, phone, "Maestro", effect, without(effect["commands"], wanted))
+        said = f"without {wanted} Maestro leaves {json.dumps(other)}{because(their_why)}, EveryTest {json.dumps(state)}{because(why)}"
+        if wanted in effect.get("left to itself", {}):
+            found["left to itself"].append(f"{said}: {effect['left to itself'][wanted]}")
+        # Of what is random it can only be said that it is not as the flow wants it.
+        elif True in other.values() or True in state.values() if "like" in effect else not is_same(other, state):
+            found["wrong"].append(said)
     return found
 
 
@@ -428,7 +437,7 @@ def main():
         results.append(compared(options, phone, effect))
         save(options, results, [])
         proves, wrong = ", ".join(effect["proves"]), "<br>".join(results[-1]["wrong"])
-        said = wrong.replace("|", "/") or ("differs on purpose: " + json.dumps(results[-1]["runs"]) if "on purpose" in effect else "same effect")
+        said = wrong.replace("|", "/") or ("differs on purpose: " + json.dumps(results[-1]["runs"]) if "on purpose" in effect else "<br>".join(["same effect", *results[-1]["left to itself"]]).replace("|", "/"))
         print(f"| {effect['name']} | {proves} | {said} |", flush=True)
     ways = [*both_ways(options, phone), *told(options)]
     save(options, results, ways)

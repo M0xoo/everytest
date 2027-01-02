@@ -1294,6 +1294,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         env: text_environment(),
         ground: Default::default(),
         has_servers_afar: false,
+        is_alone: false,
         only_set_up: false,
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),

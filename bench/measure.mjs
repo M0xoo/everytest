@@ -52,8 +52,8 @@ function keep(round, tool, mode, atOnce, result, expected) {
     if (!told.has(key)) console.log(`${key}: exit code ${result.code}, not passed: ${wrong.join(', ') || 'none'}\n${result.said().slice(-12_000)}`);
     told.add(key);
   }
-  const { seconds, code, verdicts, effect, browsers } = result;
-  seen.push({ round, tool: tool.name, mode, atOnce, seconds, code, verdicts, effect, browsers, load: loadavg()[0] });
+  const { seconds, code, verdicts, effect, browsers, app } = result;
+  seen.push({ round, tool: tool.name, mode, atOnce, seconds, code, verdicts, effect, browsers, app, load: loadavg()[0] });
 }
 
 const turns = (round, all) => all.map((_, i) => all[(i + round) % all.length]);
@@ -117,6 +117,9 @@ function isSameEffect(theirs, mine, about) {
 /** The browsers that a tool started, by program and version; null if nobody saw them. */
 const browserOf = (runs) => [...new Set(runs.flatMap(({ browsers }) => browsers))].sort().join(' and ') || null;
 
+/** The app's time in a run; the shorter one of the two tools, which leaves more to both. */
+const appOf = (...both) => (suite.app ? Math.min(...both.map((runs) => range(runs.map(({ app }) => app)).median)) : null);
+
 const results = [];
 const us = tools.find((tool) => tool.binary);
 for (const tool of tools.filter((tool) => !tool.binary)) {
@@ -144,7 +147,7 @@ for (const tool of tools.filter((tool) => !tool.binary)) {
       platform: suite.platform, suite: `${suite.name}${copies > 1 ? ', long' : ''}`, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length * copies,
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
-      ...ours, total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest }, app: null,
+      ...ours, total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest }, app: appOf(theirs, of('EveryTest', mode, atOnce)),
       ...(suite.platform === 'web' && { shared: { ...against(SHARED), orders: mode === 'failure' ? null : SEEDS.length } }),
     };
     results.push({ id: rowId(row), ...row });

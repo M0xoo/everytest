@@ -243,6 +243,7 @@ public final class Device {
     /** Whether an element is not where it was when it was told. What moves is somewhere else after two frames. */
     private boolean isMoved(JSONObject on) throws Exception {
         if (on == null) return false;
+        if (!on.isNull("since") && changes() != on.getLong("since")) return true;
         long wait = lookedAt + 34 - SystemClock.uptimeMillis();
         if (wait > 0) SystemClock.sleep(wait);
         AccessibilityNodeInfo node = known.get(on.getString("key"));

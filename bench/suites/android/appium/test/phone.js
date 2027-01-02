@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { remote } from 'webdriverio';
 
 const isWarm = Boolean(process.env.WARM);
-const port = isWarm ? 4723 : 4725;
+const port = Number(process.env.PORT ?? (isWarm ? 4723 : 4725));
+const [program, ...options] = process.env.SERVER ? JSON.parse(process.env.SERVER) : [process.env.APPIUM];
 let server;
 export let driver;
 
@@ -12,7 +13,7 @@ async function answers() {
 
 // Outside of any describe(): once for all files.
 before(async () => {
-  if (!isWarm) server = spawn(process.env.APPIUM, ['--port', String(port), '--log-level', 'error'], { stdio: 'inherit' });
+  if (!isWarm) server = spawn(program, [...options, '--port', String(port), '--log-level', 'error'], { stdio: 'inherit' });
   while (!(await answers())) await new Promise((done) => setTimeout(done, 50));
   driver = await remote({
     hostname: '127.0.0.1',
@@ -27,7 +28,7 @@ before(async () => {
       'appium:appActivity': '.Settings',
       'appium:noReset': true,
       // The tests wait for what they need themselves.
-      'appium:settings[waitForIdleTimeout]': 0,
+      ...(!process.env.IDLE && { 'appium:settings[waitForIdleTimeout]': 0 }),
       // Both are what its docs name to start faster on a device that was used before.
       'appium:skipDeviceInitialization': isWarm,
       'appium:skipServerInstallation': isWarm,

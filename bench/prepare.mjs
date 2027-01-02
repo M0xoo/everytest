@@ -72,13 +72,9 @@ export async function prepare(called, choose) {
   const servers = (suite.servers ?? []).map((script) => spawn(process.execPath, [join(source, script)], { stdio: 'inherit', env: { ...process.env, EFFECTS: effects } }));
   if (servers.length) await suite.ready();
 
+  const lines = (name) => (existsSync(join(effects, name)) ? readFileSync(join(effects, name), 'utf8').split('\n').filter(Boolean) : []);
   /** What a run did, as seen from outside the tool; null where nobody looks. */
-  function effectOf() {
-    if (!suite.effect) return null;
-    const files = readdirSync(effects).map((file) => join(effects, file));
-    const lines = (name) => (files.includes(join(effects, name)) ? readFileSync(join(effects, name), 'utf8').split('\n').filter(Boolean) : []);
-    return suite.effect(lines, files).sort();
-  }
+  const effectOf = () => suite.effect?.(lines, readdirSync(effects).map((file) => join(effects, file))).sort() ?? null;
 
   /** The browsers that opened the app, as its server saw them. */
   const browsersOf = () => {
@@ -102,7 +98,7 @@ export async function prepare(called, choose) {
       const next = `${tools.indexOf(tool)}, ${how.warm}`;
       if (suite.isHeldByOne && holder !== next) {
         stopSessions();
-        suite.free?.();
+        await suite.free?.();
         holder = next;
         if (how.warm) await bench.run(tool, { ...how, isCounted: false });
       }
@@ -127,7 +123,7 @@ export async function prepare(called, choose) {
       clearTimeout(timer);
       if (isSeen) await suite.look?.(effects);
       closeSync(written);
-      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, browsers: browsersOf() };
+      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, app: isSeen && suite.app ? suite.app(lines) : null, browsers: browsersOf() };
     },
     /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {

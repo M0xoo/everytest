@@ -477,11 +477,13 @@ connections:
 
 The token is a project or group access token with the role *Reporter* and the scope `api`. For a GitLab of your own, add its address as `url`.
 
+> Made after GitLab's documentation and tested with a stand-in, not with GitLab itself yet. Not tried: whether that role is enough, and how the comment looks there.
+
 Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. A plugin of yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
 
 ### An issue or an incident while main fails
 
-A plugin can keep something open for as long as a branch fails: an issue in Jira or Linear, or an incident in PagerDuty. Name it under `alerts`, with the projects that it is for:
+A plugin can keep something open for as long as a branch fails: an issue in Jira or Linear, or an incident in PagerDuty. Another one writes mails. Name it under `alerts`, with the projects that it is for:
 
 ```yaml
 alerts:
@@ -494,6 +496,14 @@ alerts:
     project: SHOP
   linear: { plugin: linear, watch: [acme/shop], key: { secret: LINEAR_KEY }, team: SHOP }
   on-call: { plugin: pagerduty, watch: [acme/shop], key: { secret: PAGERDUTY_KEY } }
+  mail:
+    plugin: email
+    watch: [acme/shop]
+    server: smtp.acme.com
+    user: tests@acme.com
+    password: { secret: MAIL_PASSWORD }
+    from: EveryTest <tests@acme.com>
+    to: [team@acme.com]
 ```
 
 The first run that fails opens it, with the failures and the address of the run. Further failures change nothing, and the first run that passes closes it. What somebody closed by hand stays closed until the tests passed and fail again. Only runs of CI on the branch itself count, which is `main` if you give no other `branch`: not those of pull requests, and none that somebody sent without a key.
@@ -501,6 +511,14 @@ The first run that fails opens it, with the failures and the address of the run.
 - **Jira**: the user of the token needs the rights to see the project, create issues there and move them. The issue is a `Task`, or what you give as `type`. It has a label that begins with `everytest-`, by which it is found again.
 - **Linear**: the key needs to read and write in the team. `team` is what its issues begin with.
 - **PagerDuty**: the key is the integration key of a service, for the Events API v2. In the EU, add `url: https://events.eu.pagerduty.com`.
+- **Email**: one mail when the branch begins to fail, and one when it passes again. It goes to port 587 with STARTTLS. With `port: 465`, TLS begins at once. Without TLS it is only sent to a mail server on the same computer.
+
+> Made after the documentation of each service and tested with stand-ins only. Not tried yet:
+>
+> - Jira: whether these rights are enough, and workflows other than one with a single step to done. If an answer gets lost and the search of Jira is behind, there can be a second issue.
+> - Linear: whether it takes the id that the issue is given, and whether such a key is enough.
+> - PagerDuty: whether an incident opens and is resolved, and the address for the EU.
+> - Email: a mail server with TLS or with a user, and how mail programs show the mails.
 
 A plugin of yours has `alert` among its `kinds` and gets the action `tell` with `is_open`, the same message as a [webhook](/docs/webhooks/), and a `key` that stays the same until it is over. The same can come twice, if an answer got lost, so look for the key before you open something.
 

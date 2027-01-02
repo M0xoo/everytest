@@ -47,6 +47,8 @@ The channel hears when `main` fails and when it passes again, and nothing in bet
 
 Channels of Microsoft Teams and Discord work the same way, with the plugins `teams` and `discord`. In Teams, make the address with the workflow that posts to a channel when a webhook request is received. In Discord it is an [incoming webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) of the channel.
 
+> Made after the documentation of Slack, Microsoft and Discord, and tested with stand-ins only. Nobody has tried yet whether a real channel takes these messages, and how it shows them.
+
 For another chat, write a plugin with `chat` among its `kinds`. It gets the action `write` with the `message` below, and answers as `body` what the address of the channel takes.
 
 ## What arrives

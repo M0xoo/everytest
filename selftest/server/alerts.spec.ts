@@ -1,8 +1,8 @@
-// What stays open at a service as long as a branch fails, written by the plugins `jira`, `linear` and `pagerduty`. All three
-// services are stand-ins here.
+// What stays open at a service as long as a branch fails, written by the plugins `jira`, `linear` and `pagerduty`, and the mails
+// of the plugin `email`. All services are stand-ins here.
 import { randomUUID } from 'node:crypto';
 import { type Server as Http, createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, type Server as Tcp, createServer as listen } from 'node:net';
 import { type Server, enter, expect, serve, test as base } from './team';
 
 /** What happens to the next message that changes something: it is heard and not answered, or it is not taken. */
@@ -115,10 +115,71 @@ class Services {
   }
 }
 
+/** A mail server that only keeps what it gets. */
+class Mails {
+  private readonly mails: string[] = [];
+  private lost = 0;
+  private readonly tcp: Tcp = listen(socket => {
+    let [text, mail, is_mail] = ['', '', false];
+    socket.on('error', () => {});
+    socket.write('220 here\r\n');
+    socket.on('data', piece => {
+      text += piece;
+      for (let end = text.indexOf('\r\n'); end >= 0; end = text.indexOf('\r\n')) {
+        const line = text.slice(0, end);
+        text = text.slice(end + 2);
+        if (is_mail && line !== '.') {
+          mail += `${line}\n`;
+          continue;
+        }
+        if (is_mail) {
+          this.mails.push(mail);
+          [mail, is_mail] = ['', false];
+          if (this.lost-- > 0) return void socket.destroy();
+        } else if (line === 'DATA') {
+          is_mail = true;
+          socket.write('354 go on\r\n');
+          continue;
+        } else if (line.startsWith('RCPT')) mail += `${line}\n`;
+        socket.write(line === 'QUIT' ? '221 bye\r\n' : '250 ok\r\n');
+      }
+    });
+  });
+
+  async open() {
+    await new Promise<void>(resolve => this.tcp.listen(0, '127.0.0.1', resolve));
+    return this;
+  }
+
+  close() {
+    this.tcp.close();
+  }
+
+  get port() {
+    return (this.tcp.address() as AddressInfo).port;
+  }
+
+  lose(answers: number) {
+    this.lost = answers;
+  }
+
+  all(): string[] {
+    return [...this.mails];
+  }
+}
+
 const INCIDENTS = ['opens', 'loses', 'waits', 'others'];
 const ISSUES = ['writes', 'repeats', 'reopens'];
 
-const test = base.extend<{}, { services: Services }>({
+const test = base.extend<{}, { services: Services; mails: Mails }>({
+  mails: [
+    async ({}, use) => {
+      const mails = await new Mails().open();
+      await use(mails);
+      mails.close();
+    },
+    { scope: 'worker' },
+  ],
   services: [
     async ({}, use) => {
       const services = await new Services().open();
@@ -128,8 +189,10 @@ const test = base.extend<{}, { services: Services }>({
     { scope: 'worker' },
   ],
   server: [
-    async ({ shape, services: { address, token } }, use) => {
+    async ({ shape, services: { address, token }, mails }, use) => {
+      const email = { plugin: 'email', server: '127.0.0.1', port: mails.port, from: 'EveryTest <tests@acme.example>', to: ['rosa@acme.example', 'Team <team@acme.example>'] };
       const alerts = Object.fromEntries([
+        ['email', { ...email, watch: ['rosa-reads/shop'] }],
         ...INCIDENTS.map(name => [`pagerduty-${name}`, { plugin: 'pagerduty', watch: [`rosa-${name}/shop`], key: name, url: address }]),
         ...ISSUES.flatMap(name => [
           [`jira-${name}`, { plugin: 'jira', watch: [`jira-${name}/shop`], url: address, user: 'rosa@acme.example', token, project: `jira-${name}` }],
@@ -334,3 +397,29 @@ for (const service of ['jira', 'linear'] as const) {
     await expect.poll(() => services.in(place).map(issue => issue.is_done)).toEqual([false]);
   });
 }
+
+test('a mail says what failed, and another one that it passes again', async ({ server, person, request, mails }) => {
+  test.setTimeout(60_000);
+  const its = await shop(server, person, request, 'rosa-reads');
+  mails.lose(1);
+  const red = await its.run('no button\n.\nRCPT TO:<eve@evil.example>', ['shop', 'pays\r\nBcc: eve@evil.example']);
+  await expect.poll(() => mails.all().length, { timeout: 30_000 }).toBe(2);
+  const [mail, again] = mails.all();
+  const id = (mail: string) => mail.match(/^Message-ID: (.+)$/m)![1];
+  // Mail programs show one with the same id once.
+  expect(id(again)).toBe(id(mail));
+  const [head, text] = mail.split(/\n\n(.*)/s);
+  expect(head).toContain('RCPT TO:<rosa@acme.example>\nRCPT TO:<team@acme.example>\n');
+  expect(head).toContain('\nSubject: rosa-reads/shop on main failed: 1 of 1 test\n');
+  expect(head).not.toContain('evil');
+  expect(text).toContain('rosa-reads/shop on main failed: 1 of 1 test\n\nshop');
+  expect(text).toContain(`\n    no button\n    .\n    RCPT TO:<eve@evil.example>\n\nSee the run: ${server.address}/runs/${red}\n`);
+  await its.run('no button');
+  await its.run();
+  await expect.poll(() => mails.all().length).toBe(3);
+  const over = mails.all()[2];
+  expect(over).toContain('\nSubject: rosa-reads/shop on main passed: 1 test\n');
+  const streak = (mail: string) => mail.match(/^References: (.+)$/m)![1];
+  expect(streak(over)).toBe(streak(mail));
+  expect(id(over)).not.toBe(id(mail));
+});

@@ -1,6 +1,6 @@
 {
-  "actions.cy.js › the keyboard › types keys with names": { "mac": { "sometimes": "the browser tells of a selection with the next frame, and on a virtual Mac that is a matter of luck in Cypress too: 4 of 30 times it came elsewhere" } },
-  "actions.cy.js › the keyboard › clears": { "mac": { "sometimes": "as the test before it" } },
+  "actions.cy.js › the keyboard › types keys with names": { "mac": { "sometimes": "the browser tells of a selection with the next frame, and on a virtual Mac that is a matter of luck: it came elsewhere 10 of 60 times in Cypress and 22 of 60 here" } },
+  "actions.cy.js › the keyboard › clears": { "mac": { "sometimes": "as the test before it: 4 of 60 times in Cypress and 11 of 60 here" } },
   "errors.cy.js › a before that fails › fails the first test": "Cypress passes it here only, behind a suite with a failed beforeEach and an after; alone it fails, in every version",
   "errors.cy.js › a before that fails › deeper › leaves this out": "as the test before it",
   "after:spec errors.cy.js #0": "counts the two tests above",

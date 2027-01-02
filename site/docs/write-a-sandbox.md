@@ -3,7 +3,7 @@ title: Write a sandbox
 description: Let everytest.yml start a machine of your own for each run, such as a container, a virtual machine or one in your cloud.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 With an [`everytest.yml`](/docs/everytest-yml/), a run can have a machine that is started for it alone. `vm` and `container` are ours. Yours is a program that starts such a machine, is the way to it, and leaves nothing of it behind.
 
@@ -16,7 +16,7 @@ everytest plugin check ./tools/our-machines.mjs folder=check
 
 The first command writes one in JavaScript that pretends: each of its machines is a folder of your computer. So it protects nothing until you change it. The second one checks that it does all that a run needs, and names what is wrong. Options come after the plugin, as `name=value`.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

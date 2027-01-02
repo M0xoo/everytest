@@ -3,7 +3,7 @@ title: Write a page for Studio
 description: Add a page to EveryTest Studio, or lines and buttons to a run and a failure, such as the tickets of your team.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 [Studio](/docs/studio/) shows what your plugin says: a page of its own in the side bar, and lines next to a run or a failed test. The plugin only says what there is, and Studio draws it. So your page looks like the others, in light and in dark.
 
@@ -18,7 +18,7 @@ The first command writes a plugin in JavaScript with a page of tickets, which it
 
 The check presses no button by itself, as each does something real. Name those it may press by their `id`: `everytest plugin check ./tools/tickets.mjs file=try.json -- make`. It then sends the same press twice, and sees that it was done once. The project is the folder you are in.
 
-Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs`, `.js` or `.cjs`, it has to be executable.
+Any other language works too: EveryTest runs your program and speaks in lines of JSON with it. If its name does not end in `.mjs` or `.js`, it has to be executable.
 
 ## Use it
 

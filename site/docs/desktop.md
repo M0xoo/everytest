@@ -23,6 +23,8 @@ EveryTest starts your app hidden, and uses it through what it tells assistive te
 
 On a Mac and on Windows, several apps can be tested at once while you keep working: the mouse, the keyboard and the window in front stay yours.
 
+> On a Mac, this does not hold for every app yet. One that puts itself in front as it starts does so here too, for some seconds, and then gets what you type. The windows of an app made with Tauri can be on the screen for a second or two, behind yours.
+
 ## Menus and shortcuts
 
 ```ts
@@ -40,7 +42,7 @@ macOS keeps double clicks, dragging, context menus and file panels from apps tha
 test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
 
-The app you work in stays in front and keeps the keyboard and the mouse. For double clicks, EveryTest uses a function of macOS
+The app you work in stays in front and keeps the keyboard and the mouse, unless the tested app puts itself in front as it starts. Apps made with Tauri can do that too. For double clicks, EveryTest uses a function of macOS
 that Apple does not document. If a later macOS lacks it, the double click fails and says so.
 
 When an app that you test crashes, EveryTest tells the signal and where in the app it was. macOS does not hear of that crash, so it shows no dialog and writes no report. Apps that you start yourself crash as always.

@@ -32,8 +32,8 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
-        SIGNED_IN, TOKENS, Way,
+        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OPENAPI, OWNER, ProjectLimit, Refusal,
+        SIGN_IN, SIGNED_IN, TOKENS, Way,
     },
     backup,
     config::{self, Clock},
@@ -273,6 +273,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
             Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
+        ("GET", OPENAPI) => Ok(typed("application/json", whole(include_str!("../openapi.json")))),
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {

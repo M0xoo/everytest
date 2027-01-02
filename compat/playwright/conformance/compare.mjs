@@ -34,16 +34,20 @@ const explain = (name) => {
   }
 };
 const NAMES = { expected: 'passed', unexpected: 'failed', flaky: 'flaky', skipped: 'skipped' };
-const visit = (suite, titles) => {
+/** Where each test is, for a run of it alone. */
+const places = new Map();
+const visit = (suite, titles, found = reference) => {
   for (const spec of suite.specs ?? []) {
     for (const test of spec.tests) {
       const ran = test.results.some((result) => result.status !== 'skipped');
       const asked = test.annotations.some(({ type }) => type === 'skip' || type === 'fixme');
       const verdict = test.status === 'skipped' && !ran && !asked ? 'did_not_run' : NAMES[test.status];
-      reference.set([spec.file, ...titles, spec.title].join(' › '), verdict);
+      const name = [spec.file, ...titles, spec.title].join(' › ');
+      found.set(name, verdict);
+      places.set(name, `${spec.file}:${spec.line}`);
     }
   }
-  for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
+  for (const child of suite.suites ?? []) visit(child, [...titles, child.title], found);
 };
 // Pictures look different on every system, so Playwright stores the ones that both compare with.
 const playwright = ['node_modules/@playwright/test/cli.js', 'test'];
@@ -103,6 +107,16 @@ const mayBeFlaky = ['late.spec.ts', 'front.spec.ts › clicks in a tab in the ba
 const isByChance = (name) =>
   verdicts.get(name) === 'passed' &&
   ((mayBeFlaky.some((start) => name.startsWith(start)) && reference.get(name) === 'flaky') || name.startsWith('not-awaited.spec.ts'));
+/**
+ * Whether Playwright passes at once when it has the machine for itself. A shared machine stands still for seconds at times, and then
+ * Playwright needs a second try. What fails at first for a reason of its own does so again.
+ */
+const passesAlone = (name) => {
+  const alone = new Map();
+  const { stdout } = run(process.execPath, [...playwright, places.get(name), '--workers=1']);
+  for (const file of JSON.parse(stdout).suites) visit(file, [], alone);
+  return alone.get(name) === 'passed';
+};
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((start) => name.startsWith(start))) continue;
@@ -114,6 +128,11 @@ for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   }
   if (isByChance(name)) {
     console.log(`${name}: ${reference.get(name)} in Playwright, by chance`);
+    explain(name);
+    continue;
+  }
+  if (reference.get(name) === 'flaky' && verdicts.get(name) === 'passed' && passesAlone(name)) {
+    console.log(`${name}: flaky in Playwright, which passes it at once when it runs alone`);
     explain(name);
     continue;
   }

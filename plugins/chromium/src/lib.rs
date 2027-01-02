@@ -378,6 +378,10 @@ impl Chromium {
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
         }
+        let _turn = match whole(action) {
+            phases::INPUT => Some(page.take_turn().await),
+            _ => None,
+        };
         let answer = trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await?;
         let unloaded = if action == "look" { page.tab.state.borrow().main().unloaded() } else { None };
         let Some(unloaded) = unloaded else { return Ok(answer) };

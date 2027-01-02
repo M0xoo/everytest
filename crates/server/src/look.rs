@@ -1,6 +1,6 @@
 //! What the command tells and does about runs on a server.
 
-use std::{fmt::Write, time::Duration};
+use std::{collections::HashSet, fmt::Write, time::Duration};
 
 use everytest_engine::{Error, Result};
 use reqwest::{Method, StatusCode};
@@ -9,8 +9,10 @@ use serde_json::Value;
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    api::State,
+    api::{State, Verdict, Went},
     client::{Refused, Server, chosen, file, read},
+    runs::events_in,
+    story::Story,
 };
 
 /// How often it is asked whether a run is over.
@@ -226,6 +228,22 @@ pub async fn wait(server: Option<&str>, run: &str, json: bool) -> Result<State> 
         }
         sleep(PAUSE).await;
     }
+}
+
+/// The ids of the tests of a run that is over, or only of those that failed or did not get their turn.
+pub async fn tests(server: Option<&str>, run: &str, only_failed: bool) -> Result<HashSet<String>> {
+    let (open, id) = Open::of(server, run)?;
+    let problem = |refused| open.problem(refused);
+    let line = Line::read(&open.run(&id).await.map_err(problem)?)?;
+    eprintln!("  {}", line.text());
+    if matches!(line.state, State::Waiting | State::Running) {
+        return Err(Error::Setup(format!("{id} is not over yet: `everytest cloud wait {id}` waits for it")));
+    }
+    let events = open.ask(Method::GET, &format!("/v1/runs/{id}/events?from=0")).await.map_err(problem)?;
+    let mut story = Story::default();
+    events_in(&String::from_utf8_lossy(&events)).for_each(|event| story.hear(event));
+    let is_meant = |went: &Went| !only_failed || matches!(went.outcome.verdict, Verdict::Failed | Verdict::NotRun);
+    Ok(story.outcomes().into_iter().filter(is_meant).map(|went| went.name.test).collect())
 }
 
 /// Stops a run. One that is over stays as it is.

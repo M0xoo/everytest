@@ -110,8 +110,8 @@ What listens there is yours. For each WebSocket it runs one program:
 | The machine | Bytes | From the program's stdout |
 | The machine | The text `{ "said": "…" }` | From the program's stderr |
 | The machine | The text `{}` | Nothing new. Send some text at least every 5 seconds, or the machine counts as gone |
-| The machine | The text `{ "ended": { "code": 0 } }`, last | The program ended, and all of its stdout was sent |
+| The machine | The text `{ "ended": { "code": 0 } }`, last | The program ended, and all of its stdout was sent. One that a signal ended has the code 128 + the number of the signal |
 
-`plugin check` looks at the answer to `reach`, but does not connect to that address yet. Try it with a run.
+`plugin check` starts a machine and runs programs on it over that address, as a run does.
 
 `close` ends a session. When stdin ends, end your program too. The machines stay on: the server may start again and ask for them.

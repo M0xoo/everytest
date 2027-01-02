@@ -46,11 +46,11 @@ impl Allowed {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Running {
-    account: String,
-    project: String,
-    way: String,
-    repository: String,
-    id: String,
+    pub account: String,
+    pub project: String,
+    pub way: String,
+    pub repository: String,
+    pub id: String,
     ends: u64,
 }
 

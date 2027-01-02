@@ -19,6 +19,7 @@ use tokio::{
 
 use crate::{
     ax::{self, Known, Mouse, Node},
+    behind::{Before, Keeper},
     crash,
     film::Camera,
     keys::Key,
@@ -46,6 +47,7 @@ pub struct App {
     root: Node,
     log: PathBuf,
     process: Process,
+    keeper: Keeper,
     is_shown: bool,
     /// What was copied. That of the computer belongs to whoever sits there.
     pub clipboard: Mutex<String>,
@@ -77,14 +79,18 @@ fn name_of(signal: i32) -> &'static str {
 
 impl App {
     pub async fn start(start: Start<'_>) -> Result<Self> {
+        let is_shown = start.shown || !start.app.is_dir();
+        let before = Before::now();
         let process = Process::start(&start).await?;
         let pid = process.pid;
+        let keeper = before.stays_in_front_of(pid, !is_shown);
         let app = Self {
             pid,
             root: Node::app(pid),
             log: start.log.to_owned(),
             process,
-            is_shown: start.shown || !start.app.is_dir(),
+            is_shown,
+            keeper,
             clipboard: Mutex::default(),
             seen: Mutex::default(),
             used: Mutex::default(),
@@ -93,6 +99,7 @@ impl App {
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
         }
+        app.keeper.has_a_window();
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");
         Ok(app)
@@ -338,7 +345,7 @@ fn role(known: &Known) -> &'static str {
         (_, "AXSearchField") => "searchbox",
         (_, "AXSwitch") => "switch",
         (_, "AXTabButton") => "tab",
-        (_, "AXDialog" | "AXSystemDialog") | ("AXSheet", _) => "dialog",
+        (_, "AXDialog" | "AXSystemDialog" | "AXApplicationDialog" | "AXApplicationAlertDialog") | ("AXSheet", _) => "dialog",
         ("AXButton" | "AXMenuButton", _) => "button",
         ("AXCheckBox", _) => "checkbox",
         ("AXRadioButton", _) => "radio",
@@ -390,6 +397,9 @@ impl Look {
         // The system calls every window a dialog while the app is hidden.
         let role = match role(&known) {
             "dialog" if known.can_shrink(&self.known) => "window",
+            "" if known.role == "AXGroup" && parent.is_some_and(|parent| self.screen.elements[parent].role == "list") => {
+                "listitem"
+            }
             role => role,
         };
         let is_menu = role == "menu";
@@ -455,6 +465,14 @@ impl Look {
         if depth < DEEPEST {
             known.children.into_iter().for_each(|child| self.take_in(child, Some(index), Some(clip), depth + 1));
         }
+        // Pages also call what can be clicked by the text in it, which would be found twice.
+        let (outer, inner) = self.screen.elements[index..].split_first_mut().expect("it was just put there");
+        if matches!(&*outer.role, "" | "listitem")
+            && inner.iter().any(|inner| inner.role == "text" && inner.text == outer.shown())
+        {
+            outer.label.clear();
+            outer.text.clear();
+        }
     }
 
     /// Whoever uses the app cannot get at what is behind a dialog, and neither can tests.
@@ -499,6 +517,9 @@ impl Driver for App {
             }
             sleep(PAUSE).await;
         };
+        if screen.elements.iter().any(|element| element.role == "document") {
+            self.keeper.has_a_page();
+        }
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
         *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
         Ok(screen)
@@ -640,7 +661,7 @@ impl Driver for App {
                 return node.set_text(&text).then_some(()).ok_or_else(refused);
             }
             let goal = text.parse().ok().filter(|goal: &f64| goal.is_finite()).ok_or_else(refused)?;
-            if node.set_number(goal) {
+            if node.set_number(goal) && node.comes_to(goal) {
                 return Ok(());
             }
             match node.step_to(goal) {

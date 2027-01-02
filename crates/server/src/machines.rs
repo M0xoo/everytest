@@ -24,7 +24,7 @@ use tokio::time::sleep;
 use crate::{
     accounts::{Accounts, now},
     api::{Bounds, Happened, Role, Share, State, Use},
-    config::Chosen,
+    config::{Chosen, client},
     http::Refused,
     limits::{Going, Left, Month, Part, Spent, Used, lasts, left, length, millionths, minutes, most, seconds},
     news::Details,
@@ -179,6 +179,7 @@ impl Accounts {
         let Some(machines) = &self.machines else { return Ok(()) };
         if is_whole {
             self.end_lost(machines).await?;
+            self.forget_old_packs().await?;
         }
         let this = Month::at(now());
         for month in [this.before(), this] {
@@ -631,7 +632,7 @@ impl Accounts {
         eprintln!("  ! {text}");
         let Some(url) = self.limits.tell.clone() else { return };
         let sent = async {
-            let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
+            let http = client(&url).timeout(PATIENCE).build()?;
             let body = serde_json::json!({ "text": text }).to_string();
             http.post(url).header("content-type", "application/json").body(body).send().await?.error_for_status()
         };

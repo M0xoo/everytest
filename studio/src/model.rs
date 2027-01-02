@@ -276,7 +276,7 @@ impl Test {
                 self.duration = self.duration.max(duration + self.lead);
                 (self.is_kept, self.errors, self.page_errors) = (kept, errors, page_errors);
             }
-            Event::Run(_) | Event::Found { .. } | Event::Printed { .. } | Event::Finished { .. } => {}
+            Event::Run(_) | Event::Found { .. } | Event::Stuck { .. } | Event::Printed { .. } | Event::Finished { .. } => {}
         }
     }
 }
@@ -287,6 +287,7 @@ pub fn about(event: &Event) -> Option<&str> {
         Event::Began { test, .. }
         | Event::StepBegan { test, .. }
         | Event::StepEnded { test, .. }
+        | Event::Stuck { test, .. }
         | Event::Screen { test, .. }
         | Event::Request { test, .. }
         | Event::Seen { test, .. }

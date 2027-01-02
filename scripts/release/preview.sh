@@ -17,8 +17,8 @@ gh run download "$run" --repo "$repository" --name release --dir "$work/built"
 (cd "$work/built" && shasum -a 256 -c SHA256SUMS)
 mkdir "$work/dist"
 cp "$work"/built/everytest-*.tar.gz "$here/../../install.sh" "$here/../../install.ps1" "$work/dist"
-"$here/sign.sh" --no-notarize "$work"/dist/everytest-macos-*.tar.gz
-for archive in "$work"/dist/everytest-macos-*.tar.gz; do
+"$here/sign.sh" --no-notarize "$work"/dist/everytest-*macos-*.tar.gz
+for archive in "$work"/dist/everytest-*macos-*.tar.gz; do
   "$here/check-signature.sh" --no-notarize "$archive" "$work/built/$(basename "$archive")"
 done
 EVERYTEST_DIST="$work/dist" "$here/checksums.sh" >"$work/sums"
@@ -36,7 +36,7 @@ macOS and Linux: \`curl -fsSL https://everytest.dev/install.sh | EVERYTEST_VERSI
 
 Windows, in PowerShell: \`\$env:EVERYTEST_VERSION = 'preview'; irm https://everytest.dev/install.ps1 | iex\`
 
-Not in it yet: tests of web pages and terminals on Windows. On a Mac, install it with the line above: macOS refuses programs from a browser that Apple has not checked.
+The Mac programs are signed by us but not notarized: install them with the line above, as macOS refuses them when a browser downloaded them.
 
 Built from $commit by [this run](https://github.com/$repository/actions/runs/$run)." "$work"/dist/*
 gh release delete preview --repo "$repository" --cleanup-tag --yes 2>/dev/null || true

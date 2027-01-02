@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     accounts::{Accounts, Somebody, now},
-    api::{Key, KeyFor, MadeKey, NewKey, NewProject, Project, Role},
+    api::{Key, KeyFor, MadeKey, NewKey, NewProject, Project, ProjectChange, Role},
     http::Refused,
     secret::{hash, random},
     store::{Found, Store, changed, new, removed},
@@ -25,6 +25,18 @@ const BEHIND: u64 = 60;
 #[derive(Serialize, Deserialize)]
 struct Kept {
     minutes: Option<u32>,
+    #[serde(default = "yes")]
+    keeps_files: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Kept {
+    fn project(&self, id: String) -> Project {
+        Project { id, minutes: self.minutes, keeps_files: self.keeps_files }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,7 +93,7 @@ impl Accounts {
     pub async fn projects(&self, me: &str, account: &str) -> Result<Vec<Project>, Refused> {
         self.enter(me, account, Role::Viewer).await?;
         let projects = self.store.list::<Kept>(&project_key(account, "")).await?;
-        Ok(projects.into_iter().map(|(id, project)| Project { id, minutes: project.value.minutes }).collect())
+        Ok(projects.into_iter().map(|(id, project)| project.value.project(id)).collect())
     }
 
     pub async fn has_project(&self, account: &str, id: &str) -> Result<bool, PluginError> {
@@ -91,6 +103,11 @@ impl Accounts {
     /// How many minutes a month a project may use, if that was said.
     pub async fn project_limit(&self, account: &str, id: &str) -> Result<Option<u32>, PluginError> {
         Ok(self.store.read::<Kept>(project_key(account, id)).await?.and_then(|project| project.value.minutes))
+    }
+
+    /// Whether the server may keep the files of a project for its next run.
+    pub async fn keeps_files(&self, account: &str, id: &str) -> Result<bool, PluginError> {
+        Ok(self.store.read::<Kept>(project_key(account, id)).await?.is_some_and(|project| project.value.keeps_files))
     }
 
     pub async fn key_limit(&self, account: &str, id: &str) -> Result<Option<u32>, PluginError> {
@@ -108,23 +125,29 @@ impl Accounts {
             if self.store.read::<Kept>(project_key(account, &id)).await?.is_some() {
                 return Err(Refused::conflict(format!("{account} has a project {id} already")));
             }
-            let changes = vec![
-                new(project_key(account, &id), &Kept { minutes: None }, None),
-                changed(account_key(account), found.version, &found.value),
-            ];
+            let project = Kept { minutes: None, keeps_files: true };
+            let changes =
+                vec![new(project_key(account, &id), &project, None), changed(account_key(account), found.version, &found.value)];
             if self.store.write(changes).await? {
-                return Ok(Project { id, minutes: None });
+                return Ok(project.project(id));
             }
         }
     }
 
-    pub async fn limit_project(&self, me: &str, account: &str, id: &str, minutes: Option<u32>) -> Result<Project, Refused> {
+    pub async fn change_project(&self, me: &str, account: &str, id: &str, change: ProjectChange) -> Result<Project, Refused> {
         loop {
             self.enter(me, account, Role::Owner).await?;
             let key = project_key(account, id);
             let project = self.store.read::<Kept>(key.clone()).await?.ok_or_else(|| no_project(account, id))?;
-            if self.store.write(vec![changed(key, project.version, &Kept { minutes })]).await? {
-                return Ok(Project { id: id.to_owned(), minutes });
+            let kept = Kept {
+                minutes: change.minutes.unwrap_or(project.value.minutes),
+                keeps_files: change.keeps_files.unwrap_or(project.value.keeps_files),
+            };
+            if self.store.write(vec![changed(key, project.version, &kept)]).await? {
+                if !kept.keeps_files {
+                    self.forget_packs(account, Some(id)).await?;
+                }
+                return Ok(kept.project(id.to_owned()));
             }
         }
     }

@@ -7,7 +7,6 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
-    thread::available_parallelism,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,9 +22,10 @@ use super::{
     journal::{Kind, draw},
     promises,
     proxies::Proxy,
-    value::{Fields, Flow, Host, List, Local, Native, Promise, Regex, Stop, Thrown, Value, is_space, miss},
+    value::{Fields, Flow, Host, List, Local, Native, Place, Promise, Regex, Stop, Thrown, Value, is_space, miss},
     web::{Address, Bytes, Query},
 };
+use crate::processors;
 
 /// Every method below, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
@@ -357,7 +357,12 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
         (Value::Error(error), "message") => error.message.as_str().into(),
         (Value::Error(error), "name") => Value::Text(Arc::clone(&error.name)),
         (Value::Error(error), name) if error.members.borrow().contains_key(name) => error.members.borrow()[name].clone(),
-        (Value::Error(_), "stack") => object.to_text().into(),
+        (Value::Error(error), "stack") => {
+            let place = error.at.as_ref();
+            let place = place
+                .map(|Place { file, position }| format!("\n    at {}:{}:{}", file.display(), position.line, position.column));
+            format!("{}{}", object.to_text(), place.unwrap_or_default()).into()
+        }
         // JavaScript names it after the variable or the field it is given to.
         (Value::Class(class), "name") if class.class.name.is_empty() => {
             return Err(Stop::gap("the name of a class without one"));
@@ -2124,7 +2129,7 @@ fn navigator() -> [(&'static str, Value); 5] {
         _ => "Linux x86_64",
     };
     [
-        ("hardwareConcurrency", available_parallelism().map_or(1, usize::from).into()),
+        ("hardwareConcurrency", processors().into()),
         ("language", "en-US".into()),
         ("languages", Value::list(["en-US".into()])),
         ("platform", platform.into()),

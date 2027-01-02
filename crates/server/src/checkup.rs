@@ -9,6 +9,7 @@ use everytest_engine::{Error, Result};
 use everytest_protocol::{
     ErrorCode, PluginError,
     ci::{self, READY},
+    news,
     sign_in::{self, BEGIN, Begin, FINISH, Finish, Page, Person},
 };
 use reqwest::{Response, tls::TlsInfo};
@@ -48,7 +49,7 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     let read = config::read(config)?;
     let file = config.display();
     let address = read.reached_at(read.listen)?;
-    let Config { listen, directory, storage, files, sign_in, ci, machines, .. } = read;
+    let Config { listen, directory, storage, files, sign_in, ci, connections, machines, .. } = read;
     let mut is_well = true;
     let mut say = |what: &str, found: Found| {
         is_well &= found.is_ok();
@@ -115,6 +116,14 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     for (name, chosen) in ci {
         let found = proves(chosen, &directory).await;
         say(&format!("ci with {name}"), found.map_err(|problem| format!("{problem}. It is `{name}` below `ci` in {file}")));
+    }
+    for (name, (of, chosen)) in connections {
+        let found = Opened::open(chosen, news::KIND, &directory).await;
+        let found = found.map(|_| format!("the plugin starts, and tells the pull requests that jobs of {of} test"));
+        say(
+            &format!("connection {name}"),
+            found.map_err(|error| format!("{error}. It is `{name}` below `connections` in {file}")),
+        );
     }
     match (machines, store) {
         (None, _) => say("machines", Ok("none, so tests run where they are started".into())),

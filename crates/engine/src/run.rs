@@ -7,7 +7,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
-    thread::available_parallelism,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -17,13 +16,14 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, aside, event, formats,
+    Error, Event, Result, aside, ending, event, formats,
     ground::Ground,
     keeper, native, node,
     output::{Console, Output},
     pages,
     parts::{self, Given},
     plugins::{Need, Plugins},
+    processors,
     report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
     runtime,
     schedule::{Group, Left, Queue, Schedule},
@@ -97,6 +97,9 @@ pub struct Options {
     pub projects: Vec<String>,
     /// Whether projects run without those they depend on.
     pub no_deps: bool,
+    /// Only these tests, each with the id that it has in the events of a run.
+    #[serde(default)]
+    pub only: Option<HashSet<String>>,
     /// Only what failed last time.
     pub last_failed: bool,
     /// Where the last failures are, as Playwright writes them, instead of in our own file.
@@ -150,6 +153,9 @@ pub struct Options {
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
+    /// Whether to tell everything that happens without the pictures, and of steps that seem stuck.
+    #[serde(default)]
+    pub hints: bool,
     /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
     #[serde(default)]
     pub record: bool,
@@ -187,6 +193,7 @@ impl Options {
             grep_invert: None,
             only_listed: None,
             not_listed: Vec::new(),
+            only: None,
             last_failed: false,
             only_changed: None,
             shuffle: None,
@@ -524,9 +531,15 @@ impl Engine {
         })
     }
 
+    /// Has a signal that ends this process wait until what happened so far is in the record.
+    pub fn write_before_the_end(&self) {
+        ending::write_first(self.crew.launcher.console.clone());
+    }
+
     /// Ends what an interrupted run left, without waiting for its tests.
     pub async fn abandon(&mut self) {
         self.crew.workers.clear();
+        self.crew.launcher.console.settle().await;
         self.crew.stop().await;
     }
 
@@ -930,6 +943,18 @@ impl Finder<'_> {
                 }
             }
         }
+        if let Some(only) = &options.only {
+            keep_failed(&mut tests, only, projects, &config.root);
+            let here: HashSet<_> = tests.iter().map(|test| test.id.as_str()).collect();
+            match only.len() - here.len() {
+                0 => {}
+                _ if here.is_empty() => {
+                    return Err(Error::Setup("none of the tests of that run are in this project as it is now".into()));
+                }
+                gone => console
+                    .error_line(format_args!("  ! {gone} of {} tests of that run are not in this project any more", only.len())),
+            }
+        }
         divide(&mut tests, workers);
         is_all &= tests.len() == found;
 
@@ -1218,7 +1243,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
 }
 
 pub fn worker_count(asked: Option<&str>) -> Result<usize> {
-    let processors = available_parallelism().map_or(1, usize::from);
+    let processors = processors();
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
         Some(share) => share.parse::<usize>().map(|share| processors * share / 100),
@@ -1765,7 +1790,6 @@ struct Hired {
     parallel_index: Option<usize>,
     /// Never repeated within a run.
     index: usize,
-    doing: Option<Busy>,
 }
 
 /// What a worker does right now.
@@ -1785,7 +1809,7 @@ pub enum Late {
 
 impl Busy {
     /// Whoever sets no limit wants none, and then there is nothing to say.
-    fn of(doing: &Doing) -> Option<Self> {
+    pub fn of(doing: &Doing) -> Option<Self> {
         (!doing.what.is_empty()).then(|| Self::new(doing))
     }
 
@@ -1902,18 +1926,10 @@ impl Crew {
             parallel_index,
             settled: run.settled.clone().filter(|_| runtime == Runtime::Native),
         };
+        *worker.work.lock().unwrap() = Some(Busy::without_limit("Loading the config"));
         let _ = worker.outbox.send(ToWorker::Start(start));
         run.started += 1;
-        self.workers.insert(
-            id,
-            Hired {
-                worker,
-                runtime,
-                parallel_index: Some(parallel_index),
-                index: run.started,
-                doing: Some(Busy::without_limit("Loading the config")),
-            },
-        );
+        self.workers.insert(id, Hired { worker, runtime, parallel_index: Some(parallel_index), index: run.started });
         run.most_at_once = run.most_at_once.max(self.workers.len());
         run.most_in_node = run.most_in_node.max(self.workers.values().filter(|hired| hired.runtime == Runtime::Node).count());
         Ok(id)
@@ -2031,13 +2047,18 @@ impl Crew {
             }
             match tokio::time::timeout(check, self.notices.recv()).await {
                 Ok(Some((id, notice))) if let Some(hired) = self.workers.get_mut(&id) => match &notice {
-                    Notice::Message(message) if let FromWorker::Doing(doing) = &**message => hired.doing = Busy::of(doing),
+                    Notice::Message(message) if let FromWorker::Doing(doing) = &**message => {
+                        *hired.worker.work.lock().unwrap() = Busy::of(doing);
+                    }
                     Notice::Message(message) if let FromWorker::NotCleanedUp { why } = &**message => {
                         self.launcher.console.error_line(format_args!("  ! {why}"));
                         self.run.iter_mut().for_each(|run| run.is_clean = false);
                     }
                     _ => {
-                        hired.doing = None;
+                        // A worker of our own has said so itself, and may do something else by now.
+                        if hired.runtime != Runtime::Native {
+                            *hired.worker.work.lock().unwrap() = None;
+                        }
                         return Ok((id, notice));
                     }
                 },
@@ -2056,7 +2077,8 @@ impl Crew {
     /// A worker that did not even notice that its time is up. Says as well what takes long and has no limit.
     fn stuck(&mut self) -> Option<(WorkerId, String)> {
         for (worker, hired) in &mut self.workers {
-            match hired.doing.as_mut().and_then(|doing| doing.late(self.longest)) {
+            let late = hired.worker.work.lock().unwrap().as_mut().and_then(|doing| doing.late(self.longest));
+            match late {
                 Some(Late::Stuck(why)) => return Some((*worker, why)),
                 Some(Late::Long(what)) => self.launcher.console.error_line(format_args!("  ! {what}")),
                 None => {}
@@ -2073,7 +2095,7 @@ impl Crew {
                 Some((until, limit)) => match timeout_at(until.into(), self.next()).await {
                     Ok(next) => next,
                     Err(_) => {
-                        let doing = self.workers.get_mut(&worker).and_then(|hired| hired.doing.take());
+                        let doing = self.workers.get_mut(&worker).and_then(|hired| hired.worker.work.lock().unwrap().take());
                         // It would not hear that it should stop.
                         self.abort(worker);
                         let doing = doing.map(|doing| format!(": {} did not end", doing.what)).unwrap_or_default();
@@ -2114,10 +2136,10 @@ impl Crew {
             // It follows a run that may have used all of it.
             *until = Instant::now() + *limit;
         }
-        self.send(worker, ToWorker::Global { stage });
         if let Some(hired) = self.workers.get_mut(&worker) {
-            hired.doing = Some(Busy::without_limit(what));
+            *hired.worker.work.lock().unwrap() = Some(Busy::without_limit(what));
         }
+        self.send(worker, ToWorker::Global { stage });
         let done = self.expect(worker, |message| match message {
             FromWorker::GlobalDone { env } => Some(Ok(env)),
             FromWorker::Untranslatable { reasons } => Some(Err(reasons)),

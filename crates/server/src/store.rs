@@ -361,7 +361,12 @@ impl Store {
 
     /// Removes all files whose names begin with `prefix`.
     pub async fn drop(&self, prefix: String) -> std::result::Result<(), PluginError> {
-        self.files().ask(DROP, &Drop { prefix }).await
+        self.files().ask(DROP, &Drop { prefix, for_good: false }).await
+    }
+
+    /// Like `drop`, but leaves no old versions that could be brought back.
+    pub async fn erase(&self, prefix: String) -> std::result::Result<(), PluginError> {
+        self.files().ask(DROP, &Drop { prefix, for_good: true }).await
     }
 
     /// Puts something away that belongs to an entry which is written next. `prefix` is what the names of its files begin with.

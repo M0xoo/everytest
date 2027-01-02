@@ -7,6 +7,9 @@ cd "$(dirname "$0")/../.."
 (cd studio && cargo build --locked)
 project=$(mktemp -d)/tinmug
 cp -R site/shots/shop "$project"
+# The list of runs says on which branch each one was.
+git init -q -b new-cart "$project"
+git -C "$project" -c user.name=Tinmug -c user.email=shop@tinmug.example -c commit.gpgsign=false commit -q --allow-empty -m 'The cart asks for the order'
 snap() {
   rm -rf "$project/.everytest"
   # Two runs from before the button got its new name, when all went well.

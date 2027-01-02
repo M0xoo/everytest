@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, program};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -96,7 +96,7 @@ async fn devicectl(arguments: &[&str]) -> Result<Value> {
     let file = directory()?.join(format!("{:08x}.json", u32::from_le_bytes(random()?)));
     let mut command = tool(&["devicectl"]).await?;
     command.args(arguments).arg("--json-output").arg(&file);
-    let said = timeout(LONGEST, command.output()).await;
+    let said = timeout(LONGEST, program::output(&mut command)).await;
     let answer = fs::read(&file).ok().and_then(|answer| serde_json::from_slice::<Value>(&answer).ok());
     let _ = fs::remove_file(&file);
     let said = said.map_err(|_| PluginError::timeout(format!("`devicectl {}` did not end", arguments.join(" "))))?;
@@ -302,7 +302,7 @@ impl Phone {
         build.arg(format!("PRODUCT_BUNDLE_IDENTIFIER={bundle}"));
         build.args(team.map(|team| format!("DEVELOPMENT_TEAM={team}")));
         // Every time, as a signature is only good for some days. It takes a few seconds when nothing changed.
-        let said = build.output().await.map_err(PluginError::internal)?;
+        let said = program::output(&mut build).await.map_err(PluginError::internal)?;
         if !said.status.success() {
             return Err(failed(
                 "build the helper for the phone",
@@ -362,7 +362,7 @@ fn failed(what: &str, said: &str) -> PluginError {
 
 /// Who signed an app.
 pub async fn team_of(app: &Path) -> Option<String> {
-    let said = Command::new("/usr/bin/codesign").args(["-d", "--verbose=2"]).arg(app).output().await.ok()?;
+    let said = program::output(Command::new("/usr/bin/codesign").args(["-d", "--verbose=2"]).arg(app)).await.ok()?;
     let said = String::from_utf8_lossy(&said.stderr).into_owned();
     let team = said.lines().find_map(|line| line.strip_prefix("TeamIdentifier="))?;
     (team != "not set").then(|| team.to_owned())
@@ -372,7 +372,7 @@ pub async fn team_of(app: &Path) -> Option<String> {
 async fn only_team() -> Result<String> {
     let subjects = "security find-certificate -a -c 'Apple Development' -p | \
                     awk '{ print | \"openssl x509 -noout -subject\" } /END/ { close(\"openssl x509 -noout -subject\") }'";
-    let said = Command::new("/bin/sh").args(["-c", subjects]).output().await.map_err(PluginError::internal)?;
+    let said = program::output(Command::new("/bin/sh").args(["-c", subjects])).await.map_err(PluginError::internal)?;
     let teams = teams_in(&String::from_utf8_lossy(&said.stdout));
     let [team] = &teams[..] else {
         let why = if teams.is_empty() { "this Mac has no certificate of any" } else { "this Mac has certificates of several" };

@@ -100,7 +100,6 @@ fn write(
     let folder = runs.join(format!("{:013}-{}", run.started, run.id));
     fs::create_dir_all(folder.join(PICTURES))?;
     ignore(&runs)?;
-    thread::spawn(move || make_room(&runs, MOST));
     let lock = File::create(folder.join(LOCK))?;
     lock.lock()?;
     let events = File::options().create(true).append(true).open(folder.join(EVENTS))?;
@@ -284,7 +283,12 @@ impl Writer {
                 tests.iter().for_each(|test| self.keep_source(&test.file));
             }
             Event::Began { carries_on, .. } => {
-                self.is_empty = false;
+                if std::mem::take(&mut self.is_empty)
+                    && let Some(runs) = self.folder.parent().map(Path::to_owned)
+                {
+                    // Not sooner: looking at all runs holds up the threads that read the test files.
+                    thread::spawn(move || make_room(&runs, MOST));
+                }
                 if *carries_on {
                     for file in std::mem::take(&mut self.sources) {
                         self.keep_source(&file);

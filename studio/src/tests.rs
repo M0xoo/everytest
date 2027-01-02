@@ -604,6 +604,19 @@ fn a_run_kept_by_the_first_version_opens() {
 }
 
 #[test]
+fn a_run_that_says_no_more_is_one_line_in_the_list() {
+    let (mut window, root) = open();
+    keep(&root, 1, &fails(&root), &json!({ "branch": null, "agent": null, "ci": null }));
+    keep(&root, 2, &fails(&root), &json!({ "branch": "reading-list", "agent": null, "ci": null }));
+    list_runs(&mut window);
+    window.frame(1.0);
+    let ids: Vec<_> = window.state.runs.iter().flatten().map(|past| past.id.clone()).collect();
+    let high = |id: &String| window.presented(&format!("past-{id}")).unwrap().0[3];
+    assert_eq!(ids.iter().map(high).collect::<Vec<_>>(), [32.0, 48.0]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_list_of_runs_keeps_up_with_them() {
     let root = folder();
     let fails = fails(&root);

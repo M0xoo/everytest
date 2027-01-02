@@ -201,9 +201,20 @@ export class Tab {
     return result.value;
   }
   /** Tells the page something, in the order in which it is told: the frame in this context, or else the page itself. */
+  #told = Promise.resolve();
+  #next = null;
+  /** Calls may overtake each other on their way, so one goes at a time, with all that has come meanwhile: an answer never comes before its request. */
   tell(message, contextId) {
-    const expression = `__everytest_receive(${JSON.stringify(JSON.stringify(message))})`;
-    return this.send('Runtime.evaluate', { expression, ...(contextId && { contextId }) }).catch(() => {});
+    if (!this.#next || this.#next.contextId !== contextId) {
+      const next = (this.#next = { contextId, messages: [] });
+      this.#told = this.#told.then(() => {
+        if (this.#next === next) this.#next = null;
+        const expression = `for (const text of ${JSON.stringify(next.messages)}) try { __everytest_receive(text); } catch {}`;
+        return this.send('Runtime.evaluate', { expression, ...(contextId && { contextId }) });
+      }).catch(() => {});
+    }
+    this.#next.messages.push(JSON.stringify(message));
+    return this.#told;
   }
 
   #event({ method, params }) {

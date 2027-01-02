@@ -1,26 +1,34 @@
-//! What is on the screen of a simulator and how to touch it, through a helper that runs there.
+//! What is on the screen of a simulator or a phone and how to touch it, through a helper that runs there.
 
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, PoisonError},
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot, program};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStderr, ChildStdout, Command},
     sync::Mutex,
     task::AbortHandle,
     time::{Instant, sleep, timeout, timeout_at},
 };
 
-use crate::{ahead, keys, permissions, screen, simctl};
+use crate::{
+    ahead, keys, permissions,
+    phone::{self, Phone, Run},
+    screen, simctl,
+};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
@@ -58,8 +66,8 @@ const PAGE_IS_READY: &[&str] =
 const LOOKS_AT_A_PAGE: u32 = 2;
 /// How long the log is listened to after a link, for what becomes of its pages.
 const FOLLOWS_PAGES_FOR: Duration = Duration::from_secs(600);
-/// In the first second of an app a switch feels a quicker finger, and does not turn.
-const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
+/// In the first second of an app a switch feels a quicker finger, and does not turn. On a slow Mac 150 ms were too quick.
+const TURNS_A_SWITCH: Duration = Duration::from_millis(300);
 /// How long a field may take to show what was typed.
 const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 /// How long an app may take to erase a text.
@@ -68,15 +76,23 @@ const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 /// How long a question stays on the screen after its answer.
 const PROMPT_GOES_WITHIN: Duration = Duration::from_secs(3);
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
+const LEAVES_WITHIN: Duration = Duration::from_secs(20);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
 
 pub struct Device {
     pub udid: String,
     pub model: String,
     pub is_ours: bool,
+    /// What it is unless it is a simulator.
+    pub phone: Option<Phone>,
+    /// Whether the apps there have all permissions. On a phone that takes someone who agrees.
+    pub agrees: AtomicBool,
+    /// How often it was given back.
+    pub uses: AtomicU64,
     /// Whether it is shut down in the end.
     ends: bool,
     helper: Mutex<Option<Helper>>,
+    team: Mutex<Option<String>>,
     installed: Mutex<HashMap<PathBuf, App>>,
     /// Since when the system asks something.
     asked_since: Mutex<Option<Instant>>,
@@ -223,8 +239,8 @@ struct App {
 
 struct Helper {
     process: Child,
-    requests: ChildStdin,
-    answers: BufReader<ChildStdout>,
+    requests: Box<dyn AsyncWrite + Send + Unpin>,
+    answers: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
 }
 
 impl Helper {
@@ -245,6 +261,20 @@ impl Helper {
         let (Some(requests), Some(answers)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(PluginError::internal("the helper has no pipes"));
         };
+        Self::ready(process, Box::new(requests), Box::new(answers)).await
+    }
+
+    async fn on_phone(phone: &Phone, team: Option<&str>) -> Result<Self> {
+        let Run { process, connection } = phone.start_helper(team).await?;
+        let (answers, requests) = connection.into_split();
+        Self::ready(process, Box::new(requests), Box::new(answers)).await
+    }
+
+    async fn ready(
+        process: Child,
+        requests: Box<dyn AsyncWrite + Send + Unpin>,
+        answers: Box<dyn AsyncRead + Send + Unpin>,
+    ) -> Result<Self> {
         let mut helper = Self { process, requests, answers: BufReader::new(answers) };
         let said = helper.answer().await.map_err(|error| PluginError::internal(format!("the helper did not start: {error}")))?;
         match said["error"].as_str() {
@@ -268,7 +298,7 @@ impl Helper {
 }
 
 /// Where this process keeps its files.
-fn directory() -> Result<PathBuf> {
+pub fn directory() -> Result<PathBuf> {
     let directory = env::temp_dir().join(format!("everytest-ios-{}", std::process::id()));
     fs::create_dir_all(&directory).map_err(PluginError::internal)?;
     Ok(directory)
@@ -324,24 +354,17 @@ fn newest(path: &Path) -> std::io::Result<SystemTime> {
 }
 
 impl Device {
-    /// Starts it if it does not run yet, and answers once it is ready. One with a lock is only there for tests.
-    pub async fn start(udid: String, model: String, lock: Option<Lock>, ends: bool) -> Result<Self> {
-        let is_ours = lock.is_some();
-        let boot = ["bootstatus", &udid, "-b"];
-        match simctl::run_within(BOOTS_WITHIN, &boot).await {
-            // One that hangs gets a second try. Nobody's own is shut down for that.
-            Err(PluginError { code: ErrorCode::Timeout, .. }) if is_ours => {
-                let _ = simctl::run(&["shutdown", &udid]).await;
-                simctl::run_within(BOOTS_WITHIN, &boot).await?;
-            }
-            booted => drop(booted?),
-        }
-        let device = Self {
+    fn new(udid: String, model: String, phone: Option<Phone>, lock: Option<Lock>, ends: bool) -> Self {
+        Self {
             udid,
             model,
-            is_ours,
+            is_ours: lock.is_some(),
+            phone,
+            agrees: AtomicBool::default(),
+            uses: AtomicU64::default(),
             ends,
             helper: Mutex::default(),
+            team: Mutex::default(),
             installed: Mutex::default(),
             asked_since: Mutex::default(),
             notifications: std::sync::Mutex::default(),
@@ -354,7 +377,39 @@ impl Device {
             pages: Arc::default(),
             reader: std::sync::Mutex::default(),
             _lock: lock,
-        };
+        }
+    }
+
+    /// The user's own phone.
+    pub fn real(phone: Phone) -> Self {
+        Self::new(phone.udid.clone(), String::new(), Some(phone), None, false)
+    }
+
+    /// Whether that is its identifier or its name.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.udid == name || self.phone.as_ref().is_some_and(|phone| phone.names.iter().any(|known| known == name))
+    }
+
+    /// Whoever signed the app signs the helper too.
+    pub async fn signed_like(&self, app: &Path) {
+        if self.phone.is_some() {
+            *self.team.lock().await = phone::team_of(app).await;
+        }
+    }
+
+    /// Starts it if it does not run yet, and answers once it is ready. One with a lock is only there for tests.
+    pub async fn start(udid: String, model: String, lock: Option<Lock>, ends: bool) -> Result<Self> {
+        let is_ours = lock.is_some();
+        let boot = ["bootstatus", &udid, "-b"];
+        match simctl::run_within(BOOTS_WITHIN, &boot).await {
+            // One that hangs gets a second try. Nobody's own is shut down for that.
+            Err(PluginError { code: ErrorCode::Timeout, .. }) if is_ours => {
+                let _ = simctl::run(&["shutdown", &udid]).await;
+                simctl::run_within(BOOTS_WITHIN, &boot).await?;
+            }
+            booted => drop(booted?),
+        }
+        let device = Self::new(udid, model, None, lock, ends);
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
             device.stop().await;
             return Err(error);
@@ -365,7 +420,16 @@ impl Device {
     pub async fn stop(&self) {
         self.forget_pages();
         if let Some(mut helper) = self.helper.lock().await.take() {
+            if self.phone.is_some() {
+                // Once nobody listens any more, it puts back what it changed, and ends.
+                drop((helper.requests, helper.answers));
+                let _ = timeout(LEAVES_WITHIN, helper.process.wait()).await;
+            }
             let _ = helper.process.kill().await;
+        }
+        if let Some(phone) = &self.phone {
+            self.installed.lock().await.clear();
+            phone.leave().await;
         }
         if self.ends {
             let _ = simctl::run(&["shutdown", &self.udid]).await;
@@ -377,12 +441,15 @@ impl Device {
         let mut helper = self.helper.lock().await;
         let mut running = match helper.take() {
             Some(running) => running,
-            None => Helper::start(&self.udid).await?,
+            None => match &self.phone {
+                Some(phone) => Helper::on_phone(phone, self.team.lock().await.as_deref()).await?,
+                None => Helper::start(&self.udid).await?,
+            },
         };
         // One that was given up on in the middle of an answer is not put back.
         let answer = timeout(ANSWERS_WITHIN, running.ask(&message)).await;
-        let answer = answer.map_err(|_| PluginError::internal("the simulator does not answer any more"))?;
-        let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper in the simulator is gone: {error}")))?;
+        let answer = answer.map_err(|_| PluginError::internal("the device does not answer any more"))?;
+        let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper on the device is gone: {error}")))?;
         *helper = Some(running);
         match answer["error"].as_str() {
             Some(error) => Err(PluginError::internal(error)),
@@ -391,7 +458,23 @@ impl Device {
     }
 
     async fn see(&self) -> Result<Value> {
-        let seen = self.ask(json!({ "do": "look" })).await?;
+        let mut seen = self.ask(json!({ "do": "look" })).await?;
+        while self.agrees.load(Ordering::Relaxed) {
+            // No is the first of two and the last of three.
+            let yes = |seen: &Value| {
+                let buttons = screen::buttons_of_alert(&seen["root"]);
+                buttons.get(1).or(buttons.first()).copied()
+            };
+            let Some(first) = yes(&seen) else { break };
+            sleep(PROMPT_IS_DEAF_FOR).await;
+            seen = self.ask(json!({ "do": "look" })).await?;
+            // One that was answered may just have been on its way out.
+            if yes(&seen) != Some(first) {
+                continue;
+            }
+            self.ask(json!({ "do": "touch", "path": [[first.x, first.y, 0]], "held": 0 })).await?;
+            seen = self.ask(json!({ "do": "look" })).await?;
+        }
         let mut since = self.asked_since.lock().await;
         *since = if screen::buttons_of_alert(&seen["root"]).is_empty() { None } else { since.or_else(|| Some(Instant::now())) };
         Ok(seen)
@@ -410,18 +493,30 @@ impl Device {
             Some(app) => app.bundle.clone(),
             None => bundle_of(path).await?,
         };
-        if clean {
-            // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
-            simctl::run(&["uninstall", &self.udid, &bundle]).await?;
-            if known.is_some_and(|app| !app.grants) {
-                permissions::end_questions(&self.udid).await?;
+        if let Some(phone) = &self.phone {
+            let is_first = !installed.values().any(|app| app.bundle == bundle);
+            if clean && !is_first {
+                phone.uninstall(&bundle).await?;
             }
-        }
-        simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
-        if grants {
-            permissions::grant_all(&self.udid, &bundle).await?;
-        } else if clean {
-            permissions::take_all(&self.udid, &bundle).await?;
+            phone.install(path, &bundle, is_first).await?;
+            if clean {
+                // The system may not have forgotten yet what an earlier installation was given.
+                self.ask(json!({ "do": "forget", "app": bundle })).await?;
+            }
+        } else {
+            if clean {
+                // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
+                simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+                if known.is_some_and(|app| !app.grants) {
+                    permissions::end_questions(&self.udid).await?;
+                }
+            }
+            simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
+            if grants {
+                permissions::grant_all(&self.udid, &bundle).await?;
+            } else if clean {
+                permissions::take_all(&self.udid, &bundle).await?;
+            }
         }
         installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });
         Ok(bundle)
@@ -526,6 +621,9 @@ impl Device {
         let path = self.installed.lock().await.iter().find(|(_, app)| app.bundle == bundle).map(|(path, _)| path.clone());
         let path = match path {
             Some(path) => path,
+            None if self.phone.is_some() => {
+                return Err(PluginError::invalid(format!("{bundle} was on the phone before the tests, which may not empty it")));
+            }
             None => {
                 let there = simctl::run(&["get_app_container", &self.udid, bundle, "app"]).await?;
                 let there = PathBuf::from(String::from_utf8_lossy(&there).trim());
@@ -581,10 +679,8 @@ impl Device {
         self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
     }
 
-    /// Starts the app, and answers its process once it is in front.
-    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
-        self.differs(bundle).await;
-        self.touched();
+    /// Starts an app in a simulator, and answers its process.
+    async fn start_simulated(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
         let mut command = vec!["launch"];
         command.extend(anew.then_some("--terminate-running-process"));
         command.extend([&*self.udid, bundle]);
@@ -603,7 +699,17 @@ impl Device {
         }
         let said = String::from_utf8_lossy(&said?).into_owned();
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
-        let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
+        pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))
+    }
+
+    /// Starts the app, and answers its process once it is in front.
+    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
+        self.differs(bundle).await;
+        self.touched();
+        let pid = match &self.phone {
+            Some(phone) => phone.launch(bundle, anew, arguments).await?,
+            None => self.start_simulated(bundle, anew, arguments).await?,
+        };
         let end = Instant::now() + STARTS_WITHIN;
         while Instant::now() < end {
             let seen = self.see().await?;
@@ -611,12 +717,20 @@ impl Device {
             if seen["pid"].as_u64() == Some(pid) || !screen::buttons_of_alert(&seen["root"]).is_empty() {
                 return Ok(pid);
             }
-            if !is_running(pid).await {
+            if !self.runs(pid).await {
                 return Err(PluginError::closed(format!("{bundle} ended right after it started; it may have crashed")));
             }
             sleep(Duration::from_millis(20)).await;
         }
         Err(PluginError::timeout(format!("{bundle} did not come to the front within {} s", STARTS_WITHIN.as_secs())))
+    }
+
+    /// Whether the app with this process runs. What runs in a simulator is a process of this computer.
+    pub async fn runs(&self, pid: u64) -> bool {
+        match &self.phone {
+            Some(phone) => phone.is_running(pid).await.unwrap_or(true),
+            None => is_running(pid).await,
+        }
     }
 
     /// Whether the screen is soon as `is_so` says.
@@ -679,15 +793,21 @@ fn is_put_into(old: &str, what: &str, now: &str) -> bool {
     new_length == old_length + length && (is_hidden || old.char_indices().chain([(old.len(), ' ')]).any(is_at))
 }
 
-async fn bundle_of(app: &Path) -> Result<String> {
-    let info = app.join("Info.plist");
+/// Something that an app says about itself.
+async fn told_by(app: &Path, key: &str) -> Option<String> {
     let mut command = Command::new("/usr/bin/plutil");
-    let said = program::output(command.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(&info)).await;
-    let said = said.map_err(PluginError::internal)?;
-    if said.status.success() {
-        return Ok(String::from_utf8_lossy(&said.stdout).trim().to_owned());
-    }
-    Err(PluginError::invalid(format!("{} is not an app for the simulator; it has no Info.plist", app.display())))
+    let said = program::output(command.args(["-extract", key, "raw", "-o", "-"]).arg(app.join("Info.plist"))).await.ok()?;
+    said.status.success().then(|| String::from_utf8_lossy(&said.stdout).trim().to_owned())
+}
+
+/// What an app was built for, such as `iPhoneOS`, if it says so.
+pub async fn platform_of(app: &Path) -> Option<String> {
+    told_by(app, "CFBundleSupportedPlatforms.0").await
+}
+
+async fn bundle_of(app: &Path) -> Result<String> {
+    let bundle = told_by(app, "CFBundleIdentifier").await;
+    bundle.ok_or_else(|| PluginError::invalid(format!("{} is not an app for iOS; it has no Info.plist", app.display())))
 }
 
 impl Driver for Device {
@@ -785,6 +905,10 @@ impl Driver for Device {
     }
 
     async fn picture(&self) -> Result<Vec<u8>> {
+        if self.phone.is_some() {
+            let picture = self.ask(json!({ "do": "picture" })).await?;
+            return STANDARD.decode(picture.as_str().unwrap_or_default()).map_err(PluginError::internal);
+        }
         let path = directory()?.join(format!("{}.png", self.udid));
         simctl::run(&["io", &self.udid, "screenshot", "--type=png", &path.to_string_lossy()]).await?;
         let picture = fs::read(&path).map_err(PluginError::internal)?;
@@ -795,6 +919,9 @@ impl Driver for Device {
     // The size is that of the screen, whatever is asked for: `simctl` knows no other.
     async fn film(&self, _: Shot) -> Result<()> {
         self.end_film(None).await?;
+        if self.phone.is_some() {
+            return self.ask(json!({ "do": "film" })).await.map(drop);
+        }
         let path = directory()?.join(format!("{}.mp4", self.udid));
         let arguments = ["io", &self.udid, "recordVideo", "--codec=h264", "--force", &path.to_string_lossy()];
         let mut process = simctl::command(&arguments).await?.stdout(Stdio::null()).spawn().map_err(PluginError::internal)?;
@@ -818,6 +945,11 @@ impl Driver for Device {
     }
 
     async fn end_film(&self, to: Option<&Path>) -> Result<()> {
+        if self.phone.is_some() {
+            let film = self.ask(json!({ "do": "endFilm" })).await?;
+            let (Some(film), Some(to)) = (film.as_str(), to) else { return Ok(()) };
+            return fs::write(to, STANDARD.decode(film).map_err(PluginError::internal)?).map_err(PluginError::internal);
+        }
         let Some(Film { mut process, mut said, path }) = self.film.lock().await.take() else { return Ok(()) };
         if let Some(id) = process.id() {
             // It completes the file when it is interrupted.

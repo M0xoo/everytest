@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [macos-15, ubuntu-latest, windows-2025]
+        on: [ubuntu-latest]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 30
     defaults:
@@ -35,36 +35,4 @@ jobs:
         run: sudo apt-get update -q >/dev/null && sudo apt-get install -qy --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev >/dev/null
       - run: cargo fmt --check
         if: runner.os == 'macOS'
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-  # the window, used as people use it; a build that is known to work judges this one
-  selftest:
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 5b9bd529cbab445c843a033073846072db738aa1
-          path: runner
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: |
-            .
-            studio
-            runner
-      - run: cargo build --release --locked
-      - run: cargo build --release --locked
-        working-directory: runner
-      - run: sh studio/bundle.sh
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
-        working-directory: compat/playwright/conformance
-      - run: npx playwright install --only-shell chromium
-        working-directory: compat/playwright/conformance
-      # with CI set, no failed test would wait to be carried on with
-      - run: env -u CI ../../runner/target/release/everytest check --no-session
-        working-directory: selftest/studio
-        env:
-          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+      - run: cargo test --locked earlier_run

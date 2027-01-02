@@ -82,6 +82,7 @@ NOT_THERE = {
         "launchApp.permissions", "launchApp.stopApp", "openLink.autoVerify", "openLink.browser", "setAirplaneMode",
         "setAirplaneMode.value", "setOrientation", "setOrientation.orientation", "setPermissions", "setPermissions.appId",
         "setPermissions.permissions", "setPermissions.url", "stopApp", "stopApp.appId", "toggleAirplaneMode",
+        "scrollUntilVisible.speed", "scrollUntilVisible.waitToSettleTimeoutMs", "swipe.waitToSettleTimeoutMs", "tap.waitToSettleTimeoutMs",
     },
 }
 ON_ELEMENTS = {"tapOn", "doubleTapOn", "longPressOn", "assertVisible", "assertNotVisible", "copyTextFrom"}

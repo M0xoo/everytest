@@ -8,23 +8,24 @@
       body > button { display: block }
       .row { height: 60px }
       .row:nth-child(odd) { background: #999 }
-      #box { width: 200px; height: 100px }
+      #box { width: 200px; height: 100px; touch-action: none }
       #pair { display: flex; width: 300px }
       #pair button { width: 100px }
       #pair button:first-child { width: 200px }
     </style>
   </head>
   <body>
-    <button onclick="state.taps++; tell()">Tap me</button>
+    <button onclick="tapped()">Tap me</button>
     <button onclick="clicked(event)" ondblclick="state.doubles++; tell()">Double me</button>
     <button onmousedown="began = Date.now()" onmouseup="if (Date.now() - began > 500) state.holds++; tell()">Hold me</button>
     <button onclick="setTimeout(() => (late.textContent = 'Came late'), 6000)">Later</button>
     <span id="late"></span>
     <button disabled>Not now</button>
     <div id="pair"><button onclick="state.side = 'near'; tell()">Near</button><button onclick="state.side = 'far'; tell()">Far</button></div>
-    <div id="box">A box</div>
+    <div id="box" onpointerdown="began = Date.now()" onpointerup="state['took long'] = Date.now() - began > 1000; tell()">A box</div>
     <input placeholder="Write here" oninput="state.text = this.value; tell()">
     <div id="darkness"></div>
+    <div id="now"></div>
     <div id="rows"></div>
     <script>
       const dark = matchMedia("(prefers-color-scheme: dark)");
@@ -40,6 +41,23 @@
         tell();
       };
       let last;
+      let first;
+      const tapped = () => {
+        first ??= Date.now();
+        state.waited = Date.now() - first > 24_000;
+        state.argument = window.greeting;
+        state.taps++;
+        tell();
+      };
+      if (location.search.includes("ticks")) setInterval(() => (now.textContent = Date.now()), 50);
+      const heard = ({ coords }) => {
+        state.place = `${coords.latitude}, ${coords.longitude}`;
+        now.textContent = `Now at ${coords.latitude.toFixed(4)} and ${coords.longitude.toFixed(4)}`;
+        const isBetween = coords.latitude > 52.3677 && coords.latitude < 52.3695;
+        state["on the way"] ||= isBetween;
+        tell();
+      };
+      if (location.search.includes("where")) setInterval(() => navigator.geolocation.getCurrentPosition(heard), 200);
       localStorage.starts = state.starts = Number(localStorage.starts || 0) + 1;
       rows.innerHTML = Array.from({ length: 60 }, (_, at) => `<div class="row">Row ${at + 1}</div>`).join("");
       onscroll = () => { state.scrolled = Math.round(scrollY); tell(); };

@@ -285,7 +285,9 @@ class Flow {
   }
 
   async settle(given = {}) {
-    const limit = given.waitToSettleTimeoutMs === undefined ? SETTLED.limit : Math.min(Number(given.waitToSettleTimeoutMs), 30_000);
+    // Maestro waits on the web as long as without it.
+    const isGiven = given.waitToSettleTimeoutMs !== undefined && this.platform !== "web";
+    const limit = !isGiven ? SETTLED.limit : Math.min(Number(given.waitToSettleTimeoutMs), 30_000);
     await this.app.waitUntilStill({ ...SETTLED, limit });
   }
 
@@ -390,13 +392,19 @@ class Flow {
     const place = given.point === undefined ? CENTER : point(given.point);
     const times = taps ?? count(repeat, 1);
     // On an iPhone, Maestro 2.14.0 takes every screen that stands still for a changed one, and never taps again.
-    const before = isTrue(retryTapIfNoChange) && this.platform !== "ios" ? await this.app.outline() : undefined;
+    const before = isTrue(retryTapIfNoChange) && this.platform !== "ios" ? await this.seen() : undefined;
     const touch = async () => {
       await target.tapAt({ ...place, held, times, apart: Number(delay), rest: this.platform === "web" ? TAPS_APART : 0 }, patience(given));
       await this.settle(given);
     };
     await touch();
-    if (before !== undefined && before === (await this.app.outline())) await touch();
+    if (before !== undefined && before === (await this.seen())) await touch();
+  }
+
+  /** What a tap may change. On the web, Maestro does not see where the focus is. */
+  async seen() {
+    const outline = await this.app.outline();
+    return this.platform === "web" ? outline.replaceAll(" [focused]", "") : outline;
   }
 
   async tapOn(given) {

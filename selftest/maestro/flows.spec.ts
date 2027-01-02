@@ -179,6 +179,20 @@ for (const every of [20, 90]) test(`waits for an animation that changes no eleme
   await on(page, '- waitForAnimationToEnd\n- tapOn: Press\n- assertVisible: After it\n', info, check);
 });
 
+test('waits no longer for a page to settle than without a limit, as Maestro on the web', async ({ check }, info) => {
+  const page = `<button onclick="told.textContent = Date.now() - began < 15000 ? 'Soon' : 'Late'">Press</button><p id="told"></p><p id="now"></p><script>
+    const began = Date.now();
+    setInterval(() => (now.textContent = Date.now()), 20);</script>`;
+  const tap = '- tapOn: { text: Press, waitToSettleTimeoutMs: 20000 }\n';
+  await on(page, `${tap}${tap}- assertVisible: Soon\n`, info, check);
+});
+
+test('taps again when nothing but the focus changed', async ({ check }, info) => {
+  const page = `<button onclick="taps++">Press</button><button onclick="told.textContent = taps + ' taps'">Tell</button><p id="told"></p><script>let taps = 0;</script>`;
+  await on(page, '- tapOn: { text: Press, retryTapIfNoChange: true }\n- tapOn: Tell\n- assertVisible: 2 taps\n', info, check);
+  await on(page, '- tapOn: Press\n- tapOn: Tell\n- assertVisible: 1 taps\n', info, check);
+});
+
 test('scrolls once before it gives up', async ({ check }, info) => {
   const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
   const scroll = '- scrollUntilVisible:\n    element: Never there\n    timeout: 0\n    optional: true\n';

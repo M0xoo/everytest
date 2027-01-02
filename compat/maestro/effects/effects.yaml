@@ -457,3 +457,56 @@
     - startRecording: film
     - stopRecording
     - waitForAnimationToEnd: {timeout: 60000}
+# What a flow for the web can say besides, and what Maestro does with it there.
+- {name: start-by-id, platforms: [web], reads: [link], proves: [launchApp.appId], commands: [launchApp: {appId: "http://127.0.0.1:8791/effects.html?by=id"}]}
+- {name: start-by-url, platforms: [web], reads: [link], proves: [launchApp.url], commands: [launchApp: {url: "http://127.0.0.1:8791/effects.html?by=url"}]}
+- {name: arguments, platforms: [web], reads: [argument], proves: [launchApp.arguments], commands: [launchApp: {arguments: {greeting: Hello}}, tapOn: Tap me]}
+- name: cleared-elsewhere
+  platforms: [web]
+  reads: [starts]
+  proves: [clearState.appId]
+  commands:
+    - launchApp: {appId: "http://localhost:8791/effects.html"}
+    - clearState: {appId: "http://localhost:8791/effects.html"}
+    - launchApp: {appId: "http://localhost:8791/effects.html"}
+- {name: back, platforms: [web], reads: [link, taps], proves: [back], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1", back, tapOn: Tap me]}
+- {name: scroll-to-the-middle, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.centerElement], commands: [launchApp, scrollUntilVisible: {element: Row 15, centerElement: true, timeout: 60000}]}
+- {name: scroll-to-a-part, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.visibilityPercentage], commands: [launchApp, scrollUntilVisible: {element: Row 12, visibilityPercentage: 10, timeout: 60000}]}
+- {name: scroll-gives-up, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.timeout], commands: [launchApp, scrollUntilVisible: {element: Never there, timeout: 1, optional: true}]}
+- {name: swipe-slowly, platforms: [web], reads: [took long], proves: [swipe, swipe.duration], commands: [launchApp, assertVisible: Tap me, swipe: {start: "5%,32%", end: "15%,32%", duration: 1500}]}
+- {name: tap-again, platforms: [web], reads: [taps], proves: [tapOn.retryTapIfNoChange], commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]}
+- {name: tap-at-leisure, platforms: [web], reads: [apart], proves: [tapOn.delay], like: "[12][0-9]{3}", commands: [launchApp, tapOn: {text: Double me, repeat: 2, delay: 1500}]}
+- name: waits-for-a-picture
+  platforms: [web]
+  reads: [waited]
+  proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
+  commands:
+    - launchApp: {url: "http://127.0.0.1:8791/effects.html?ticks"}
+    - tapOn: Tap me
+    - waitForAnimationToEnd: {timeout: 40000}
+    - tapOn: Tap me
+- name: film-ends
+  platforms: [web]
+  reads: [is filmed, film is short]
+  proves: [stopRecording]
+  commands:
+    - launchApp: {url: "http://127.0.0.1:8791/effects.html?ticks"}
+    - startRecording: film
+    - stopRecording
+    - waitForAnimationToEnd: {timeout: 60000}
+- name: place
+  platforms: [web]
+  reads: [place]
+  proves: [setLocation]
+  commands:
+    - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
+    - setLocation: {latitude: 52.3676, longitude: 4.9041}
+    - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
+- name: journey
+  platforms: [web]
+  reads: [place, on the way]
+  proves: [travel]
+  commands:
+    - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
+    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 100}
+    - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 20000}

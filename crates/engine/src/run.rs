@@ -963,6 +963,8 @@ impl Finder<'_> {
         if tests.is_empty() && !is_fine {
             return Err(Error::Setup(self.nothing_found(wanted, config).await?));
         }
+        let named = tests.iter().flat_map(|test| test.titles.iter().map(|title| (title.as_str(), test.file.as_path())));
+        console.mask().read_names(named);
         Ok(tests)
     }
 

@@ -44,7 +44,7 @@ async function use(server: Server, token: string, name: string, given: object = 
 }
 
 test('an agent is greeted, hears of the tools, and of what it does wrong', async ({ server, person, request }) => {
-  const key = await keyFor(await enter(server, person, request, 'rosa'), 'shop');
+  const key = await keyFor(await enter(server, person, request, 'rosa-greeted'), 'shop');
   const hello = (protocolVersion: string) =>
     ({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion, capabilities: {}, clientInfo: { name: 'x', version: '1' } } });
   const greeted = await tell(server, key, hello('2025-06-18'));
@@ -65,7 +65,7 @@ test('an agent is greeted, hears of the tools, and of what it does wrong', async
 });
 
 test('one answer has all that is needed to mend a failure, and whether main has it too', async ({ server, person, request }) => {
-  const rosa = await enter(server, person, request, 'rosa');
+  const rosa = await enter(server, person, request, 'rosa-mends');
   const key = await keyFor(rosa, 'shop');
   const main = await ran(server, key, 'main', 'main', failed('no button "Pay"'));
   const same = await ran(server, key, 'same', 'cart', failed('no button "Pay"'));
@@ -86,9 +86,9 @@ test('one answer has all that is needed to mend a failure, and whether main has 
 });
 
 test('a key that only reads is enough, and hears how often it still can', async ({ server, person, request }) => {
-  const rosa = await enter(server, person, request, 'rosa');
-  await rosa.ask('POST', '/accounts/rosa/projects', { id: 'shop' });
-  const { key } = (await rosa.ask('POST', '/accounts/rosa/keys', { name: 'agent', project: 'shop', reads: true })).body;
+  const rosa = await enter(server, person, request, 'rosa-reads');
+  await rosa.ask('POST', `/accounts/${rosa.account}/projects`, { id: 'shop' });
+  const { key } = (await rosa.ask('POST', `/accounts/${rosa.account}/keys`, { name: 'agent', project: 'shop', reads: true })).body;
   const left = [];
   for (const id of [1, 2]) {
     const headers = { authorization: `Bearer ${key}` };
@@ -101,14 +101,17 @@ test('a key that only reads is enough, and hears how often it still can', async 
 });
 
 test('an agent sees what its key opens, and nothing else', async ({ server, person, request }) => {
-  const rosa = await enter(server, person, request, 'rosa');
+  const rosa = await enter(server, person, request, 'rosa-apart');
   const [shop, blog] = [await keyFor(rosa, 'shop'), await keyFor(rosa, 'blog')];
   const run = await ran(server, blog, 'one', 'main', failed('a secret of the blog'));
-  const jon = await enter(server, person, request, 'jon');
+  const jon = await enter(server, person, request, 'jon-apart');
   for (const token of [shop, jon.token]) {
     const { text, isError } = await use(server, token, 'look_at_run', { run });
     expect([isError, text]).toEqual([true, expect.not.stringContaining('secret of the blog')]);
-    expect((await use(server, token, 'list_runs', { account: 'rosa', project: 'blog' })).isError).toBe(true);
+    expect((await use(server, token, 'list_runs', { account: rosa.account, project: 'blog' })).isError).toBe(true);
   }
-  expect(JSON.parse((await use(server, shop, 'list_runs')).text).runs).toEqual([]);
+  const ids = async () => JSON.parse((await use(server, shop, 'list_runs')).text).runs.map(({ id }) => id);
+  expect(await ids()).toEqual([]);
+  const own = await ran(server, shop, 'two', 'main', failed('no button "Pay"'));
+  expect(await ids()).toEqual([own]);
 });

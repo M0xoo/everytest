@@ -386,6 +386,18 @@ mod tests {
     }
 
     #[test]
+    fn a_label_is_that_of_the_field_and_not_its_caption() {
+        let element = |role: &str, label: &str| Element { role: role.into(), label: label.into(), ..Element::default() };
+        let elements = vec![element("text", "Host"), element("textbox", "Host"), element("text", "Hosts nearby")];
+        let screen = Screen { elements, ..Screen::default() };
+        let found = |label: &str| {
+            find(&screen, &[Selected { name: "getByLabel".into(), args: vec![json!(label), json!({ "exact": true })] }]).unwrap()
+        };
+        assert_eq!(found("Host"), [1]);
+        assert_eq!(found("Hosts nearby"), [2]);
+    }
+
+    #[test]
     fn sends_keys_to_the_field_and_not_to_the_button_before_it() {
         let mut screen = screen();
         assert!(screen.focused().is_none());

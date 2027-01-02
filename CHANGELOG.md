@@ -12,7 +12,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of command line programs in a terminal, full-screen ones too.
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name by its serial number or address.
   A phone that is connected but not named is left alone, and one that is named is left as it was, also when the run is killed.
-- Tests of iPhone and iPad apps, in simulators.
+- Tests of iPhone and iPad apps, in simulators, or on an iPhone you name, which is not tried on a real one yet.
 - Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
@@ -36,8 +36,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
     `pasteText`, `pressKey`, `setClipboard`, `startRecording`, `takeScreenshot` with `cropOn` and `tapOn`
   - on an iPhone: `addMedia`, `clearKeychain`, `clearState`, `copyTextFrom`, `doubleTapOn`, `eraseText`, `hideKeyboard`, `inputText`,
     the `inputRandom` commands, `killApp`, `launchApp` with `arguments` and `permissions`, `longPressOn`, `openLink`, `pasteText`,
-    `pressKey`, `scroll`, `scrollUntilVisible`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`,
-    `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
+    `pressKey`, `scroll`, `scrollUntilVisible`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`
+    (notifications too), `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
 
   The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
@@ -61,7 +61,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Coding agents can read the runs on a server over MCP, at `/v1/mcp`, and get all they need to mend a failure in one answer. That and
   `everytest show` now also say which requests failed, and whether a test fails on `main` too.
 - Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
-  minute.
+  minute. `/v1/openapi.json` describes all of it, so tools can make a client.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server, and what to do about it.
 - A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
@@ -76,7 +76,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
-  the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
+  the connection breaks. `everytest attach` picks a run up again, also one of another computer, by the
+  address that `everytest machine office` shows. A machine with another system gets its programs from the release.
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
   ports of their own. `everytest sandbox` checks the file and shows what would run.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a

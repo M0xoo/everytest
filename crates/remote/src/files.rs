@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Cursor, Read, Seek, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -224,10 +224,20 @@ pub struct Pieces {
 
 impl Pieces {
     pub fn of(root: &Path, path: &str) -> io::Result<Self> {
+        Self::after(root, path, 0)
+    }
+
+    /// Without the first `from` bytes.
+    pub fn after(root: &Path, path: &str, from: u64) -> io::Result<Self> {
         let full = root.join(path);
-        let content: Box<dyn Read + Send> =
-            if full.is_symlink() { Box::new(Cursor::new(target_of(&full)?)) } else { Box::new(File::open(full)?) };
-        Ok(Self { content })
+        if full.is_symlink() {
+            let mut content = Cursor::new(target_of(&full)?);
+            content.set_position(from);
+            return Ok(Self { content: Box::new(content) });
+        }
+        let mut content = File::open(full)?;
+        content.seek(SeekFrom::Start(from))?;
+        Ok(Self { content: Box::new(content) })
     }
 
     /// The next piece, and whether more follow.
@@ -305,6 +315,12 @@ impl Draft {
             return Err(io::Error::other("it is larger than any file may be"));
         }
         Ok(())
+    }
+
+    /// Adds what is not compressed.
+    pub fn write(&mut self, content: &[u8]) -> io::Result<()> {
+        self.size += content.len() as u64;
+        self.file.write_all(content)
     }
 
     pub fn size(&self) -> u64 {
@@ -544,6 +560,10 @@ mod tests {
                 }
             }
             assert_eq!(draft.size(), size);
+            let mut rest = Draft::new(&root, "rest").unwrap();
+            rest.add(&Pieces::after(&root, "from", size.saturating_sub(3)).unwrap().next().unwrap().0).unwrap();
+            assert_eq!(rest.size(), size.min(3));
+            drop(rest);
             draft.put(Kind::File).unwrap();
             assert_eq!(fs::metadata(root.join("to")).unwrap().len(), size);
         }

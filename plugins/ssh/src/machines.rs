@@ -82,7 +82,7 @@ async fn ask(host: &str, words: &[&str]) -> Result<String> {
 }
 
 async fn user() -> Option<String> {
-    let said = Command::new("id").arg("-un").output().await.ok().filter(|said| said.status.success())?;
+    let said = program::output(Command::new("id").arg("-un")).await.ok().filter(|said| said.status.success())?;
     Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 

@@ -221,6 +221,9 @@ fn is_first(round: &usize) -> bool {
     *round == 0
 }
 
+/// The type of the [`Annotation`] that says why there is no picture of a failure.
+pub const NO_PICTURE: &str = "no picture";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Annotation {
     #[serde(rename = "type")]

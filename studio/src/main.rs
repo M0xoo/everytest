@@ -1,6 +1,8 @@
 //! EveryTest Studio: the tests of a project, and what each of them does.
 //! `cargo run -- <folder>` opens the window; `cargo run -- --snap a.png --scene steps` draws it without one.
 
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 mod aside;
 mod blocks;
 mod board;
@@ -159,8 +161,24 @@ fn team(state: &mut State, page: Page) {
     state.handle = handle;
 }
 
+const SIZE: (f32, f32) = (1440.0, 900.0);
+
+/// Whether the window has room on a screen. A Mac sees to that itself.
+fn fits_a_screen() -> bool {
+    let displays = rune::displays();
+    displays.is_empty()
+        || displays.iter().any(|display| {
+            let (wide, high) = display.work_area().1;
+            f64::from(wide) >= f64::from(SIZE.0) * display.scale && f64::from(high) >= f64::from(SIZE.1) * display.scale
+        })
+}
+
 fn main() {
     rune::set_app_id("dev.everytest.studio");
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(target_os = "linux")]
+    let _ = rune::set_app_icon(include_bytes!("../icon.png"));
     let spec = AppSpec::<State> {
         min_size: Some((900.0, 560.0)),
         poll: Some(|state, _, _| state.look_at_result()),
@@ -216,23 +234,31 @@ fn main() {
                 state.panel = Panel::Code;
             }),
         ],
-        ..AppSpec::new("EveryTest Studio", (1440.0, 900.0), State::default, view::view)
+        ..AppSpec::new("EveryTest Studio", SIZE, State::default, view::view)
     };
     let app = App::new(spec)
         .color_scheme(ColorScheme::System)
         .titlebar(Titlebar::new(view::TOP).traffic_lights(16.0, 15.0))
         .settle_ready(Duration::from_secs(20), State::has_pictures);
-    let handle = app.handle();
+    let app = if cfg!(target_os = "macos") { app } else { app.centered() };
+    let (handle, window) = (app.handle(), app.handle());
     let given = env::args().nth(1).filter(|given| !given.starts_with('-')).map(PathBuf::from);
     app.init(move || {
         let mut state = State::default();
         state.handle = Some(handle);
         state.remember();
-        let folder = given.and_then(|given| given.canonicalize().ok());
+        let folder = given.and_then(|given| runner::whole(&given));
         if let Some(folder) = folder.or_else(|| state.recent.first().cloned()) {
             state.open(folder);
         }
         state
+    })
+    .on_ready(move |_| {
+        window.update(|_, tx| {
+            if cfg!(not(target_os = "macos")) && !tx.window_maximized() && !fits_a_screen() {
+                tx.toggle_maximized();
+            }
+        });
     })
     .on_key_capture(keys)
     .menu_item(MenuItem::new("Open Folder…", |state: &mut State, tx: &mut Tx| state.ask_for_folder(tx)).menu("File"))

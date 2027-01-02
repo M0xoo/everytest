@@ -403,8 +403,6 @@ impl Host {
                         (library.g_object_unref)(before);
                     }
                     let context = self.context.get();
-                    // Anything else keeps the processes of pages that are closed for minutes.
-                    (library.webkit_web_context_set_cache_model)(context, 0);
                     let languages: Vec<_> = languages.iter().map(|language| c(language)).collect();
                     (library.webkit_web_context_set_preferred_languages)(context, listed(&languages).as_ptr());
                     let data = (library.webkit_web_context_get_website_data_manager)(context);

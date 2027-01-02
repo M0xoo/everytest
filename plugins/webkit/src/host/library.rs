@@ -88,7 +88,6 @@ library! {
     fn gdk_keyval_from_name(Text) -> c_uint;
 
     fn webkit_web_context_new_ephemeral() -> Object;
-    fn webkit_web_context_set_cache_model(Object, c_int);
     fn webkit_web_context_set_preferred_languages(Object, *const Text);
     fn webkit_web_context_get_website_data_manager(Object) -> Object;
     fn webkit_website_data_manager_set_tls_errors_policy(Object, c_int);

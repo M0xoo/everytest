@@ -21,7 +21,7 @@ use std::{
     process::ExitCode,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -76,21 +76,40 @@ type Coming = JoinHandle<Result<Idle>>;
 
 /// The browsers that no session has.
 #[derive(Default)]
+struct Idlers {
+    by: HashMap<Surroundings, Spares>,
+    /// Who waits for a browser does not say yet how it is to show pages; most do as the last did.
+    usual: Surroundings,
+    at_once: usize,
+    /// How many sessions are about to be opened by somebody who was told that a browser runs.
+    promised: usize,
+}
+
+impl Idlers {
+    /// Whether a browser runs that nobody was told of, or as many were as there can be sessions.
+    fn promise(&mut self) -> bool {
+        let running: usize = self.by.values().map(Spares::running).sum();
+        let is_free = running > self.promised || self.promised >= self.at_once.max(1);
+        self.promised = (self.promised + 1).min(self.at_once.max(1));
+        is_free
+    }
+
+    fn take_other(&mut self, around: &Surroundings) -> Option<Coming> {
+        self.by.iter_mut().filter(|(other, _)| *other != around).find_map(|(_, spares)| spares.running.pop_front())
+    }
+}
+
+/// Those that show pages in the same way.
+#[derive(Default)]
 struct Spares {
     /// Also those that still clear away what the last session left, which takes no time next to a start.
     running: VecDeque<Coming>,
     starting: VecDeque<Coming>,
-    /// How many of those that run somebody was told of, who opens a session next.
-    promised: usize,
 }
 
 impl Spares {
-    /// Whether one runs that nobody was told of.
-    fn promise(&mut self) -> bool {
-        let started = self.starting.iter().filter(|browser| browser.is_finished()).count();
-        let is_free = self.running.len() + started > self.promised;
-        self.promised += usize::from(is_free);
-        is_free
+    fn running(&self) -> usize {
+        self.running.len() + self.starting.iter().filter(|browser| browser.is_finished()).count()
     }
 
     /// The one that is there first.
@@ -111,12 +130,10 @@ impl Spares {
 
 #[derive(Default)]
 struct WebKit {
-    idle: Mutex<HashMap<Surroundings, Spares>>,
+    idle: Mutex<Idlers>,
     screen: Arc<OnceCell<Screen>>,
     /// All that were started, to be stopped in the end.
     browsers: Arc<Mutex<Vec<Arc<Browser>>>>,
-    /// How many sessions there are at the same time.
-    at_once: AtomicUsize,
 }
 
 #[derive(Deserialize)]
@@ -222,12 +239,12 @@ impl WebKit {
 
     /// Ends a program that shows pages in another way, once there are two for each session.
     fn make_room(&self, around: &Surroundings) {
-        if self.browsers.lock().unwrap().len() < 2 * self.at_once.load(Ordering::Relaxed).max(1) {
+        let started = self.browsers.lock().unwrap().len();
+        let mut idle = self.idle.lock().unwrap();
+        if started < 2 * idle.at_once.max(1) {
             return;
         }
-        let mut idle = self.idle.lock().unwrap();
-        let mut others = idle.iter_mut().filter(|(other, spares)| *other != around && spares.running.len() > spares.promised);
-        let Some(spare) = others.find_map(|(_, spares)| spares.running.pop_front()) else { return };
+        let Some(spare) = idle.take_other(around) else { return };
         let browsers = Arc::clone(&self.browsers);
         tokio::spawn(async move {
             if let Ok(Ok(Idle { browser, .. })) = spare.await {
@@ -240,7 +257,7 @@ impl WebKit {
     /// A program for a new session, one that is ready if there is any.
     async fn idle(&self, around: &Surroundings, take: fn(&mut Spares) -> Option<Coming>) -> Result<Idle> {
         loop {
-            let ready = self.idle.lock().unwrap().get_mut(around).and_then(take);
+            let ready = self.idle.lock().unwrap().by.get_mut(around).and_then(take);
             let is_new = ready.is_none();
             if is_new {
                 self.make_room(around);
@@ -407,22 +424,25 @@ impl Plugin for WebKit {
 
     async fn prepare(&self, forecast: Forecast) -> Result<()> {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
-        let around = Surroundings::of(&config.settings)?;
         if forecast.sessions == 0 {
             // Someone waits for a program that runs, and is the next to have it.
-            if self.idle.lock().unwrap().entry(around.clone()).or_default().promise() {
-                return Ok(());
-            }
+            let around = {
+                let mut idle = self.idle.lock().unwrap();
+                if idle.promise() {
+                    return Ok(());
+                }
+                idle.usual.clone()
+            };
             let ready = self.idle(&around, Spares::take_starting).await?;
             let mut idle = self.idle.lock().unwrap();
-            let spares = idle.entry(around).or_default();
-            spares.running.push_front(tokio::spawn(async { Ok(ready) }));
-            spares.promised += 1;
+            idle.by.entry(around).or_default().running.push_front(tokio::spawn(async { Ok(ready) }));
             return Ok(());
         }
-        self.at_once.store(forecast.at_once, Ordering::Relaxed);
+        let around = Surroundings::of(&config.settings)?;
         let mut idle = self.idle.lock().unwrap();
-        let spares = idle.entry(around.clone()).or_default();
+        idle.usual.clone_from(&around);
+        idle.at_once = idle.at_once.max(forecast.at_once);
+        let spares = idle.by.entry(around.clone()).or_default();
         while spares.running.len() + spares.starting.len() < forecast.sessions.min(forecast.at_once) {
             spares.starting.push_back(self.start(around.clone()));
         }
@@ -434,8 +454,10 @@ impl Plugin for WebKit {
             if config.is_some() { from_json(config)? } else { Config::default() };
         let around = Surroundings::of(&settings)?;
         let mut idle = self.idle(&around, Spares::take).await?;
-        if let Some(spares) = self.idle.lock().unwrap().get_mut(&around) {
-            spares.promised = spares.promised.saturating_sub(1);
+        {
+            let mut idlers = self.idle.lock().unwrap();
+            idlers.promised = idlers.promised.saturating_sub(1);
+            idlers.usual.clone_from(&around);
         }
         let accepts_insecure = settings.ignore_https_errors;
         if idle.terms.accepts_insecure != accepts_insecure {
@@ -471,14 +493,14 @@ impl Plugin for WebKit {
         session.following.abort();
         session.pages.open.lock().unwrap().clear();
         let next = tokio::spawn(async move { begin(browser, &around, terms).await });
-        self.idle.lock().unwrap().entry(session.around.clone()).or_default().running.push_back(next);
+        self.idle.lock().unwrap().by.entry(session.around.clone()).or_default().running.push_back(next);
         Ok(())
     }
 
     async fn shutdown(&self) {
         let idle = std::mem::take(&mut *self.idle.lock().unwrap());
         // Those that are still starting go with their tasks.
-        idle.into_values().flat_map(|spares| spares.running.into_iter().chain(spares.starting)).for_each(|task| task.abort());
+        idle.by.into_values().flat_map(|spares| spares.running.into_iter().chain(spares.starting)).for_each(|task| task.abort());
         let browsers = std::mem::take(&mut *self.browsers.lock().unwrap());
         for browser in browsers {
             browser.stop().await;

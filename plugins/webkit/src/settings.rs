@@ -57,6 +57,12 @@ pub struct Surroundings {
     pub dots: u32,
 }
 
+impl Default for Surroundings {
+    fn default() -> Self {
+        Self { zone: None, language: None, dots: 1 }
+    }
+}
+
 impl Surroundings {
     pub fn of(settings: &Settings) -> Result<Self> {
         let wanted = settings.device_scale_factor.unwrap_or(1.0);

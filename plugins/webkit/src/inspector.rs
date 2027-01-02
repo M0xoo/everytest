@@ -220,7 +220,9 @@ impl Inspector {
         else {
             return;
         };
-        if r#type == "page" {
+        // Frames and workers are targets as well, in no order.
+        let is_page = r#type == "page";
+        if is_page {
             let mut routes = self.routes.lock().unwrap();
             for Lasting { method, params } in &routes.lasting {
                 self.dispatch(&target_id, method, params, self.number());
@@ -234,7 +236,7 @@ impl Inspector {
         if is_paused {
             self.say("Target.resume", json!({ "targetId": target_id }), self.number());
         }
-        if !is_provisional {
+        if is_page && !is_provisional {
             self.is_ready.send_replace(true);
         }
     }

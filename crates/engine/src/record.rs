@@ -11,7 +11,7 @@ use std::{
         mpsc::{Receiver, RecvError, Sender, channel},
     },
     thread::{self, Thread},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -22,6 +22,8 @@ use crate::event::{Event, Run, Shown};
 
 /// What all runs of a project may take. The oldest go first.
 const MOST: u64 = 256 << 20;
+/// How long it is enough to have looked for room, for runs without pictures, which take little.
+const LOOKS_AGAIN: Duration = Duration::from_secs(60);
 /// What the pictures of one run may take. Those of tests that passed go first.
 const MOST_PICTURES: u64 = MOST / 2;
 /// What pictures may take in memory while the disk is slower than the run. More of them are left out.
@@ -100,7 +102,6 @@ fn write(
     let folder = runs.join(format!("{:013}-{}", run.started, run.id));
     fs::create_dir_all(folder.join(PICTURES))?;
     ignore(&runs)?;
-    thread::spawn(move || make_room(&runs, MOST));
     let lock = File::create(folder.join(LOCK))?;
     lock.lock()?;
     let events = File::options().create(true).append(true).open(folder.join(EVENTS))?;
@@ -122,9 +123,12 @@ fn write(
     writer.listen(inbox, waiting)
 }
 
+/// Its time is when room was looked for last.
+const IGNORED: &str = ".gitignore";
+
 /// Keeps Git away from the runs in this folder.
 fn ignore(runs: &Path) -> io::Result<()> {
-    let ignored = runs.join(".gitignore");
+    let ignored = runs.join(IGNORED);
     if ignored.exists() { Ok(()) } else { fs::write(ignored, "*\n") }
 }
 
@@ -264,7 +268,7 @@ impl Writer {
                     }
                     let _ = told.send(());
                     if let Some(runs) = self.folder.parent() {
-                        let _ = make_room(runs, MOST);
+                        let _ = if self.count > 0 { make_room(runs, MOST) } else { look_for_room(runs) };
                     }
                 }
             }
@@ -284,7 +288,12 @@ impl Writer {
                 tests.iter().for_each(|test| self.keep_source(&test.file));
             }
             Event::Began { carries_on, .. } => {
-                self.is_empty = false;
+                if std::mem::take(&mut self.is_empty)
+                    && let Some(runs) = self.folder.parent().map(Path::to_owned)
+                {
+                    // Not sooner: looking at all runs holds up the threads that read the test files.
+                    thread::spawn(move || look_for_room(&runs));
+                }
                 if *carries_on {
                     for file in std::mem::take(&mut self.sources) {
                         self.keep_source(&file);
@@ -342,6 +351,16 @@ impl Writer {
         self.size += bytes.len() as u64;
         Ok(Some(name))
     }
+}
+
+/// Makes room, unless someone did a moment ago: to look at every file of every run can take longer than a run of small tests.
+fn look_for_room(runs: &Path) -> io::Result<()> {
+    let looked = File::options().write(true).open(runs.join(IGNORED))?;
+    if looked.metadata()?.modified()?.elapsed().is_ok_and(|ago| ago < LOOKS_AGAIN) {
+        return Ok(());
+    }
+    looked.set_modified(SystemTime::now())?;
+    make_room(runs, MOST)
 }
 
 /// Removes the oldest runs until the rest takes no more than `most`. The last one stays.
@@ -531,6 +550,31 @@ mod tests {
         let (_, folder) = record(&root, &[r#"{"event":"finished","passed":true,"duration":1,"problem":null}"#]).await;
         assert!(!folder.exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn looks_for_room_once_in_a_while() {
+        let runs = project("looks").join(RUNS);
+        let names = ["0000000000001-a", "0000000000002-b"];
+        let keep = || {
+            for name in names {
+                fs::create_dir_all(runs.join(name)).unwrap();
+                File::create(runs.join(name).join(EVENTS)).unwrap().set_len(MOST / 2 + 1).unwrap();
+            }
+        };
+        let left = || names.map(|name| runs.join(name).exists());
+        keep();
+        ignore(&runs).unwrap();
+        look_for_room(&runs).unwrap();
+        assert_eq!(left(), [true; 2]);
+        let long_ago = SystemTime::now() - LOOKS_AGAIN;
+        File::options().write(true).open(runs.join(IGNORED)).unwrap().set_modified(long_ago).unwrap();
+        look_for_room(&runs).unwrap();
+        assert_eq!(left(), [false, true]);
+        keep();
+        look_for_room(&runs).unwrap();
+        assert_eq!(left(), [true; 2]);
+        fs::remove_dir_all(runs.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     #[test]

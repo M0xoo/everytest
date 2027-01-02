@@ -25,32 +25,22 @@ jobs:
       - name: every test
         working-directory: trial
         run: timeout -k 5 60 "$EVERYTEST" check --no-session --retries 0 > /tmp/page.txt || cat /tmp/page.txt
-      - name: the comparison's tests, a file at a time
+      - name: the comparison's tests
         working-directory: compat/playwright/conformance
         env:
           COMPARED_DEVICE: Desktop Safari
         run: |
           npm install --ignore-scripts --no-audit --no-fund --no-package-lock > /dev/null
           set +e
-          node server.mjs > /dev/null 2>&1 &
-          export SHARED_APP=1
-          ending=$((SECONDS + 720))
-          for file in aria cdp binary-bodies console-more devices files handles frames helpers heard-once input large-buffers launch names navigation network page-history pictures screenshot new-tabs request selectors serial service-worker session settings slow text time timeout-error undrawn unused-exports wait-event-load wait-url-fn windows without-scripts worker-options; do
-            [ $SECONDS -lt $ending ] || break
-            timeout -k 5 75 "$EVERYTEST" check --retries 0 --no-session --reporter list tests/$file.spec > /tmp/$file.txt 2>&1; code=$?
-            echo "=== $file: $code, $(tail -1 /tmp/$file.txt)"
-            echo "    $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(pgrep -fc 'everytest-webkit|WebKit') processes"
-            [ $code = 0 ] || sed 1,3d /tmp/$file.txt | cut -c1-300 | head -c 40000
-            sleep 1; ps -A -o pid,ppid,stat,etime,args | grep -iE "webkit|xvfb" | grep -v grep | cut -c1-110 | head -8
-            pkill -f everytest-webkit
-            echo "    then $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(pgrep -fc 'everytest-webkit|WebKit') processes"
-          done
-          kill %1
-      - name: what Playwright says
+          (while sleep 10; do echo "$SECONDS s: $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(pgrep -fc 'everytest-webkit|WebKit') processes"; done > /tmp/memory.txt) &
+          timeout -k 5 400 "$EVERYTEST" check --retries 0 --no-session --reporter list 2>&1 | cut -c1-900
+          kill %1; cat /tmp/memory.txt
+          sleep 1; echo "left: $(pgrep -fc 'everytest-webkit|WebKit')"
+      - name: a closer look
         if: ${{ !cancelled() }}
         working-directory: compat/playwright/conformance
         env:
           COMPARED_DEVICE: Desktop Safari
         run: |
-          npx playwright install --with-deps webkit > /dev/null 2>&1
-          timeout -k 5 300 npx playwright test --reporter list --retries 0 2>&1 | grep -E "^ +[✓✘-] |^ +[0-9]+ (passed|failed)|Error:|Expected|Received" | cut -c1-200
+          EVERYTEST_WEBKIT_TRACE=/tmp/trace.txt timeout -k 5 40 "$EVERYTEST" check --retries 0 --no-session --reporter list -g 'a context of its own is without' settings.spec || true
+          grep -vE "INJECTED|<l" /tmp/trace.txt | cut -c1-400 | tail -150

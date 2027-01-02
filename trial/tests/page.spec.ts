@@ -82,3 +82,37 @@ test.describe('without scripts', () => {
   test.use({ javaScriptEnabled: false });
   test('clicks nothing', async ({ page, at }) => { await page.goto(at); await page.locator('button').click(); await expect(page).toHaveTitle('one'); });
 });
+test('takes another size', async ({ page, at }) => {
+  await page.goto(at);
+  for (const [width, height] of [[300, 200], [1500, 900], [400, 1000]]) {
+    await page.setViewportSize({ width, height });
+    expect(await page.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height]);
+  }
+});
+test('gets a large answer', async ({ page, at }) => {
+  await page.route('**/large', (route) => route.fulfill({ body: 'x'.repeat(3_000_000) }));
+  await page.goto(at);
+  expect(await page.evaluate(async () => (await (await fetch('/large')).text()).length)).toBe(3_000_000);
+});
+test('drags', async ({ page }) => {
+  await page.setContent(`<p id=a draggable=true ondragstart="event.dataTransfer.setData('text/plain', 'it')">a</p><p id=b ondragover="event.preventDefault()" ondrop="this.textContent = event.dataTransfer.getData('text/plain')">b</p>`);
+  await page.locator('#a').dragTo(page.locator('#b'));
+  await expect(page.locator('#b')).toHaveText('it');
+});
+test.describe('with a finger', () => {
+  test.use({ hasTouch: true });
+  test('taps', async ({ page, at }) => {
+    await page.goto(at);
+    expect(await page.evaluate(() => ['ontouchstart' in window, navigator.maxTouchPoints])).toEqual([true, 1]);
+    await page.evaluate(() => { window.ontouchstart = () => void (document.body.dataset.touched = 'yes'); });
+    await page.locator('button').tap();
+    await expect(page).toHaveTitle('pressed');
+    await expect(page.locator('body')).toHaveAttribute('data-touched', 'yes');
+  });
+  test('taps what handles it', async ({ page }) => {
+    await page.setContent('<button onclick="this.textContent += 1">b</button>');
+    await page.evaluate(() => document.querySelector('button')!.addEventListener('touchend', (event) => { event.preventDefault(); (event.target as Element).textContent += 2; }));
+    await page.locator('button').tap();
+    await expect(page.locator('button')).toHaveText('b2');
+  });
+});

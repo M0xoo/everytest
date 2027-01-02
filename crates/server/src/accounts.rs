@@ -53,6 +53,8 @@ pub struct Accounts {
     pub ci: BTreeMap<String, Opened>,
     /// What tells pull requests of their runs, each with the one of `ci` whose jobs it is for.
     pub connections: BTreeMap<String, (String, Opened)>,
+    /// What writes to channels of chats.
+    pub chats: BTreeMap<String, Opened>,
     /// How others reach this server.
     pub address: Url,
     /// What `--on` calls it.

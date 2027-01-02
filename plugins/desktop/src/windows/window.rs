@@ -54,6 +54,7 @@ const LISTENS_WITHIN: Duration = Duration::from_secs(30);
 const NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 48.0;
 
+const LVM_GETNEXTITEM: u32 = 0x100C;
 const EM_GETSEL: u32 = 0x00B0;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_REPLACESEL: u32 = 0x00C2;
@@ -367,6 +368,14 @@ impl Window {
         const NOT_TOLD: usize = 0xFFFF_FFFF;
         let answer = self.is_kind("EDIT").then(|| self.ask(EM_GETSEL, 0, LPARAM(0))).flatten()? & NOT_TOLD;
         (answer != NOT_TOLD).then_some((answer & 0xFFFF, answer >> 16))
+    }
+
+    /// Which row of a list keys go to, counted from 0.
+    pub fn focused_row(self) -> Option<usize> {
+        const FROM_THE_START: usize = usize::MAX;
+        const HAS_FOCUS: LPARAM = LPARAM(1);
+        // Without any it answers -1.
+        self.ask(LVM_GETNEXTITEM, FROM_THE_START, HAS_FOCUS).filter(|row| row.cast_signed() as i32 >= 0)
     }
 
     pub fn select_all(self) -> bool {

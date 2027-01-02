@@ -34,7 +34,47 @@ const GETS_FOCUS_WITHIN: Duration = Duration::from_millis(200);
 /// A look that waits longer for its turn goes beside the others.
 const TURN_WITHIN_MS: u32 = 2_000;
 
+/// All calls of this only read what came with the look, or ask one element to do something.
+macro_rules! element {
+    ($call:expr) => {
+        // SAFETY: calls an object that lives as long as `self`, with values that it copies.
+        unsafe { $call }
+    };
+}
+
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
+    UIA_AriaRolePropertyId,
+    UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId,
+    UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId,
+    UIA_HelpTextPropertyId,
+    UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId,
+    UIA_NamePropertyId,
+    UIA_NativeWindowHandlePropertyId,
+    UIA_ValueValuePropertyId,
+    UIA_ValueIsReadOnlyPropertyId,
+    UIA_RangeValueValuePropertyId,
+    UIA_ToggleToggleStatePropertyId,
+    UIA_SelectionItemIsSelectedPropertyId,
+    UIA_ScrollHorizontallyScrollablePropertyId,
+    UIA_ScrollVerticallyScrollablePropertyId,
+    UIA_WindowIsModalPropertyId,
+    UIA_IsTextPatternAvailablePropertyId,
+];
+
+static BEFORE: LazyLock<Before> = LazyLock::new(|| {
+    let all = automation().unwrap();
+    let request = element!(all.all_but_focus.Clone()).unwrap();
+    for property in PROPERTIES_BEFORE { element!(request.AddProperty(*property)).unwrap() }
+    Before(request)
+});
+struct Before(IUIAutomationCacheRequest);
+unsafe impl Send for Before {}
+unsafe impl Sync for Before {}
+const PROPERTIES_BEFORE: &[UIA_PROPERTY_ID] = &[
     UIA_AriaRolePropertyId,
     UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId,
@@ -75,6 +115,9 @@ struct Automation {
     client: IUIAutomation,
     /// Asks for all there is to know of a window at once.
     everything: IUIAutomationCacheRequest,
+    /// The same without what has the focus: Windows Forms takes long to say that of each row of a list.
+    all_but_focus: IUIAutomationCacheRequest,
+    has_focus: IUIAutomationCondition,
 }
 
 // SAFETY: as above.
@@ -88,13 +131,18 @@ static AUTOMATION: LazyLock<windows::core::Result<Automation>> = LazyLock::new(|
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         // Whatever an element does would bring its window to the front first.
         client.cast::<IUIAutomation2>()?.SetAutoSetFocus(false)?;
-        let everything = client.CreateCacheRequest()?;
-        everything.SetTreeScope(TreeScope_Subtree)?;
-        everything.SetTreeFilter(&client.ControlViewCondition()?)?;
+        let is_told = client.ControlViewCondition()?;
+        let all_but_focus = client.CreateCacheRequest()?;
+        all_but_focus.SetTreeScope(TreeScope_Subtree)?;
+        all_but_focus.SetTreeFilter(&is_told)?;
         for property in PROPERTIES {
-            everything.AddProperty(*property)?;
+            all_but_focus.AddProperty(*property)?;
         }
-        Ok(Automation { client, everything })
+        let everything = all_but_focus.Clone()?;
+        everything.AddProperty(UIA_HasKeyboardFocusPropertyId)?;
+        let has_focus = client.CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &true.into())?;
+        let has_focus = client.CreateAndCondition(&is_told, &has_focus)?;
+        Ok(Automation { client, everything, all_but_focus, has_focus })
     }
 });
 
@@ -129,14 +177,6 @@ pub struct Known {
     pub is_selected: bool,
     pub has_text: bool,
     pub has_value: bool,
-}
-
-/// All calls of this only read what came with the look, or ask one element to do something.
-macro_rules! element {
-    ($call:expr) => {
-        // SAFETY: calls an object that lives as long as `self`, with values that it copies.
-        unsafe { $call }
-    };
 }
 
 /// Tells when an app begins with what a click does.
@@ -180,40 +220,28 @@ impl Drop for Turn {
     }
 }
 
+fn listed(elements: IUIAutomationElementArray) -> Vec<Node> {
+    let count = element!(elements.Length()).unwrap_or_default();
+    (0..count).filter_map(|at| element!(elements.GetElement(at)).ok().map(Node)).collect()
+}
+
 impl Node {
-    /// A window with all that is in it.
+    /// A window with all that is in it. One from Windows Forms does not say what has the focus.
     pub fn of(window: Window) -> Result<Option<Self>> {
-        let Automation { client, everything } = automation()?;
+        let Automation { client, everything, all_but_focus, .. } = automation()?;
+        let asked = if window.is_from_forms() { all_but_focus } else { everything };
         // A busy app would keep the others waiting.
         let _turn = window.answers().then(Turn::wait).flatten();
         // A window can go away at any time.
-        Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self))
+        Ok(element!(client.ElementFromHandleBuildCache(window.handle(), asked)).ok().map(Self))
     }
 
-    pub fn is(&self, other: &Self) -> bool {
-        automation().is_ok_and(|all| element!(all.client.CompareElements(&self.0, &other.0)).is_ok_and(|is| is.as_bool()))
+    pub fn of_before(window: Window) -> Result<Option<Self>> {
+        let _turn = window.answers().then(Turn::wait).flatten();
+        Ok(element!(automation()?.client.ElementFromHandleBuildCache(window.handle(), &BEFORE.0)).ok().map(Self))
     }
 
-    pub fn children(&self) -> Vec<Self> {
-        let Ok(children) = element!(self.0.GetCachedChildren()) else { return Vec::new() };
-        let count = element!(children.Length()).unwrap_or_default();
-        (0..count).filter_map(|child| element!(children.GetElement(child)).ok().map(Self)).collect()
-    }
-
-    /// Itself with all that is in it by now.
-    pub fn again(&self) -> Option<Self> {
-        let everything = &automation().ok()?.everything;
-        element!(self.0.BuildUpdatedCache(everything)).ok().map(Self)
-    }
-
-    fn property<T>(&self, property: UIA_PROPERTY_ID) -> Option<T>
-    where
-        T: for<'a> TryFrom<&'a VARIANT>,
-    {
-        T::try_from(&element!(self.0.GetCachedPropertyValue(property)).ok()?).ok()
-    }
-
-    pub fn know(&self) -> Known {
+    pub fn know_before(&self) -> Known {
         let is = |property| self.property::<bool>(property).unwrap_or_default();
         let text = |property| self.property::<BSTR>(property).map(|text| text.to_string()).unwrap_or_default();
         let has_value = is(UIA_IsValuePatternAvailablePropertyId);
@@ -245,6 +273,72 @@ impl Node {
             is_selected: is(UIA_SelectionItemIsSelectedPropertyId),
             has_text: is(UIA_IsTextPatternAvailablePropertyId),
             has_value,
+        }
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        automation().is_ok_and(|all| element!(all.client.CompareElements(&self.0, &other.0)).is_ok_and(|is| is.as_bool()))
+    }
+
+    pub fn children(&self) -> Vec<Self> {
+        element!(self.0.GetCachedChildren()).map(listed).unwrap_or_default()
+    }
+
+    /// Itself with all that is in it by now.
+    pub fn again(&self) -> Option<Self> {
+        let everything = &automation().ok()?.everything;
+        element!(self.0.BuildUpdatedCache(everything)).ok().map(Self)
+    }
+
+    fn property<T>(&self, property: UIA_PROPERTY_ID) -> Option<T>
+    where
+        T: for<'a> TryFrom<&'a VARIANT>,
+    {
+        T::try_from(&element!(self.0.GetCachedPropertyValue(property)).ok()?).ok()
+    }
+
+    /// What one of its patterns says, if it has that.
+    fn of_pattern<T>(&self, property: UIA_PROPERTY_ID) -> Option<T>
+    where
+        T: for<'a> TryFrom<&'a VARIANT>,
+    {
+        T::try_from(&element!(self.0.GetCachedPropertyValueEx(property, true)).ok()?).ok()
+    }
+
+    /// All in it, and itself, that say by now that they have the focus.
+    pub fn with_focus(&self) -> Vec<Self> {
+        let Ok(Automation { has_focus, .. }) = automation() else { return Vec::new() };
+        element!(self.0.FindAll(TreeScope_Subtree, has_focus)).map(listed).unwrap_or_default()
+    }
+
+    pub fn know(&self) -> Known {
+        let is = |property| self.property::<bool>(property).unwrap_or_default();
+        let text = |property| self.property::<BSTR>(property).map(|text| text.to_string()).unwrap_or_default();
+        let is_read_only = self.of_pattern::<bool>(UIA_ValueIsReadOnlyPropertyId);
+        let is_selected = self.of_pattern::<bool>(UIA_SelectionItemIsSelectedPropertyId);
+        Known {
+            kind: self.property::<i32>(UIA_ControlTypePropertyId).unwrap_or_default(),
+            name: text(UIA_NamePropertyId),
+            value: if is_read_only.is_some() { text(UIA_ValueValuePropertyId) } else { String::new() },
+            id: text(UIA_AutomationIdPropertyId),
+            class: text(UIA_ClassNamePropertyId),
+            aria: text(UIA_AriaRolePropertyId),
+            hint: text(UIA_HelpTextPropertyId),
+            area: element!(self.0.CachedBoundingRectangle()).map(|area| area_of(&area)).unwrap_or_default(),
+            window: element!(self.0.CachedNativeWindowHandle()).map(Window::from).unwrap_or_default(),
+            number: self.of_pattern(UIA_RangeValueValuePropertyId),
+            is_on: self.of_pattern::<i32>(UIA_ToggleToggleStatePropertyId).map(|state| state == ToggleState_On.0),
+            is_enabled: is(UIA_IsEnabledPropertyId),
+            is_offscreen: is(UIA_IsOffscreenPropertyId),
+            is_focused: is(UIA_HasKeyboardFocusPropertyId),
+            is_modal: is(UIA_WindowIsModalPropertyId),
+            is_password: is(UIA_IsPasswordPropertyId),
+            is_read_only: is_read_only.unwrap_or_default(),
+            is_scrollable: is(UIA_ScrollHorizontallyScrollablePropertyId) || is(UIA_ScrollVerticallyScrollablePropertyId),
+            is_selectable: is_selected.is_some(),
+            is_selected: is_selected.unwrap_or_default(),
+            has_text: is(UIA_IsTextPatternAvailablePropertyId),
+            has_value: is_read_only.is_some(),
         }
     }
 

@@ -24,12 +24,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: cargo build --release --locked -p everytest -p everytest-desktop --example table
+      - run: cargo build --release --locked -p everytest -p everytest-desktop --bins
       - run: ./build.ps1
         shell: pwsh
         working-directory: examples/desktop/windows
-      - timeout-minutes: 10
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
+        working-directory: compat/playwright/electron
+      - timeout-minutes: 15
+        working-directory: examples/desktop/windows
         run: |
-          table=target/release/examples/table.exe
-          "$table" 10 examples/desktop/windows/build/Workbench.exe Tools
-          "$table" 10 examples/desktop/windows/build/Workbench.exe Tools "Tool 2"
+          for spec in order notes workbench electron; do
+            rm -f "$TEMP/looks.txt"
+            ../../../target/release/everytest check --no-session --workers 1 --repeat-each 5 $spec.spec.ts || true
+            echo "== looks of $spec"; cat "$TEMP/looks.txt"
+          done

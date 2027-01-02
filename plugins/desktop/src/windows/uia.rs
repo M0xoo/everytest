@@ -223,7 +223,7 @@ impl Node {
 
     pub fn know(&self) -> Known {
         let is = |property| self.property::<bool>(property).unwrap_or_default();
-        let text = |property| self.property::<BSTR>(property).map(|text| text.to_string()).unwrap_or_default();
+        let text = |property| self.property::<BSTR>(property).map(|text| text.display().to_string()).unwrap_or_default();
         let is_read_only = self.of_pattern::<bool>(UIA_ValueIsReadOnlyPropertyId);
         let is_selected = self.of_pattern::<bool>(UIA_SelectionItemIsSelectedPropertyId);
         Known {
@@ -332,7 +332,7 @@ impl Node {
     /// Its value by now.
     pub fn current_value(&self) -> Option<String> {
         let this: IUIAutomationValuePattern = self.pattern(UIA_ValuePatternId)?;
-        element!(this.CurrentValue()).ok().map(|value| value.to_string())
+        element!(this.CurrentValue()).ok().map(|value| value.display().to_string())
     }
 
     pub fn set_number(&self, number: f64) -> bool {
@@ -411,7 +411,7 @@ impl Node {
 
     /// All that is written in it.
     pub fn text(&self) -> Option<String> {
-        element!(self.whole_text()?.GetText(LONGEST_TEXT)).ok().map(|text| text.to_string())
+        element!(self.whole_text()?.GetText(LONGEST_TEXT)).ok().map(|text| text.display().to_string())
     }
 
     pub fn select_all(&self) -> bool {
@@ -424,7 +424,7 @@ impl Node {
         let count = element!(ranges.Length()).ok()?;
         let texts =
             (0..count).filter_map(|at| element!(ranges.GetElement(at).and_then(|range| range.GetText(LONGEST_TEXT))).ok());
-        Some(texts.map(|text| text.to_string()).collect())
+        Some(texts.map(|text| text.display().to_string()).collect())
     }
 }
 

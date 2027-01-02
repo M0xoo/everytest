@@ -259,7 +259,7 @@ pub fn reason(error: &dyn std::error::Error) -> String {
 
 fn ends(certificate: &[u8]) -> Found {
     let certificate = x509_cert::Certificate::from_der(certificate).map_err(|error| format!("cannot be read: {error}"))?;
-    let end = certificate.tbs_certificate.validity.not_after.to_unix_duration().as_secs();
+    let end = certificate.tbs_certificate().validity().not_after.to_unix_duration().as_secs();
     let left = end.saturating_sub(now()) / DAY;
     let renew = "If the proxy in front gets it by itself, look at its log, and whether ports 80 and 443 lead to it. If it is \
                  your own, put a new one there and start the proxy again";

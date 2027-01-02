@@ -5,7 +5,7 @@ description: A desktop app that shows what a test does, step by step, and helps 
 
 ## Open it
 
-`EVERYTEST_STUDIO=1` installs Studio together with [EveryTest](/docs/getting-started/):
+`EVERYTEST_STUDIO=1` installs Studio together with [EveryTest](/docs/#install):
 
 ```sh
 curl -fsSL https://everytest.dev/install.sh | EVERYTEST_STUDIO=1 sh

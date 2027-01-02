@@ -16,7 +16,7 @@ use everytest_web::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::{
-    sync::watch,
+    sync::{Mutex as AsyncMutex, watch},
     time::{Instant, sleep, timeout_at},
 };
 
@@ -49,6 +49,8 @@ pub struct Page {
     is_opened: AtomicBool,
     /// The test ran a script of its own, which may have begun something.
     pub has_run_script: AtomicBool,
+    /// The frame that was loaded and when, until something looks at the page.
+    loaded: AsyncMutex<Option<(String, Instant)>>,
     /// When the last input began, and what tells that it is over.
     pub last_input: Mutex<Option<(Instant, watch::Receiver<()>)>>,
 }
@@ -119,6 +121,7 @@ impl Page {
             has_binding: AtomicBool::default(),
             is_opened: AtomicBool::default(),
             has_run_script: AtomicBool::default(),
+            loaded: AsyncMutex::default(),
             last_input: Mutex::default(),
         }
     }
@@ -266,6 +269,7 @@ impl Page {
         // Leaving first, so that nothing the page does on its way out survives.
         self.inject::<()>("leave", &(), deadline).await?;
         self.goto(&self.root(), "about:blank", None, LoadState::Load, deadline).await?;
+        self.start_up().await;
         let origins = {
             let state = self.tab.state.borrow();
             if state.closed || state.had_foreign_frames {
@@ -346,7 +350,7 @@ impl Page {
             None => true,
         };
         self.wait(deadline, || format!("{url} did not finish loading"), is_there).await?;
-        self.start_up(frame, until).await;
+        self.note_loaded(frame, until).await;
         Ok(())
     }
 
@@ -357,21 +361,32 @@ impl Page {
         let _ = self.wait(deadline, String::new, |state| !state.main().navigating).await;
     }
 
-    /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
-    async fn start_up(&self, frame: &str, until: LoadState) {
+    async fn note_loaded(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
-            let began = Instant::now();
-            // One that stays busy is taken as it is.
-            let idle = || self.inject_in::<()>(frame, "idle", RawValue::NULL, Instant::now() + START_UP_TIMEOUT);
-            let _ = idle().await;
-            // Often what brings it to life is asked for only once it has loaded.
-            let is_waiting = |state: &State| state.frames.get(frame).is_some_and(Frame::waits_for_scripts);
-            if is_waiting(&self.tab.state.borrow()) {
-                let _ = self.wait(Instant::now() + START_UP_TIMEOUT, String::new, |state| !is_waiting(state)).await;
-                let _ = idle().await;
-            }
-            phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
+            *self.loaded.lock().await = Some((frame.to_owned(), Instant::now()));
         }
+    }
+
+    /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
+    /// It had the time since then for that. Answers how long it took.
+    pub async fn start_up(&self) -> Duration {
+        let mut loaded = self.loaded.lock().await;
+        let Some((frame, since)) = loaded.take() else { return Duration::ZERO };
+        let began = Instant::now();
+        // One that stays busy is taken as it is.
+        let limit = |times: u32| since + START_UP_TIMEOUT * times;
+        let idle = |limit: Instant| self.inject_in::<()>(&frame, "idle", RawValue::NULL, limit);
+        if began < limit(1) {
+            let _ = idle(limit(1)).await;
+        }
+        // Often what brings it to life is asked for only once it has loaded.
+        let is_waiting = |state: &State| state.frames.get(&frame).is_some_and(Frame::waits_for_scripts);
+        if Instant::now() < limit(2) && is_waiting(&self.tab.state.borrow()) {
+            let _ = self.wait(limit(2), String::new, |state| !is_waiting(state)).await;
+            let _ = idle(limit(3)).await;
+        }
+        phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
+        began.elapsed()
     }
 
     pub async fn reload(&self, until: LoadState, deadline: Instant) -> Result<()> {
@@ -391,7 +406,7 @@ impl Page {
             |s| s.main().loader != before && s.main().reached(until),
         )
         .await?;
-        self.start_up(&self.root(), until).await;
+        self.note_loaded(&self.root(), until).await;
         Ok(())
     }
 

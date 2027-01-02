@@ -150,6 +150,9 @@ pub struct Options {
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
+    /// Whether to tell everything that happens without the pictures, and of steps that seem stuck.
+    #[serde(default)]
+    pub hints: bool,
     /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
     #[serde(default)]
     pub record: bool,

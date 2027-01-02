@@ -14,10 +14,11 @@ const store = createServer((request, response) => {
   if (request.url === '/waits') appendFileSync(seen, 'asked at ' + store.address().port + '\\n');
   request.headers.authorization === '${PASSWORD}' ? request.pipe(response) : response.writeHead(401).end();
 });
+const office = createServer((_, response) => response.end('the office'));
 const methods = {
-  hello: () => ({ name: 'store', version: '1.0.0', protocol: 1, kinds: [], options: [{ name: 'seen', description: 'A file' }], actions: [{ name: 'address', description: 'Where it is', kind: 'read' }] }),
-  open: async ({ params }) => { seen = params.options.seen; await new Promise((done) => store.listen(0, '127.0.0.1', done)); appendFileSync(seen, 'open\\n'); return 1; },
-  call: () => 'store://keeper:${PASSWORD}@127.0.0.1:' + store.address().port,
+  hello: () => ({ name: 'store', version: '1.0.0', protocol: 1, kinds: [], options: [{ name: 'seen', description: 'A file' }], actions: ['address', 'office'].map((name) => ({ name, description: name, kind: 'read' })) }),
+  open: async ({ params }) => { seen = params.options.seen; for (const server of [store, office]) await new Promise((done) => server.listen(0, '127.0.0.1', done)); appendFileSync(seen, 'open\\n'); return 1; },
+  call: ({ action }) => action === 'office' ? 'http://127.0.0.1:' + office.address().port : 'store://keeper:${PASSWORD}@127.0.0.1:' + store.address().port,
 };
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
@@ -35,6 +36,7 @@ test('reaches the services alone', async () => {
   const sent = 'chair'.repeat(1_000_000);
   const all = await Promise.all([1, 2, 3].map((one) => fetch(STORE, { method: 'POST', body: one + sent, headers: { authorization: WORD } }).then((answer) => answer.text())));
   expect(all.map((text) => text === text[0] + sent && text[0])).toEqual(['1', '2', '3']);
+  expect(await (await fetch(process.env.OFFICE)).text()).toBe('the office');
   console.log('the word is', WORD);
 
   const cache = connect(Number(CACHE), '127.0.0.1').setNoDelay();
@@ -107,7 +109,7 @@ for (const [name, { machine, setup, isOpen }] of Object.entries(PLACES)) {
   setup:${setup}
     - run: echo {store.port} > port.txt
       when: always
-  env: { STORE: "http://{store.host}:{store.port}/", WORD: "{store.password}", CACHE: "{cache.port}", CACHE_WORD: "{cache.password}", DECOY: "http://127.0.0.1:${port}/" }
+  env: { STORE: "http://{store.host}:{store.port}/", OFFICE: "{store.office}", WORD: "{store.password}", CACHE: "{cache.port}", CACHE_WORD: "{cache.password}", DECOY: "http://127.0.0.1:${port}/" }
 `,
     });
     Object.assign(project.env, { XDG_CACHE_HOME: machines.cache, XDG_CONFIG_HOME: project.at('config') });

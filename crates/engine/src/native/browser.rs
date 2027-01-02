@@ -40,7 +40,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, Typing, record, record_typing, spend, stop_here},
+    steps::{LastCall, Typing, Waiting, record, record_typing, spend, stop_here},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -1502,6 +1502,9 @@ impl Page {
         if let ("requestfinished" | "requestfailed", Some(request)) = (event, value.as_host::<network::Request>()) {
             glance::request(world, &request);
         }
+        if let ("request" | "requestfinished" | "requestfailed", Some(test)) = (event, world.test()) {
+            test.requested(event != "request");
+        }
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
@@ -1550,8 +1553,16 @@ impl Page {
         }
         params.insert("page".to_owned(), self.id.into());
         params.insert("timeout".to_owned(), world.time_left(timeout).into());
+        let waits = world.test().filter(|_| target.is_some() && world.console.wants_hints());
+        if let Some(test) = &waits {
+            let waiting = Waiting { page: Rc::clone(self), action: action.to_owned(), target: target.clone() };
+            *test.waiting.borrow_mut() = Some(waiting);
+        }
         let reply = self.context.request(world, action, params.into());
         let reply = if self.overlays.matter_to(action) { self.overlays.during(self, reply).await } else { reply.await };
+        if let Some(test) = &waits {
+            test.waiting.take();
+        }
         if let Some(test) = world.test() {
             let target = target.filter(|_| reply.is_err());
             *test.last_call.borrow_mut() = Some(LastCall { page: Rc::clone(self), target });

@@ -32,7 +32,8 @@ use windows::{
             },
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-                GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
+                GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW, ResumeThread, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
             },
         },
         UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::SW_SHOWNOACTIVATE},
@@ -75,6 +76,24 @@ fn has_browser(app: &Path) -> bool {
     // What looks for the browser is often a part of the program itself.
     let name: Vec<u8> = "EmbeddedBrowserWebView".encode_utf16().flat_map(u16::to_le_bytes).collect();
     fs::read(app).is_ok_and(|program| program.windows(name.len()).any(|part| part == name))
+}
+
+pub fn is_browser(process: u32) -> bool {
+    let mut path = [0_u16; 1024];
+    let mut length = 1024;
+    // SAFETY: no more is written than there is room for, and the new handle is ours to close.
+    let is_known = unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else { return false };
+        let process = OwnedHandle::from_raw_handle(process.0);
+        QueryFullProcessImageNameW(handle(&process), PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &raw mut length).is_ok()
+    };
+    is_known && String::from_utf16_lossy(&path[..length as usize]).ends_with("\\msedgewebview2.exe")
+}
+
+pub static FOLDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn browser_folder() -> io::Result<std::path::PathBuf> {
+    Ok(hidden::folder()?.join(FOLDER.load(std::sync::atomic::Ordering::Relaxed).to_string()))
 }
 
 /// The rights of a normal user, where this process has those of an administrator. For one, Windows starts the browser of an
@@ -172,6 +191,18 @@ impl Process {
         (code != STILL_ACTIVE.0.cast_unsigned() && self.ids().is_empty()).then_some(code)
     }
 
+    /// The code that it ended with itself. What it started may go on.
+    pub fn code(&self) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: the handle is open, and only the code is written.
+        unsafe { GetExitCodeProcess(handle(&self.process), &raw mut code) }.ok()?;
+        (code != STILL_ACTIVE.0.cast_unsigned()).then_some(code)
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.code().is_some() && self.ids().into_iter().all(is_browser)
+    }
+
     pub fn kill(&self) {
         // SAFETY: only ends processes that belong to the job.
         let _ = unsafe { TerminateJobObject(handle(&self.job), 1) };
@@ -199,7 +230,7 @@ pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 fn environment(start: &Start<'_>) -> Vec<u16> {
     let given = start.env.iter().map(|(name, value)| (OsString::from(name), OsString::from(value)));
     // Two copies of an app cannot share what their browser keeps, and that of the person is not for tests.
-    let browser = hidden::folder().ok().map(|folder| ("WEBVIEW2_USER_DATA_FOLDER".into(), folder.into()));
+    let browser = browser_folder().ok().map(|folder| ("WEBVIEW2_USER_DATA_FOLDER".into(), folder.into()));
     let all: BTreeMap<_, _> = browser
         .into_iter()
         .chain(env::vars_os())

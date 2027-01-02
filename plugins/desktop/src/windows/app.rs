@@ -109,6 +109,7 @@ impl App {
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
         }
+        trial(&format!("window after {} ms", (Instant::now() + STARTS_WITHIN - end).as_millis()));
         let process = Arc::clone(&app.process);
         blocking(move || {
             if let Ok(front) = front_of(&process) {
@@ -122,17 +123,29 @@ impl App {
     /// Asks it to close as a user would. One that asks back has nobody to answer.
     pub async fn stop(&self) {
         let began = Instant::now();
+        let is_quick = variant("quick") || variant("fresh");
         let windows = windows_of(&self.process);
         if windows.iter().all(|window| window.is_enabled()) {
             windows.iter().filter(|window| window.can_be_used()).for_each(|window| window.close());
             let gone = async {
-                while self.process.ended().is_none() && windows_of(&self.process).iter().all(|window| window.is_enabled()) {
+                let mut itself = false;
+                while self.process.ended().is_none()
+                    && !(is_quick && self.process.is_done())
+                    && windows_of(&self.process).iter().all(|window| window.is_enabled())
+                {
+                    if !itself && self.process.code().is_some() {
+                        itself = true;
+                        trial(&format!("itself gone after {} ms", began.elapsed().as_millis()));
+                    }
                     sleep(PAUSE).await;
                 }
             };
-            let _ = timeout(ENDS_WITHIN, gone).await;
+            let within = if variant("long") { Duration::from_secs(15) } else { ENDS_WITHIN };
+            let _ = timeout(within, gone).await;
         }
-        let left = self.process.ids().len();
+        let ids = self.process.ids();
+        let browsers = ids.iter().filter(|id| super::process::is_browser(**id)).count();
+        let left = format!("{} of them browsers {browsers}", ids.len());
         let asked = began.elapsed().as_millis();
         self.process.kill();
         let killed = Instant::now();
@@ -144,8 +157,12 @@ impl App {
             trial(&format!("gone after the kill {} ms, folder held {}", killed.elapsed().as_millis(), held()));
         });
         trial(&format!("stop asked {asked} ms, left {left}, folder held {}", held()));
-        if std::env::temp_dir().join("trial-wait").exists() {
+        if is_quick {
             let _ = spawn_blocking(move || gone.join()).await;
+            if held() || variant("fresh") {
+                trial("another folder");
+                super::process::FOLDER.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -839,8 +856,12 @@ impl Driver for App {
     }
 }
 
+fn variant(name: &str) -> bool {
+    std::env::temp_dir().join(format!("trial-{name}")).exists()
+}
+
 fn held() -> bool {
-    hidden::folder().is_ok_and(|folder| folder.join("EBWebView").join("lockfile").exists())
+    super::process::browser_folder().is_ok_and(|folder| folder.join("EBWebView").join("lockfile").exists())
 }
 
 fn trial(line: &str) {

@@ -1,0 +1,47 @@
+name: Front proof
+on: { push: { branches: [front-proof] } }
+permissions: { contents: read }
+concurrency: { group: front-proof, cancel-in-progress: true }
+env: { CARGO_INCREMENTAL: 0 }
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { save-if: false }
+      - run: |
+          cargo build --release --locked -p everytest -p everytest-desktop -p everytest-terminal
+          mkdir judge main; cp target/release/everytest target/release/everytest-desktop target/release/everytest-terminal judge/
+          cp target/release/everytest-desktop mend-desktop
+          git worktree add --detach "$RUNNER_TEMP/main" origin/main
+          cargo build --release --locked -p everytest-desktop --manifest-path "$RUNNER_TEMP/main/Cargo.toml" --target-dir target
+          cp target/release/everytest target/release/everytest-desktop main/; cp mend-desktop target/release/everytest-desktop
+          ! cmp -s main/everytest-desktop target/release/everytest-desktop
+      - run: cargo build --release --locked && ./bundle.sh
+        working-directory: examples/desktop/linux/board
+      - run: app/build.sh
+        working-directory: examples/desktop
+      - run: echo mine > "$RUNNER_TEMP/mine.txt" && open -a TextEdit "$RUNNER_TEMP/mine.txt" && sleep 3
+      - name: The new self-tests with main and with the mend, in turns
+        working-directory: selftest/desktop
+        run: |
+          for n in 1 2 3; do for build in main target/release; do
+            pkill -x board || true; pkill -x Workbench || true; pkill -x Notes || true; open -a TextEdit "$RUNNER_TEMP/mine.txt"; sleep 1
+            echo "== $n $build"
+            EVERYTEST_UNDER_TEST="$GITHUB_WORKSPACE/$build/everytest" ../../judge/everytest check --no-session --retries=0 --reporter=list -g 'behind again at once|scrolls smoothly' > /tmp/said.txt 2>&1 || true
+            grep -E 'ms in front|passed|failed|✗|✓|Expected|Received' /tmp/said.txt | grep -v 'SEEN {' | cut -c1-400 || true
+          done; done
+      - name: The examples
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop
+        run: ../../target/release/everytest check && cd linux/board && ../../../../target/release/everytest check --repeat-each=3
+      - name: All self-tests
+        if: ${{ !cancelled() }}
+        working-directory: selftest/desktop
+        env: { EVERYTEST_UNDER_TEST: '${{ github.workspace }}/target/release/everytest' }
+        run: |
+          pkill -x board || true; pkill -x Workbench || true; pkill -x Notes || true; open -a TextEdit "$RUNNER_TEMP/mine.txt"; sleep 1
+          ../../judge/everytest check --no-session

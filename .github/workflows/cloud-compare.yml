@@ -230,6 +230,31 @@ jobs:
             grep '✓' out.txt | grep -oE '[0-9.]+m?s$' | sort -n | awk '{a[NR]=$1} END {print "TEST", a[int((NR+1)/2)], a[NR]}'
             [ ! -f load.json ] || echo "LOAD $(cat load.json)"
           done
+  # Playwright with as many at once, on the machine of GitHub.
+  wide-playwright:
+    if: startsWith(github.event.head_commit.message, 'Side')
+    name: wide playwright
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: cloud/compare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: |
+          nproc
+          for workers in 4 8 8 4 4 8; do
+            begin=$(date +%s%3N)
+            npx playwright test -c long.config.ts --fully-parallel --workers "$workers" > out.txt || { tail -40 out.txt; exit 1; }
+            echo "WIDE $workers $(($(date +%s%3N) - begin)) $(tail -1 out.txt)"
+          done
   long-two:
     if: startsWith(github.event.head_commit.message, 'Long')
     needs: long-one

@@ -73,4 +73,4 @@ everytest plugin new report tools/our-report.mjs
 
 [Write a report](/docs/write-a-report/) has all of it.
 
-> Tests that still run in Node leave out their annotations and ids.
+> Tests that still run in Node leave out their attachments.

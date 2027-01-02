@@ -165,6 +165,11 @@ pub fn label(said: impl Into<String>, font: TextStyle, color: Color) -> El {
     text(said.clone()).font(font).color(color).max_lines(1).truncate().help_when_truncated(said)
 }
 
+/// The keys of a Mac in `said`, as the keyboard of this computer names them.
+pub fn shortcut(said: &str) -> String {
+    if cfg!(target_os = "macos") { said.into() } else { said.replace('⇧', "Shift+").replace('⌘', "Ctrl+") }
+}
+
 /// A press that also has a name for those who do not see it.
 pub fn press(key: impl Into<String>, name: impl Into<String>, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     el().key(key.into()).role("button").label(name.into()).focusable(true).keyboard_focus_only().on_press(on)
@@ -178,7 +183,8 @@ pub fn icon_button(
     is_on: bool,
     on: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let button = press(key, name, on).help(name).size(28.0, 28.0).shrink().center().radius(6.0).hover_fill(paint.up);
+    let name = shortcut(name);
+    let button = press(key, &*name, on).help(&*name).size(28.0, 28.0).shrink().center().radius(6.0).hover_fill(paint.up);
     let button = if is_on { button.fill(paint.up) } else { button };
     button.child(icon(shows, if is_on { paint.ink } else { paint.soft }))
 }
@@ -201,7 +207,7 @@ pub fn button(
     }
     inside = inside.child(label(name, TextStyle::new(12.5, 500.0), ink).max_w(200.0));
     if !hint.is_empty() {
-        inside = inside.child(label(hint, SMALL, ink.alpha(0.65)));
+        inside = inside.child(label(shortcut(hint), SMALL, ink.alpha(0.65)));
     }
     button.child(inside)
 }

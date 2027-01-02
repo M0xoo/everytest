@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, RecvError, Sender, channel},
     },
-    thread,
+    thread::{self, Thread},
     time::Duration,
 };
 
@@ -30,6 +30,9 @@ const MOST_WAITING: usize = 64 << 20;
 const ARRIVAL: &str = "arriving-";
 /// Nothing takes this long to arrive.
 const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long what happens is collected before it is written. To wake the thread for each step would take the tests longer
+/// than the step is worth.
+const COLLECTS: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2 });
 
 enum Note {
     Happened(Box<Event>),
@@ -40,6 +43,7 @@ enum Note {
 /// A run that is being kept. A thread of its own writes it.
 pub struct Record {
     notes: Sender<Note>,
+    writer: Thread,
     /// What the pictures take that are not written yet.
     waiting: Arc<AtomicUsize>,
 }
@@ -51,11 +55,11 @@ impl Record {
         let (notes, inbox) = channel();
         let waiting = Arc::new(AtomicUsize::new(0));
         let written = Arc::clone(&waiting);
-        thread::spawn(move || {
+        let writer = thread::spawn(move || {
             // Nobody is told when the disk is full, or the project cannot be written to: the tests matter more.
             let _ = write(&root, &run, &inbox, &written, begun);
         });
-        Self { notes, waiting }
+        Self { notes, writer: writer.thread().clone(), waiting }
     }
 
     pub fn add(&self, event: Event) {
@@ -71,6 +75,7 @@ impl Record {
     pub fn settle(&self) -> oneshot::Receiver<()> {
         let (told, settled) = oneshot::channel();
         let _ = self.notes.send(Note::Settle(told));
+        self.writer.unpark();
         settled
     }
 }
@@ -222,18 +227,24 @@ struct Writer {
 
 impl Writer {
     fn listen(&mut self, inbox: &Receiver<Note>, waiting: &AtomicUsize) -> io::Result<()> {
+        let mut is_busy = false;
         loop {
             let note = match inbox.try_recv() {
                 Ok(note) => note,
                 Err(_) => {
                     // A run that is stopped can still be read up to here.
                     self.events.flush()?;
+                    if std::mem::take(&mut is_busy) {
+                        thread::park_timeout(COLLECTS);
+                        continue;
+                    }
                     match inbox.recv() {
                         Ok(note) => note,
                         Err(RecvError) => return Ok(()),
                     }
                 }
             };
+            is_busy = true;
             match note {
                 Note::Happened(event) => {
                     let size = size_in_memory(&event);
@@ -369,7 +380,7 @@ fn size_of(folder: &Path) -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::env::temp_dir;
+    use std::{env::temp_dir, time::Instant};
 
     use super::*;
 
@@ -414,6 +425,33 @@ mod tests {
         record.add(event(&BEGAN.replace("false", "true")));
         let _ = record.settle().await;
         assert_eq!(fs::read_to_string(folder.join(SOURCES).join("tests/a.spec.ts.txt")).unwrap(), "test('b')");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn writes_soon_what_happens_and_at_once_when_the_run_ends() {
+        let root = project("soon");
+        let (record, folder) = record(&root, &[BEGAN]).await;
+        let lines = || fs::read_to_string(folder.join(EVENTS)).unwrap().lines().count();
+        for count in 3..6 {
+            record.add(event(BEGAN));
+            let end = Instant::now() + Duration::from_secs(10);
+            while lines() < count {
+                assert!(Instant::now() < end, "{} of {count} lines are written", lines());
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        let mut waits = Vec::new();
+        for _ in 0..21 {
+            // By then it collects.
+            tokio::time::sleep(COLLECTS / 4).await;
+            record.add(event(BEGAN));
+            let began = Instant::now();
+            let _ = record.settle().await;
+            waits.push(began.elapsed());
+        }
+        waits.sort();
+        assert!(waits[10] < COLLECTS / 2, "{waits:?}");
         fs::remove_dir_all(root).unwrap();
     }
 

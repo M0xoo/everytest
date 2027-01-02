@@ -554,7 +554,7 @@ class TestRun {
   #describe(errors, status) {
     return {
       status, expected: this.running.expected, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
-      steps: this.running.steps, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
+      steps: this.running.steps, annotations: this.running.annotations, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
     };
   }
 

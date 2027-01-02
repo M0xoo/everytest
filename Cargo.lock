@@ -1404,9 +1404,11 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "tar",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -1451,6 +1453,7 @@ dependencies = [
  "libc",
  "regress",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",

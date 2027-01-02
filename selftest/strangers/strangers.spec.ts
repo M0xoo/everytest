@@ -2,7 +2,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { expect, freePort, Project, test as base } from '../project';
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -17,8 +17,8 @@ class Shop extends Project {
     const programs: Record<string, { sha256: string }> = {};
     for (const given of names) {
       const program = join(__dirname, 'programs', given);
-      const name = given.replace(/\.go$/, '');
-      if (name === given) cpSync(program, this.at(`tools/${name}`));
+      const name = basename(given).replace(/\.go$/, '');
+      if (!given.endsWith('.go')) cpSync(program, this.at(`tools/${name}`));
       else execFileSync('go', ['build', '-o', this.at(`tools/${name}`), program], { env: { ...process.env, GOTOOLCHAIN: 'local', GO111MODULE: 'off' } });
       programs[`./tools/${name}`] = { sha256: sha256(readFileSync(this.at(`tools/${name}`))) };
     }
@@ -203,6 +203,48 @@ sign-in:
   } finally {
     while (shop.running.length) await shop.end();
     rmSync(rack, { recursive: true, force: true });
+  }
+});
+
+test('another way leads to the machine of a server', async ({ shop, request }) => {
+  test.setTimeout(120_000);
+  shop.take('sign-in.rb', 'way.py', '../../server/machines.mjs');
+  cpSync(join(dirname(process.env.EVERYTEST_UNDER_TEST!), 'everytest-storage'), shop.at('bin/everytest-storage'));
+  const keys = { SIGN_IN_KEY: 'key-of-the-page' };
+  const [port, page] = [await freePort(), await freePort()];
+  const address = `http://127.0.0.1:${port}`;
+  const machines = mkdtempSync('/tmp/em-');
+  shop.write({
+    'server.yml': `listen: 127.0.0.1:${port}
+storage: { plugin: storage, file: everytest.db }
+machines: { plugin: ./tools/machines.mjs, place: ${machines} }
+sign-in:
+  acme: { plugin: ./tools/sign-in.rb, title: Acme, page: "http://127.0.0.1:${page}/?as=ada", key: { secret: SIGN_IN_KEY } }
+`,
+    'project/a.spec.ts': "import { expect, test } from 'everytest';\ntest('is there', () => { console.log(`home ${process.env.HOME}`); });\ntest('fails', () => { expect(1 + 1).toBe(3); });\n",
+    'project/everytest.config.ts': 'export default {};\n',
+    'project/machines.yml': 'everytest:\n  machines: server\n  connection: { plugin: ./tools/way.py }\n',
+    'project/everytest.lock': shop.read('everytest.lock'),
+  });
+  cpSync(shop.at('tools/way.py'), shop.at('project/tools/way.py'));
+  try {
+    await shop.start(['node', join(__dirname, '../server/door.mjs'), machines], /(listening)/);
+    shop.running.push(spawn('ruby', [join(__dirname, 'programs/sign-in-page.rb'), `${page}`], { env: { ...process.env, ...keys }, stdio: 'ignore' }));
+    await shop.start([shop.everytest, 'server'], /listening on (http:\S+)/, keys);
+    const { ask, account } = await enter(shop, request, address);
+    const { key } = await ask('POST', `/accounts/${account}/keys`, { project: 'shop', name: 'here' });
+    const env = { EVERYTEST_SERVER: address, EVERYTEST_KEY: key, STRAIGHT_TRACE: '1' };
+    const { said, exitCode } = await shop.run(['sh', '-c', 'cd project && exec "$0" check --on everytest --no-session', shop.everytest], env);
+    expect(exitCode, said).toBe(1);
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toMatch(/home (\/private)?\/tmp\/em-/);
+    // What it says itself: nothing else could have gone there.
+    expect(said).toMatch(/straight: session 1 of run \S+ connected to 127\.0\.0\.1:/);
+    expect(said).not.toContain(key);
+  } finally {
+    while (shop.running.length) await shop.end();
+    for (const name of readdirSync(machines)) if (name.endsWith('.home')) rmSync(readFileSync(join(machines, name), 'utf8'), { recursive: true, force: true });
+    rmSync(machines, { recursive: true, force: true });
   }
 });
 
@@ -491,4 +533,42 @@ test('prints the total', async ({ terminal }) => {
   expect(refused.exitCode, refused.stdout + refused.stderr).toBe(1);
   expect(refused.stdout).toContain('Only files of tests may change');
   expect(shop.read('receipt.py')).toContain('Totl');
+});
+
+test('Studio has a page of a stranger, and a button next to a failed test', async ({ shop }) => {
+  shop.take('quarantine.rb');
+  shop.write({ 'everytest.config.ts': "export default { studio: [{ plugin: './tools/quarantine.rb', file: 'aside.txt' }] };\n" });
+  const env = Object.fromEntries(Object.entries({ ...process.env, ...shop.env, USER: 'ada' }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
+  // As Studio talks to its plugins.
+  const pages = spawn(shop.everytest, ['pages'], { cwd: shop.directory, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  shop.running.push(pages);
+  let said = '';
+  pages.stdout.on('data', (data) => (said += data));
+  const next = async () => {
+    await expect.poll(() => said, { timeout: 20_000 }).toContain('\n');
+    const [line] = said.split('\n', 1);
+    said = said.slice(line.length + 1);
+    return JSON.parse(line);
+  };
+  expect(await next()).toEqual({ plugins: ['./tools/quarantine.rb'] });
+  let id = 0;
+  const ask = async (action: string, params?: object) => {
+    pages.stdin.write(`${JSON.stringify({ id: ++id, plugin: 0, action, params })}\n`);
+    const { id: of, result, error } = await next();
+    expect(of).toBe(id);
+    return error ?? result;
+  };
+  const about = { test: { file: 'checkout.spec.ts', line: 4, titles: ['places an order'], status: 'failed', error: 'no element matches' } };
+  const name = 'checkout.spec.ts › places an order';
+  expect(await ask('start')).toEqual({ pages: { pages: [{ id: 'quarantine', name: 'Quarantine' }] } });
+  expect((await ask('about', about)).blocks).toContainEqual({ block: 'action', id: 'aside', name: 'Put it aside' });
+  const press = { action: 'aside', press: 'p1', about };
+  expect(await ask('act', press)).toEqual({ said: `${name} is put aside` });
+  expect(await ask('act', press)).toEqual({ said: `${name} is put aside` });
+  expect(shop.read('aside.txt').split('\n').slice(1)).toEqual([`${name}\tfailed: no element matches\tada`, '']);
+  const { blocks } = await ask('page', { page: 'quarantine' });
+  expect(blocks).toContainEqual(expect.objectContaining({ block: 'list', rows: [expect.objectContaining({ text: name, more: 'by ada: failed: no element matches' })] }));
+  expect((await ask('about', about)).blocks).toContainEqual({ block: 'action', id: 'back', name: 'Take it back' });
+  expect(await ask('act', { action: 'back', press: 'p2', about })).toEqual({ said: `${name} is taken back` });
+  expect(shop.read('aside.txt')).not.toContain(name);
 });

@@ -77,7 +77,14 @@ enum Command {
         all: bool,
     },
     /// Show the last run on another machine, and go on with it if it is not over
-    Attach,
+    Attach {
+        /// Where a run is that another computer began, as `check --on` takes it
+        #[arg(long, value_name = "NAME", requires = "run")]
+        on: Option<String>,
+        /// The address of that run, which `everytest machine NAME` shows
+        #[arg(value_name = "RUN", requires = "on")]
+        run: Option<String>,
+    },
     /// See whether tests can run on another machine: how fast it answers, its versions, free disk and who uses it now
     Machine {
         /// What `--on` takes: a name in `machines.yml`, or an address such as `ssh://build-box`
@@ -148,6 +155,9 @@ enum Command {
     /// Tells a server about a run for another computer; what it needs comes over stdin
     #[command(hide = true)]
     Tell,
+    /// Carries the files of a project between its server and this machine; what it needs comes over stdin
+    #[command(hide = true)]
+    Pack,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -671,7 +681,10 @@ async fn act(command: Command, again: Again) -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(error) => Err(error),
         },
-        Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
+        Command::Attach { on: Some(on), run: Some(run) } => {
+            until_agreed(|| async { shown_afar(remote::join(&on, &run, &directory, &|output| output.print()).await).await }).await
+        }
+        Command::Attach { .. } => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
         Command::Machine { on } => until_agreed(|| remote::look(&on, &directory)).await,
         Command::Show { address } => server::show(None, &address, false).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory).await,
@@ -738,6 +751,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
+        Command::Pack => server::carry().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::Untyped { file } => untyped(&file).map(|()| true),
         Command::ForCypress { output, files } => {
@@ -1086,6 +1100,7 @@ async fn run_until(
     stopped: impl Future<Output = ()>,
 ) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
+    engine.write_before_the_end();
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let print = async {
         while let Some(output) = output.recv().await {
@@ -1219,8 +1234,7 @@ async fn studio(directory: &Path) -> Result<bool> {
     });
     let Some(program) = program else {
         return Err(Error::Setup(
-            "--ui opens Studio, and there is no everytest-studio on the path. https://everytest.dev/docs/studio/ says how to build it"
-                .into(),
+            "--ui opens Studio, and Studio is not installed. https://everytest.dev/docs/studio/ says how to install it".into(),
         ));
     };
     if env::args_os().skip(2).any(|word| word != "--ui") {
@@ -1334,6 +1348,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         env: text_environment(),
         ground: Default::default(),
         has_servers_afar: false,
+        is_alone: false,
         only_set_up: false,
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),

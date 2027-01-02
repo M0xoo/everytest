@@ -139,7 +139,7 @@ impl Place<'_> {
     }
 
     async fn drop_all(&self) -> Answer<()> {
-        self.ask::<Value>(DROP, &Drop { prefix: self.prefix.clone() }).await.map(|_| ())
+        self.ask::<Value>(DROP, &Drop { prefix: self.prefix.clone(), for_good: false }).await.map(|_| ())
     }
 
     /// Writes what has to be there after a new start.
@@ -270,7 +270,7 @@ impl Place<'_> {
         if self.fetch("run/old").await?.is_some() {
             return Err("a file whose `expires` is in the past is still there".into());
         }
-        self.ask::<Value>(DROP, &Drop { prefix: format!("{}run/", self.prefix) }).await?;
+        self.ask::<Value>(DROP, &Drop { prefix: format!("{}run/", self.prefix), for_good: false }).await?;
         if self.fetch("run/1.png").await?.is_some() || self.fetch("run/../2").await?.is_some() {
             return Err("a file is still there after `drop`".into());
         }

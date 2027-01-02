@@ -1,5 +1,5 @@
 // Maestro's commands, on top of the fixtures for phones and for the web.
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, request, test } from "everytest";
 
@@ -453,10 +453,10 @@ class Flow {
           tries++;
         }
       }
-      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
       if (this.platform === "web") await this.swipe({ direction: towards, waitToSettleTimeoutMs });
       else await this.app.drag({ from: CENTER, to: EDGES[towards], duration: duration + this.longer });
       await this.settle({ waitToSettleTimeoutMs });
+      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
     }
   }
 
@@ -578,8 +578,17 @@ class Flow {
     if (notVisible !== undefined) await this.expectGone(notVisible, Number(timeout));
   }
 
+  /** By the picture, as not all that moves is an element. */
   async waitForAnimationToEnd({ timeout = 15_000 }) {
-    await this.app.waitUntilStill({ limit: Number(timeout) });
+    const end = Date.now() + Number(timeout);
+    const path = test.info().outputPath("before.png");
+    do {
+      await this.app.screenshot({ path });
+      // Two pictures can be quicker than what moves.
+      await pause(100);
+      if ((await this.app.likeness({ path })) >= 99.995) break;
+    } while (Date.now() < end);
+    rmSync(path);
   }
 
   /** What a picture is of: an element, or all there is to see. */

@@ -63,7 +63,7 @@ fn job_key(id: &str) -> String {
     format!("job/{id}")
 }
 
-fn is_repository(name: &str) -> bool {
+pub fn is_repository(name: &str) -> bool {
     let is_part = |part: &str| {
         let is_known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         !part.is_empty() && !matches!(part, "." | "..") && part.chars().all(is_known)
@@ -94,7 +94,7 @@ impl Accounts {
             (Some(way), ways) if ways.contains(&way.as_str()) => way,
             (None, [only]) => (*only).to_owned(),
             (_, []) => return Err(Refused::invalid("this server has no `ci` in its server.yml, so it needs a key")),
-            (_, ways) => return Err(Refused::invalid(format!("say where the repository is: {}", ways.join(", ")))),
+            (_, ways) => return Err(Refused::invalid(format!("say where the repository is with --at: {}", ways.join(", ")))),
         };
         if !is_repository(&name) {
             return Err(Refused::invalid(format!("{name:?} is no repository, such as acme/shop")));
@@ -118,22 +118,21 @@ impl Accounts {
         }
     }
 
-    /// Takes that back, wherever a repository of this name is. Its jobs stop at once.
-    pub async fn disallow(&self, me: &str, account: &str, name: &str) -> Result<(), Refused> {
+    /// Takes that back, wherever a repository of this name is, and answers at which services. Its jobs stop at once.
+    pub async fn disallow(&self, me: &str, account: &str, name: &str) -> Result<Vec<String>, Refused> {
         loop {
             self.enter(me, account, Role::Owner).await?;
-            let mut changes = Vec::new();
-            for way in self.ci.keys() {
-                let key = repository_key(account, way, name);
-                if let Some(allowed) = self.store.read::<Allowed>(key.clone()).await? {
-                    changes.push(removed(key, allowed.version));
-                }
-            }
+            // Also at a service that server.yml does not have any more, as it may come back.
+            let all = self.store.list::<Allowed>(&format!("repository/{account}/")).await?;
+            let those: Vec<_> = all.into_iter().filter(|(_, allowed)| allowed.value.name.eq_ignore_ascii_case(name)).collect();
+            let ways = those.iter().map(|(key, _)| key.split(':').next().unwrap_or_default().to_owned()).collect();
+            let changes: Vec<_> =
+                those.into_iter().map(|(key, allowed)| removed(format!("repository/{account}/{key}"), allowed.version)).collect();
             if changes.is_empty() {
                 return Err(Refused::not_found(format!("{account} does not allow {name}")));
             }
             if self.store.write(changes).await? {
-                return Ok(());
+                return Ok(ways);
             }
         }
     }
@@ -158,7 +157,8 @@ impl Accounts {
         loop {
             // The same answer if there is no such account, as anybody with a repository can ask.
             let allowed = self.store.read::<Allowed>(key.clone()).await?.ok_or_else(|| {
-                let how = format!("An owner can change that: everytest cloud allow {repository} --to {account}");
+                let at = if self.ci.len() > 1 { format!(" --at {way}") } else { String::new() };
+                let how = format!("An owner can change that: everytest cloud allow {repository} --to {account}{at}");
                 Refused::forbidden(format!("{account} does not allow the repository {repository}. {how}"))
             })?;
             if allowed.value.id.as_ref().is_some_and(|known| *known != id) {
@@ -166,7 +166,9 @@ impl Accounts {
                 return Err(Refused::forbidden(problem));
             }
             if !self.has_project(account, project).await? {
-                return Err(Refused::not_found(format!("there is no project {project} in {account}")));
+                return Err(Refused::not_found(format!(
+                    "there is no project {project} in {account}. The page `Projects and keys` of the server makes one"
+                )));
             }
             let secret = format!("{JOB}{}", random()?);
             let ends = now() + GOOD_FOR;
@@ -192,7 +194,11 @@ impl Accounts {
         for (way, opened) in &self.ci {
             match opened.ask(CHECK, check).await {
                 Ok(job) => return Ok((way.clone(), job)),
-                Err(error) if error.code == ErrorCode::Invalid => reasons.push(error.message),
+                Err(error) if error.code == ErrorCode::Invalid => {
+                    if !reasons.contains(&error.message) {
+                        reasons.push(error.message);
+                    }
+                }
                 Err(error) => return Err(error.into()),
             }
         }
@@ -212,6 +218,7 @@ impl Accounts {
             name: allowed.name,
             account: running.account.clone(),
             project: running.project.clone(),
+            reads: false,
             ends: milliseconds(running.ends),
             job: Some(running),
         })

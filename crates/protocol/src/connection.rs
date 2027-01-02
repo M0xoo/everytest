@@ -8,6 +8,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 /// What a connection has among the `kinds` of its manifest.
 pub const KIND: &str = "connection";
+/// What it has there, too, if the machine is started for one run and ends with it.
+pub const SANDBOX: &str = "sandbox";
+/// And this, if what is in a sandbox is there the next time, and a test may wait in it after `close`.
+pub const STAYS: &str = "stays";
+/// The variable by which a sandbox tells EveryTest in it which of several places on one computer it is.
+pub const PLACE: &str = "EVERYTEST_PLACE";
 
 pub const START: &str = "start";
 /// Answered once it can take more.
@@ -20,7 +26,7 @@ pub const SAID: &str = "said";
 /// Carries [`Ended`], after all data.
 pub const ENDED: &str = "ended";
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Target {
     /// Where the file is that names the plugin, such as `machines.yml`.
@@ -33,6 +39,10 @@ pub struct Target {
 pub struct Start {
     /// A line for the shell of that machine.
     pub command: String,
+    /// For a sandbox on the computer where EveryTest runs: the same as a program of this computer and its arguments, for
+    /// those that can start it as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub here: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

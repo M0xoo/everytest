@@ -22,13 +22,23 @@ pub struct Options {
     pub from: Option<String>,
 }
 
-const NAMES: [&str; 8] = ["processors", "memory", "disk", "processes", "minutes", "network", "may-leave", "from"];
+/// All of them, for people.
+pub const ALL: [(&str, &str); 8] = [
+    ("processors", "How many, 2 if nobody says"),
+    ("memory", "In MB, 2048 if nobody says"),
+    ("disk", "In MB, for what the machine writes, 16384 if nobody says"),
+    ("processes", "How many programs and threads at once, 4096 if nobody says"),
+    ("minutes", "How long it may run, 60 if nobody says"),
+    ("network", "`off`, or a list of the only hosts it may reach"),
+    ("may-leave", "How many MB it may send, 1024 if nobody says"),
+    ("from", "The name of a machine that was kept"),
+];
 
 impl Options {
     /// Refuses what it does not know: a limit that nobody holds is worse than none.
     pub fn read(options: &Map<String, Value>) -> Result<Self, String> {
-        if let Some(name) = options.keys().find(|name| !NAMES.contains(&name.as_str())) {
-            return Err(format!("this sandbox has no option `{name}`; it has {}", NAMES.join(", ")));
+        if let Some(name) = options.keys().find(|name| ALL.iter().all(|(known, _)| known != name)) {
+            return Err(format!("this sandbox has no option `{name}`; it has {}", ALL.map(|(name, _)| name).join(", ")));
         }
         let number = |name: &str, least: u64, most: u64| match options.get(name) {
             None => Ok(None),

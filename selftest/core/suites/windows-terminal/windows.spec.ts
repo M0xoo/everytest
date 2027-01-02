@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import { test, expect } from 'everytest';
 
+// PowerShell alone takes up to 8.5 s to its first prompt on a busy machine.
+const STARTS = 30_000;
+
 test('cmd', async ({ terminal }) => {
   await terminal.run('set /p name=Name? & call echo Hello %name%');
   await expect(terminal.getByText('Name?')).toBeVisible();
@@ -11,7 +14,7 @@ test('cmd', async ({ terminal }) => {
 
 test('powershell', async ({ terminal }) => {
   await terminal.run(['powershell', '-NoProfile', '-NoLogo'], { columns: 100, rows: 20 });
-  await expect(terminal.getByText(/^PS .*>/)).toBeVisible();
+  await expect(terminal.getByText(/^PS .*>/)).toBeVisible({ timeout: STARTS });
   await terminal.submit('Write-Host -ForegroundColor Green "ready 日本 😀"');
   await expect(terminal.getByText(/^ready/)).toHaveStyle({ color: 'bright green' });
   await terminal.resize({ columns: 60 });
@@ -58,7 +61,7 @@ test.describe('evidence', () => {
 
 test('typed ahead of the prompt', async ({ terminal }) => {
   await terminal.run(['powershell', '-NoProfile', '-NoLogo']);
-  await expect(terminal.getByText(/^PS .*>/)).toBeVisible();
+  await expect(terminal.getByText(/^PS .*>/)).toBeVisible({ timeout: STARTS });
   await terminal.submit('Start-Sleep 2');
   await terminal.submit('exit 4');
   await expect(terminal).toHaveExitCode(4);

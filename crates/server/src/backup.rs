@@ -5,10 +5,11 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, VERSION};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
@@ -16,6 +17,7 @@ use crate::{
     accounts::now,
     config::{self, Config},
     limits::day,
+    setup::named,
     store::{Store, changed, new},
 };
 
@@ -30,22 +32,21 @@ const BEFORE_UPDATE: &str = "before-update";
 #[derive(Serialize, Deserialize)]
 struct Written {
     format: u32,
-    /// The version of EveryTest.
+    /// The version of EveryTest. Each preview has its own.
     by: String,
 }
 
 impl Written {
     fn here() -> Self {
-        Self { format: FORMAT, by: env!("CARGO_PKG_VERSION").into() }
+        Self { format: FORMAT, by: VERSION.into() }
     }
 
     fn is_known(&self) -> Result<()> {
         if self.format <= FORMAT {
             return Ok(());
         }
-        let here = env!("CARGO_PKG_VERSION");
         let how = "Install that version or a newer one, or go back to a backup that this one made";
-        Err(Error::Setup(format!("this was written by EveryTest {}, which is newer than this one, {here}. {how}", self.by)))
+        Err(Error::Setup(format!("this was written by EveryTest {}, which is newer than this one, {VERSION}. {how}", self.by)))
     }
 }
 
@@ -60,12 +61,18 @@ pub async fn ready(store: &Store, directory: &Path, config: &Path) -> Result<()>
             // A server whose storage has backups of its own may have no folder that it can write to.
             if store.can_copy().await.map_err(unread)? {
                 let to = directory.join(BEFORE_UPDATE);
-                if to.exists() {
-                    fs::remove_dir_all(&to)
-                        .map_err(|source| Error::Io { context: format!("cannot remove {}", to.display()), source })?;
+                if about(&to).is_ok_and(|before| before.by == here.by) {
+                    // Somebody goes back, and this is the only copy from then.
+                    let back = "To have what was there before the update, stop the server and restore it from";
+                    println!("  back from {} to {}. {back} {}", found.value.by, here.by, to.display());
+                } else {
+                    if to.exists() {
+                        fs::remove_dir_all(&to)
+                            .map_err(|source| Error::Io { context: format!("cannot remove {}", to.display()), source })?;
+                    }
+                    copy(store, config, &to, &found.value).await?;
+                    println!("  updated from {} to {}. What was there before is in {}", found.value.by, here.by, to.display());
                 }
-                copy(store, config, &to).await?;
-                println!("  updated from {} to {}. What was there before is in {}", found.value.by, here.by, to.display());
             }
             changed(KEY.into(), found.version, &here)
         }
@@ -86,18 +93,22 @@ pub async fn is_known(store: &Store) -> Result<()> {
 /// Copies everything to a new folder. The server can go on meanwhile.
 pub async fn backup(config: &Path, to: Option<PathBuf>) -> Result<()> {
     let to = to.unwrap_or_else(|| format!("everytest-backup-{}-{}", day(now()), now() % (24 * 60 * 60)).into());
+    let config = &named(config);
     let Config { storage, files, directory, .. } = config::read(config)?;
     let plugin = storage.plugin.clone();
     let store = Store::open(storage, files, &directory).await?;
     if !store.can_copy().await.map_err(|error| Error::Setup(error.to_string()))? {
         return Err(Error::Setup(format!("the plugin {plugin} makes no backups. Its own service has to")));
     }
-    copy(&store, config, &to).await?;
+    let unread = |error| Error::Setup(format!("the storage cannot be read: {error}"));
+    let written = store.read::<Written>(KEY.into()).await.map_err(unread)?;
+    copy(&store, config, &to, &written.map_or_else(Written::here, |written| written.value)).await?;
     println!("  wrote {}. Keep it on another computer, and the secrets that {CONFIG} names in a safe place", to.display());
     Ok(())
 }
 
-async fn copy(store: &Store, config: &Path, to: &Path) -> Result<()> {
+/// `written` is what wrote the entries, which has to be able to open the copy.
+async fn copy(store: &Store, config: &Path, to: &Path, written: &Written) -> Result<()> {
     let failed = |source| Error::Io { context: format!("cannot write {}", to.display()), source };
     let mut folder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -108,7 +119,7 @@ async fn copy(store: &Store, config: &Path, to: &Path) -> Result<()> {
         let folder = to.canonicalize().map_err(failed)?;
         store.copy(&folder).await.map_err(|error| Error::Setup(format!("the backup failed: {error}")))?;
         fs::copy(config, to.join(CONFIG)).map_err(failed)?;
-        let about = serde_json::to_vec_pretty(&Written::here()).map_err(|error| Error::Setup(error.to_string()))?;
+        let about = serde_json::to_vec_pretty(written).map_err(|error| Error::Setup(error.to_string()))?;
         fs::write(to.join(ABOUT), about).map_err(failed)
     };
     let copied = copied.await;
@@ -118,12 +129,27 @@ async fn copy(store: &Store, config: &Path, to: &Path) -> Result<()> {
     copied
 }
 
+/// What wrote the backup in this folder.
+fn about(from: &Path) -> Result<Written> {
+    let about = match fs::read(from.join(ABOUT)) {
+        Err(source) if source.kind() == ErrorKind::PermissionDenied => {
+            return Err(Error::Io {
+                context: format!("{} belongs to somebody else. Give it to whoever runs this", from.display()),
+                source,
+            });
+        }
+        about => about.ok().and_then(|about| serde_json::from_slice(&about).ok()),
+    };
+    about.ok_or_else(|| Error::Setup(format!("{} is no whole backup of `everytest server backup`", from.display())))
+}
+
 /// Brings a backup back. With `replace` it takes the place of what is there.
 pub async fn restore(config: &Path, from: &Path, replace: bool) -> Result<()> {
-    let about = fs::read(from.join(ABOUT)).ok().and_then(|about| serde_json::from_slice::<Written>(&about).ok());
-    about
-        .ok_or_else(|| Error::Setup(format!("{} is no whole backup of `everytest server backup`", from.display())))?
-        .is_known()?;
+    let config = &named(config);
+    // The copy of an update is beside the file of the server, wherever this is typed.
+    let beside = config.parent().map(|folder| folder.join(from));
+    let from = &beside.filter(|beside| !from.exists() && beside.exists()).unwrap_or_else(|| from.to_owned());
+    about(from)?.is_known()?;
     let failed = |source| Error::Io { context: format!("cannot write {}", config.display()), source };
     let is_new = !config.exists();
     if is_new {
@@ -146,7 +172,7 @@ pub async fn restore(config: &Path, from: &Path, replace: bool) -> Result<()> {
 async fn bring_back(config: &Path, from: &Path, replace: bool) -> Result<()> {
     let Config { listen, storage, files, directory, .. } = config::read(config)?;
     if let Err(error) = TcpListener::bind(listen).await
-        && error.kind() == std::io::ErrorKind::AddrInUse
+        && error.kind() == ErrorKind::AddrInUse
     {
         return Err(Error::Setup(format!("something listens on {listen}. If it is the server, stop it first")));
     }

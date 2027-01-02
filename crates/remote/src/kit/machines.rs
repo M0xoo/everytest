@@ -138,7 +138,7 @@ async fn gone(plugin: &Plugin, target: &Target, name: &str) -> Checked {
     let target = Target { directory: target.directory.clone(), options };
     let opened = timeout(PATIENCE, plugin.open(&target)).await.map_err(|_| "`open` was not answered")?;
     let Ok((session, mut events)) = opened else { return Ok(String::new()) };
-    let command = Start { command: "exit 0".into() };
+    let command = Start { command: "exit 0".into(), here: Vec::new() };
     let begun = timeout(PATIENCE, plugin.ask(Method::Call, Some(session), Some(START), &command)).await;
     let ran = async {
         while let Some((event, data)) = events.recv().await {

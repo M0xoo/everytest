@@ -45,6 +45,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   your project, a `devServer` function of its own or Create React App. With Vite a test that failed is carried on, and an agent tries
   steps with a component that stays.
 - The reporter of a Cypress project, its own or one from npm, hears of each test what it hears in Cypress.
+- Plugins that listen to Cypress's command log get page loads, requests, sessions and the details of each command, as in Cypress.
 - In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
   and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
@@ -54,8 +55,14 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   to begin.
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
+- Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
+  minute.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
-  `everytest server check` says what is wrong with a server.
+  `everytest server check` says what is wrong with a server, and what to do about it.
+- A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
+- Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
+  somebody takes them.
+- `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.

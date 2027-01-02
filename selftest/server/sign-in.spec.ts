@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, next, onDisk, SECRET, test } from './team';
+import { freePort } from '../project';
+import { ended, everytest, expect, next, onDisk, SECRET, serve, started, test } from './team';
 
 const bearer = (token?: string) => ({ headers: { authorization: `Bearer ${token}` } });
 const hash = (secret: string) => createHash('sha256').update(secret).digest('base64url');
@@ -113,6 +114,44 @@ test('says what is missing', async ({ server, person }) => {
   const config = readFileSync(join(server.folder, 'server.yml'), 'utf8').replace(/listen: .*/, 'listen: 127.0.0.1:0');
   writeFileSync(join(alan.home, 'server.yml'), config);
   const none = await alan.run(['server'], { ...server.env, STAND_IN_SECRET: '' });
-  expect(none.stderr).toContain('the variable STAND_IN_SECRET is not set');
+  expect(none.stderr).toMatch(/the variable STAND_IN_SECRET is not set.*with Docker in \.env/);
   expect(none.exitCode).toBe(1);
+});
+
+test('the log says that the secret of the server is wrong, once', async ({ request }) => {
+  const own = await serve('server');
+  await own.stop();
+  const { process: running, address } = await started([everytest, 'server'], own.folder, { ...own.env, STAND_IN_SECRET: 'another' });
+  let log = '';
+  running.stderr!.on('data', data => (log += data));
+  try {
+    for (const _ of [1, 2]) {
+      const service = await next(request, `${address}/v1/sign-in/stand-in?port=9&challenge=${hash('x')}`);
+      await next(request, await next(request, service, 'rosa'));
+    }
+    await expect.poll(() => log).toContain('! sign-in with stand-in: the client or its secret is wrong');
+    expect(log.match(/sign-in with stand-in/g)).toHaveLength(1);
+    expect(log).not.toContain('another');
+  } finally {
+    await ended(running);
+    await own.end();
+  }
+});
+
+test('says which sign-in service cannot be reached, and nobody gets to read a program', async ({ request, terminal }) => {
+  const own = await serve('server');
+  try {
+    await own.stop();
+    const config = join(own.folder, 'server.yml');
+    const away = `http://127.0.0.1:${await freePort()}/token`;
+    writeFileSync(config, readFileSync(config, 'utf8').replace(/token-url: .*/, `token-url: ${away}`));
+    await own.start();
+    const { stdout } = await terminal.exec([everytest, 'server', 'check'], { cwd: own.folder, env: own.env });
+    expect(stdout).toMatch(new RegExp(`✗ sign-in with stand-in: cannot reach ${away}: .*refused`, 'i'));
+    const service = await next(request, `${own.address}/v1/sign-in/stand-in?port=9&challenge=${hash('x')}`);
+    const back = new URL(await next(request, await next(request, service, 'rosa')));
+    expect(back.searchParams.get('error')).toBe('signing in does not work right now. Whoever runs this server has to mend that, and its log says how');
+  } finally {
+    await own.end();
+  }
 });

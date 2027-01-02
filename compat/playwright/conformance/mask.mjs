@@ -29,7 +29,7 @@ delete env.CI;
 const FILES = {
   'playwright.config.ts': `import { defineConfig } from '@playwright/test';
     export default defineConfig({
-      testMatch: process.env.SHOP_CASE ? 'broken.spec.ts' : 'a.spec.ts',
+      testMatch: process.env.SHOP_CASE === 'names' ? 'names.spec.ts' : process.env.SHOP_CASE ? 'broken.spec.ts' : 'a.spec.ts',
       globalSetup: process.env.SHOP_CASE === 'setup' ? './setup.ts' : undefined,
       use: { baseURL: 'http://127.0.0.1:4481', actionTimeout: 900, trace: 'on', video: 'on' },
       reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }], ['blob', { outputFile: 'blob.zip' }], ['html', { open: 'never' }]],
@@ -92,6 +92,16 @@ test.afterAll(async ({ browser }) => {
   'broken.spec.ts': `import { test } from '@playwright/test';
 test('is there', () => {});
 if (process.env.SHOP_CASE === 'load') throw new Error('cannot load with ' + process.env.SHOP_PASSWORD);`,
+  'names.spec.ts': `import { test } from '@playwright/test';
+const typed = ['open', 'sesame'].join('');
+test.describe('opensesame & more', () => {
+  test('may read an opensesame', async ({ page }) => {
+    await page.goto('/');
+    await page.getByLabel('Password').fill(typed);
+    console.log('typed ' + typed);
+  });
+  test('made of ' + typed, () => {});
+});`,
 };
 for (const [name, content] of Object.entries(FILES)) writeFileSync(at(name), content);
 
@@ -177,6 +187,15 @@ try {
   JSON.parse(files['report.json']);
   const last = files['.everytest/last-run.json'];
   for (const title of ["fill('Ada')", "press('x')", "fill('•••')", "press('•••')", 'token=•••']) assert(last.includes(title), `${title} is not in ${last}`);
+
+  // A name that stands in its file is told with what is a secret elsewhere.
+  const named = { list: await runIn({ SHOP_CASE: 'names' }, 'check') };
+  for (const name of ['.everytest/last-run.json', 'report.json', 'report.xml']) named[name] = readFileSync(at(name), 'utf8');
+  for (const [name, content] of written(directory)) if (name === 'blob.zip/report.jsonl') named[name] = content.toString('utf8');
+  for (const [name, text] of Object.entries(named)) {
+    for (const title of [/opensesame (?:&|&amp;) more/, /may read an opensesame/, /made of •••/]) assert.match(text, title, name);
+    assert.doesNotMatch(text, /made of opensesame|typed opensesame|fill\('opensesame/, name);
+  }
   console.log(`mask.mjs: nothing leaks into ${names.length} files`);
 } finally {
   await run('stop');

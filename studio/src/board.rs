@@ -1,7 +1,6 @@
 //! The page of a team: its runs, and what went wrong in the chosen one.
 
 use everytest_protocol::studio::{Ask, Own};
-use jiff::{Timestamp, ZonedDateTime};
 use rune::{El, ScrollSpec, Span, SurfaceFit, TextStyle, col, el, rich, row, text, text_input};
 
 use crate::{
@@ -470,7 +469,7 @@ fn list(state: &State, paint: Paint, wide: f32, high: f32) -> El {
             list = list.child(run_row(state, paint, run, wide));
         }
     }
-    let today = ZonedDateTime::now().date();
+    let today = words::now().date();
     let mut days: Vec<(String, Vec<&Run>)> = Vec::new();
     for run in over {
         let day = run.past().day(today);
@@ -548,7 +547,7 @@ pub fn clock(at: u64) -> String {
 
 /// How long it has been going on, in minutes and seconds.
 fn elapsed(run: &Run) -> String {
-    let now = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or_default();
+    let now = u64::try_from(words::now().timestamp().as_millisecond()).unwrap_or_default();
     let seconds = now.saturating_sub(run.started) / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -640,7 +639,7 @@ fn fix_row(state: &State, paint: Paint, fix: &Fix, wide: f32) -> El {
     }
     place = place.child(label(&*tests, SMALL, paint.faint).min_w(0.0));
     let since = past::time(fix.since);
-    let day = words::day(&since, ZonedDateTime::now().date());
+    let day = words::day(&since, words::now().date());
     let since = if day == "Today" { clock(fix.since) } else { day };
     let inside = row()
         .child(icon(Icon::Cross, paint.red))

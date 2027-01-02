@@ -1,6 +1,5 @@
 //! The window: the tests at the left, and what the chosen one does beside them.
 
-use jiff::ZonedDateTime;
 use rune::{Cx, El, ScrollSpec, col, el, row, text, text_input};
 
 use crate::{
@@ -16,6 +15,8 @@ use crate::{
 };
 
 pub const SIDE: f32 = 236.0;
+/// Of a branch that gets less than this, hardly a word is left: it is not shown.
+const LEAST_BRANCH: f32 = 64.0;
 pub const EDGE: f32 = 8.0;
 pub const TOP: f32 = 44.0;
 
@@ -393,7 +394,7 @@ fn runs(state: &State, paint: Paint, height: f32) -> El {
         .shadow(8.0, 28.0, paint.shade)
         .scroll(ScrollSpec::default());
     let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap_anywhere());
-    let today = ZonedDateTime::now().date();
+    let today = words::now().date();
     let mut day = String::new();
     match state.runs.as_deref() {
         None => list = list.child(hint("Looking for runs…")),
@@ -463,7 +464,7 @@ fn run_row(state: &State, paint: Paint, past: &Past) -> El {
     if is_shown { line.fill(paint.chosen) } else { line }
 }
 
-fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f32, f32)) -> El {
+fn toolbar(state: &State, paint: Paint, test: Option<&Test>, wide: f32, (lights, right): (f32, f32)) -> El {
     let mut bar =
         row().key("toolbar").h(TOP).w_full().shrink().pl(16.0f32.max(lights)).pr(right).gap(4.0).center_y().window_drag();
     if state.hides_side {
@@ -471,13 +472,15 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
             bar.child(icon_button(paint, "side", "Show the tests  ⌘B", Icon::Side, false, |state, _| state.hides_side = false));
     }
     let mut place = row().gap(8.0).center_y().grow(1.0).min_w(0.0);
+    let mut least_place = 0.0;
     if let Some(test) = test {
         let file = test.listed.file.clone();
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let least = (name.chars().count() as f32 * 7.0).min(120.0);
         // The name of the file, the line after it, and the gaps.
+        least_place = least + 22.0;
         place = place
-            .min_w(least + 22.0)
+            .min_w(least_place)
             .child(
                 press("open-file", format!("Open {name} in your editor"), move |_, tx| {
                     let _ = tx.open_path(&file);
@@ -495,14 +498,27 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
     bar = bar.child(place);
     if let Some(Opened { past, is_of_team, .. }) = &state.opened {
         let back = if *is_of_team { "Back to the team" } else { "Back to now" };
-        let day = past.day(ZonedDateTime::now().date());
+        let day = past.day(words::now().date());
         let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
+        let can_run_again = state.can_run_again();
+        // What the rest of the bar takes at most: its ends and gaps, the day, and the two buttons.
+        let last = match () {
+            () if can_run_again => 160.0,
+            () if *is_of_team => 0.0,
+            () => 190.0,
+        };
+        let side = if state.hides_side { 32.0 } else { 0.0 };
+        let letters = (when.chars().count() + back.chars().count()) as f32 * 8.0;
+        let taken = 16.0f32.max(lights) + right + side + least_place + letters + last + 80.0;
+        let room = wide - taken;
         let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
-        if let Some(branch) = &past.branch {
-            // Where there is little room, the branch gets shorter before the day does.
+        if let Some(branch) = past.branch.as_deref().filter(|_| room >= LEAST_BRANCH) {
+            // The title of the test gets at least as much of the room as the branch, unless that is too little to read.
+            let most = (room / 2.0).clamp(LEAST_BRANCH, 200.0);
             inside = inside
+                .shrink_by(0.0)
                 .child(label("on", BODY, paint.faint).shrink_by(0.0))
-                .child(label(&**branch, BODY, paint.soft).max_w(200.0).shrink_by(1000.0));
+                .child(label(branch, BODY, paint.soft).max_w(most).shrink_by(0.0));
         }
         return bar
             .child(inside)
@@ -517,7 +533,7 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
                     .child(label(back, BODY, paint.soft).a11y_hidden()),
             )
             .child(el().w(6.0).shrink())
-            .child(if state.can_run_again() {
+            .child(if can_run_again {
                 button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected()).shrink_by(0.0)
             } else if *is_of_team {
                 el()
@@ -604,8 +620,10 @@ fn projects(state: &State, paint: Paint, width: f32) -> El {
 
 fn inside(state: &State, paint: Paint, (wide, high): (f32, f32), ends: (f32, f32)) -> El {
     let test = state.selected();
-    let whole =
-        col().size(wide, high).child(toolbar(state, paint, test, ends)).child(el().w_full().h(1.0).shrink().fill(paint.line));
+    let whole = col()
+        .size(wide, high)
+        .child(toolbar(state, paint, test, wide, ends))
+        .child(el().w_full().h(1.0).shrink().fill(paint.line));
     let below = high - TOP - 1.0;
     let ran = test.filter(|test| !test.steps.is_empty() || !test.errors.is_empty() || !test.frames.is_empty());
     let times = ran.filter(|test| !test.steps.is_empty()).map(|test| timeline::view(state, paint, test, wide));

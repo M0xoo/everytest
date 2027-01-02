@@ -184,7 +184,7 @@ jobs:
       - run: cargo test --locked -p everytest-terminal -p everytest-folder
         if: ${{ !cancelled() }}
       - id: build
-        run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-folder -p everytest-chromium -p everytest-database -p everytest-html -p everytest-android -p everytest-desktop -p everytest-kafka -p everytest-mail -p everytest-mongodb -p everytest-rabbitmq -p everytest-redis -p everytest-s3 -p everytest-storage -p everytest-oauth -p everytest-oidc -p everytest-slack -p everytest-teams -p everytest-discord -p everytest-gitlab -p everytest-jira -p everytest-linear -p everytest-pagerduty -p everytest-email
+        run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-acp -p everytest-folder -p everytest-chromium -p everytest-database -p everytest-html -p everytest-android -p everytest-desktop -p everytest-kafka -p everytest-mail -p everytest-mongodb -p everytest-rabbitmq -p everytest-redis -p everytest-s3 -p everytest-storage -p everytest-oauth -p everytest-oidc -p everytest-slack -p everytest-teams -p everytest-discord -p everytest-gitlab -p everytest-jira -p everytest-linear -p everytest-pagerduty -p everytest-email
         if: ${{ !cancelled() }}
       # the build in selftest/runner is older than terminals and pages on Windows, so a copy of this one judges
       - name: Self-tests

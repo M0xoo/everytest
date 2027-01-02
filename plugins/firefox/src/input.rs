@@ -8,7 +8,10 @@ use everytest_web::{
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
 };
 use serde_json::{Value, json, value::RawValue};
-use tokio::time::{Instant, sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 
 use crate::{page::Page, tab::World};
 
@@ -31,6 +34,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 const FONTS_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
+/// How far input that the test did not wait for is ahead of what comes after it.
+const HEAD_START: Duration = Duration::from_millis(100);
 
 /// Types over what is selected in the element that has the focus. If that shows another document, answers which.
 const TYPE: &str = "(text) => {
@@ -61,6 +66,16 @@ fn number(button: Button) -> u8 {
 }
 
 impl Page {
+    /// Lets input go first that began before and that the test did not wait for. Ours is over when the answer is dropped.
+    pub async fn take_turn(&self) -> watch::Sender<()> {
+        let (ours, is_over) = watch::channel(());
+        let before = self.last_input.lock().unwrap().replace((Instant::now(), is_over));
+        if let Some((began, mut is_over)) = before {
+            let _ = timeout_at(began + HEAD_START, is_over.changed()).await;
+        }
+        ours
+    }
+
     /// Has the browser do one step after the other. The page must have the focus for that.
     async fn perform(&self, steps: Vec<Step>) -> Result<()> {
         if steps.is_empty() {

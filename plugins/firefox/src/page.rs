@@ -14,7 +14,7 @@ use everytest_web::params::{LoadState, Media, Viewport};
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
 use tokio::{
-    sync::OnceCell,
+    sync::{OnceCell, watch},
     time::{Instant, sleep_until, timeout_at},
 };
 
@@ -63,6 +63,8 @@ pub struct Page {
     waits: AtomicBool,
     /// The test ran a script of its own, which may have begun something.
     pub has_run_script: AtomicBool,
+    /// When the last input began, and what tells that it is over.
+    pub last_input: Mutex<Option<(Instant, watch::Receiver<()>)>>,
     /// The browser's own window around the page.
     chrome: OnceCell<String>,
 }
@@ -110,6 +112,7 @@ impl Page {
             java_script_disabled: AtomicBool::default(),
             waits: AtomicBool::default(),
             has_run_script: AtomicBool::default(),
+            last_input: Mutex::default(),
             chrome: OnceCell::new(),
         }
     }

@@ -257,7 +257,13 @@ impl Firefox {
                 session.pages.open.lock().unwrap().remove(&scope.page);
                 to_json(&page.close().await?)
             }
-            _ => act(&page, action, params, deadline).await,
+            _ => {
+                let _turn = match whole(action) {
+                    phases::INPUT => Some(page.take_turn().await),
+                    _ => None,
+                };
+                act(&page, action, params, deadline).await
+            }
         }
     }
 }

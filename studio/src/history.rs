@@ -2,7 +2,6 @@
 
 use std::{rc::Rc, sync::Arc, thread};
 
-use jiff::ZonedDateTime;
 use rune::{Color, El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::{
@@ -479,7 +478,7 @@ pub fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     for (at, (went, run)) in test.runs.iter().zip(&tests.runs).enumerate() {
         let Some(went) = went else { continue };
         let started = past::time(run.started);
-        let is_today = started.date() == ZonedDateTime::now().date();
+        let is_today = started.date() == words::now().date();
         let when = if is_today { clock(run.started) } else { started.strftime("%-d %b").to_string() };
         let how = if began == Some(at) { "began to fail" } else { went.verdict.said() };
         let (shows, colour) = match went.verdict {

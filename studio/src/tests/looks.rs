@@ -2,6 +2,7 @@
 
 use std::{array, collections::BTreeSet, fs, iter::successors};
 
+use jiff::{civil::DateTime, tz::TimeZone};
 use rune::{
     ChromeInsets, Color, Cx, El, Env, Runtime,
     color::{srgb_decode, srgb_encode},
@@ -10,8 +11,8 @@ use rune::{
 use serde_json::{Value, json};
 
 use super::{
-    began, click, drawn, ended, finished, keep, lines, list_runs, open, pages, press, settle, step, step_ended, team_answers,
-    team_run, team_window, with_plugins,
+    NOW, began, click, drawn, ended, finished, keep, lines, list_runs, open, pages, press, settle, step, step_ended,
+    team_answers, team_run, team_window, with_plugins,
 };
 use crate::state::{Panel, State};
 
@@ -99,6 +100,15 @@ fn faults<S>(window: &Runtime<S>) -> BTreeSet<String> {
     faults
 }
 
+/// The hour and the day say different words on different days: here it is always the same Thursday.
+fn set_clock() {
+    let now: DateTime = "2026-09-24T23:08".parse().unwrap();
+    NOW.set(Some(now.to_zoned_datetime(TimeZone::system()).unwrap()));
+}
+
+/// Days and hours as they are said on that Thursday, the widest among them.
+const TIMES: [&str; 5] = ["2026-09-24T20:08", "2026-09-24T11:11", "2026-09-23T20:08", "2026-09-16T20:08", "2020-09-28T20:08"];
+
 /// The faults in each size, light and dark.
 fn everywhere(window: &mut Runtime<State>, state: &str) -> Vec<String> {
     let mut all = Vec::new();
@@ -117,6 +127,7 @@ fn everywhere(window: &mut Runtime<State>, state: &str) -> Vec<String> {
 
 /// A window with an earlier run in it, in which everything is called `words`.
 fn hard(words: &str) -> Runtime<State> {
+    set_clock();
     let (mut window, root) = open();
     let list = fs::read_to_string(root.join("list")).unwrap().replace("saves for later", words);
     let title = format!("page.getByRole('button', {{ name: '{words}' }}).click()");
@@ -191,11 +202,64 @@ fn every_word_fits_in_an_earlier_run() {
         all.extend(everywhere(&mut window, "output"));
         window.update(|state, _| (state.panel, state.lists_runs) = (Panel::Steps, true));
         all.extend(everywhere(&mut window, "the list of runs"));
-        window.update(|state, _| {
-            state.lists_runs = false;
-            state.opened.as_mut().unwrap().past.at = "2020-09-23T05:31[UTC]".parse().unwrap();
-        });
-        all.extend(everywhere(&mut window, "a run of long ago"));
+        window.update(|state, _| state.lists_runs = false);
+        for time in TIMES {
+            began_at(&mut window, time);
+            all.extend(everywhere(&mut window, time));
+        }
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+fn began_at(window: &mut Runtime<State>, time: &str) {
+    let at = time.parse::<DateTime>().unwrap().to_zoned_datetime(TimeZone::system()).unwrap();
+    window.update(|state, _| state.opened.as_mut().unwrap().past.at = at);
+}
+
+#[test]
+fn the_branch_of_an_earlier_run_can_be_read_or_is_not_there() {
+    let mut all = Vec::new();
+    // A long title takes the room that a short one leaves.
+    for title in ["saves for later", WORDS[4]] {
+        let mut window = hard(title);
+        for branch in ["main", "new-cart", WORDS[0], WORDS[3]] {
+            for (is_of_team, hides_side) in [(false, false), (false, true), (true, false)] {
+                window.update(|state, _| {
+                    state.hides_side = hides_side;
+                    let opened = state.opened.as_mut().unwrap();
+                    opened.is_of_team = is_of_team;
+                    opened.past.branch = Some(branch.into());
+                });
+                for time in TIMES {
+                    began_at(&mut window, time);
+                    let mut is_shown = false;
+                    for wide in (900..1500).step_by(50) {
+                        window.set_viewport((wide as f32, 560.0), 1.0);
+                        window.frame(1.0);
+                        window.frame(1.0);
+                        let elements = window.elements();
+                        let find = |said: &str| {
+                            elements
+                                .iter()
+                                .find(|one| one.rect[1] < 60.0 && one.text.as_deref() == Some(said))
+                                .map(|one| (one.rect[2], one.text_cut))
+                        };
+                        let shown = find(branch);
+                        if shown.is_some() != find("on").is_some() {
+                            all.push(format!("{wide}, {time}: “on” without a branch"));
+                        }
+                        if let Some((left, true)) = shown.filter(|(left, _)| *left < 48.0) {
+                            all.push(format!("{wide}, {time}: {left:.0} left of the branch {branch:.10}"));
+                        }
+                        if is_shown && shown.is_none() {
+                            all.push(format!("{wide}, {time}: the branch goes where there is more room"));
+                        }
+                        is_shown |= shown.is_some();
+                    }
+                    assert!(is_shown, "never a branch at {time}");
+                }
+            }
+        }
     }
     assert!(all.is_empty(), "{}", all.join("\n"));
 }
@@ -222,6 +286,7 @@ fn every_word_fits_in_a_project() {
 
 #[test]
 fn every_word_fits_in_the_runs_of_a_team() {
+    set_clock();
     let mut all = Vec::new();
     for words in WORDS {
         let (answers, root) = team_answers();
@@ -239,6 +304,7 @@ fn every_word_fits_in_the_runs_of_a_team() {
 
 #[test]
 fn every_word_fits_in_tests_over_time() {
+    set_clock();
     let mut all = Vec::new();
     for words in WORDS {
         let (mut answers, root) = team_answers();

@@ -11,7 +11,7 @@ jobs:
   cypress:
     name: cypress on a Mac
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,9 +22,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: |
-          perl -pi -e "s/ignored: \['--hide-scrollbars'\]/ignored: ['--hide-scrollbars', ...(process.env.PROBE_IGNORED ?? '').split(' ').filter(Boolean)]/; s/isolate: true, settings/isolate: !process.env.PROBE_SHARED, settings/" compat/cypress/browser.mjs
-          test "$(grep -c 'PROBE_IGNORED.*' compat/cypress/browser.mjs)" = 1 && grep -q PROBE_SHARED compat/cypress/browser.mjs
       - run: cargo build --locked -p everytest -p everytest-chromium
       - run: |
           npm pkg set dependencies.cypress=16.7.0
@@ -33,40 +30,68 @@ jobs:
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
         working-directory: compat/cypress/conformance
       - run: |
-          cat > cypress/e2e/frames.cy.js <<'EOF'
-          const count = (win, work) => new Cypress.Promise((done) => {
-            const at = [];
-            const step = (now) => { at.push(now); work?.(at.length); if (at.length > 60) done(at); else win.requestAnimationFrame(step); };
-            win.requestAnimationFrame(step);
+          cat > "$RUNNER_TEMP/drawn-spec.mjs" <<'FILE'
+          // The three tests of actions.cy.js that hang on when Chrome draws, each many times. usage: node drawn-spec.mjs <conformance> <times>
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const [folder, times] = process.argv.slice(2);
+          const text = readFileSync(`${folder}/cypress/e2e/actions.cy.js`, 'utf8');
+          const head = text.slice(0, text.indexOf("describe('the mouse'"));
+          const cut = (title) => { const a = text.indexOf(`  it('${title}', () => {`), b = text.indexOf('\n  });\n', a); if (a < 0 || b < 0) throw new Error(title); return text.slice(a, b + 7); };
+          const pressed = text.match(/^  const pressed = .*$/m)[0];
+          const tests = ['waits for what a script moves', 'types keys with names', 'clears'].map((title) => cut(title).replace(`it('${title}'`, `it('${title} ' + n`));
+          writeFileSync(`${folder}/cypress/e2e/drawn.cy.js`, `${head}
+          describe('drawn', () => {
+          ${pressed}
+            afterEach(function () {
+              const { title, state } = this.currentTest;
+              cy.window({ log: false }).then((win) => new Cypress.Promise((done) => { const at = []; const step = (now) => { at.push(now); if (at.length > 20) done(at[20] - at[0]); else win.requestAnimationFrame(step); }; win.requestAnimationFrame(step); }))
+                .then((took) => cy.task('facts', { drawn: title, state, took }, { log: false }));
+            });
+            for (let n = 1; n <= ${times}; n++) {
+          ${tests.join('\n')}  }
           });
-          const said = (at) => { const gaps = at.slice(1).map((one, n) => one - at[n]).sort((a, b) => a - b); return { all: Math.round(at.at(-1) - at[0]), middle: gaps[30].toFixed(1), worst: gaps.at(-1).toFixed(1) }; };
-          for (const round of [1, 2]) it(`frames ${round}`, { defaultCommandTimeout: 20000 }, () => {
-            cy.visit('/html?body=' + encodeURIComponent('<button id="b" style="position:absolute">x</button>'));
-            cy.window().then(async (win) => {
-              const gl = document.createElement('canvas').getContext('webgl');
-              const info = gl?.getExtension('WEBGL_debug_renderer_info');
-              const facts = { still: said(await count(win)), moving: said(await count(win, (n) => { win.b.style.left = n + 'px'; })), top: said(await count(window.top)), ratio: win.devicePixelRatio, inner: [window.top.innerWidth, window.top.innerHeight], gl: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'none', agent: navigator.userAgent.match(/Chrome\S+/)[0] };
-              return facts;
-            }).then((facts) => cy.task('facts', { frames: facts }, { log: false }));
-          });
-          EOF
-          node --input-type=module -e 'import { serve } from "./server.mjs"; import { begin } from "./witness.mjs"; begin("/tmp/effects"); await serve([4600, 4601]); console.log("up")' & sleep 2
-          B="$GITHUB_WORKSPACE/target/debug/everytest"
-          one() { name=$1; shift; export FACTS="/tmp/facts-$name"; rm -f "$FACTS"; "$@" > "/tmp/$name.txt" 2>&1 || tail -15 "/tmp/$name.txt"; echo "== $name"; grep frames\" "$FACTS" || true; }
-          ours() { PROBE_IGNORED="$2" PROBE_SHARED="$3" EVERYTEST_CHROMIUM_FLAGS="$4" one "$1" "$B" check cypress/e2e/frames.cy.js; }
-          COLOR=--force-color-profile=srgb
-          variant() { case $1 in
-            0) one cypress npx cypress run --browser chrome --spec cypress/e2e/frames.cy.js;;
-            1) ours ours "" "" "";;
-            2) ours no-color "$COLOR" "" "";;
-            3) ours shared "" 1 "";;
-            4) ours cypress-flags "$COLOR" "" "--force-device-scale-factor=1 --enable-fixed-layout --disable-renderer-throttling --disable-ipc-flooding-protection --window-size=1280,720";;
-            5) ours no-gpu-compositing "" "" --disable-gpu-compositing;;
-          esac; }
-          seen() { for n in $(seq 100); do ps -axo args | grep "Google Chrome " | grep -v type= | grep -v grep | head -1 | tr ' ' '\n' | grep -E 'color-profile|gpu-comp|fixed-layout' > /tmp/seen || true; pgrep -f "Google Chrome Helper" > /dev/null && break; sleep 0.1; done; echo "flags of $1:" $(cat /tmp/seen); }
-          for v in 1 2 4 5; do seen $v & variant $v > /dev/null; wait $!; done
-          for n in 0 1 2 3 4; do for k in 0 1 2 3 4 5; do variant $(( (n + k) % 6 )); done; done
-          kill %1
+          `);
+          FILE
+          cat > "$RUNNER_TEMP/drawn-read.mjs" <<'FILE'
+          // usage: node drawn-read.mjs <facts>...   (named <tool>-<round>)
+          import { readFileSync } from 'node:fs';
+          import { basename } from 'node:path';
+          import { createHash } from 'node:crypto';
+          const seen = {};
+          for (const file of process.argv.slice(2)) {
+            const tool = basename(file).split('-')[0];
+            const rows = readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+            for (const row of rows) {
+              const title = (row.drawn ?? row.title ?? '').match(/(waits for what a script moves|types keys with names|clears) \d+/)?.[1];
+              if (!title) continue;
+              const of = ((seen[title] ??= {})[tool] ??= { n: 0, failed: 0, took: [], logs: {}, rest: {} });
+              if (row.drawn) { of.n++; if (row.state !== 'passed') of.failed++; of.took.push(Math.round(row.took)); continue; }
+              const hash = (value) => createHash('sha1').update(JSON.stringify(value)).digest('hex').slice(0, 6);
+              const logs = row.facts.filter(([name]) => name !== 'value');
+              const where = hash(logs), rest = hash(row.facts.map(([name, log]) => [name, Array.isArray(log) ? log.filter((line) => !line.startsWith('select ')) : log]));
+              of.logs[where] = (of.logs[where] ?? 0) + 1; of.rest[rest] = (of.rest[rest] ?? 0) + 1;
+            }
+          }
+          for (const [title, tools] of Object.entries(seen)) for (const [tool, { n, failed, took, logs, rest }] of Object.entries(tools)) {
+            took.sort((a, b) => a - b);
+            console.log(`DRAWN ${title} | ${tool}: ${n} runs, ${failed} failed, 20 frames ${took[0]}-${took[n >> 1]}-${took.at(-1)} ms, logs ${JSON.stringify(logs)}, without select ${JSON.stringify(rest)}`);
+          }
+          FILE
+          cat > "$RUNNER_TEMP/drawn-run.sh" <<'FILE'
+          #!/bin/bash
+          # In a conformance folder with Cypress: rounds of both tools in turns. usage: drawn-run.sh <everytest> <rounds> <out>
+          set -uo pipefail; B=$1 N=$2 O=$3; mkdir -p "$O"; export EFFECTS="$O/effects" CYPRESS_FROM_SHELL=shell
+          node --input-type=module -e 'import { serve } from "./server.mjs"; import { begin } from "./witness.mjs"; begin(process.env.EFFECTS); await serve([4600, 4601]);' & P=$!; sleep 2
+          for n in $(seq "$N"); do
+            a() { FACTS="$O/cypress-$n" npx cypress run --browser chrome --spec cypress/e2e/drawn.cy.js > "$O/cypress-$n.txt" 2>&1; }
+            b() { FACTS="$O/everytest-$n" "$B" check cypress/e2e/drawn.cy.js > "$O/everytest-$n.txt" 2>&1; }
+            if (( n % 2 )); then a; b; else b; a; fi
+          done
+          kill $P; node "$(dirname "$0")/drawn-read.mjs" "$O"/cypress-? "$O"/everytest-?
+          FILE
+          node "$RUNNER_TEMP/drawn-spec.mjs" . 10
+          bash "$RUNNER_TEMP/drawn-run.sh" "$GITHUB_WORKSPACE/target/debug/everytest" 6 "$RUNNER_TEMP/out"
+          grep -hE 'passed|Passing|Failing' "$RUNNER_TEMP"/out/*.txt
         shell: bash {0}
         working-directory: compat/cypress/conformance
         env:

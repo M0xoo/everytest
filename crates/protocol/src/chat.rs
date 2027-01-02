@@ -108,6 +108,16 @@ pub fn short(text: &str, limit: usize) -> String {
     short
 }
 
+/// As code in a line of Markdown: no links, no HTML, and nobody is called.
+pub fn code(text: &str) -> String {
+    format!("`{}`", without_ticks(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
+}
+
+/// Text that cannot end the code it is in: with a letter that looks like a `.
+pub fn without_ticks(text: &str) -> String {
+    text.replace('`', "ˋ").replace('\r', " ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

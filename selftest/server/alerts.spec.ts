@@ -1,4 +1,5 @@
-// What stays open at a service as long as a branch fails, written by the plugin `pagerduty`. PagerDuty is a stand-in here.
+// What stays open at a service as long as a branch fails, written by the plugins `jira`, `linear` and `pagerduty`. All three
+// services are stand-ins here.
 import { randomUUID } from 'node:crypto';
 import { type Server as Http, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,8 +8,10 @@ import { type Server, enter, expect, serve, test as base } from './team';
 /** What happens to the next message that changes something: it is heard and not answered, or it is not taken. */
 type Fault = 'lost' | 'refused';
 
-/** Each test has a service of its own there. */
+/** Each test has a place of its own there: a project in Jira, a team in Linear, or a service in PagerDuty. */
 class Services {
+  readonly token = randomUUID();
+  private readonly issues: any[] = [];
   private readonly events: any[] = [];
   private readonly faults = new Map<string, Fault[]>();
   private readonly asked: string[] = [];
@@ -31,7 +34,41 @@ class Services {
       say(status, said);
     };
     if (pathname === '/v2/enqueue') return change(body.routing_key, () => this.events.push(body), 202, { status: 'success' });
+    if (pathname === '/graphql') {
+      if (request.headers.authorization !== this.token) return say(400, { errors: [{ message: 'not you' }] });
+      return this.linear(body, change, said => say(200, { data: said }));
+    }
+    if (request.headers.authorization !== `Basic ${btoa(`rosa@acme.example:${this.token}`)}`) return say(401, {});
+    const path = pathname.replace('/rest/api/3/', '');
+    const state = (is_done: boolean) => ({ statusCategory: { key: is_done ? 'done' : 'new' } });
+    if (path === 'search/jql') {
+      const label = body.jql.match(/^labels = "([\w-]+)"$/)[1];
+      return say(200, { issues: this.issues.filter(issue => issue.labels?.includes(label)).map(({ id }) => ({ id })) });
+    }
+    if (path === 'issue') {
+      const { project, issuetype, labels, summary, description } = body.fields;
+      const issue = { id: String(this.issues.length + 1), place: project.key, kind: issuetype.name, labels, title: summary, description, is_done: false };
+      return change(project.key, () => this.issues.push(issue), 201, { id: issue.id });
+    }
+    const [, id, moves] = path.match(/^issue\/(\d+)(\/transitions)?$/)!;
+    const issue = this.issues.find(issue => issue.id === id);
+    if (!issue) return say(404, {});
+    if (!moves) return say(200, { fields: { status: state(issue.is_done) } });
+    if (request.method === 'GET') return say(200, { transitions: [{ id: '11', to: state(false) }, { id: '31', to: state(true) }] });
+    return change(issue.place, () => (issue.is_done = body.transition.id === '31'), 204);
   });
+
+  private linear({ query, variables }: any, change: any, say: (said: object) => void) {
+    if (query.includes('teams(')) {
+      const states = [['done late', 'completed', 2], ['done', 'completed', 1], ['to do', 'unstarted', 1]].map(([id, type, position]) => ({ id, type, position }));
+      return say({ teams: { nodes: [{ id: variables.team, states: { nodes: states } }] } });
+    }
+    const issue = this.issues.find(issue => issue.id === (variables.key ?? variables.issue));
+    if (query.includes('issues(')) return say({ issues: { nodes: issue ? [{ state: { type: issue.is_done ? 'completed' : 'unstarted' } }] : [] } });
+    if (query.includes('issueUpdate')) return change(issue.place, () => (issue.is_done = variables.state === 'done'), 200, { data: { issueUpdate: { success: true } } });
+    const { id, teamId: place, title, description } = variables.issue;
+    return change(place, () => this.issues.push({ id, place, title, description, is_done: false }), 200, { data: { issueCreate: { success: true } } });
+  }
 
   async open() {
     await new Promise<void>(resolve => this.http.listen(0, '127.0.0.1', resolve));
@@ -64,12 +101,22 @@ class Services {
     return this.asked.filter(asked => asked === place).length;
   }
 
+  in(place: string): any[] {
+    return structuredClone(this.issues.filter(issue => issue.place === place));
+  }
+
+  /** As a person does it. */
+  finish(place: string) {
+    for (const issue of this.issues.filter(issue => issue.place === place)) issue.is_done = true;
+  }
+
   heard(place: string): any[] {
     return structuredClone(this.events.filter(event => event.routing_key === place));
   }
 }
 
 const INCIDENTS = ['opens', 'loses', 'waits', 'others'];
+const ISSUES = ['writes', 'repeats', 'reopens'];
 
 const test = base.extend<{}, { services: Services }>({
   services: [
@@ -81,9 +128,13 @@ const test = base.extend<{}, { services: Services }>({
     { scope: 'worker' },
   ],
   server: [
-    async ({ shape, services: { address } }, use) => {
+    async ({ shape, services: { address, token } }, use) => {
       const alerts = Object.fromEntries([
         ...INCIDENTS.map(name => [`pagerduty-${name}`, { plugin: 'pagerduty', watch: [`rosa-${name}/shop`], key: name, url: address }]),
+        ...ISSUES.flatMap(name => [
+          [`jira-${name}`, { plugin: 'jira', watch: [`jira-${name}/shop`], url: address, user: 'rosa@acme.example', token, project: `jira-${name}` }],
+          [`linear-${name}`, { plugin: 'linear', watch: [`linear-${name}/shop`], url: `${address}/graphql`, key: token, team: `linear-${name}` }],
+        ]),
       ]);
       const server = await serve(shape, `alerts: ${JSON.stringify(alerts)}\n`);
       await use(server);
@@ -106,10 +157,10 @@ async function shop(server: Server, person: any, request: any, name: string) {
     return answer.json() as any;
   };
   const begin = async (branch = 'main') => (await send('/runs', JSON.stringify({ id: randomUUID(), branch, commit: 'c'.repeat(40) }))).id as string;
-  const end = (run: string, error?: string, { pull }: { pull?: string } = {}) =>
+  const end = (run: string, error?: string, { titles = ['shop', 'pays'], pull }: { titles?: string[]; pull?: string } = {}) =>
     send(`/runs/${run}/events?from=0`, lines(
       { event: 'run', version: 1, id: 'one', started: 1, root: '', ...(pull ? { pull } : {}) },
-      { event: 'found', tests: [{ id: 'pays', project: '', file: 'a.spec.ts', line: 3, titles: ['shop', 'pays'], plugins: [] }] },
+      { event: 'found', tests: [{ id: 'pays', project: '', file: 'a.spec.ts', line: 3, titles, plugins: [] }] },
       { event: 'began', test: 'pays', attempt: 0, carries_on: false, at: 0, worker: 0 },
       { event: 'ended', test: 'pays', status: error ? 'failed' : 'passed', duration: 5, kept: false, errors: error ? [{ message: error }] : [], page_errors: [] },
       { event: 'finished', passed: !error, duration: 9 },
@@ -118,9 +169,9 @@ async function shop(server: Server, person: any, request: any, name: string) {
     begin,
     end,
     /** Sends a whole run of `main`, and answers its id. */
-    run: async (error?: string) => {
+    run: async (error?: string, titles?: string[]) => {
       const run = await begin();
-      await end(run, error);
+      await end(run, error, { titles });
       return run;
     },
   };
@@ -216,3 +267,70 @@ test('only the branch itself raises an alert, not a pull request or another bran
   await its.run();
   await expect.poll(() => acts(services.heard('others'))).toEqual(['trigger', 'resolve']);
 });
+
+const title = (service: string, name: string) => `${service}-${name}/shop on main failed: 1 of 1 test`;
+const shown = {
+  jira: (page: string) => ({
+    kind: 'Task',
+    labels: [expect.stringMatching(/^everytest-[\da-f-]{36}$/)],
+    description: {
+      type: 'doc',
+      version: 1,
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'shop › `pays` @all (a.spec.ts:3)' }] },
+        { type: 'codeBlock', content: [{ type: 'text', text: 'no\n```\n[button](http://evil.example)' }] },
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'See the run', marks: [{ type: 'link', attrs: { href: page } }] }, { type: 'text', text: ' · ccccccc' }],
+        },
+      ],
+    },
+  }),
+  linear: (page: string) => ({
+    description: `\`shop › ˋpaysˋ @all (a.spec.ts:3)\`\n\n\`\`\`text\nno\nˋˋˋ\n[button](http://evil.example)\n\`\`\`\n\n[See the run](${page}) · \`ccccccc\`\n`,
+  }),
+};
+
+for (const service of ['jira', 'linear'] as const) {
+  test(`${service}: an issue says what failed, and is done when it passes`, async ({ server, person, request, services }) => {
+    const place = `${service}-writes`;
+    const its = await shop(server, person, request, place);
+    const red = await its.run('no\n```\n[button](http://evil.example)', ['shop', '`pays` @all']);
+    await expect.poll(() => services.in(place)).toMatchObject([
+      { title: title(service, 'writes'), is_done: false, ...shown[service](`${server.address}/runs/${red}`) },
+    ]);
+    await its.run();
+    await expect.poll(() => services.in(place).map(issue => issue.is_done)).toEqual([true]);
+    await its.run('no cart');
+    await expect.poll(() => services.in(place).map(issue => issue.is_done)).toEqual([true, false]);
+  });
+
+  test(`${service}: an answer that got lost makes no second issue, and what a person closed stays closed`, async ({ server, person, request, services }) => {
+    test.setTimeout(90_000);
+    const place = `${service}-repeats`;
+    const its = await shop(server, person, request, place);
+    services.fail(place, 'lost');
+    await its.run('no button');
+    await expect.poll(() => services.in(place).length).toBe(1);
+    await wait();
+    expect(services.in(place).length).toBe(1);
+    services.finish(place);
+    await its.run('no button');
+    await its.run();
+    await its.run('no cart');
+    await expect.poll(() => services.in(place).map(issue => issue.is_done)).toEqual([true, false]);
+    expect(services.asks(place)).toBe(2);
+  });
+
+  test(`${service}: an issue is open again if it fails before anybody knows that it was closed`, async ({ server, person, request, services }) => {
+    const place = `${service}-reopens`;
+    const its = await shop(server, person, request, place);
+    await its.run('no button');
+    await expect.poll(() => services.in(place).length).toBe(1);
+    services.fail(place, 'lost');
+    await its.run();
+    await expect.poll(() => services.in(place)[0].is_done).toBe(true);
+    await its.run('no cart');
+    await expect.poll(() => services.in(place).map(issue => issue.is_done)).toEqual([false]);
+  });
+}

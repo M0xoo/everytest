@@ -641,21 +641,13 @@ impl Driver for App {
 
     async fn look(&self) -> Result<Screen> {
         let used = self.used.lock().unwrap().clone();
-        let id = self.process.ids().first().copied().unwrap_or_default();
-        let look = move |windows: Vec<Window>, used: Option<Node>| {
-            let mut told = String::new();
-            let whole = Instant::now();
+        let look = |windows: Vec<Window>, used: Option<Node>| {
             let mut look = Look { used, windows, ..Look::default() };
             for window in look.windows.clone() {
-                let began = Instant::now();
-                let of = Node::of(window)?;
-                told += &format!(" of={:.1}", began.elapsed().as_secs_f64() * 1e3);
-                let began = Instant::now();
-                match of {
+                match Node::of(window)? {
                     Some(node) => look.take_in(node, None, None, 0),
                     None => return Ok(None),
                 }
-                told += &format!(" in={:.1}", began.elapsed().as_secs_f64() * 1e3);
                 // Of an app that is busy or about to end, only the frames of its windows can be seen.
                 if !window.answers() {
                     return Ok(None);
@@ -665,9 +657,6 @@ impl Driver for App {
             look.cover();
             let front = look.windows.iter().find(|window| window.is_enabled());
             look.find_focus(front.and_then(|front| front.focus()));
-            use std::io::Write;
-            let file = std::fs::File::options().create(true).append(true).open(std::env::temp_dir().join("looks.txt"));
-            let _ = writeln!(file.unwrap(), "{id} nodes={} whole={:.1}{told}", look.seen.len(), whole.elapsed().as_secs_f64() * 1e3);
             Ok(Some(look))
         };
         let Look { mut screen, seen, .. } = loop {

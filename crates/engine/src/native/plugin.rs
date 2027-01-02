@@ -13,7 +13,7 @@ use std::{
 use everytest_language::Name;
 use everytest_protocol::{
     Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
-    SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, is_internal, mask::HIDDEN,
+    SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, agent, is_internal, mask::HIDDEN,
 };
 use serde_json::json;
 use tokio::time::Instant;
@@ -296,7 +296,9 @@ impl Subject {
         let connection = &self.connection;
         let key = json!([connection.name.as_ref(), connection.session, action.name, usage]).to_string();
         usage.timeout = world.time_left(own_limit(arguments).or(limit));
-        let usage = json!(usage);
+        // The task of an agent is the same whoever gives it.
+        let is_agent = connection.manifest.kinds.iter().any(|kind| kind == agent::KIND);
+        let usage = if is_agent { usage.args.into_iter().next().unwrap_or_default() } else { json!(usage) };
         let is_typing = action.kind == ActionKind::Act && TYPING.contains(&&*action.name);
         let typing = arguments.first().and_then(Value::as_text).filter(|_| is_typing).map(|text| {
             let hidden = [&[Value::from(HIDDEN)], &arguments[1..]].concat();

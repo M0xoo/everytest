@@ -59,6 +59,42 @@ for (const [name, what] of [
   });
 }
 
+const agent = (way: string) => ['--agent', 'command', '--option', `run=node "${join(FLOWS, '..', 'agent.mjs')}" ${way}`];
+
+test('an agent looks at the screen, and the flow goes on with what it reads', async ({ check }) => {
+  const { exitCode, said } = await check(flow('looks'), ...agent('sees'));
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+});
+
+for (const [way, place, message] of [
+  ['denies', '5:3', 'the agent says that this is not so: The cart is empty: it has one thing'],
+  ['finds', '6:3', 'the agent found defects: the button is cut off; no picture'],
+  ['misses', '7:3', 'the agent does not find it: the total'],
+  ['mumbles', '5:3', 'the agent gave no answer that can be read'],
+]) {
+  test(`an agent that ${way} fails a flow that insists, and no other`, async ({ check }) => {
+    const insists = await check(flow('looks'), ...agent(way));
+    expect(insists.said).toContain(message);
+    expect(insists.said).toContain(`looks.yaml:${place}`);
+    expect(insists.exitCode).toBe(1);
+    const asks = await check(flow('asks'), ...agent(way));
+    expect(asks.said).toContain('1 passed');
+    expect(asks.said).toContain(message);
+    expect(asks.exitCode).toBe(0);
+  });
+}
+
+test('without an agent nobody looks, and the run says so', async ({ check }) => {
+  const insists = await check(flow('looks'));
+  expect(insists.said).toContain('assertWithAI needs an agent that looks at the screen');
+  expect(insists.exitCode).toBe(1);
+  const asks = await check(flow('asks'));
+  expect(asks.said).toContain('1 passed');
+  for (const name of ['assertWithAI', 'assertNoDefectsWithAI', 'extractTextWithAI']) expect(asks.said).toContain(`${name} needs an agent`);
+  expect(asks.exitCode).toBe(0);
+});
+
 for (const [name, place, message] of [
   ['command', '4:3', 'Maestro has no command `tapOnn`'],
   ['field', '5:7', 'a selector has no `txt`'],

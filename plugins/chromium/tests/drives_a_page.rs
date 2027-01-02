@@ -383,6 +383,32 @@ fn a_page_comes_to_life_beside_the_test() {
     assert!(shortest < Duration::from_millis(190), "it took {shortest:?} to load");
 }
 
+/// Opens a page that puts another menu in the place of the last `times` times, 120 ms apart, after it was loaded.
+fn page_that_replaces(times: u32) -> Value {
+    page(&format!(
+        "<div id=row><p>Loading</p></div><p id=o>-</p><script>let count = 0; const build = () => {{ \
+         const menu = document.createElement('div'); \
+         menu.innerHTML = '<button>Open</button><input aria-label=Name>'; \
+         menu.firstChild.onclick = () => menu.append(Object.assign(document.createElement('b'), {{ textContent: 'opened' }})); \
+         row.replaceChildren(menu); o.textContent = count; if (count++ < {times}) setTimeout(build, 120); }}; \
+         onload = () => setTimeout(build, 20)</script>"
+    ))
+}
+
+#[test]
+fn acts_on_what_a_page_that_starts_up_has_built_last() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    for _ in 0..3 {
+        plugin.call(session, "goto", page_that_replaces(4)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Open") })).unwrap();
+        plugin.call(session, "fill", json!({ "target": role("textbox", "Name"), "text": "Ada" })).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let left = "() => [o.textContent, document.querySelector('b')?.textContent, document.querySelector('input').value]";
+        assert_eq!(plugin.evaluate(session, left), json!(["4", "opened", "Ada"]));
+    }
+}
+
 /// Clicks a button in a menu that `begin` moves, right after the click that begins it.
 fn click_after(begin: &str) {
     let mut plugin = Plugin::start();

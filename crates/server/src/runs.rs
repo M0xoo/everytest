@@ -11,7 +11,10 @@ use std::{
 };
 
 use everytest_protocol::{PluginError, event::Event, machines::Wants, storage::Change};
-use futures_util::{Stream, stream::unfold};
+use futures_util::{
+    Stream, StreamExt, TryStreamExt,
+    stream::{iter, unfold},
+};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
@@ -54,6 +57,8 @@ const LONGEST: usize = 200;
 const MACHINES: usize = 100;
 /// How many entries are removed at once.
 const AT_ONCE: usize = 50;
+/// How many files with events are fetched at once. Each has up to 4 MB.
+const FETCHED: usize = 16;
 /// What the key of a machine begins with that tells about its run.
 pub const TELLER: &str = "everytest_run_";
 /// How long it may tell the rest after the longest run, in seconds.
@@ -630,8 +635,9 @@ impl Accounts {
     /// All that happened in a run, with `text` as the last of it.
     async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
         let mut story = Story::default();
-        for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
-            let text = self.store.bring(lines.value.text).await?;
+        let all = self.store.list::<Lines>(&format!("events/{id}/")).await?;
+        let mut texts = iter(all).map(|(_, lines)| self.store.bring(lines.value.text)).buffered(FETCHED);
+        while let Some(text) = texts.try_next().await? {
             events(&text).for_each(|event| story.hear(event));
         }
         events(text).for_each(|event| story.hear(event));

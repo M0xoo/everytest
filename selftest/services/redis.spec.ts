@@ -1,7 +1,7 @@
 // Redis and Valkey: a server that runs, one in a container and one that is installed.
 import { chmodSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
-import { checkWithout, provesSteps } from './outside';
+import { checkWithout, provesMatchers, provesSteps } from './outside';
 import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_REDIS;
@@ -271,4 +271,23 @@ test('sees it', async ({ redis }) => {
     expect((await checkWithout(project, 'everytest-redis', 'fresh')).said).toContain('1 passed');
     expect((await ask(project, '-n', '3', 'KEYS', '*')).split('\n').sort()).toEqual(['added', 'kept']);
   });
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-redis', 'redis', "await redis.set('cart', { of: 1, n: 2 }); await redis.set('visits', 12); await redis.run('RPUSH', 'jobs', 'ab', 'cd');", [
+    "expect(redis.key('none')).toExist(SOON)",
+    "expect(redis.key('cart')).not.toExist(SOON)",
+    "expect(redis.key('cart')).toHaveValue({ of: 1 }, SOON)",
+    "expect(redis.key('visits')).toHaveValue(1, SOON)",
+    "expect(redis.key('visits')).toHaveValue(/^2/, SOON)",
+    "expect(redis.key('visits')).not.toHaveValue(12, SOON)",
+    "expect(redis.key('jobs')).toContain('a', SOON)",
+    "expect(redis.key('cart')).toContain({ of: 2 }, SOON)",
+    "expect(redis.key('jobs')).not.toContain('ab', SOON)",
+    "expect(redis.key('jobs')).toHaveCount(1, SOON)",
+    "expect(redis.keys('*')).toHaveCount(2, SOON)",
+    "expect(redis.keys('*')).not.toHaveCount(3, SOON)",
+  ]);
 });

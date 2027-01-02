@@ -1,6 +1,6 @@
 // E-mail: a server for each test, and one at a port that all share.
 import { expect, test } from '../project';
-import { checkWithout } from './outside';
+import { checkWithout, provesMatchers } from './outside';
 
 const PORT = 18025;
 const config = (options = '') => `import { defineConfig } from 'everytest';
@@ -125,4 +125,20 @@ test('says when the port is taken', async ({ project, terminal }) => {
   await expect.poll(async () => (await project.run(['curl', '-s', `http://127.0.0.1:${PORT + 1}`])).exitCode, { timeout: 10_000 }).toBe(0);
   project.write({ 'everytest.config.ts': config(`port: ${PORT + 1}`), 'a.spec.ts': "import { test } from 'everytest';\ntest('opens', async ({ mail }) => { await mail.address(); });\n" });
   expect((await project.check()).said).toContain(`cannot listen at port ${PORT + 1}`);
+});
+
+test('fails what is not so', async ({ project }) => {
+  await provesMatchers(project, 'everytest-mail', 'mail, terminal', `for (const subject of ['one', 'two'])
+    await terminal.exec(['sh', '-c', \`printf 'Subject: \${subject}\\\\n\\\\nhello\\\\n' | curl -sS "$MAIL" --mail-from a@example.com --mail-rcpt b@example.com --upload-file -\`], { env: { MAIL: await mail.address() } });`, [
+    "expect(mail.to()).toHaveCount(1, SOON)",
+    "expect(mail.to('ada@example.com')).toHaveCount(2, SOON)",
+    "expect(mail.to('b@example.com')).not.toHaveCount(2, SOON)",
+    "expect(mail.to()).toBeEmpty(SOON)",
+    "expect(mail.to('ada@example.com')).not.toBeEmpty(SOON)",
+    "expect(mail.to()).toHaveMessages([{ subject: 'one' }], SOON)",
+    "expect(mail.to()).toHaveMessages([{ subject: 'two' }, { subject: 'one' }], SOON)",
+    "expect(mail.to()).not.toHaveMessages([{ subject: 'one' }, { subject: 'two' }], SOON)",
+    "expect(mail.to()).toContainMessage({ subject: 'one', text: 'bye' }, SOON)",
+    "expect(mail.to()).not.toContainMessage({ subject: 'two' }, SOON)",
+  ]);
 });

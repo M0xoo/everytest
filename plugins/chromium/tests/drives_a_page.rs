@@ -350,8 +350,8 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
     for _ in 0..10 {
         let began = Instant::now();
         plugin.call(session, "goto", json!({ "url": address })).unwrap();
-        let took = began.elapsed();
         plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        let took = began.elapsed();
         if plugin.evaluate(session, "() => o.textContent") == "heard" {
             return;
         }
@@ -359,6 +359,70 @@ fn a_loaded_page_gets_the_scripts_that_it_asks_for_only_then() {
         assert!(took >= Duration::from_millis(200), "the page did not listen yet after {took:?}");
     }
     panic!("the page never listened");
+}
+
+/// What a page does once it has loaded goes on beside the test, until the test looks at the page.
+#[test]
+fn a_page_comes_to_life_beside_the_test() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button onclick=\"o.textContent = 'heard'\">Pay</button><p id=o>-</p><script>\
+                const { port1, port2 } = new MessageChannel(); \
+                port1.onmessage = () => { const end = performance.now() + 5; while (performance.now() < end); port2.postMessage(0) }; \
+                onload = () => { at = performance.now(); port2.postMessage(0) }</script>";
+    let mut shortest = Duration::MAX;
+    for _ in 0..5 {
+        let began = Instant::now();
+        plugin.call(session, "goto", page(html)).unwrap();
+        shortest = shortest.min(began.elapsed());
+        let busy = plugin.evaluate(session, "() => performance.now() - at").as_f64().unwrap();
+        assert!(busy >= 190.0, "looked at after {busy} ms");
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard");
+    }
+    assert!(shortest < Duration::from_millis(190), "it took {shortest:?} to load");
+}
+
+/// Opens a page that puts another menu in the place of the last `times` times, 120 ms apart, after it was loaded.
+fn page_that_replaces(times: u32) -> Value {
+    page(&format!(
+        "<div id=row><p>Loading</p></div><p id=o>-</p><script>let count = 0; const build = () => {{ \
+         const menu = document.createElement('div'); \
+         menu.innerHTML = '<button>Open</button><input aria-label=Name>'; \
+         menu.firstChild.onclick = () => menu.append(Object.assign(document.createElement('b'), {{ textContent: 'opened' }})); \
+         row.replaceChildren(menu); o.textContent = count; if (count++ < {times}) setTimeout(build, 120); }}; \
+         onload = () => setTimeout(build, 20)</script>"
+    ))
+}
+
+#[test]
+fn acts_on_what_a_page_that_starts_up_has_built_last() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    for _ in 0..3 {
+        plugin.call(session, "goto", page_that_replaces(4)).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Open") })).unwrap();
+        plugin.call(session, "fill", json!({ "target": role("textbox", "Name"), "text": "Ada" })).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let left = "() => [o.textContent, document.querySelector('b')?.textContent, document.querySelector('input').value]";
+        assert_eq!(plugin.evaluate(session, left), json!(["4", "opened", "Ada"]));
+    }
+}
+
+#[test]
+fn presses_on_a_canvas_once_it_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<canvas id=c width=200 height=100></canvas><p id=o>-</p><script>let isDrawn = true; \
+                c.onmousemove = () => { isDrawn = false; requestAnimationFrame(() => isDrawn = true) }; \
+                c.onmousedown = () => o.textContent += isDrawn ? 'hit ' : 'missed '</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let canvas = json!([{ "kind": "css", "value": "canvas" }]);
+    for x in [20, 60, 100] {
+        let aim = json!({ "target": canvas, "position": { "x": x, "y": 50 }, "force": x == 60 });
+        plugin.call(session, "click", aim).unwrap();
+    }
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "-hit hit hit ");
 }
 
 /// Clicks a button in a menu that `begin` moves, right after the click that begins it.

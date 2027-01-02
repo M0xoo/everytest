@@ -973,6 +973,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-acp"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-android"
 version = "0.0.1"
 dependencies = [

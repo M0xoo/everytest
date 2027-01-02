@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use everytest_protocol::program;
 use flate2::read::ZlibDecoder;
 use tokio::process::Command;
 
@@ -241,7 +242,7 @@ async fn ask(root: &Path) -> Checkout {
 
 /// What it says when asked this, if it can.
 pub async fn git(root: &Path, arguments: &[&str]) -> Option<String> {
-    let output = Command::new("git").arg("-C").arg(root).args(arguments).output().await.ok()?;
+    let output = program::output(Command::new("git").arg("-C").arg(root).args(arguments)).await.ok()?;
     let said = String::from_utf8(output.stdout).ok()?;
     output.status.success().then(|| said.trim_end().to_owned())
 }

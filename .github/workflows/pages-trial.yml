@@ -24,7 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: cargo build --release --locked -p everytest-desktop --example probe
+      - run: cargo build --release --locked -p everytest -p everytest-desktop --bins --example first
       - run: ./build.ps1
         shell: pwsh
         working-directory: examples/desktop/windows
@@ -32,6 +32,15 @@ jobs:
         working-directory: compat/playwright/electron
       - timeout-minutes: 8
         run: |
-          probe=target/release/examples/probe.exe
-          for app in Order Workbench Notes; do "$probe" 10 examples/desktop/windows/build/$app.exe; done
-          "$probe" 10 compat/playwright/electron/node_modules/electron/dist/electron.exe examples/electron/app
+          first=target/release/examples/first.exe
+          for app in Order Workbench Notes; do "$first" 10 examples/desktop/windows/build/$app.exe; done
+          "$first" 5 compat/playwright/electron/node_modules/electron/dist/electron.exe examples/electron/app
+      - timeout-minutes: 6
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop/windows
+        run: |
+          for spec in order notes workbench; do
+            rm -f "$TEMP/looks.txt"
+            ../../../target/release/everytest check --no-session --workers 1 --repeat-each 2 $spec.spec.ts || true
+            echo "== looks of $spec"; cat "$TEMP/looks.txt"
+          done

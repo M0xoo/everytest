@@ -109,7 +109,7 @@ test('what got lost is told again without a second comment, and what is refused 
   await its.tell(lost, 0, begin(its.pull) + RED);
   await expect.poll(() => its.told().length, { timeout: 40_000 }).toBe(2);
   await expect.poll(() => its.comments()).toMatchObject([{ says: `run.failed ${lost}` }]);
-  expect(its.told().map(({ run, kept }) => [run, kept])).toEqual([[lost, undefined], [lost, undefined]]);
+  expect(its.told().map(told => [told.run, 'kept' in told])).toEqual([[lost, false], [lost, false]]);
 
   answers(server, 'invalid');
   const refused = await its.begin('refused');

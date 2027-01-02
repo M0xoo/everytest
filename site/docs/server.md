@@ -461,7 +461,7 @@ connections:
   github: { plugin: ./tell-github.mjs }
 ```
 
-Only runs of a job that proved its repository are told, and only to pull requests there. EveryTest brings no such plugin yet. Yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
+Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. EveryTest brings no such plugin yet. Yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
 
 ### Limits
 

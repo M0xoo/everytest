@@ -129,7 +129,7 @@ describe('the mouse', () => {
   // Where frames are slow, as on a virtual Mac, Cypress clicks on it between two of them.
   (Cypress.platform === 'darwin' ? it.skip : it)('gives up on what a script never stops moving', () => {
     failsWith('currently animating');
-    show('<button id="b" style="position:absolute">x</button><script>let at = 0; const step = () => { b.style.left = (at = (at + 20) % 400) + "px"; requestAnimationFrame(step); }; step()</script>');
+    show('<style>#b { position: absolute }</style><button id="b">x</button><script>const { style } = document.styleSheets[0].cssRules[0]; let at = 0; const step = () => { style.left = (at = (at + 20) % 400) + "px"; requestAnimationFrame(step); }; step()</script>');
     cy.get('#b').click();
   });
 

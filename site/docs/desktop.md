@@ -36,7 +36,7 @@ await desktop.press('Meta+a');
 
 ## Web pages in an app
 
-In a window that nobody can see, macOS draws no web page: animations stand still, smooth scrolling does not move, and timers come once a second. That is so when the app is hidden, and also when another window covers all of it. So an app that shows itself and has a page, such as one made with Tauri, stays on the screen behind yours. Leave a part of it uncovered. If a page needs this in an app that stays hidden, use `shown: true`.
+An app that comes to the front by itself and has a web page, such as one made with Tauri, stays on the screen behind yours instead of being hidden again. Once its window has been on the screen, macOS only draws the page while some of it can be seen: otherwise animations stand still, smooth scrolling does not move, and timers come once a second. So leave a part of that window uncovered.
 
 ## Double clicks and drag and drop
 

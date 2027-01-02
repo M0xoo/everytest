@@ -117,7 +117,7 @@ test.describe('with a finger', () => {
   });
   test('taps what handles it', async ({ page }) => {
     await page.setContent('<button onclick="this.textContent += 1">b</button>');
-    await page.evaluate(() => document.querySelector('button')!.addEventListener('touchend', (event) => { event.preventDefault(); (event.target as Element).textContent += 2; }));
+    await page.evaluate(() => document.querySelector('button')!.addEventListener('touchend', (event) => { event.preventDefault(); (event.target as Element).textContent += 2; console.log(event.cancelable, event.defaultPrevented); }));
     await page.locator('button').tap();
     await expect(page.locator('button')).toHaveText('b2');
   });

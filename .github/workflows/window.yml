@@ -15,7 +15,7 @@ jobs:
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,8 +26,13 @@ jobs:
           path: target/dist
           run-id: ${{ env.RUN }}
           github-token: ${{ github.token }}
+      - if: runner.os == 'Windows'
+        run: cargo test --locked -p everytest-engine --lib finds_files; cargo build --release --locked -p everytest
+        shell: bash
       - run: bash window.sh
         shell: bash
+        env:
+          OWN: ${{ runner.os == 'Windows' && 'target/release/everytest.exe' || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

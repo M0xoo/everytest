@@ -29,7 +29,7 @@ jobs:
   editor:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +59,82 @@ jobs:
           PORT=8081 GRAPHIQL_E2E_TARGET=built nohup node test/e2e-server > "$RUNNER_TEMP/app.log" 2>&1 &
           curl -sS -o /dev/null -w '%{http_code}\n' --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8081/ || { cat "$RUNNER_TEMP/app.log"; exit 1; }
         working-directory: project/packages/graphiql-e2e
-      - run: node compat/cypress/real/run.mjs editor "$GITHUB_WORKSPACE/project/packages/graphiql-e2e" "$GITHUB_WORKSPACE/target/release/everytest" "$RUNNER_TEMP/real" 5
+      - run: |
+          cat > "$RUNNER_TEMP/waits.mjs" <<'END'
+          // The history tests alone, as they are and waiting for each answer: what each run asks, and how it is answered.
+          import { spawn } from 'node:child_process';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { createServer, request as ask } from 'node:http';
+          import { join } from 'node:path';
+          const [project, binary, out, rounds] = process.argv.slice(2);
+          let seen = [];
+          createServer(async (request, response) => {
+            const chunks = [];
+            let cut = false;
+            request.on('aborted', () => (cut = true));
+            request.on('error', () => {});
+            try { for await (const chunk of request) chunks.push(chunk); } catch { cut = true; }
+            const body = Buffer.concat(chunks);
+            const text = body.toString();
+            const one = request.method === 'POST' && !text.includes('IntrospectionQuery') ? { page: new URL(request.headers.referer ?? 'http://x/').searchParams.get('query')?.replace(/\s+/g, ' ').trim().slice(0, 24), asked: text.slice(0, 300), length: request.headers['content-length'], got: body.length, cut, status: 0, left: false } : undefined;
+            if (one) seen.push(one);
+            response.on('close', () => { if (one && !response.writableFinished) one.left = true; });
+            const passed = ask({ host: '127.0.0.1', port: 8081, method: request.method, path: request.url, headers: request.headers }, async (reply) => {
+              const parts = [];
+              try { for await (const part of reply) parts.push(part); } catch {}
+              const answer = Buffer.concat(parts);
+              if (one) { one.status = reply.statusCode; if (reply.statusCode !== 200) one.answer = answer.toString().slice(0, 200); }
+              response.writeHead(reply.statusCode, reply.rawHeaders);
+              response.end(answer);
+            });
+            passed.on('error', () => response.destroy());
+            passed.end(body);
+          }).listen(8080);
+          const commands = join(project, 'cypress/support/commands.ts');
+          const asItIs = readFileSync(commands, 'utf8');
+          const click = `  cy.get('[aria-label="Run operation"]').click();\n`;
+          if (asItIs.split(click).length !== 2) throw new Error('the click is not there once');
+          const waiting = asItIs.replace(click, () => `  cy.intercept('POST', '/graphql', req => {\n    if (!JSON.stringify(req.body).includes('IntrospectionQuery')) req.alias = 'answer';\n  });\n${click}  cy.wait('@answer');\n`);
+          const spec = 'cypress/e2e/history.cy.ts';
+          const run = (tool) => new Promise((done) => {
+            const [command, ...args] = tool === 'cypress' ? [join(project, 'node_modules/.bin/cypress'), 'run', '--browser', 'chrome', '--config', 'video=false', '--spec', spec] : [binary, 'check', spec, '--no-session'];
+            const env = { ...process.env, NO_COLOR: '1' };
+            for (const name of ['CI', 'GITHUB_ACTIONS']) delete env[name];
+            const child = spawn(command, args, { cwd: project, env });
+            let text = '';
+            for (const stream of [child.stdout, child.stderr]) stream.on('data', (more) => (text += more));
+            child.on('exit', (code) => done({ code, text }));
+          });
+          const all = [];
+          const usual = new Map();
+          const keyOf = (ones) => ones.map(({ page, asked, status, cut, left }) => JSON.stringify([page, asked, status, cut, left])).join('\n');
+          for (let round = 1; round <= Number(rounds); round++) for (const way of ['as it is', 'waits']) {
+            writeFileSync(commands, way === 'waits' ? waiting : asItIs);
+            for (const tool of round % 4 === 1 ? ['cypress', 'everytest', 'everytest'] : ['everytest', 'everytest']) {
+              seen = [];
+              const { code, text } = await run(tool);
+              const ones = seen;
+              all.push({ round, way, tool, code, ones });
+              if (code) console.log(`${tool}, ${way}, round ${round}: exit code ${code}\n${text.slice(-1500)}`);
+            }
+          }
+          writeFileSync(commands, asItIs);
+          writeFileSync(out, JSON.stringify(all, null, 1));
+          for (const way of ['as it is', 'waits']) for (const tool of ['cypress', 'everytest']) {
+            const runs = all.filter((one) => one.way === way && one.tool === tool);
+            const counts = new Map();
+            for (const { ones } of runs) { const key = ones.map(({ status }) => status).join(' '); counts.set(key, (counts.get(key) ?? 0) + 1); }
+            const sum = (test) => runs.reduce((count, { ones }) => count + ones.filter(test).length, 0);
+            console.log(`== ${tool}, ${way}: ${runs.length} runs, ${runs.filter(({ code }) => code).length} not green, ${sum(() => true)} requests, ${sum(({ cut }) => cut)} cut off while sent, ${sum(({ left }) => left)} left before the answer, ${sum(({ status }) => status === 400)} answered 400`);
+            for (const [key, count] of counts) console.log(`  ${count} runs: ${key}`);
+          }
+          const odd = new Map();
+          for (const { tool, way, ones } of all) for (const one of ones) if (one.status !== 200 || one.cut) { const key = `${tool}, ${way}: ${JSON.stringify(one)}`; odd.set(key, (odd.get(key) ?? 0) + 1); }
+          for (const [key, count] of odd) console.log(`${count} x ${key}`);
+          process.exit();
+          END
+          mkdir "$RUNNER_TEMP/real"
+          node "$RUNNER_TEMP/waits.mjs" "$GITHUB_WORKSPACE/project/packages/graphiql-e2e" "$GITHUB_WORKSPACE/target/release/everytest" "$RUNNER_TEMP/real/waits.json" 20
         env:
           EVERYTEST_CHROMIUM: /usr/bin/google-chrome
           GRAPHIQL_E2E_TARGET: built

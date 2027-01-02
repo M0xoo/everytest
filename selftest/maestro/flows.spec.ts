@@ -68,10 +68,10 @@ test('an agent looks at the screen, and the flow goes on with what it reads', as
 });
 
 for (const [way, place, message] of [
-  ['denies', '5:3', 'the agent says that this is not so: The cart is empty: it has one thing'],
-  ['finds', '6:3', 'the agent found defects: the button is cut off; no picture'],
-  ['misses', '7:3', 'the agent does not find it: the total'],
-  ['mumbles', '5:3', 'the agent gave no answer that can be read'],
+  ['denies', '7:3', 'the agent says that this is not so: The cart is empty: it has one thing'],
+  ['finds', '8:3', 'the agent found defects: the button is cut off; no picture'],
+  ['misses', '9:3', 'the agent does not find it: the total'],
+  ['mumbles', '7:3', 'the agent gave no answer that can be read'],
 ]) {
   test(`an agent that ${way} fails a flow that insists, and no other`, async ({ check }) => {
     const insists = await check(flow('looks'), ...agent(way));

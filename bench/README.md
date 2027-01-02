@@ -13,6 +13,8 @@ and the Compare page of the site reads it.
 [Speed board](../.github/workflows/speed.yml) measures every Monday and by hand. [Speed](../.github/workflows/speed-gate.yml) runs the gate
 for pull requests. On Linux both measure the program as it is released, linked with musl, as some things cost much more there.
 
+The gate also runs 200 API tests by turns with Hurl, which is the closest rival. EveryTest may take at most 90 % of its time there.
+
 ## When a comparison counts
 
 - Every test has the same result in both tools, in every round. If not, the row says "does not count".

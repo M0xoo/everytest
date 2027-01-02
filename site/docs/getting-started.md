@@ -42,6 +42,14 @@ npx everytest check
 
 pnpm, yarn and bun work as well.
 
+The installer also takes one version for everybody, and goes back to an older one. Only the newest preview is kept, so this too is for after the release:
+
+```sh
+curl -fsSL https://everytest.dev/install.sh | EVERYTEST_VERSION=0.1.0 sh
+```
+
+On Windows, set `$env:EVERYTEST_VERSION = '0.1.0'` first.
+
 Tests run without Node. Only the parts of a Playwright suite that cannot run in Rust yet need it, in version 22.15 or newer.
 
 ## Write a first test

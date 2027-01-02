@@ -107,6 +107,9 @@ async fn wait(sending: &Sending, id: &str) -> Result<bool> {
                 match sending.ask::<OnMachine>(request).await {
                     Ok(OnMachine { is_on: true, .. }) => return Ok(true),
                     Ok(OnMachine { why, .. }) => {
+                        if why.is_none() {
+                            pause = PAUSE;
+                        }
                         let why = why.unwrap_or_else(|| "it is not on yet".into());
                         if told.as_ref() != Some(&why) {
                             eprintln!("  Waiting for its machine: {why}");

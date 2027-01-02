@@ -477,6 +477,8 @@ connections:
 
 The token is a project or group access token with the role *Reporter* and the scope `api`. For a GitLab of your own, add its address as `url`.
 
+> Made after GitLab's documentation and tested with a stand-in, not with GitLab itself yet. Not tried: whether that role is enough, and how the comment looks there.
+
 Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. A plugin of yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
 
 ### An issue or an incident while main fails
@@ -510,6 +512,13 @@ The first run that fails opens it, with the failures and the address of the run.
 - **Linear**: the key needs to read and write in the team. `team` is what its issues begin with.
 - **PagerDuty**: the key is the integration key of a service, for the Events API v2. In the EU, add `url: https://events.eu.pagerduty.com`.
 - **Email**: one mail when the branch begins to fail, and one when it passes again. It goes to port 587 with STARTTLS. With `port: 465`, TLS begins at once. Without TLS it is only sent to a mail server on the same computer.
+
+> Made after the documentation of each service and tested with stand-ins only. Not tried yet:
+>
+> - Jira: whether these rights are enough, and workflows other than one with a single step to done. If an answer gets lost and the search of Jira is behind, there can be a second issue.
+> - Linear: whether it takes the id that the issue is given, and whether such a key is enough.
+> - PagerDuty: whether an incident opens and is resolved, and the address for the EU.
+> - Email: a mail server with TLS or with a user, and how mail programs show the mails.
 
 A plugin of yours has `alert` among its `kinds` and gets the action `tell` with `is_open`, the same message as a [webhook](/docs/webhooks/), and a `key` that stays the same until it is over. The same can come twice, if an answer got lost, so look for the key before you open something.
 

@@ -13,8 +13,11 @@ use crate::{host::Ask, page::Page};
 
 /// What a page may be granted, and what it may do without asking.
 const PERMISSIONS: &[&str] = &["clipboard-read", "clipboard-write", "geolocation", "notifications"];
+/// A word of pages, and what the inspector calls it.
+type Word = (&'static str, &'static str);
+
 /// The media features that the inspector changes, and what it calls their values.
-const FEATURES: &[(&str, &str, &[(&str, &str)])] = &[
+const FEATURES: &[(&str, &str, &[Word])] = &[
     ("prefers-color-scheme", "PrefersColorScheme", &[("light", "Light"), ("dark", "Dark")]),
     ("prefers-contrast", "PrefersContrast", &[("more", "More"), ("no-preference", "NoPreference")]),
     ("prefers-reduced-motion", "PrefersReducedMotion", &[("reduce", "Reduce"), ("no-preference", "NoPreference")]),

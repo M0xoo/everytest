@@ -50,6 +50,10 @@ const LISTEN: &str = "{
         webkit.messageHandlers.everytest.postMessage(JSON.stringify({ frame: globalThis.__everytest_frame, ...what }));
     };
     globalThis.__everytest_met = () => early.splice(0).forEach(tell);
+    addEventListener('click', (event) => {
+        const [pressed] = event.composedPath();
+        if (pressed instanceof HTMLInputElement && pressed.type === 'file') globalThis.__everytest_asks = pressed;
+    }, true);
     document.addEventListener('__everytest_call', ({ detail }) => tell({ call: detail }));
     navigation.addEventListener('currententrychange', () => tell({ url: location.href }));
 }";

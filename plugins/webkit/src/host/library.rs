@@ -2,6 +2,8 @@
 
 use std::ffi::{CStr, c_char, c_double, c_int, c_uint, c_ulong, c_void};
 
+use super::events::List;
+
 pub type Object = *mut c_void;
 pub type Text = *const c_char;
 pub type Callback = *const c_void;

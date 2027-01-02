@@ -782,6 +782,7 @@ unsafe extern "C" fn wants_files(view: Object, request: Object, host: Object) ->
         if let Some(page) = host.pages.borrow_mut().get_mut(&page) {
             let before = std::mem::replace(&mut page.chooser, (host.library.g_object_ref)(request));
             if !before.is_null() {
+                (host.library.webkit_file_chooser_request_cancel)(before);
                 (host.library.g_object_unref)(before);
             }
         }

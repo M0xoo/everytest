@@ -504,7 +504,7 @@ impl Page {
         patience: Duration,
         deadline: Instant,
     ) -> Result<Option<Vec<String>>> {
-        let Some(count) = self.inject_for::<u32>(frame, "find", &*to_json(scope)?, patience, deadline).await? else {
+        let Some(count) = self.inject_for::<u32>(frame, "find", &to_json(scope)?, patience, deadline).await? else {
             return Ok(None);
         };
         let mut nodes = Vec::new();

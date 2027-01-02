@@ -39,7 +39,6 @@ use page::Page;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use settings::Surroundings;
-use tab::ROOT;
 use tokio::{
     sync::{OnceCell, mpsc},
     task::JoinHandle,

@@ -1,6 +1,9 @@
 //! What a page asks of the network, told to the test and changed by it.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
 use everytest_web::params::{Credentials, Decision, Topic};
@@ -43,6 +46,18 @@ impl Tab {
         match method {
             "Network.requestWillBeSent" => self.begin_request(target, is_early, id, params),
             "Network.requestIntercepted" => self.stop_request(target, id),
+            // Such a one is told of once, when it is over.
+            "Network.requestServedFromMemoryCache" => {
+                let resource = &params["resource"];
+                let asked = json!({ "url": resource["url"], "method": "GET", "headers": {} });
+                let began = json!({
+                    "frameId": params["frameId"], "loaderId": params["loaderId"], "type": resource["type"],
+                    "timestamp": params["timestamp"], "walltime": now(), "request": asked,
+                });
+                self.begin_request(target, is_early, id, &began);
+                self.take_answer(id, &resource["response"]);
+                self.end_request(id, &json!({ "timestamp": params["timestamp"] }));
+            }
             "Network.responseReceived" => self.take_answer(id, &params["response"]),
             "Network.dataReceived" => {
                 if let Some(request) = self.traffic.lock().unwrap().requests.get_mut(id) {
@@ -150,6 +165,11 @@ impl Tab {
     }
 }
 
+/// In seconds since 1970.
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64()
+}
+
 fn text(value: &Value) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
@@ -253,9 +273,9 @@ impl Page {
     pub async fn decide(&self, id: &str, decision: Decision) -> Result<()> {
         let target = {
             let mut traffic = self.tab.traffic.lock().unwrap();
-            let held = traffic.requests.get_mut(id).filter(|request| std::mem::take(&mut request.is_held));
             // The page went away or gave up on it in the meantime.
-            let Some(Request { target, .. }) = held else { return Ok(()) };
+            let Some(Request { target, is_held: is_held @ true, .. }) = traffic.requests.get_mut(id) else { return Ok(()) };
+            *is_held = false;
             target.clone()
         };
         let listed = |given: &Value| -> Map<String, Value> {

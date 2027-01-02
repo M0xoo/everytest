@@ -293,16 +293,19 @@ impl Tab {
     }
 
     /// Takes in what the host tells of the page.
-    pub fn notice(&self, news: Say) {
+    pub fn notice(self: &Arc<Self>, news: Say) {
         match news {
             Say::Closed { .. } => self.end(),
             Say::Deciding { .. } => self.is_deciding.store(true, Ordering::Relaxed),
             // Nobody may be waiting for a document.
             Say::LoadFailed { why, .. } => drop(self.failures.send(why)),
             Say::Called { message, .. } => self.notice_call(&message),
-            Say::WantsFiles { .. } => {
+            Say::WantsFiles { takes_many, .. } => {
                 if let Some(asker) = self.chooser.lock().unwrap().take() {
                     let _ = asker.send(());
+                } else if self.wants(Topic::FileChooser) {
+                    let tab = Arc::clone(self);
+                    tokio::spawn(async move { tab.tell_chooser(takes_many).await });
                 }
             }
             Say::Dialog { kind, message, text, .. } => {
@@ -321,6 +324,34 @@ impl Tab {
                 self.report("download_over", json!({ "id": download.to_string(), "completed": is_whole }));
             }
             _ => {}
+        }
+    }
+
+    /// Tells the test which element asks for files. WebKit does not say, but it is the one that was clicked last.
+    async fn tell_chooser(&self, takes_many: bool) {
+        const ASKS: &str = "function () {
+            const asks = this.__everytest_asks;
+            delete this.__everytest_asks;
+            return asks;
+        }";
+        let places: Vec<(String, String)> = {
+            let state = self.state.borrow();
+            let global = |(id, frame): (&String, &Frame)| Some((id.clone(), frame.scope(World::Injected)?.global.clone()));
+            state.frames.iter().filter_map(global).collect()
+        };
+        let Ok(inspector) = self.inspector() else { return };
+        for (frame, global) in places {
+            let asked = json!({ "objectId": global, "functionDeclaration": ASKS });
+            let Ok(answer) = inspector.request::<Value>("Runtime.callFunctionOn", asked).await else { continue };
+            let Some(element) = answer["result"]["objectId"].as_str() else { continue };
+            let node = {
+                let mut nodes = self.nodes.lock().unwrap();
+                nodes.push(element.to_owned());
+                nodes.len() - 1
+            };
+            let mode = if takes_many { "selectMultiple" } else { "selectSingle" };
+            let data = json!({ "backendNodeId": node, "frameId": frame, "mode": mode });
+            return self.report("file_chooser", json!({ "data": data }));
         }
     }
 

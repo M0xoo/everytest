@@ -8178,10 +8178,10 @@
       "tool": "WinAppDriver",
       "how": "asked directly, without a test runner",
       "versions": {
-        "tool": "(version not recorded)",
+        "tool": "1.2.200902003",
         "everytest": "0.0.1"
       },
-      "commit": "a6f8396",
+      "commit": "1de98db",
       "machine": "windows",
       "mode": "first",
       "suite": "Notes",
@@ -8194,32 +8194,32 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 4.525,
-          "low": 4.43,
-          "high": 4.6
+          "median": 4.455,
+          "low": 4.4,
+          "high": 4.7
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.435,
+          "median": 1.43,
           "low": 1.42,
-          "high": 1.46
+          "high": 1.49
         }
       },
-      "run": 53141934880,
+      "run": 53200924153,
       "date": "2027-01-01"
     },
     {
       "id": "windows-every-action-once-and-twice-winappdriver-first-1",
       "effect": true,
-      "app": 2.45,
+      "app": 2.46,
       "platform": "windows",
       "tool": "WinAppDriver",
       "how": "asked directly, without a test runner",
       "versions": {
-        "tool": "(version not recorded)",
+        "tool": "1.2.200902003",
         "everytest": "0.0.1"
       },
-      "commit": "a6f8396",
+      "commit": "1de98db",
       "machine": "windows",
       "mode": "first",
       "suite": "Every action, once and twice",
@@ -8232,32 +8232,32 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 37,
-          "low": 36.45,
-          "high": 37.34
+          "median": 36.37,
+          "low": 36.04,
+          "high": 36.81
         },
         "everytest": {
           "rounds": 10,
-          "median": 6.77,
-          "low": 6.58,
-          "high": 6.97
+          "median": 6.725,
+          "low": 6.59,
+          "high": 7.28
         }
       },
-      "run": 53141934880,
+      "run": 53200924153,
       "date": "2027-01-01"
     },
     {
       "id": "windows-lists-of-100-rows-winappdriver-first-1",
       "effect": true,
-      "app": 0.27,
+      "app": 0.28,
       "platform": "windows",
       "tool": "WinAppDriver",
       "how": "asked directly, without a test runner",
       "versions": {
-        "tool": "(version not recorded)",
+        "tool": "1.2.200902003",
         "everytest": "0.0.1"
       },
-      "commit": "a6f8396",
+      "commit": "1de98db",
       "machine": "windows",
       "mode": "first",
       "suite": "Lists of 100 rows",
@@ -8270,32 +8270,32 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 31.395,
-          "low": 31.02,
-          "high": 32.24
+          "median": 31.595,
+          "low": 31.29,
+          "high": 32.23
         },
         "everytest": {
           "rounds": 10,
-          "median": 3.52,
-          "low": 3.41,
-          "high": 4.36
+          "median": 3.695,
+          "low": 3.45,
+          "high": 3.95
         }
       },
-      "run": 53141934880,
+      "run": 53200924153,
       "date": "2027-01-01"
     },
     {
       "id": "windows-notes-tests-that-must-fail-winappdriver-first-1",
       "effect": true,
-      "app": 0.25,
+      "app": 0.26,
       "platform": "windows",
       "tool": "WinAppDriver",
       "how": "asked directly, without a test runner",
       "versions": {
-        "tool": "(version not recorded)",
+        "tool": "1.2.200902003",
         "everytest": "0.0.1"
       },
-      "commit": "a6f8396",
+      "commit": "1de98db",
       "machine": "windows",
       "mode": "first",
       "suite": "Notes, tests that must fail",
@@ -8313,18 +8313,18 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 5.125,
-          "low": 4.94,
-          "high": 5.2
+          "median": 5.02,
+          "low": 4.98,
+          "high": 5.24
         },
         "everytest": {
           "rounds": 10,
-          "median": 4.5,
-          "low": 4.46,
-          "high": 4.52
+          "median": 4.525,
+          "low": 4.48,
+          "high": 4.58
         }
       },
-      "run": 53141934880,
+      "run": 53200924153,
       "date": "2027-01-01"
     },
     {

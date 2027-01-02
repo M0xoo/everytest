@@ -60,6 +60,8 @@ impl Filter {
     pub fn matches(&self, path: &str) -> bool {
         in_either_spelling(path, |path| {
             path.contains(&self.file)
+                // Studio, for one, puts `tests/a.spec.ts` behind `C:\shop\`.
+                || cfg!(windows) && path.contains(&self.file.replace('\\', "/"))
                 || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
         })
     }
@@ -2212,6 +2214,8 @@ mod tests {
         for part in ["tests/a.spec.ts", "shop/tests", "A\\.spec"] {
             assert!(Filter::from(part).matches(&file.to_string_lossy()), "{part}");
         }
+        #[cfg(windows)]
+        assert!(Filter::from(r"C:\shop\tests/a.spec.ts:3").matches(r"C:\shop\tests\a.spec.ts"));
         assert!(!Filter::from("tests/b.spec.ts").matches(&file.to_string_lossy()));
     }
 

@@ -857,6 +857,7 @@
   const added = new Set();
   new MutationObserver((changes) => {
     for (const { addedNodes } of changes) for (const node of addedNodes) added.add(node);
+    if (isStartingUp()) noteReplaced(changes);
     if (isTreeFresh) return;
     isTreeFresh = true;
     whenDrawn(() => {
@@ -864,6 +865,34 @@
       added.clear();
     });
   }).observe(document, { childList: true, subtree: true });
+
+  /** Pages that come to life may build a part of themselves again and again, each time with other elements. */
+  const STARTS_FOR = 1500;
+  const REPLACED_FOR = 200;
+  /** When an element came in the place of another. */
+  const replaced = new WeakMap();
+
+  function isStartingUp() {
+    const loaded = performance.getEntriesByType('navigation')[0]?.loadEventEnd;
+    return !loaded || performance.now() - loaded < STARTS_FOR;
+  }
+
+  function noteReplaced(changes) {
+    const isElement = (node) => node.nodeType === Node.ELEMENT_NODE;
+    const left = new Set(changes.filter(({ removedNodes }) => [...removedNodes].some(isElement)).map(({ target }) => target));
+    if (!left.size) return;
+    for (const { target, addedNodes } of changes) {
+      if (left.has(target)) for (const node of addedNodes) if (isElement(node)) replaced.set(node, performance.now());
+    }
+  }
+
+  /** Whether an element may be replaced again right away, and with it what a click on it opens. */
+  function isForNow(element) {
+    for (let node = element; node; node = node.parentNode ?? node.host) {
+      if (performance.now() - replaced.get(node) < REPLACED_FOR) return true;
+    }
+    return false;
+  }
 
   /** Does `attempt` once the element is there and was drawn: pages often give it its value and its listeners only then. */
   async function onceDrawn(target, attempt, timeout, needsVisible = false) {
@@ -874,7 +903,9 @@
       attempts++;
       element = one(target);
       if (!element) return 'no element matches';
-      return needsVisible && !isVisible(controlOf(element)) ? `${describe(controlOf(element))} is not visible` : { value: null };
+      if (needsVisible && !isVisible(controlOf(element))) return `${describe(controlOf(element))} is not visible`;
+      hindrance = ['notice', 'another in its place'];
+      return isForNow(element) ? `${describe(element)} was just replaced` : { value: null };
     }, timeout);
     if (!('ok' in found)) return found;
     if (attempts > 1 || [...added].some((node) => node.contains(element))) await new Promise(whenDrawn);
@@ -1106,6 +1137,8 @@
     if (!isVisible(element)) return `${describe(element)} is not visible`;
     hindrance = ['enabled'];
     if (enabled && isDisabled(controlOf(element))) return `${describe(element)} is disabled`;
+    hindrance = ['notice', 'another in its place'];
+    if (isForNow(element)) return `${describe(element)} was just replaced`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const isStill = stoodStill(element);

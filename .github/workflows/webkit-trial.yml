@@ -1,0 +1,35 @@
+name: WebKit trial
+on:
+  push:
+    branches: [webkit-trial]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EVERYTEST: ${{ github.workspace }}/target/debug/everytest
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: webkit-trial
+      - run: sudo apt-get update -qq && sudo apt-get install -qqy xvfb libwebkit2gtk-4.1-0 > /dev/null
+      - run: cargo build --locked
+      - run: cargo test --locked -p everytest-webkit
+      - name: what a page can do
+        if: ${{ !cancelled() }}
+        working-directory: trial
+        run: timeout 240 "$EVERYTEST" check --no-session --retries 0
+      - name: the comparison
+        if: ${{ !cancelled() }}
+        working-directory: compat/playwright/conformance
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps webkit
+          COMPARED_DEVICE='Desktop Safari' timeout 720 node compare.mjs "$EVERYTEST"

@@ -1,0 +1,41 @@
+import { createServer } from 'node:http';
+import { expect, test as base } from 'everytest';
+const PAGES: Record<string, string> = {
+  '/': `<!doctype html><title>one</title><h1>One</h1><a href="/two">two</a><input id=i><button onclick="document.title = 'pressed'">b</button>
+<iframe name=f src="/in"></iframe><input type=file id=p><div style="height:3000px"></div><p id=end>end</p>`,
+  '/two': '<!doctype html><title>two</title><h1>Two</h1><script>console.log("hello", 2); fetch("/data").then((r) => r.text()).then((t) => (document.body.dataset.got = t));</script>',
+  '/in': '<!doctype html><button onclick="this.textContent = 2">1</button>',
+};
+const test = base.extend<{ at: string }>({
+  at: async ({}, use) => {
+    const server = createServer((request, response) => {
+      if (request.url === '/file') return void response.writeHead(200, { 'content-disposition': 'attachment; filename="a.txt"' }).end('the file');
+      response.writeHead(200, { 'content-type': 'text/html' }).end(PAGES[request.url!] ?? 'from the server');
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    await use(`http://localhost:${(server.address() as { port: number }).port}`);
+    server.closeAllConnections();
+    server.close();
+  },
+});
+test('loads', async ({ page, at }) => { await page.goto(at); await expect(page).toHaveTitle('one'); await expect(page.locator('h1')).toHaveText('One'); });
+test('evaluates', async ({ page }) => {
+  expect(await page.evaluate(() => 6 * 7)).toBe(42);
+  await expect(page.evaluate(() => { throw new Error('mine'); })).rejects.toThrow('mine');
+});
+test('clicks', async ({ page, at }) => { await page.goto(at); await page.locator('button').click(); await expect(page).toHaveTitle('pressed'); });
+test('follows a link', async ({ page, at }) => { await page.goto(at); await page.getByText('two').click(); await expect(page.locator('h1')).toHaveText('Two'); expect(page.url()).toBe(`${at}/two`); await page.goBack(); await expect(page).toHaveTitle('one'); });
+test('types', async ({ page, at }) => { await page.goto(at); await page.locator('#i').fill('é日本'); await expect(page.locator('#i')).toHaveValue('é日本'); await page.locator('#i').press('End'); await page.keyboard.type('ab C'); await page.keyboard.press('Backspace'); await expect(page.locator('#i')).toHaveValue('é日本ab '); });
+test('works in a frame', async ({ page, at }) => { await page.goto(at); const inner = page.frameLocator('iframe').locator('button'); await inner.click(); await expect(inner).toHaveText('2'); });
+test('routes', async ({ page, at }) => { await page.route('**/data', (route) => route.fulfill({ body: 'from the test' })); await page.goto(`${at}/two`); await expect(page.locator('body')).toHaveAttribute('data-got', 'from the test'); });
+test('hears', async ({ page, at }) => { const said: string[] = []; page.on('console', (m) => said.push(m.text())); const answer = page.waitForResponse('**/data'); await page.goto(`${at}/two`); expect(await (await answer).text()).toBe('from the server'); await expect.poll(() => said).toEqual(['hello 2']); });
+test('takes a picture', async ({ page, at }) => { await page.goto(at); expect((await page.screenshot()).readUInt32BE(16)).toBe(1280); });
+test('chooses files', async ({ page, at }) => { await page.goto(at); await page.locator('#p').setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }); expect(await page.locator('#p').evaluate((e: HTMLInputElement) => e.files![0].name)).toBe('x.txt'); });
+test('asks for files', async ({ page, at }) => { await page.goto(at); const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#p').click()]); await chooser.setFiles({ name: 'y.txt', mimeType: 'text/plain', buffer: Buffer.from('y') }); expect(await page.locator('#p').evaluate((e: HTMLInputElement) => e.files![0].name)).toBe('y.txt'); });
+test('answers a dialog', async ({ page }) => { page.on('dialog', (d) => d.accept('me')); expect(await page.evaluate(() => prompt('who'))).toBe('me'); });
+test('opens a window', async ({ page, at }) => { await page.goto(at); const [other] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => void window.open('/two'))]); await expect(other).toHaveTitle('two'); });
+test('downloads', async ({ page, at }) => { await page.goto(at); const [got] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => void (location.href = '/file'))]); expect(got.suggestedFilename()).toBe('a.txt'); expect(await got.failure()).toBeNull(); });
+test('keeps cookies', async ({ context, page, at }) => { await context.addCookies([{ name: 'a', value: 'b', url: at }]); await page.goto(at); expect(await page.evaluate(() => document.cookie)).toBe('a=b'); expect((await context.cookies())[0].name).toBe('a'); });
+test('finds no cookies', async ({ page, at }) => { await page.goto(at); expect(await page.evaluate(() => document.cookie)).toBe(''); });
+test('moves within', async ({ page, at }) => { await page.goto(at); await page.evaluate(() => history.pushState(null, '', '/else')); expect(page.url()).toBe(`${at}/else`); });
+test('scrolls', async ({ page, at }) => { await page.goto(at); await page.mouse.move(100, 400); await page.mouse.wheel(0, 200); await expect.poll(() => page.evaluate(() => scrollY)).toBe(200); });

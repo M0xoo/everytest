@@ -42,10 +42,10 @@ const SETTINGS: [&str; 9] = [
     "--loose-mysqlx=0",
 ];
 
-/// The entry point of MySQL's image starts a server only to set the password, and stops it again, which takes seconds. It is left
-/// to images that bring more to set up, and to MariaDB.
+/// The entry points of the images start a server only to set the password, and stop it again, which takes seconds. They are left to
+/// images that bring more to set up.
 const IN_CONTAINER: &str = r#"
-if command -v mariadbd || [ -n "$MYSQL_DATABASE$MYSQL_USER$(ls /docker-entrypoint-initdb.d)" ]; then
+if [ -n "$MYSQL_DATABASE$MYSQL_USER$MARIADB_DATABASE$MARIADB_USER$MARIADB_REPLICATION_USER$(ls /docker-entrypoint-initdb.d)" ]; then
   # Percona has it in the root folder.
   PATH=$PATH:/ exec docker-entrypoint.sh "$@"
 fi
@@ -54,7 +54,13 @@ ALTER USER 'root'@'localhost' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
 CREATE USER 'root'@'%' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
 GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION;
 END
-mysqld --user=mysql --initialize-insecure && exec mysqld --user=mysql --init-file=/tmp/first.sql "$@"
+if command -v mariadbd; then
+  server=mariadbd
+  mariadb-install-db --user=mysql --auth-root-authentication-method=normal --skip-test-db
+else
+  server=mysqld
+  mysqld --user=mysql --initialize-insecure
+fi && exec $server --user=mysql --init-file=/tmp/first.sql "$@"
 "#;
 
 /// Gets a port, the server, what sets up its data (which MySQL does itself) and a folder that is removed at the end.

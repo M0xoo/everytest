@@ -12,6 +12,7 @@ jobs:
       matrix:
         include:
           - { name: ours, commit: 1bc8763a5dece1cc47557f86aa7e0c8e55b7c81a }
+          - { name: before, commit: 5b9bd529cbab445c843a033073846072db738aa1 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,31 +48,8 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { project: next-intl, node: 26.15.1, shard: '', rounds: 3 }
-          - { project: survey-library, node: 22, shard: '', rounds: 3 }
-          - { project: documenso-api, node: 24, shard: '', rounds: 3 }
-          - { project: waku, node: 26.15.1, shard: '1/4', rounds: 1 }
-          - { project: waku, node: 26.15.1, shard: '2/4', rounds: 1 }
-          - { project: waku, node: 26.15.1, shard: '3/4', rounds: 1 }
-          - { project: waku, node: 26.15.1, shard: '4/4', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '1/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '2/6', rounds: 1 }
+          - { project: documenso-ui, node: 24, shard: '', rounds: 3, only: 'envelope-save-as-template -g from.document.row --repeat-each 25' }
           - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '4/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '5/6', rounds: 1 }
-          - { project: documenso-ui, node: 24, shard: '6/6', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '1/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '2/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '3/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '4/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '5/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '6/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '7/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '8/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '9/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '10/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '11/12', rounds: 1 }
-          - { project: zag, node: 26.15.1, shard: '12/12', rounds: 1 }
     name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,7 +66,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
-      - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/ours/everytest
+      - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/ours/everytest ${{ matrix.only && 'built/before/everytest' || '' }}
         env:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}

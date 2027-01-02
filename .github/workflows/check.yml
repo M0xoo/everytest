@@ -337,6 +337,10 @@ jobs:
           # the processor draws the screen: the same layout, in a quarter of the pixels
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
           grep hw.lcd "$ANDROID_AVD_HOME/phone.avd/config.ini"
+      - name: Keep what Android says
+        run: |
+          # every command below starts the device anew
+          while :; do "$ANDROID_HOME/platform-tools/adb" wait-for-device logcat; sleep 1; done > "$RUNNER_TEMP/android.log" 2>&1 &
       # what sessions that share a device leave behind, and what it refuses
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
@@ -344,3 +348,13 @@ jobs:
       - run: target/release/everytest plugin check android package=com.android.settings keepData=true
       - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
         working-directory: plugins/android/tests/permissions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: android
+          path: |
+            ${{ runner.temp }}/android.log
+            examples/android/test-results
+            plugins/android/tests/permissions/.everytest/results
+          include-hidden-files: true
+          retention-days: 7

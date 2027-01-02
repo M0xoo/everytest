@@ -55,6 +55,9 @@ pub struct Talk {
 struct Heard {
     said: String,
     cost: Option<f64>,
+    /// The id and the name of each thing it is about to do.
+    /// Some agents name only the tool at first, and what it does with it once it begins.
+    about_to: Vec<(String, String)>,
 }
 
 enum Failure {
@@ -155,6 +158,9 @@ impl Talk {
         let asked = json!({ "sessionId": self.session, "prompt": [{ "type": "text", "text": task }] });
         let mut heard = Heard::default();
         let answer = self.ask("session/prompt", asked, Some((&mut heard, events))).await;
+        for (_, title) in heard.about_to.drain(..) {
+            tell(&title, events);
+        }
         let answer = answer.map_err(|failure| talk_failed(&self.run, failure))?;
         let why = match answer["stopReason"].as_str() {
             Some("end_turn") => None,
@@ -250,9 +256,21 @@ impl Heard {
             Some("tool_call") => {
                 // Its last words come after the last thing it did.
                 self.said.clear();
-                let title = update["title"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
-                if let Ok(step) = to_json(&Step { text: title.to_owned() }) {
-                    events.emit(STEP, step);
+                let title = update["title"].as_str().unwrap_or_default();
+                if update["status"] == "pending" {
+                    let id = update["toolCallId"].as_str().unwrap_or_default();
+                    self.about_to.push((id.to_owned(), title.to_owned()));
+                } else {
+                    tell(title, events);
+                }
+            }
+            Some("tool_call_update") => {
+                let Some(at) = self.about_to.iter().position(|(id, _)| update["toolCallId"] == id.as_str()) else { return };
+                if let Some(title) = update["title"].as_str() {
+                    self.about_to[at].1 = title.to_owned();
+                }
+                if update["status"].as_str().is_some_and(|status| status != "pending") {
+                    tell(&self.about_to.remove(at).1, events);
                 }
             }
             Some("usage_update") if update["cost"]["currency"] == "USD" => {
@@ -260,6 +278,13 @@ impl Heard {
             }
             _ => {}
         }
+    }
+}
+
+fn tell(title: &str, events: &Events) {
+    let text = title.lines().next().unwrap_or_default().to_owned();
+    if let Ok(step) = to_json(&Step { text }) {
+        events.emit(STEP, step);
     }
 }
 

@@ -55,6 +55,17 @@ const ways = {
     say(`${'x'.repeat(3 << 20)}\n`);
     say('It is the button.');
   },
+  async names() {
+    const call = (toolCallId, title, status) => tell('tool_call', { toolCallId, title, status });
+    const goes = (toolCallId, update) => tell('tool_call_update', { toolCallId, ...update });
+    call('a', 'bash', 'pending');
+    call('b', 'edit', 'pending');
+    call('c', 'read', 'pending');
+    goes('a', { title: 'ls\nand more', status: 'pending' });
+    goes('b', { status: 'failed' });
+    goes('a', { status: 'in_progress' });
+    goes('a', { title: 'ls, done', status: 'completed' });
+  },
   async refuses() { return 'refusal'; },
   async tires() { say('Half of it is done.'); return 'max_tokens'; },
   async breaks() { console.error('no credit left'); process.exit(7); },

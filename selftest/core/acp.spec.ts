@@ -95,6 +95,11 @@ test('shows what the agent does, and keeps its last words', async ({ acp }) => {
   expect(result.said).toMatch(/x\nIt is the button\.$/);
 });
 
+test('names a thing as the agent does once it begins', async ({ acp }) => {
+  await acp.does('names');
+  expect(acp.steps).toEqual(['edit', 'ls', 'read']);
+});
+
 test('says why an agent could not work', async ({ acp }) => {
   const why = async (way: string) => (await acp.does(way)).error?.message;
   expect(await why('stranger')).toMatch(/nobody is signed in to the agent .*Sign in with it first \(Sign in on the web\)/);

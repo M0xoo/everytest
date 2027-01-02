@@ -14,8 +14,8 @@ use std::{
 };
 
 use everytest_engine::{Error, Result as Opening};
-use everytest_protocol::{PluginError, storage::Change};
-use futures_util::future::join_all;
+use everytest_protocol::{PluginError, is_here, storage::Change};
+use futures_util::future::{join, join_all};
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -27,6 +27,7 @@ use crate::{
     config::Clock,
     hooks::Hook,
     public::{NOT_PUBLIC, Public, is_inside, look_up},
+    pulls::is_told,
     runs::{Kept, clock},
     secret::{random, signature},
     store::{Found, changed, new, removed},
@@ -35,11 +36,11 @@ use crate::{
 /// How long somebody may take to answer.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How long it is waited after each try that failed, in milliseconds.
-const PAUSES: [u64; 6] = [10_000, 60_000, 10 * 60_000, 60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000];
+pub const PAUSES: [u64; 6] = [10_000, 60_000, 10 * 60_000, 60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000];
 /// How long whoever sends a message has for it, in milliseconds.
 const BUSY: u64 = 60_000;
 /// How many are sent at once.
-const AT_ONCE: usize = 50;
+pub const AT_ONCE: usize = 50;
 /// How many of the last tries are kept.
 const TRIES: usize = 20;
 /// How often a server that is its own clock looks for what is due.
@@ -50,6 +51,8 @@ const DUE: &str = "due";
 
 pub struct News {
     http: Client,
+    /// For what is on this computer, where no proxy leads.
+    here: Client,
     /// Whether it also calls addresses that only this network reaches.
     pub calls_private: bool,
     is_there: AtomicBool,
@@ -58,11 +61,14 @@ pub struct News {
 
 impl News {
     pub fn new(calls_private: bool) -> Opening<Self> {
-        let http = Client::builder().timeout(PATIENCE).redirect(Policy::none()).user_agent("EveryTest");
+        let client = || Client::builder().timeout(PATIENCE).redirect(Policy::none()).user_agent("EveryTest");
         // A proxy would look up the names itself.
-        let http = if calls_private { http } else { http.no_proxy().dns_resolver(Arc::new(Public(Arc::new(look_up)))) };
-        let http = http.build().map_err(|error| Error::Setup(format!("cannot call webhooks: {error}")))?;
-        Ok(Self { http, calls_private, is_there: AtomicBool::new(false), wake: Notify::new() })
+        let guarded = || client().no_proxy().dns_resolver(Arc::new(Public(Arc::new(look_up))));
+        let (http, here) = if calls_private { (client(), client().no_proxy()) } else { (guarded(), guarded()) };
+        let [http, here] =
+            [http, here].map(|http| http.build().map_err(|error| Error::Setup(format!("cannot call webhooks: {error}"))));
+        let (http, here) = (http?, here?);
+        Ok(Self { http, here, calls_private, is_there: AtomicBool::new(false), wake: Notify::new() })
     }
 
     /// Something is due now. Said once it is written, as whoever looks before that finds nothing.
@@ -78,7 +84,8 @@ impl News {
             return told(None, Some(NOT_PUBLIC));
         }
         let time = now();
-        let request = self.http.post(hook.url.clone()).header("content-type", "application/json");
+        let http = if hook.url.host_str().is_some_and(is_here) { &self.here } else { &self.http };
+        let request = http.post(hook.url.clone()).header("content-type", "application/json");
         let request = request
             .header("webhook-id", id)
             .header("webhook-timestamp", time)
@@ -165,6 +172,8 @@ pub struct Details {
     pub previous: Option<Previous>,
     pub failures: Vec<Failure>,
     pub flaky: Vec<Flaky>,
+    /// Whether its end is told at the same moment, so that only webhooks hear of its begin.
+    pub is_over: bool,
 }
 
 pub fn delivery_group(hook: &str) -> String {
@@ -174,6 +183,10 @@ pub fn delivery_group(hook: &str) -> String {
 /// What a message says. It belongs to its run, and is removed with it.
 pub fn body_group(run: &str) -> String {
     format!("news/{run}/")
+}
+
+pub fn body_key(run: &str, event: &str) -> String {
+    format!("{}{event}", body_group(run))
 }
 
 fn due_key(at: u64, hook: &str, delivery: &str) -> String {
@@ -201,7 +214,9 @@ impl Accounts {
         let mut changes = Vec::new();
         for happened in happened.iter().copied() {
             let its: Vec<_> = hooks.iter().filter(|(_, hook)| hook.value.events.contains(&happened)).collect();
-            if its.is_empty() {
+            let is_told =
+                is_told(happened) && !(happened == Happened::Started && details.is_over) && self.connection(run).is_some();
+            if its.is_empty() && !is_told {
                 continue;
             }
             let event = format!("e_{}", &random().map_err(PluginError::internal)?[..22]);
@@ -217,7 +232,10 @@ impl Accounts {
                 flaky: if happened == Happened::Flaky { &details.flaky } else { &[] },
             };
             let body = serde_json::to_string(&message).map_err(PluginError::internal)?;
-            changes.push(new(format!("{}{event}", body_group(&run.id)), &body, Some(expires)));
+            changes.push(new(body_key(&run.id, &event), &body, Some(expires)));
+            if is_told {
+                changes.extend(self.tell_pull(run, &event).await?);
+            }
             // The newest come first when they are sorted.
             let delivery = format!("{:015}-{event}", 999_999_999_999_999_u64.saturating_sub(at));
             for (hook, _) in its {
@@ -241,7 +259,8 @@ impl Accounts {
 
     /// What has a run looked after that has no machine of the server, as its command may go away without a word.
     pub async fn watched(&self, account: &str, run: &Kept) -> Result<Option<Change>, PluginError> {
-        if run.wanted > 0 || self.hooks(account, &run.project).await?.is_empty() {
+        let has_nobody = self.connection(run).is_none() && self.hooks(account, &run.project).await?.is_empty();
+        if run.wanted > 0 || has_nobody {
             return Ok(None);
         }
         let key = format!("{GOING}/{}", run.id);
@@ -251,7 +270,7 @@ impl Accounts {
 
     /// The text of a message, unless its run was removed.
     pub async fn body(&self, sent: &Sent) -> Result<Option<Box<RawValue>>, PluginError> {
-        let body = self.store.read::<String>(format!("{}{}", body_group(&sent.run), sent.event)).await?;
+        let body = self.store.read::<String>(body_key(&sent.run, &sent.event)).await?;
         body.map(|body| RawValue::from_string(body.value).map_err(PluginError::internal)).transpose()
     }
 
@@ -287,7 +306,7 @@ impl Accounts {
     pub async fn tell_now(&self) {
         if self.clock == Clock::Outside
             && self.news.is_there.swap(false, Ordering::Relaxed)
-            && let Err(error) = self.tell_due().await
+            && let Err(error) = self.tell_written().await
         {
             eprintln!("  ! webhooks: {error}");
         }
@@ -295,7 +314,12 @@ impl Accounts {
 
     pub async fn tell_all(&self) -> Result<(), PluginError> {
         self.tell_silent().await?;
-        self.tell_due().await
+        self.tell_written().await
+    }
+
+    async fn tell_written(&self) -> Result<(), PluginError> {
+        let (hooks, pulls) = join(self.tell_due(), self.tell_pulls()).await;
+        hooks.and(pulls)
     }
 
     /// Tells of the runs that nothing is heard of any more. They may still be carried on with, so they stay as they are.

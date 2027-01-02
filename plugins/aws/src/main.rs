@@ -82,7 +82,10 @@ impl Store {
                 let bytes = self.bucket()?.fetch(&from_json::<Fetch>(params)?.name).await?;
                 to_json(&bytes.map(|bytes| BASE64_STANDARD.encode(bytes)))
             }
-            DROP => to_json(&self.bucket()?.drop(&from_json::<Drop>(params)?.prefix).await?),
+            DROP => {
+                let Drop { prefix, for_good } = from_json(params)?;
+                to_json(&self.bucket()?.drop(&prefix, for_good).await?)
+            }
             _ => Err(PluginError::unsupported(action)),
         }
     }

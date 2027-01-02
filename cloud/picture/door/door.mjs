@@ -5,6 +5,7 @@
 // The hooks of the machine are on a port of their own, for which nobody gets a token.
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { constants } from 'node:os';
 import { WebSocketServer } from 'ws';
 
 const DOOR = 8080;
@@ -82,8 +83,8 @@ sockets.on('connection', (socket) => {
       socket.send(data, () => socket.bufferedAmount < ROOM && program.stdout.resume());
       if (socket.bufferedAmount >= ROOM) program.stdout.pause();
     });
-    program.on('close', (code) => {
-      tell({ ended: { code } });
+    program.on('close', (code, signal) => {
+      tell({ ended: { code: code ?? 128 + constants.signals[signal] } });
       socket.close();
     });
     socket.on('message', (data) => {

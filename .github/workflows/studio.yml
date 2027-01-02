@@ -16,7 +16,11 @@ concurrency:
 jobs:
   studio:
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-15, ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 30
     defaults:
       run:
@@ -27,7 +31,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: studio
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q >/dev/null && sudo apt-get install -qy --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev >/dev/null
       - run: cargo fmt --check
+        if: runner.os == 'macOS'
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
   # the window, used as people use it; a build that is known to work judges this one

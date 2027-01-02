@@ -15,6 +15,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | Another format of test files | `formats: ['./tools/cases.mjs']` | [Write a format](/docs/write-a-format/) |
 | Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
+| Where a run happens | `machine: { plugin: ./tools/our-machines.mjs }` in `everytest.yml` | [Write a sandbox](/docs/write-a-sandbox/) |
 | The way to a machine that a server gave | `machines: server` and a `connection` in `machines.yml` | [The machine of a server](/docs/write-a-connection/#the-machine-of-a-server) |
 | Where a server keeps what it knows | `storage: { plugin: ./tools/our-storage.mjs }` in `server.yml` | [Write a storage](/docs/write-a-storage/) |
 | Where a server keeps pictures | `files: { plugin: ./tools/our-files.mjs }` in `server.yml` | [Only the files](/docs/write-a-storage/#only-the-files) |
@@ -32,7 +33,7 @@ everytest plugin new fixture tools/notes.mjs
 everytest plugin check ./tools/notes.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio`, `agent`, `machines` or `browser` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `storage`, `files`, `sign-in`, `ci`, `studio`, `agent`, `machines`, `sandbox` or `browser` for the others.
 
 ## What is the same for all of them
 

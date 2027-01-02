@@ -1002,6 +1002,7 @@ dependencies = [
  "base64 0.23.1",
  "everytest-plugin-sdk",
  "png",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1056,6 +1057,16 @@ dependencies = [
 
 [[package]]
 name = "everytest-command"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "everytest-container"
 version = "0.0.1"
 dependencies = [
  "everytest-plugin-sdk",
@@ -1314,6 +1325,7 @@ version = "0.0.1"
 dependencies = [
  "everytest-protocol",
  "regress",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1383,9 +1395,11 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "tar",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -1430,6 +1444,7 @@ dependencies = [
  "libc",
  "regress",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1442,7 +1457,10 @@ dependencies = [
 name = "everytest-service-sdk"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "everytest-plugin-sdk",
+ "rustls",
+ "rustls-native-certs",
  "serde_json",
  "tokio",
 ]

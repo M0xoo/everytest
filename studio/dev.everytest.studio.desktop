@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=EveryTest Studio
+Comment=Run, watch and record the tests of a project
+Exec=everytest-studio %f
+Icon=dev.everytest.studio
+Terminal=false
+StartupWMClass=dev.everytest.studio
+Categories=Development;

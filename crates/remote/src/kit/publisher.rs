@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use everytest_engine::Result;
-pub use everytest_protocol::publisher::KIND;
-use everytest_protocol::{connection::Target, publisher::PROPOSE};
+use everytest_protocol::connection::Target;
+pub use everytest_protocol::publisher::{KIND, PROPOSE};
 
 use super::{Checks, later, options_of, stranger};
 use crate::plugin::Plugin;

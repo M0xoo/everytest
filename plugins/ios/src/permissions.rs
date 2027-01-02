@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeMap, env, path::PathBuf, process::Stdio, time::Duration};
 
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, program};
 use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 
-use crate::simctl;
+use crate::{device::Answer, simctl};
 
 const SERVICE: &str = "com.apple.tccd";
 const WRITTEN_WITHIN: Duration = Duration::from_secs(30);
@@ -52,6 +52,15 @@ pub async fn set(udid: &str, bundle: &str, wanted: &Value) -> Result<()> {
     write(udid, &statement(bundle, &services)).await
 }
 
+/// What to answer when an app asks whether it may send notifications, which it cannot be given before.
+pub fn notifications(wanted: &Value) -> Option<Answer> {
+    match wanted.get("notifications").or_else(|| wanted.get("all"))?.as_str()? {
+        "allow" => Some(Answer::Yes),
+        "deny" => Some(Answer::No),
+        _ => None,
+    }
+}
+
 /// Takes all from an app that an earlier installation of it was given. The system may not have done so yet.
 pub async fn take_all(udid: &str, bundle: &str) -> Result<()> {
     simctl::run(&["privacy", udid, "reset", "location", bundle]).await?;
@@ -84,8 +93,8 @@ async fn write(udid: &str, statement: &str) -> Result<()> {
     let known = home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data/Library/TCC/TCC.db");
     let mut command = Command::new("/usr/bin/sqlite3");
     command.args(["-bail", "-cmd", ".timeout 10000"]).arg(known).arg(statement);
-    command.stdin(Stdio::null()).kill_on_drop(true);
-    let output = timeout(WRITTEN_WITHIN, command.output()).await;
+    command.kill_on_drop(true);
+    let output = timeout(WRITTEN_WITHIN, program::output(&mut command)).await;
     let output = output.map_err(|_| PluginError::timeout("the permissions were not written"))?.map_err(PluginError::internal)?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);
@@ -151,6 +160,15 @@ mod tests {
         assert_eq!((services["Camera"], services["Photos"], services.len()), ("allow", "deny", SERVICES.len()));
         assert_eq!(read(&json!({ "contacts": "unset" })).unwrap(), (None, BTreeMap::from([("AddressBook", "unset")])));
         assert!(read(&json!({ "camera": "maybe" })).unwrap_err().message.ends_with("not \"maybe\""));
+    }
+
+    #[test]
+    fn notifications_go_by_their_own_name_before_all() {
+        let answer = |wanted: Value| notifications(&wanted);
+        assert_eq!(answer(json!({ "all": "allow" })), Some(Answer::Yes));
+        assert_eq!(answer(json!({ "all": "allow", "notifications": "deny" })), Some(Answer::No));
+        assert_eq!(answer(json!({ "all": "deny", "notifications": "unset" })), None);
+        assert_eq!(answer(json!({ "camera": "allow" })), None);
     }
 
     #[test]

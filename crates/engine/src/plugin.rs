@@ -79,7 +79,7 @@ pub async fn farewell() {
 /// What keeps a plugin going.
 pub enum Held {
     /// What it started ends with it, such as the `ssh` to a jump host.
-    Process(Child, Tied),
+    Process(Box<Child>, Tied),
     /// Whoever is at its other end sees to the plugin there.
     Connection(Box<dyn Send>),
 }
@@ -169,13 +169,13 @@ pub fn installed() -> BTreeMap<String, PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_program(file: &Path) -> bool {
+pub fn is_program(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(file).is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_program(file: &Path) -> bool {
+pub fn is_program(file: &Path) -> bool {
     file.is_file()
 }
 
@@ -213,7 +213,7 @@ impl Plugin {
             return Err(failed("has no stdin or stdout".into()));
         };
         let tied = Tied::to(&process).map_err(|error| failed(format!("does not start: {error}")))?;
-        Self::over(output, input, Held::Process(process, tied), name).await
+        Self::over(output, input, Held::Process(Box::new(process), tied), name).await
     }
 
     /// The plugin at the other end of `output` and `input`, which last as long as `held`.

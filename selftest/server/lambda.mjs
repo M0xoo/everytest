@@ -28,7 +28,16 @@ function run({ clientToken, imageIdentifier, imageVersion, maximumDurationInSeco
   asked.set(clientToken, microvmId);
   writeFileSync(join(on, name), '');
   appendFileSync(join(folder, 'machines.log'), `start ${name} ${maximumDurationInSeconds / 60}\n`);
+  setTimeout(() => end(machines.get(microvmId), 'over'), maximumDurationInSeconds * 1000);
   return { status: 200, body: { ...machines.get(microvmId) } };
+}
+
+function end(machine, why) {
+  if (machine.state === 'TERMINATED') return;
+  machine.state = 'TERMINATED';
+  if (existsSync(join(folder, `${machine.name}.home`))) spawnSync('pkill', ['-9', '-f', home(folder, machine.name)]);
+  rmSync(join(on, machine.name));
+  appendFileSync(join(folder, 'machines.log'), `${why} ${machine.name}\n`);
 }
 
 function answer(method, [id, action], body) {
@@ -36,12 +45,7 @@ function answer(method, [id, action], body) {
   const machine = machines.get(id);
   if (!machine) return no(404, 'there is no such machine');
   if (method === 'DELETE') {
-    if (machine.state !== 'TERMINATED') {
-      machine.state = 'TERMINATED';
-      if (existsSync(join(folder, `${machine.name}.home`))) spawnSync('pkill', ['-9', '-f', home(folder, machine.name)]);
-      rmSync(join(on, machine.name));
-      appendFileSync(join(folder, 'machines.log'), `stop ${machine.name}\n`);
-    }
+    end(machine, 'stop');
     return { status: 200 };
   }
   if (action === 'auth-token') {

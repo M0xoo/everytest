@@ -9,6 +9,7 @@ use std::{
 
 use everytest_engine::{Error, Result, for_node::with_imports};
 use everytest_playwright::outline::{Check, Kind, Step, Unit, Within, outline};
+use everytest_protocol::program::output_blocking;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -292,7 +293,7 @@ impl Runner {
 
     /// Ends what waits in `directory` since a failed run: the servers of the copies need its ports.
     pub fn make_way(&self, directory: &Path) -> Result<()> {
-        let stopped = Command::new(&self.program).arg("stop").current_dir(directory).output();
+        let stopped = output_blocking(Command::new(&self.program).arg("stop").current_dir(directory));
         stopped.map(drop).map_err(|source| Error::Io { context: "cannot run everytest".into(), source })
     }
 
@@ -300,7 +301,8 @@ impl Runner {
     fn affected(&self, directory: &Path, root: &Path, since: &str) -> Result<Vec<PathBuf>> {
         let mut command = self.command(directory);
         command.args(["--list", "--no-session", "--pass-with-no-tests", "--only-changed", since]);
-        let output = command.output().map_err(|source| Error::Io { context: "cannot run everytest".into(), source })?;
+        let output =
+            output_blocking(&mut command).map_err(|source| Error::Io { context: "cannot run everytest".into(), source })?;
         let said = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() {
             let said = format!("{}{said}", String::from_utf8_lossy(&output.stderr));
@@ -337,7 +339,8 @@ impl Runner {
             command.args(["--timeout", &limit.to_string()]);
         }
         command.args(["--repeat-each", &times.to_string()]).args(filters);
-        let output = command.output().map_err(|source| Error::Io { context: "cannot run everytest".into(), source })?;
+        let output =
+            output_blocking(&mut command).map_err(|source| Error::Io { context: "cannot run everytest".into(), source })?;
         let read = fs::read(&last).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
         let Some(run) = read else {
             let said = String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout);

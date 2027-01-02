@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use everytest_protocol::machines::{Reach, Wants};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use url::Url;
 
@@ -13,6 +13,8 @@ use crate::{jobs::Running, story::Reason};
 pub const LARGEST: usize = 4 << 20;
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
+/// What a key opens, for programs.
+pub const OPENAPI: &str = "/v1/openapi.json";
 /// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
 /// otherwise at the path `page` of this server, with a cookie that it is signed in by.
 pub const SIGN_IN: &str = "/v1/sign-in/";
@@ -24,6 +26,8 @@ pub const TOKENS: &str = "/v1/tokens";
 pub const OWNER: &str = "/v1/owner";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
+/// Followed by what `everytest server check` left in the storage, it answers whether this server has that storage.
+pub const HERE: &str = "/v1/here";
 /// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
 pub const CLOCK: &str = "/v1/clock";
 
@@ -161,6 +165,8 @@ pub struct Project {
     /// How many minutes a month it may use, if that is less than the account has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// Whether the files of a run on a machine wait here for the next one.
+    pub keeps_files: bool,
 }
 
 #[derive(Deserialize)]
@@ -168,10 +174,17 @@ pub struct NewProject {
     pub id: String,
 }
 
-/// `PATCH /v1/accounts/{account}/projects/{id}`
+/// `PATCH /v1/accounts/{account}/projects/{id}`. What is left out stays as it is.
 #[derive(Deserialize)]
-pub struct ProjectLimit {
-    pub minutes: Option<u32>,
+pub struct ProjectChange {
+    /// `null` takes the limit away.
+    #[serde(default, deserialize_with = "told")]
+    pub minutes: Option<Option<u32>>,
+    pub keeps_files: Option<bool>,
+}
+
+fn told<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 /// `GET` and `POST /v1/accounts/{account}/keys`
@@ -216,6 +229,7 @@ pub struct MadeKey {
 
 /// What a key is for: `GET /v1/key`, asked with it.
 #[derive(Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
@@ -226,8 +240,9 @@ pub struct KeyFor {
     pub name: String,
     pub account: String,
     pub project: String,
-    /// As in [`Key`].
+    /// Whether it only sees runs, and can neither send nor stop one.
     pub reads: bool,
+    /// Milliseconds since 1970.
     pub ends: u64,
 }
 
@@ -349,6 +364,7 @@ pub struct Heard {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Person,
@@ -357,12 +373,14 @@ pub enum Kind {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct By {
     pub name: String,
     pub kind: Kind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// For a machine.
@@ -378,6 +396,7 @@ pub enum State {
 
 /// `GET /v1/runs/{id}`
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Run {
     pub id: String,
     pub number: u64,
@@ -391,7 +410,9 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub by: By,
+    /// Milliseconds since 1970.
     pub started: u64,
+    /// Milliseconds. Missing as long as it goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     pub state: State,
@@ -450,6 +471,7 @@ pub struct Bounds {
 
 /// `GET /v1/accounts/{account}/runs?before=…&limit=…&project=…`, the newest first.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Runs {
     pub runs: Vec<Run>,
     pub more: bool,
@@ -460,6 +482,7 @@ pub struct Runs {
 
 /// `GET /v1/accounts/{account}/tests?project=…&branch=…&test=…&runs=…`: how each test went in the last finished runs.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Tests {
     /// The newest first.
     pub runs: Vec<Run>,
@@ -467,6 +490,7 @@ pub struct Tests {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct OverTime {
     #[serde(flatten)]
     pub name: Name,
@@ -484,6 +508,7 @@ pub struct Went {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Name {
     pub test: String,
     /// The project of the config, such as a browser.
@@ -494,6 +519,7 @@ pub struct Name {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Outcome {
     pub verdict: Verdict,
     /// Milliseconds of its last try.
@@ -505,6 +531,7 @@ pub struct Outcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Passed,
@@ -704,18 +731,19 @@ pub struct Delivery {
 }
 
 /// How whoever began a run gets onto its machine.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct OnMachine {
     /// Whether it can be used. If not, ask again a moment later.
     pub is_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// If there is none, all goes through the server.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Refusal {
     /// For people to read.
     pub error: String,

@@ -225,6 +225,22 @@ test('puts it on the PATH once, and keeps what is there', { skip: !process.env.C
   assert.equal(run(read).stdout.trim(), all);
 });
 
+test('installs Studio too if asked, in the Start menu', { skip: !process.env.CI && 'only where the computer is thrown away' }, () => {
+  const { bin, install, run } = user();
+  assert.doesNotMatch(install().all, /Studio/);
+  for (let time = 0; time < 2; time++) {
+    const { all, status } = install({ EVERYTEST_STUDIO: '1' });
+    assert.equal(status, 0, all);
+    assert.match(all, /Downloading everytest-studio-windows-/);
+    assert.match(all, /with the plugins (?!.*studio)/);
+    assert.match(all, /Installed EveryTest Studio, which is in the Start menu/);
+  }
+  assert.ok(existsSync(join(bin, 'everytest-studio.exe')));
+  const entry = `Join-Path ([Environment]::GetFolderPath('Programs')) 'EveryTest Studio.lnk'`;
+  const target = run(`(New-Object -ComObject WScript.Shell).CreateShortcut((${entry})).TargetPath; Remove-Item (${entry})`);
+  assert.equal(target.stdout.trim().toLowerCase(), join(bin, 'everytest-studio.exe').toLowerCase());
+});
+
 test('npx everytest check, with nothing installed', () => {
   const { all, status } = user().run('npx.cmd --yes everytest check; exit $LASTEXITCODE');
   assert.match(all, /1 passed/);

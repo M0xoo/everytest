@@ -9,6 +9,7 @@ description = "Write EveryTest plugins in Rust"
 [dependencies]
 everytest-protocol.workspace = true
 regress.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

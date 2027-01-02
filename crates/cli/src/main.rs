@@ -2,10 +2,11 @@ mod appium;
 mod cypress;
 mod flows;
 mod mcp;
+mod progress;
 mod recorder;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -77,7 +78,14 @@ enum Command {
         all: bool,
     },
     /// Show the last run on another machine, and go on with it if it is not over
-    Attach,
+    Attach {
+        /// Where a run is that another computer began, as `check --on` takes it
+        #[arg(long, value_name = "NAME", requires = "run")]
+        on: Option<String>,
+        /// The address of that run, which `everytest machine NAME` shows
+        #[arg(value_name = "RUN", requires = "on")]
+        run: Option<String>,
+    },
     /// See whether tests can run on another machine: how fast it answers, its versions, free disk and who uses it now
     Machine {
         /// What `--on` takes: a name in `machines.yml`, or an address such as `ssh://build-box`
@@ -148,6 +156,9 @@ enum Command {
     /// Tells a server about a run for another computer; what it needs comes over stdin
     #[command(hide = true)]
     Tell,
+    /// Carries the files of a project between its server and this machine; what it needs comes over stdin
+    #[command(hide = true)]
+    Pack,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -171,6 +182,24 @@ enum CloudCommand {
         /// Where the repository is, if the server knows several services
         #[arg(long, value_name = "SERVICE")]
         at: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Take that back: its jobs stop sending at once
+    Disallow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that got the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Show the repositories whose CI jobs can send runs
+    Allowed {
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
         #[command(flatten)]
         server: ServerArgs,
     },
@@ -198,6 +227,22 @@ enum CloudCommand {
         run: String,
         #[command(flatten)]
         look: LookArgs,
+    },
+    /// Run the tests of a run again, as they are in this project now
+    Again {
+        /// Its id or the address of its page
+        run: String,
+        /// Only those that failed, or did not get their turn
+        #[arg(long)]
+        failed: bool,
+        /// Where to run them, as with `check`
+        #[arg(long, value_name = "WHERE")]
+        on: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+        /// The same as `check` with that.
+        #[arg(skip)]
+        check: Option<Box<Command>>,
     },
     /// Stop a run
     Stop {
@@ -608,6 +653,18 @@ fn asked() -> (Command, Again) {
         eprintln!("  Error: {error}");
         std::process::exit(1)
     });
+    match read(words) {
+        // The tests of a run are checked as any others.
+        (Command::Cloud(CloudCommand::Again { run, failed, on, server, .. }), _) => {
+            let asked = on.iter().flat_map(|on| ["--on", on]);
+            let (check, again) = read(["everytest", "check"].into_iter().chain(asked).map(OsString::from).collect());
+            (Command::Cloud(CloudCommand::Again { run, failed, on, server, check: Some(Box::new(check)) }), again)
+        }
+        asked => asked,
+    }
+}
+
+fn read(words: Vec<OsString>) -> (Command, Again) {
     let given = Cli::command().get_matches_from(words);
     let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
     (command, again(&given))
@@ -616,7 +673,7 @@ fn asked() -> (Command, Again) {
 async fn act(command: Command, again: Again) -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match command {
-        Command::Check(args) => check(*args, again).await,
+        Command::Check(args) => check(*args, again, None).await,
         Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
         Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
@@ -631,7 +688,10 @@ async fn act(command: Command, again: Again) -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(error) => Err(error),
         },
-        Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
+        Command::Attach { on: Some(on), run: Some(run) } => {
+            until_agreed(|| async { shown_afar(remote::join(&on, &run, &directory, &|output| output.print()).await).await }).await
+        }
+        Command::Attach { .. } => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
         Command::Machine { on } => until_agreed(|| remote::look(&on, &directory)).await,
         Command::Show { address } => server::show(None, &address, false).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory).await,
@@ -640,6 +700,12 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Disallow { repository, to, server }) => {
+            server::disallow(server.server.as_deref(), &repository, to).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Allowed { to, server }) => {
+            server::allowed(server.server.as_deref(), to).await.map(|()| true)
         }
         Command::Cloud(CloudCommand::Runs { of, limit, look: LookArgs { json, server } }) => {
             server::runs(server.server.as_deref(), of.as_deref(), limit, json).await.map(|()| true)
@@ -656,6 +722,16 @@ async fn act(command: Command, again: Again) -> ExitCode {
                     eprintln!("  Error: {error}");
                     return ExitCode::from(4);
                 }
+            }
+        }
+        Command::Cloud(CloudCommand::Again { run, failed, server, check: as_check, .. }) => {
+            match (server::tests(server.server.as_deref(), &run, failed).await, as_check.map(|command| *command)) {
+                (Ok(tests), Some(Command::Check(args))) if !tests.is_empty() => check(*args, again, Some(tests)).await,
+                (Ok(_), _) => {
+                    println!("  there is nothing to run again");
+                    Ok(true)
+                }
+                (Err(error), _) => Err(error),
             }
         }
         Command::Cloud(CloudCommand::Stop { run, look: LookArgs { json, server } }) => {
@@ -682,6 +758,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
+        Command::Pack => server::carry().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::Untyped { file } => untyped(&file).map(|()| true),
         Command::ForCypress { output, files } => {
@@ -862,12 +939,13 @@ async fn fix(args: FixArgs) -> Result<u8> {
     Ok(code_of(fix.answer))
 }
 
-async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
+async fn check(mut args: CheckArgs, again: Again, only: Option<HashSet<String>>) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let is_debugged = debug(&mut args)?;
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let (on, machines, app_here) = (args.on.clone(), args.machines, args.app_here);
     let proof = server::Proof::from_env();
+    let is_kept = args.record.as_deref() != Some("false");
     if args.ui || args.ui_host.is_some() || args.ui_port.is_some() {
         return studio(&directory).await;
     }
@@ -877,7 +955,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
     if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
-    let mut options = options(args, again, &directory)?;
+    let mut options = Options { only, ..options(args, again, &directory)? };
     let sandbox = prepare(&directory, &mut options)?;
     if is_debugged {
         if let Some(Sandbox { machine: Some(_), .. }) = &sandbox {
@@ -963,6 +1041,9 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         };
         return until_agreed(run).await;
     }
+    if is_kept && !options.list {
+        server::tell_if_kept_back();
+    }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
     let take = sender.as_ref().map(server::Sender::folder);
@@ -1029,6 +1110,7 @@ async fn run_until(
     stopped: impl Future<Output = ()>,
 ) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
+    engine.write_before_the_end();
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let print = async {
         while let Some(output) = output.recv().await {
@@ -1162,8 +1244,7 @@ async fn studio(directory: &Path) -> Result<bool> {
     });
     let Some(program) = program else {
         return Err(Error::Setup(
-            "--ui opens Studio, and there is no everytest-studio on the path. https://everytest.dev/docs/studio/ says how to build it"
-                .into(),
+            "--ui opens Studio, and Studio is not installed. https://everytest.dev/docs/studio/ says how to install it".into(),
         ));
     };
     if env::args_os().skip(2).any(|word| word != "--ui") {
@@ -1259,6 +1340,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         grep_invert: args.grep_invert,
         only_listed: args.test_list.map(|file| listed(&file, directory)).transpose()?,
         not_listed: args.test_list_invert.map(|file| listed(&file, directory)).transpose()?.unwrap_or_default(),
+        only: None,
         projects: args.project,
         no_deps: args.no_deps,
         last_failed: args.last_failed,
@@ -1276,10 +1358,12 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         env: text_environment(),
         ground: Default::default(),
         has_servers_afar: false,
+        is_alone: false,
         only_set_up: false,
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
+        hints: false,
         record: args
             .record
             .as_ref()

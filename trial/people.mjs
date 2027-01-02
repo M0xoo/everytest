@@ -135,6 +135,16 @@ if (existsSync('steps.jsonl')) {
   const theirs = readFileSync('steps.jsonl', 'utf8').trim().split('\n').flatMap((line) => JSON.parse(line).steps).filter(({ line }) => line !== 0);
   for (const [tool, steps] of [['playwright', theirs], ...Object.entries(mine).map(([tool, tests]) => [tool, tests.flatMap((test) => test.steps ?? [])])])
     for (const [kind, [times, sum]] of kinds(steps)) console.log(`KIND ${tool}: ${Math.round(sum)} ms in ${times} x ${kind}`);
+  // A phase may lie inside another one, so these do not add up.
+  for (const name of ['fill', 'click', 'goto']) {
+    const sums = new Map();
+    for (const step of (mine.everytest ?? []).flatMap((test) => test.steps ?? []))
+      if (step.title.includes(`.${name}(`)) for (const { kind, detail, ms } of step.phases ?? []) {
+        const [times, sum] = sums.get(`${kind} ${detail ?? ''}`) ?? [0, 0];
+        sums.set(`${kind} ${detail ?? ''}`, [times + 1, sum + ms]);
+      }
+    for (const [what, [times, sum]] of [...sums].sort((a, b) => b[1][1] - a[1][1]).slice(0, 12)) console.log(`PHASE ${name}: ${Math.round(sum)} ms in ${times} x ${what.slice(0, 80)}`);
+  }
 }
 // A pipe takes a moment: what is written last was lost with process.exit() alone.
 process.stdout.write('', () => process.exit());

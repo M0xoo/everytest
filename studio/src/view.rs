@@ -11,7 +11,7 @@ use crate::{
     recorder, stage,
     state::{Goal, Opened, Panel, State},
     timeline,
-    ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
+    ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press, shortcut},
     words,
 };
 
@@ -23,9 +23,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let paint = Paint::new(state.dark.unwrap_or(cx.env().system_dark));
     let (width, height) = cx.window_size();
     let lights = cx.titlebar_inset();
+    // Where a system has the buttons of a window at the right, they are on the bar.
+    let right = 10.0f32.max(cx.chrome_insets().trailing);
     let whole = row().w_full().h_full().fill(paint.window);
     if state.team.is_shown {
-        return board::view(state, paint, whole, (width, height), lights);
+        return board::view(state, paint, whole, (width, height), (lights, right));
     }
     if state.root.is_none() && state.opened.is_none() {
         return whole.child(welcome(state, paint));
@@ -42,7 +44,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                     .mt(EDGE)
                     .radius(10.0)
                     .fill(paint.panel)
-                    .child(recorder::view(state, paint, recording, wide, high, lights))
+                    .child(recorder::view(state, paint, recording, (wide, high), (lights, right)))
                     .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden()),
             )
             .on_paste(|state: &mut State, text, _| state.recorder(|recording| recording.paste(text)));
@@ -58,7 +60,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .mt(EDGE)
         .radius(10.0)
         .fill(paint.panel)
-        .child(inside(state, paint, wide, high, if state.hides_side { lights } else { 0.0 }))
+        .child(inside(state, paint, (wide, high), (if state.hides_side { lights } else { 0.0 }, right)))
         .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden());
     let mut whole = whole;
     if !state.hides_side {
@@ -186,7 +188,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
                 .placeholder("Find a test", paint.soft)
                 .on_edit(|state: &mut State| &mut state.find),
         )
-        .child(label("⌘K", SMALL, paint.faint));
+        .child(label(shortcut("⌘K"), SMALL, paint.faint));
     let mut list = col()
         .key("tests")
         .role("listbox")
@@ -461,9 +463,9 @@ fn run_row(state: &State, paint: Paint, past: &Past) -> El {
     if is_shown { line.fill(paint.chosen) } else { line }
 }
 
-fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El {
+fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f32, f32)) -> El {
     let mut bar =
-        row().key("toolbar").h(TOP).w_full().shrink().pl(16.0f32.max(lights)).pr(10.0).gap(4.0).center_y().window_drag();
+        row().key("toolbar").h(TOP).w_full().shrink().pl(16.0f32.max(lights)).pr(right).gap(4.0).center_y().window_drag();
     if state.hides_side {
         bar =
             bar.child(icon_button(paint, "side", "Show the tests  ⌘B", Icon::Side, false, |state, _| state.hides_side = false));
@@ -472,19 +474,22 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
     if let Some(test) = test {
         let file = test.listed.file.clone();
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let least = (name.chars().count() as f32 * 7.0).min(120.0);
+        // The name of the file, the line after it, and the gaps.
         place = place
+            .min_w(least + 22.0)
             .child(
                 press("open-file", format!("Open {name} in your editor"), move |_, tx| {
                     let _ = tx.open_path(&file);
                 })
                 .help(format!("Open {name} in your editor"))
                 .shrink()
-                .min_w((name.chars().count() as f32 * 7.0).min(120.0))
+                .min_w(least)
                 .radius(4.0)
                 .hover_fill(paint.up)
                 .child(label(name, BODY, paint.soft).a11y_hidden()),
             )
-            .child(label("/", BODY, paint.faint))
+            .child(label("/", BODY, paint.faint).min_w(6.0))
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);
@@ -494,7 +499,10 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
         let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
         let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
         if let Some(branch) = &past.branch {
-            inside = inside.child(label("on", BODY, paint.faint)).child(label(&**branch, BODY, paint.soft).max_w(200.0));
+            // Where there is little room, the branch gets shorter before the day does.
+            inside = inside
+                .child(label("on", BODY, paint.faint).shrink_by(0.0))
+                .child(label(&**branch, BODY, paint.soft).max_w(200.0).shrink_by(1000.0));
         }
         return bar
             .child(inside)
@@ -502,7 +510,7 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
                 press("now", back, |state, _| state.leave_run())
                     .h(26.0)
                     .px(10.0)
-                    .shrink()
+                    .shrink_by(0.0)
                     .center()
                     .radius(6.0)
                     .hover_fill(paint.up)
@@ -510,7 +518,7 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
             )
             .child(el().w(6.0).shrink())
             .child(if state.can_run_again() {
-                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected()).shrink_by(0.0)
             } else if *is_of_team {
                 el()
             } else {
@@ -594,10 +602,10 @@ fn projects(state: &State, paint: Paint, width: f32) -> El {
         .child(list.absolute(width - 420.0, EDGE + TOP - 4.0))
 }
 
-fn inside(state: &State, paint: Paint, wide: f32, high: f32, lights: f32) -> El {
+fn inside(state: &State, paint: Paint, (wide, high): (f32, f32), ends: (f32, f32)) -> El {
     let test = state.selected();
     let whole =
-        col().size(wide, high).child(toolbar(state, paint, test, lights)).child(el().w_full().h(1.0).shrink().fill(paint.line));
+        col().size(wide, high).child(toolbar(state, paint, test, ends)).child(el().w_full().h(1.0).shrink().fill(paint.line));
     let below = high - TOP - 1.0;
     let ran = test.filter(|test| !test.steps.is_empty() || !test.errors.is_empty() || !test.frames.is_empty());
     let times = ran.filter(|test| !test.steps.is_empty()).map(|test| timeline::view(state, paint, test, wide));

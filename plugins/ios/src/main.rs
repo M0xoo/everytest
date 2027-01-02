@@ -229,6 +229,7 @@ impl Phone {
             running: Mutex::default(),
             is_closed: Mutex::default(),
         };
+        device.answer_notifications(None);
         if let Some(app) = &phone.app {
             fits(app, device).await?;
             device.signed_like(app).await;

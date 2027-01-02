@@ -149,7 +149,7 @@ pub struct Place<'a> {
 fn listed(root: &Path) -> Vec<PathBuf> {
     let mut git = std::process::Command::new("git");
     git.arg("-C").arg(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-    if let Ok(output) = git.stderr(std::process::Stdio::null()).output()
+    if let Ok(output) = everytest_protocol::program::output_blocking(&mut git)
         && output.status.success()
     {
         let names = String::from_utf8_lossy(&output.stdout).into_owned();

@@ -86,7 +86,7 @@ You only get those that are among your `actions`. Tests never wait for you. A re
 - What is not known is `null`, such as the `file` and `line` of some errors. `project` is an empty text if the config names none.
 - A test in `found` without any `ended` did not run.
 - `attachments` are the pictures, videos, traces and other files of a test. Each has `name`, `content_type`, and either `path`, from the project as with all files here, or `body`, which is in base64. `start` says when a video begins, in milliseconds since the test did. Copy a file when you hear of it, as a later test may remove it. Passwords in pictures and in files are not replaced.
-- A step without `step_ended` was still going when the test ended. Tests that run in Node tell their steps all at once, right before `ended`, and do not tell their `annotations` and `attachments` yet.
+- A step without `step_ended` was still going when the test ended. Tests that run in Node tell their steps all at once, right before `ended`, and do not tell their `attachments` yet.
 - All durations are in milliseconds. Files are relative to the project.
 - What a test types into password fields, and environment variables with names such as `API_TOKEN`, are replaced by `•••` before you get them.
 - A test that is [carried on with](/docs/carry-on/) is not told until it runs from the start again.

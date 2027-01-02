@@ -145,32 +145,7 @@ A cable that was pulled out says nothing. You need not notice that: the program 
 
 ## A machine for each run
 
-A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/):
-
-```yaml everytest.yml
-sandbox:
-  machine: { plugin: ./tools/our-machines.mjs, memory: 4096 }
-```
-
-- Every session is a new machine, of which nothing is left once `close` is answered.
-- Refuse an option that you do not know, and a limit that you cannot hold, with the code `invalid`. EveryTest shows your message and runs nothing.
-- Two more actions, both optional. Answer `unsupported` to those you do not have:
-
-| | |
-|---|---|
-| `check` | Whether this computer can start your machines. If not, fail with the reason. `everytest sandbox` asks this |
-| `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
-
-- When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
-- If you list your options, list `from` as well, or EveryTest neither keeps nor asks for a machine.
-- `hello` can also have `about`: one line about your sandbox that people read before each run.
-
-It need not be a machine. A plugin whose `kinds` have `connection`, `sandbox` and `stays` gives each run a place in which files are still there the next time. The sandbox of a run without `machine` is such a plugin, called `folder`. For one of these:
-
-- EveryTest does not call `keep`. Each step of `setup` runs again only when it has to.
-- Set the variable `EVERYTEST_PLACE` for the program that you start, to a name with no `/` in it that no other run has at the time. EveryTest keeps the project's files apart by it. Give a run the same name as the last one if you can, as its setup is there.
-- After `close`, a failed test may go on waiting in it, for `everytest check` to carry on. Do not end what the program left running.
-- `start` also has `here`: the same program and its arguments, for those that start it on this computer without a shell.
+A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/). [Write a sandbox](/docs/write-a-sandbox/) says what that takes.
 
 ## Check it
 
@@ -192,13 +167,7 @@ What comes after the plugin are its options, as in `machines.yml`. Numbers, `tru
 - ends the program when its session is closed
 - carries on a run after your plugin was killed three times
 
-Instead of the last two, for a sandbox it sees whether your plugin:
-
-- can start one on this computer
-- keeps two at once apart
-- begins as new each time, or, with `stays`, has the same files the next time
-- goes on from what it kept, without what was changed after that
-- leaves nothing running after `close`, and when it is killed
+The last two are not for [a sandbox](/docs/write-a-sandbox/#check-it), which has checks of its own.
 
 ## Use it
 
@@ -248,11 +217,19 @@ The answer is `{ "is_on": false }` until the machine is on, so ask again half a 
 { "is_on": true, "reach": { "url": "https://…", "headers": { "…": "…" } } }
 ```
 
+An error has a status and `{ "error": "…" }`. With a status from 400 to 499, asking again is no use: answer `start` with `invalid` and that text. So do not answer `start` before you have `reach`.
+
 Open a WebSocket to `url` with those `headers`. First send a text, `{ "command": "…" }`. From then on, messages in bytes are the stdin of the program, and its stdout on the way back. The machine also sends texts:
 
 - `{ "said": "…" }` is what the program wrote to its stderr.
-- `{ "ended": { "code": 0 } }` is the last one.
+- `{ "ended": { "code": 0 } }` is the last one. Pass on what is in it.
 
-A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`.
+A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`. Close the WebSocket when the session is closed, and the program there ends.
 
 If there is no `reach` although the machine is on, only the server can reach it. Leave those machines to `everytest-cloud`.
+
+To check yours you need no server and no key. Without these three options, `plugin check` stands in for the server, and your own computer for the machine:
+
+```sh
+everytest plugin check ./tools/our-way.mjs
+```

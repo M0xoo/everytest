@@ -8,6 +8,7 @@ use std::{collections::HashMap, process::Stdio, sync::Mutex as Held, time::Durat
 use everytest_plugin_sdk::{
     PluginError, Result,
     machines::{List, Offer, Start, Started, Stop, Wants},
+    program,
 };
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
@@ -66,7 +67,7 @@ async fn ask(host: &str, words: &[&str]) -> Result<String> {
             // If the computer hangs up, what it said says why.
             let _ = input.write_all(SCRIPT.as_bytes()).await;
         }
-        process.wait_with_output().await.map_err(PluginError::internal)
+        program::wait_with_output(process).await.map_err(PluginError::internal)
     };
     let output = timeout(PATIENCE, asked).await.map_err(|_| PluginError::internal(format!("{host} does not answer")))??;
     if output.status.success() {
@@ -81,7 +82,7 @@ async fn ask(host: &str, words: &[&str]) -> Result<String> {
 }
 
 async fn user() -> Option<String> {
-    let said = Command::new("id").arg("-un").output().await.ok().filter(|said| said.status.success())?;
+    let said = program::output(Command::new("id").arg("-un")).await.ok().filter(|said| said.status.success())?;
     Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 

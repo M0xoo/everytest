@@ -12,7 +12,7 @@ use crate::{
     server::{Fix, Kind, Only, Problem, Run, State as Was},
     state::State,
     team::{Failure, Menu, Page, Story},
-    ui::{BODY, Icon, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
+    ui::{BODY, Icon, Paint, SMALL, STRONG, button, icon, icon_button, label, press, shortcut},
     view::{EDGE, SIDE, TOP, switch},
     words,
 };
@@ -21,7 +21,7 @@ use crate::{
 const TICKS: usize = 44;
 const MENU: f32 = 200.0;
 
-pub fn view(state: &State, paint: Paint, whole: El, (width, height): (f32, f32), lights: f32) -> El {
+pub fn view(state: &State, paint: Paint, whole: El, (width, height): (f32, f32), (lights, right): (f32, f32)) -> El {
     let side = if state.hides_side { EDGE } else { SIDE };
     let (wide, high) = (width - side - EDGE, height - 2.0 * EDGE);
     let below = high - TOP - 1.0;
@@ -50,7 +50,7 @@ pub fn view(state: &State, paint: Paint, whole: El, (width, height): (f32, f32),
         .mt(EDGE)
         .radius(10.0)
         .fill(paint.panel)
-        .child(bar(state, paint, if state.hides_side { lights } else { 0.0 }))
+        .child(bar(state, paint, (if state.hides_side { lights } else { 0.0 }, right)))
         .child(el().w_full().h(1.0).shrink().fill(paint.line))
         .child(middle)
         .child(el().size(wide, high).absolute(0.0, 0.0).radius(10.0).border(1.0, paint.line).a11y_hidden());
@@ -102,7 +102,7 @@ fn sidebar(state: &State, paint: Paint, height: f32, lights: f32) -> El {
                 .placeholder(wanted, paint.soft)
                 .on_edit(|state: &mut State| &mut state.team.find),
         )
-        .child(label("⌘K", SMALL, paint.faint));
+        .child(label(shortcut("⌘K"), SMALL, paint.faint));
     let mut parts = col().key("team-parts").w_full().px(8.0).pb(8.0).grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
     let going_on = team.runs.iter().filter(|run| run.state.goes_on()).count();
     let turn = |page| {
@@ -260,10 +260,10 @@ fn result(only: &Only) -> &'static str {
     }
 }
 
-fn bar(state: &State, paint: Paint, lights: f32) -> El {
+fn bar(state: &State, paint: Paint, (lights, right): (f32, f32)) -> El {
     let team = &state.team;
     let mut bar =
-        row().key("team-bar").h(TOP).w_full().shrink().pl(16.0f32.max(lights)).pr(10.0).gap(4.0).center_y().window_drag();
+        row().key("team-bar").h(TOP).w_full().shrink().pl(16.0f32.max(lights)).pr(right).gap(4.0).center_y().window_drag();
     if state.hides_side {
         bar =
             bar.child(icon_button(paint, "side", "Show the side  ⌘B", Icon::Side, false, |state, _| state.hides_side = false));
@@ -569,7 +569,12 @@ fn run_row(state: &State, paint: Paint, run: &Run, wide: f32) -> El {
         .gap(8.0)
         .center_y()
         .min_w(0.0)
-        .child(label(&*run.project, BODY, paint.ink).shrink().max_w(wide * 0.3))
+        .child(
+            label(&*run.project, BODY, paint.ink)
+                .shrink()
+                .min_w((run.project.chars().count() as f32 * 7.0).min(wide * 0.3))
+                .max_w(wide * 0.3),
+        )
         .child(label(branch, BODY, paint.soft).min_w(0.0));
     let mut inside = row().child(label(run.number.to_string(), BODY, paint.faint).w(36.0).shrink());
     inside = if goes_on {

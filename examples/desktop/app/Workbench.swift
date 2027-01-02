@@ -284,7 +284,11 @@ private func scrolling(_ view: NSView) -> NSScrollView {
 
 private let smoothPage = """
 <ul style="height: 90px; overflow: auto; scroll-behavior: smooth" aria-label="Topics"></ul>
+<p id="drawn">Nothing drawn yet</p>
 <script>
+  let frames = 0;
+  const draw = () => (++frames < 60 ? requestAnimationFrame(draw) : (drawn.textContent = '60 frames'));
+  draw();
   for (let i = 1; i <= 40; i++) document.querySelector('ul').append(Object.assign(document.createElement('li'), { textContent: `Topic ${i}` }));
 </script>
 """

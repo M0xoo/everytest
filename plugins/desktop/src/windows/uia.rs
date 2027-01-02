@@ -115,9 +115,8 @@ struct Automation {
     client: IUIAutomation,
     /// Asks for all there is to know of a window at once.
     everything: IUIAutomationCacheRequest,
-    /// The same without what has the focus: Windows Forms takes long to say that of each row of a list.
+    /// The same without what has the focus.
     all_but_focus: IUIAutomationCacheRequest,
-    has_focus: IUIAutomationCondition,
 }
 
 // SAFETY: as above.
@@ -131,18 +130,15 @@ static AUTOMATION: LazyLock<windows::core::Result<Automation>> = LazyLock::new(|
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         // Whatever an element does would bring its window to the front first.
         client.cast::<IUIAutomation2>()?.SetAutoSetFocus(false)?;
-        let is_told = client.ControlViewCondition()?;
         let all_but_focus = client.CreateCacheRequest()?;
         all_but_focus.SetTreeScope(TreeScope_Subtree)?;
-        all_but_focus.SetTreeFilter(&is_told)?;
+        all_but_focus.SetTreeFilter(&client.ControlViewCondition()?)?;
         for property in PROPERTIES {
             all_but_focus.AddProperty(*property)?;
         }
         let everything = all_but_focus.Clone()?;
         everything.AddProperty(UIA_HasKeyboardFocusPropertyId)?;
-        let has_focus = client.CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &true.into())?;
-        let has_focus = client.CreateAndCondition(&is_told, &has_focus)?;
-        Ok(Automation { client, everything, all_but_focus, has_focus })
+        Ok(Automation { client, everything, all_but_focus })
     }
 });
 
@@ -220,16 +216,11 @@ impl Drop for Turn {
     }
 }
 
-fn listed(elements: IUIAutomationElementArray) -> Vec<Node> {
-    let count = element!(elements.Length()).unwrap_or_default();
-    (0..count).filter_map(|at| element!(elements.GetElement(at)).ok().map(Node)).collect()
-}
-
 impl Node {
-    /// A window with all that is in it. One from Windows Forms does not say what has the focus.
-    pub fn of(window: Window) -> Result<Option<Self>> {
-        let Automation { client, everything, all_but_focus, .. } = automation()?;
-        let asked = if window.is_from_forms() { all_but_focus } else { everything };
+    /// A window with all that is in it.
+    pub fn of(window: Window, with_focus: bool) -> Result<Option<Self>> {
+        let Automation { client, everything, all_but_focus } = automation()?;
+        let asked = if with_focus { everything } else { all_but_focus };
         // A busy app would keep the others waiting.
         let _turn = window.answers().then(Turn::wait).flatten();
         // A window can go away at any time.
@@ -281,7 +272,9 @@ impl Node {
     }
 
     pub fn children(&self) -> Vec<Self> {
-        element!(self.0.GetCachedChildren()).map(listed).unwrap_or_default()
+        let Ok(children) = element!(self.0.GetCachedChildren()) else { return Vec::new() };
+        let count = element!(children.Length()).unwrap_or_default();
+        (0..count).filter_map(|child| element!(children.GetElement(child)).ok().map(Self)).collect()
     }
 
     /// Itself with all that is in it by now.
@@ -303,12 +296,6 @@ impl Node {
         T: for<'a> TryFrom<&'a VARIANT>,
     {
         T::try_from(&element!(self.0.GetCachedPropertyValueEx(property, true)).ok()?).ok()
-    }
-
-    /// All in it, and itself, that say by now that they have the focus.
-    pub fn with_focus(&self) -> Vec<Self> {
-        let Ok(Automation { has_focus, .. }) = automation() else { return Vec::new() };
-        element!(self.0.FindAll(TreeScope_Subtree, has_focus)).map(listed).unwrap_or_default()
     }
 
     pub fn know(&self) -> Known {

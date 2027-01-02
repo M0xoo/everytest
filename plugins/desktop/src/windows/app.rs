@@ -434,6 +434,8 @@ struct Look {
     windows: Vec<Window>,
     /// The window that is each element, and whether it says that it has the focus.
     about: Vec<(Window, bool)>,
+    /// Whether some did not say who has the focus: to ask that of each row takes lists long.
+    lacks_focus: bool,
 }
 
 impl Look {
@@ -553,29 +555,31 @@ impl Look {
         let says_so = |element: &usize| self.about[*element].1;
         let is_in = |element: &usize| holder.is_none_or(|holder| self.screen.around(*element).any(|outer| outer == holder));
         let inner = (0..self.about.len()).filter(says_so).rfind(is_in);
-        let is_asked = !self.before && focus.is_some() && self.windows.iter().any(|window| window.is_from_forms());
-        if let Some(focused) = inner.or_else(|| is_asked.then(|| self.ask_for_focus(holder)).flatten()).or(holder) {
+        let asked = || if !self.before && self.lacks_focus && focus.is_some() { self.ask_for_focus(holder) } else { None };
+        if let Some(focused) = inner.or_else(asked).or(holder) {
             self.screen.elements[focused].is_focused = true;
         }
     }
 
-    /// Asks for what has the focus in the control that holds it.
+    /// Asks for what has the focus in the window that holds it. Windows inside that one do not have it.
     fn ask_for_focus(&self, holder: Option<usize>) -> Option<usize> {
         self.asked.set(1);
         let elements = &self.screen.elements;
-        if let Some(list) = holder.filter(|holder| self.about[*holder].0.is_kind("SYSLISTVIEW32")) {
-            let is_row = |row: &usize| elements[*row].parent == Some(list) && matches!(&*elements[*row].role, "row" | "option");
-            let row = (list..elements.len()).filter(is_row).nth(self.about[list].0.focused_row()?);
-            // Rows in groups come in another order.
-            if let Some(row) = row.filter(|row| self.seen[*row].has_focus()) {
-                return Some(row);
-            }
+        let has_focus = |element: &usize| self.seen[*element].has_focus();
+        let Some(holder) = holder else { return (0..elements.len()).rfind(has_focus) };
+        let is_within =
+            |element: usize, outer: usize| element == outer || self.screen.around(element).any(|around| around == outer);
+        let mut rows = (holder..elements.len())
+            .filter(|row| elements[*row].parent == Some(holder) && matches!(&*elements[*row].role, "row" | "option"));
+        if let Some(row) = self.about[holder].0.focused_row() {
+            // Without such a row it is the list itself.
+            let row = rows.nth(row)?;
+            return (row..elements.len()).filter(|element| is_within(*element, row)).rfind(has_focus);
         }
-        let is_in = |element: &usize| holder.is_none_or(|holder| self.screen.around(*element).any(|outer| outer == holder));
-        let is_root = |element: &usize| holder.map_or(elements[*element].parent.is_none(), |holder| *element == holder);
-        self.asked.set(2);
-        let with_focus: Vec<_> = (0..elements.len()).filter(is_root).flat_map(|root| self.seen[root].with_focus()).collect();
-        (0..elements.len()).filter(is_in).rfind(|element| with_focus.iter().any(|node| node.is(&self.seen[*element])))
+        let window_of = |element: usize| {
+            std::iter::once(element).chain(self.screen.around(element)).find(|around| self.about[*around].0.exists())
+        };
+        (holder + 1..elements.len()).filter(|element| window_of(*element) == Some(holder)).rfind(has_focus)
     }
 }
 
@@ -666,7 +670,9 @@ impl Driver for App {
         let once = |windows: Vec<Window>, used: Option<Node>, before: bool| -> Result<Option<Look>> {
             let mut look = Look { used, windows, before, ..Look::default() };
             for window in look.windows.clone() {
-                match if before { Node::of_before(window)? } else { Node::of(window)? } {
+                let has_list = window.has_list();
+                look.lacks_focus |= has_list;
+                match if before { Node::of_before(window)? } else { Node::of(window, !has_list)? } {
                     Some(node) => look.take_in(node, None, None, 0),
                     None => return Ok(None),
                 }

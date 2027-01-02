@@ -25,11 +25,11 @@ use windows::{
                 VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_RETURN, VK_TAB,
             },
             WindowsAndMessaging::{
-                CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE,
-                GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu, GetMenuItemCount, GetMenuItemID,
-                GetMenuState, GetMenuStringW, GetSubMenu, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-                GetWindowThreadProcessId, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, MF_BYPOSITION,
-                MF_DISABLED, MF_GRAYED, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW,
+                CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumChildWindows, EnumWindows, GA_ROOT,
+                GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu,
+                GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, GetSystemMetrics, GetWindowLongW,
+                GetWindowRect, GetWindowThreadProcessId, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible,
+                MF_BYPOSITION, MF_DISABLED, MF_GRAYED, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW,
                 SET_WINDOW_POS_FLAGS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
                 SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos,
                 WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP,
@@ -54,7 +54,10 @@ const LISTENS_WITHIN: Duration = Duration::from_secs(30);
 const NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 48.0;
 
+/// What Windows calls a list with rows.
+const LIST: &str = "SYSLISTVIEW32";
 const LVM_GETNEXTITEM: u32 = 0x100C;
+const LVM_ISGROUPVIEWENABLED: u32 = 0x10AF;
 const EM_GETSEL: u32 = 0x00B0;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_REPLACESEL: u32 = 0x00C2;
@@ -370,12 +373,30 @@ impl Window {
         (answer != NOT_TOLD).then_some((answer & 0xFFFF, answer >> 16))
     }
 
-    /// Which row of a list keys go to, counted from 0.
+    /// Whether a list with rows is in it.
+    pub fn has_list(self) -> bool {
+        unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
+            let is_list = Window::from(window).is_kind(LIST);
+            if is_list {
+                // SAFETY: points to the value below, which outlives the search.
+                unsafe { *(found.0 as *mut bool) = true };
+            }
+            (!is_list).into()
+        }
+        let mut found = false;
+        // SAFETY: `find` only gets what is given here, and only until this returns.
+        let _ = unsafe { EnumChildWindows(Some(self.handle()), Some(find), LPARAM(&raw mut found as isize)) };
+        found
+    }
+
+    /// Which row of a list keys go to, counted from 0. Rows in groups are in another order than they are counted.
     pub fn focused_row(self) -> Option<usize> {
         const FROM_THE_START: usize = usize::MAX;
         const HAS_FOCUS: LPARAM = LPARAM(1);
-        // Without any it answers -1.
-        self.ask(LVM_GETNEXTITEM, FROM_THE_START, HAS_FOCUS).filter(|row| row.cast_signed() as i32 >= 0)
+        if !self.is_kind(LIST) || self.ask(LVM_ISGROUPVIEWENABLED, 0, LPARAM(0)) != Some(0) {
+            return None;
+        }
+        self.ask(LVM_GETNEXTITEM, FROM_THE_START, HAS_FOCUS)
     }
 
     pub fn select_all(self) -> bool {

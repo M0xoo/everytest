@@ -55,7 +55,7 @@ Your plugin is a [connection](/docs/write-a-connection/) that also starts the ma
 
 A `call` can have three more actions. Answer those you do not have with the code `unsupported`:
 
-| `action` | `params` | What to do |
+| Action | `params` | What to do |
 |---|---|---|
 | `check` | None | Say whether this computer can start your machines. If not, fail with the reason and the code `invalid` |
 | `keep` | `{ "name": "a-1" }` | Save the machine under that name, and end it. The session is only closed after that |

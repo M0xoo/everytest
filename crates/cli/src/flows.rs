@@ -31,6 +31,12 @@ pub struct FlowArgs {
     /// An app to install before the flows run
     #[arg(long, value_name = "FILE")]
     app: Option<PathBuf>,
+    /// Who looks at the screen for `assertWithAI` and the like: the plugin of an agent, as for `everytest fix`
+    #[arg(long, value_name = "NAME")]
+    agent: Option<String>,
+    /// What the agent needs, such as `run=...` for `command`; can be there more than once
+    #[arg(long = "option", value_name = "NAME=VALUE", value_parser = variable, requires = "agent")]
+    options: Vec<(String, String)>,
 }
 
 pub fn variable(text: &str) -> Result<(String, String), String> {
@@ -65,11 +71,18 @@ impl FlowArgs {
         }
         let mut folder = flows[0].parent().unwrap_or(directory).to_owned();
         while !flows.iter().all(|flow| flow.starts_with(&folder)) && folder.pop() {}
+        let wanted: Map<_, _> =
+            self.options.iter().map(|(name, value)| (name.clone(), everytest_remote::read_option(value))).collect();
         if let Value::Object(overrides) = &mut options.overrides {
             overrides.insert("testDir".to_owned(), folder.to_string_lossy().into());
             overrides.insert("testMatch".to_owned(), json!(["**/*.yaml", "**/*.yml"]));
             // They share one phone, and a flow that waits for it would seem slow.
             overrides.entry("workers").or_insert(1.into());
+            if let Some(agent) = &self.agent {
+                overrides.insert("plugins".to_owned(), json!({ "agent": agent }));
+                let shared = overrides.entry("use").or_insert_with(|| json!({}));
+                shared["agentOptions"] = wanted.clone().into();
+            }
         }
         options.filters = flows.iter().map(|flow| Filter { file: flow.to_string_lossy().into_owned(), line: None }).collect();
         options.grep = options.grep.take().or_else(|| tagged(&self.include_tags));
@@ -83,6 +96,9 @@ impl FlowArgs {
         let mut told = json!({ "env": variables, "platform": self.platform, "phone": phone });
         if let Some(app) = app {
             told["app"] = app.to_string_lossy().into();
+        }
+        if self.agent.is_some() {
+            told["agent"] = wanted.into();
         }
         if let Some(device) = self.device {
             told["device"] = device.into();

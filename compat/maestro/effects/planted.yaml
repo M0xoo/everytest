@@ -6,8 +6,8 @@
   new: "if (!this.shared.hasAdded) await this.app.addMedia(files.map((file) => resolve(this.folder, file))); this.shared.hasAdded = true;"
 - name: beside-it
   effect: tap
-  old: 'await target.tapAt({ ...place, held, times, apart: Math.max(Number(delay), this.platform === "web" ? TAPS_APART : 0) }, patience(given));'
-  new: 'await target.tapAt({ x: 0.5, y: 4, held, times, apart: Math.max(Number(delay), this.platform === "web" ? TAPS_APART : 0) }, patience(given));'
+  old: 'await target.tapAt({ ...place, held, times, apart: Number(delay), rest: this.platform === "web" ? TAPS_APART : 0 }, patience(given));'
+  new: 'await target.tapAt({ x: 0.5, y: 4, held, times, apart: Number(delay), rest: this.platform === "web" ? TAPS_APART : 0 }, patience(given));'
 - name: all-but-the-end
   effect: type
   old: "await this.app.type(String(text));"

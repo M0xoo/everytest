@@ -62,7 +62,7 @@ The browser behind `page` is a plugin too, called `chromium`. It has more action
 
 Only EveryTest decides which test runs when, and whether it passed. A report cannot change a result, and a plugin that a test uses cannot turn a failed test into a passed one: no message has a field for that.
 
-Some plugins are your witness, though. A [format that runs its own tests](/docs/write-a-format/) is the only one who saw them. If something to test answers that a row is there when it is not, a check that asks for the row passes. A connection to another machine carries all that comes back from there, the result as well. Use those you trust.
+Some plugins are your witness, though. A [format that runs its own tests](/docs/write-a-format/) is the only one who saw them. If something to test answers that a row is there when it is not, a check that asks for the row passes. An agent that looks at the screen for a [flow of Maestro](/docs/maestro/#let-your-agent-look-at-the-screen) is believed, too. A connection to another machine carries all that comes back from there, the result as well. Use those you trust.
 
 ## What is still built in
 

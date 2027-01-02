@@ -37,6 +37,18 @@ fn writes_commands() {
 }
 
 #[test]
+fn keeps_what_an_agent_reads() {
+    let text = written(
+        "appId: a\n---\n- extractTextWithAI: the total\n- extractTextWithAI: { query: a name, outputVariable: my-name }\n",
+    );
+    assert!(text.contains(r#"() => ("the total"), ($text) => { $env0["aiOutput"] = $text; aiOutput = $text; });"#), "{text}");
+    assert!(text.contains(r#", ($text) => { $env0["my-name"] = $text; });"#), "{text}");
+    let source = "appId: a\n---\n- extractTextWithAI: the total\n";
+    let translated = flow(source, Path::new("flow.yaml"), |_| false).unwrap_or_else(|error| panic!("{}", error.message));
+    assert!(translated.globals.iter().all(|(name, _)| &**name != "aiOutput"));
+}
+
+#[test]
 fn keeps_the_kinds_of_launch_arguments() {
     let text = written("appId: a\n---\n- launchApp:\n    arguments: { on: true, name: x, size: 3, quoted: '3' }\n");
     assert!(text.contains(r#""arguments": { "on": true, "name": "x", "size": 3, "quoted": "3" }"#), "{text}");

@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, pause, perform, refuse, strictApi, timeLeft } from './current.mjs';
@@ -1049,6 +1049,8 @@ export class BrowserContext extends Emitter(Object) {
     await perform(JSON.stringify(['close', this.#session]), {}, close);
     for (const page of pages) page._end();
     await Promise.all(this.#downloads.map((download) => download._forget()));
+    // It stays while other contexts have files in it.
+    await rmdir(DOWNLOADS).catch(() => {});
   }
 }
 

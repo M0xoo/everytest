@@ -65,6 +65,8 @@ const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 /// How long an app may take to erase a text.
 const ERASES_WITHIN: Duration = Duration::from_secs(1);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
+/// How long a question stays on the screen after its answer.
+const PROMPT_GOES_WITHIN: Duration = Duration::from_secs(3);
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
 
@@ -78,6 +80,8 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, App>>,
     /// Since when the system asks something.
     asked_since: Mutex<Option<Instant>>,
+    /// What to answer when the app asks whether it may send notifications.
+    notifications: std::sync::Mutex<Option<Answer>>,
     /// Which apps may open which links, as far as the system was told.
     approved: Mutex<HashSet<(String, String)>>,
     film: Mutex<Option<Film>>,
@@ -193,10 +197,19 @@ impl Link<'_> {
 }
 
 /// How a question of the system is answered.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Yes,
     No,
+}
+
+/// The button of a question of the system that gives `answer`.
+fn button_for(answer: Answer, root: &Value) -> Option<Point> {
+    let buttons = screen::buttons_of_alert(root);
+    match answer {
+        Answer::Yes => buttons.last().copied(),
+        Answer::No => buttons.first().copied(),
+    }
 }
 
 struct App {
@@ -331,6 +344,7 @@ impl Device {
             helper: Mutex::default(),
             installed: Mutex::default(),
             asked_since: Mutex::default(),
+            notifications: std::sync::Mutex::default(),
             approved: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
@@ -416,13 +430,27 @@ impl Device {
     /// Answers a question of the system with two buttons. Says whether there was one.
     pub async fn answer_prompt(&self, answer: Answer) -> Result<bool> {
         let seen = self.see().await?;
-        let buttons = screen::buttons_of_alert(&seen["root"]);
-        let button = match answer {
-            Answer::Yes => buttons.last(),
-            Answer::No => buttons.first(),
-        };
-        let Some(button) = button else { return Ok(false) };
-        self.touch(&Finger::tap(*button)).await?;
+        let Some(button) = button_for(answer, &seen["root"]) else { return Ok(false) };
+        self.touch(&Finger::tap(button)).await?;
+        Ok(true)
+    }
+
+    /// Notes what to answer when an app asks whether it may send notifications. Without an answer, that is left to the test.
+    pub fn answer_notifications(&self, answer: Option<Answer>) {
+        *self.notifications.lock().unwrap_or_else(PoisonError::into_inner) = answer;
+    }
+
+    /// Answers whether the app may send notifications, if it asks and the answer is known. Says whether there was one to give.
+    async fn answers_notifications(&self, seen: &Value) -> Result<bool> {
+        let answer = *self.notifications.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(answer) = answer.filter(|_| screen::asks_for_notifications(&seen["root"])) else { return Ok(false) };
+        let Some(button) = button_for(answer, &seen["root"]) else { return Ok(false) };
+        self.put_down(&Finger::tap(button)).await?;
+        // Another finger would reach what is behind it.
+        let end = Instant::now() + PROMPT_GOES_WITHIN;
+        while Instant::now() < end && screen::asks_for_notifications(&self.see().await?["root"]) {
+            sleep(Duration::from_millis(20)).await;
+        }
         Ok(true)
     }
 
@@ -510,6 +538,7 @@ impl Device {
                 copy
             }
         };
+        self.answer_notifications(None);
         self.install(&path, true, false).await.map(drop)
     }
 
@@ -534,7 +563,22 @@ impl Device {
             app.is_untouched = false;
             app.grants = false;
         }
-        permissions::set(&self.udid, bundle, wanted).await
+        permissions::set(&self.udid, bundle, wanted).await?;
+        self.answer_notifications(permissions::notifications(wanted));
+        Ok(())
+    }
+
+    async fn put_down(&self, finger: &Finger) -> Result<bool> {
+        self.touched();
+        let asked = *self.asked_since.lock().await;
+        if let Some(since) = asked {
+            sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
+        }
+        let is_on_switch = matches!(finger.path[..], [(point, _)]
+            if self.switches.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|switch| switch.has(point)));
+        let held = if is_on_switch { finger.held.max(TURNS_A_SWITCH) } else { finger.held };
+        let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
+        self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
     }
 
     /// Starts the app, and answers its process once it is in front.
@@ -649,7 +693,10 @@ async fn bundle_of(app: &Path) -> Result<String> {
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
         let laid_out = self.pages.lock().unwrap_or_else(PoisonError::into_inner).laid_out;
-        let seen = self.see().await?;
+        let mut seen = self.see().await?;
+        if self.answers_notifications(&seen).await? {
+            seen = self.see().await?;
+        }
         {
             let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
             if pages.laid_out == laid_out {
@@ -672,16 +719,7 @@ impl Driver for Device {
             self.look().await?;
             return Ok(false);
         }
-        self.touched();
-        let asked = *self.asked_since.lock().await;
-        if let Some(since) = asked {
-            sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
-        }
-        let is_on_switch = matches!(finger.path[..], [(point, _)]
-            if self.switches.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|switch| switch.has(point)));
-        let held = if is_on_switch { finger.held.max(TURNS_A_SWITCH) } else { finger.held };
-        let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
-        self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
+        self.put_down(finger).await
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {

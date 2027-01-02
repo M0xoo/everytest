@@ -202,6 +202,7 @@ impl Phone {
             running: Mutex::default(),
             is_closed: Mutex::default(),
         };
+        device.answer_notifications(None);
         // What the test before left unanswered would be in the way of this one.
         device.answer_prompt(Answer::No).await?;
         if let Some(app) = &phone.app {

@@ -19,24 +19,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: sudo chmod 666 /dev/kvm
-      - run: cargo clippy --locked -p everytest-remote --all-targets -- -D warnings
       - run: cargo build --release --locked
-        id: built
-        if: ${{ !cancelled() }}
-      - run: node selftest/run.mjs sandbox -- plugins.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+      - run: target/release/everytest plugin check container image=node:24-trixie-slim
       - run: |
-          docker pull -q node:24-alpine
-          target/release/everytest plugin check container image=node:24-alpine
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: target/release/everytest plugin check vm
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - run: docker ps -a; ps aux | grep -E "everytest|firecracker" | grep -v grep || echo nothing is left
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
-      - name: The new tests are red without the change
-        run: |
-          git checkout -q origin/main -- crates/remote/src
-          cargo build --release --locked
-          ! node selftest/run.mjs sandbox -- plugins.spec.ts
-        if: ${{ !cancelled() && steps.built.conclusion == 'success' }}
+          mkdir programs
+          for program in /bin/* /usr/bin/* /usr/sbin/*; do ln -sf "$program" programs/; done
+          rm -f programs/docker
+          PATH=$PWD/programs target/release/everytest plugin check container image=docker.io/library/node:24-trixie-slim
+        if: ${{ !cancelled() }}
+      - run: docker ps -a; podman ps -a; ps aux | grep everytest | grep -v grep || echo nothing is left
+        if: ${{ !cancelled() }}

@@ -50,6 +50,21 @@
   reads: [answers, may be found]
   proves: [launchApp.permissions]
   commands: [launchApp: {permissions: {camera: deny, photos: allow}}]
+# An iPhone asks when the app does, and both tools answer as the flow has it.
+- name: denied-notifications
+  platforms: [ios]
+  reads: [may notify]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {all: deny}, arguments: {notifies: "yes"}}, tapOn: Notify me, assertVisible: Answered]
+- name: denied-notifications-later
+  platforms: [ios]
+  reads: [may notify]
+  proves: [setPermissions]
+  commands:
+    - launchApp: {arguments: {notifies: "yes"}}
+    - setPermissions: {permissions: {notifications: deny}}
+    - tapOn: Notify me
+    - assertVisible: Answered
 # Maestro knows no `deny` for the location of an iPhone.
 - name: allowed
   platforms: [ios]

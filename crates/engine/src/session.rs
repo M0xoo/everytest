@@ -302,6 +302,7 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
     let address = address(&directory)?;
     let failed = || Error::io(format!("cannot listen on {}", address.display()));
     let engine = Engine::new(directory.clone())?;
+    engine.write_before_the_end();
     let Some(mut listener) = listen(&address).await.map_err(failed())? else { return Ok(()) };
     // Whoever started it reads until here.
     hush().map_err(failed())?;

@@ -42,6 +42,7 @@ export const test = base.extend({
           PLAYWRIGHT_BROWSERS_PATH: null,
           XDG_CACHE_HOME: null,
           XDG_CONFIG_HOME: null,
+          XDG_DATA_HOME: null,
           ZDOTDIR: null,
           npm_config_registry: server,
           npm_config_update_notifier: 'false',

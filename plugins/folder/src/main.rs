@@ -228,7 +228,8 @@ fn take(locks: &Path, project: &Path) -> io::Result<(String, fs::File)> {
         Sha256::digest(project.as_os_str().as_encoded_bytes()).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
     for number in 1_u32.. {
         let name = format!("{project}-{number}");
-        let file = fs::File::options().create(true).append(true).open(locks.join(&name))?;
+        // Windows locks no file that is opened only to append to it.
+        let file = fs::File::options().read(true).create(true).append(true).open(locks.join(&name))?;
         match file.try_lock() {
             Ok(()) => return Ok((name, file)),
             Err(fs::TryLockError::WouldBlock) => {}
@@ -252,11 +253,12 @@ mod tests {
         let locks = env::temp_dir().join(format!("everytest-folder-{}", std::process::id()));
         let [shop, other] = ["/shop", "/other"].map(Path::new);
         let (first, one) = take(&locks, shop).unwrap();
-        let (second, _two) = take(&locks, shop).unwrap();
+        let (second, two) = take(&locks, shop).unwrap();
         assert_eq!(first.strip_suffix("-1"), second.strip_suffix("-2"));
         assert_ne!(take(&locks, other).unwrap().0, first);
         drop(one);
         assert_eq!(take(&locks, shop).unwrap().0, first);
+        drop(two);
         fs::remove_dir_all(locks).unwrap();
     }
 }

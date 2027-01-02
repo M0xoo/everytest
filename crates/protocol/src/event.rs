@@ -12,8 +12,10 @@ pub const VERSION: u32 = 1;
 
 /// Where a project keeps its last runs, each in a folder of its own.
 pub const RUNS: &str = ".everytest/runs";
-/// The events of a run in its folder, a line of JSON each. Whoever writes them has it locked.
+/// The events of a run in its folder, a line of JSON each.
 pub const EVENTS: &str = "events.jsonl";
+/// A file beside them that whoever writes them has locked. On Windows nobody could read them if they were locked themselves.
+pub const LOCK: &str = "lock";
 /// The pictures they name, beside them.
 pub const PICTURES: &str = "pictures";
 /// The files of the project that ran, as they were, beside them. Their names end in [`SOURCE`], for no tool to take them
@@ -63,6 +65,19 @@ pub enum Event {
         error: Option<String>,
         /// Done by an earlier attempt, and not again.
         kept: bool,
+    },
+    /// A step waits for something that is not there or lies under something, and nothing moves. It may still pass. Only
+    /// whoever asks for it hears of it.
+    Stuck {
+        test: String,
+        step: u64,
+        at: f64,
+        /// How long the test may take. Zero is no limit.
+        limit: f64,
+        /// What lies over what it waits for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        covered: Option<String>,
+        view: Seen,
     },
     /// How the screen looks from here on.
     Screen { test: String, at: f64, shows: Shown },
@@ -134,6 +149,7 @@ impl Event {
             Self::Began { .. } => "began",
             Self::StepBegan { .. } => "step_began",
             Self::StepEnded { .. } => "step_ended",
+            Self::Stuck { .. } => "stuck",
             Self::Screen { .. } => "screen",
             Self::Request { .. } => "request",
             Self::Seen { .. } => "seen",
@@ -168,6 +184,12 @@ pub struct Run {
     pub pull: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// What `--on` named, if it ran there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// The plugin of its sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// Who started it, or for whom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
@@ -198,6 +220,9 @@ pub struct Listed {
 fn is_first(round: &usize) -> bool {
     *round == 0
 }
+
+/// The type of the [`Annotation`] that says why there is no picture of a failure.
+pub const NO_PICTURE: &str = "no picture";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Annotation {

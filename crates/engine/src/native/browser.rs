@@ -40,7 +40,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, Typing, record, record_typing, spend, stop_here},
+    steps::{LastCall, Typing, Waiting, record, record_typing, spend, stop_here},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -80,6 +80,8 @@ pub struct Context {
     /// Where its pages have been, which is where they can have stored something.
     origins: RefCell<IndexSet<String>>,
     has_first_page: Cell<bool>,
+    /// It was opened along with its first page, and ends with that.
+    pub is_for_page: Cell<bool>,
     /// Sent with every request of its pages.
     headers: RefCell<Fields>,
     listeners: Listeners,
@@ -163,6 +165,7 @@ impl Context {
             errors: RefCell::default(),
             origins: RefCell::default(),
             has_first_page: Cell::new(!is_whole),
+            is_for_page: Cell::default(),
             headers,
             listeners: Listeners::default(),
             routes: Routes::default(),
@@ -1059,10 +1062,13 @@ async fn change_routes(
             routes.add(world, url.clone(), wanted, handler, super::builtins::index(&times));
         }
         "unroute" => routes.remove(&url, &handler),
-        _ => routes.clear(),
+        _ => {}
     }
     let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.label()) };
     record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
+        if method == "unrouteAll" {
+            routes.clear_as(&url.field("behavior")).await;
+        }
         for page in context.open_pages() {
             page.hold_requests(world).await?;
         }
@@ -1496,6 +1502,9 @@ impl Page {
         if let ("requestfinished" | "requestfailed", Some(request)) = (event, value.as_host::<network::Request>()) {
             glance::request(world, &request);
         }
+        if let ("request" | "requestfinished" | "requestfailed", Some(test)) = (event, world.test()) {
+            test.requested(event != "request");
+        }
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
@@ -1544,8 +1553,16 @@ impl Page {
         }
         params.insert("page".to_owned(), self.id.into());
         params.insert("timeout".to_owned(), world.time_left(timeout).into());
+        let waits = world.test().filter(|_| target.is_some() && world.console.wants_hints());
+        if let Some(test) = &waits {
+            let waiting = Waiting { page: Rc::clone(self), action: action.to_owned(), target: target.clone() };
+            *test.waiting.borrow_mut() = Some(waiting);
+        }
         let reply = self.context.request(world, action, params.into());
         let reply = if self.overlays.matter_to(action) { self.overlays.during(self, reply).await } else { reply.await };
+        if let Some(test) = &waits {
+            test.waiting.take();
+        }
         if let Some(test) = world.test() {
             let target = target.filter(|_| reply.is_err());
             *test.last_call.borrow_mut() = Some(LastCall { page: Rc::clone(self), target });
@@ -1621,8 +1638,13 @@ impl Page {
     }
 
     /// The window as it is right now, as a JPEG in base64.
-    pub async fn glance(&self, world: &World) -> Option<String> {
-        parsed(self.context.ask(world, "glance", &json!({ "page": self.id, "timeout": 1000 })).await.ok()?.as_ref()).ok()
+    pub async fn glance(&self, world: &World, patience: Duration) -> Option<String> {
+        let asked = json!({ "page": self.id, "timeout": patience.as_millis() as u64 });
+        parsed(self.context.ask(world, "glance", &asked).await.ok()?.as_ref()).ok()
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.dialog.borrow().is_some()
     }
 
     pub fn url(&self) -> String {
@@ -1761,7 +1783,9 @@ impl Host for Page {
                     Value::Undefined
                 }
                 "close" => {
-                    if !self.is_closed.get() {
+                    if self.id == 0 && self.context.is_for_page.get() {
+                        self.context.end(&world).await?;
+                    } else if !self.is_closed.get() {
                         self.ask(&world, "close_page", Params::new(), None)
                             .await
                             .map_err(|error| failed("page.close()", &error))?;

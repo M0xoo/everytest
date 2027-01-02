@@ -4,7 +4,7 @@
       "id": "web", "picture": "page", "name": "Web pages", "program": "everytest-chromium", "fixture": "page", "guide": "web", "tags": ["browser", "chromium", "playwright", "chrome"],
       "summary": "Pages in Chromium, with the API of Playwright.",
       "about": "Drives Chromium with the test API you know from Playwright. Test files that import @playwright/test run too.",
-      "needs": "macOS or Linux, with Chromium, Chrome or Edge",
+      "needs": "macOS, Windows or Linux, with Chromium, Chrome or Edge",
       "example": ["import { test, expect } from 'everytest';", "", "test('places an order', async ({ page }) => {", "  await page.goto('/cart');", "  await page.getByRole('button', { name: 'Place order' }).click();", "  await expect(page.getByText('Order placed')).toBeVisible();", "});"],
       "options": { "list": [["baseURL", "What addresses like <code>/cart</code> begin with"], ["isolate", "<code>false</code> lets tests share a browser context that is reset in between"], ["video, screenshot, trace", "What to keep of a run, as in Playwright"]] },
       "areas": [["Fixtures", [["page", "A page in a browser context of its own"], ["context", "Cookies, permissions, routes and more pages"], ["browser", "More contexts, for tests with several people"], ["request", "Requests without a page"]]], ["Check", [["expect(locator)", "Waits until an element is as you say"], ["expect(page)", "Checks the address, the title or a picture of the page"], ["expect(response)", "Checks the answer to a request"]]]]
@@ -13,7 +13,7 @@
       "id": "terminal", "picture": "terminal", "name": "Terminal", "program": "everytest-terminal", "fixture": "terminal", "guide": "terminal", "actions": true, "tags": ["cli", "tui", "shell", "command line"],
       "summary": "Command line programs, full-screen ones too.",
       "about": "Runs a program in a real terminal, types into it and reads the screen, with its colours and its exit code.",
-      "needs": "macOS, Linux",
+      "needs": "macOS, Windows, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('asks for a name', async ({ terminal }) => {", "  await terminal.run('./greet --color');", "  await expect(terminal.getByText('Name?')).toBeVisible();", "  await terminal.submit('Ada');", "  await expect(terminal.getByText('Hello Ada')).toHaveStyle({ color: 'green', bold: true });", "  await expect(terminal).toHaveExitCode(0);", "});"],
       "options": { "under": "terminalOptions", "list": [["columns, rows", "The size of the terminal"], ["cwd", "The folder programs start in"], ["env", "Added to the environment; <code>null</code> removes a variable"]] }
     },
@@ -45,7 +45,7 @@
       "id": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "postgres", "postgresql", "mysql", "mariadb", "sql", "db", "s3"],
       "summary": "What is in an SQLite, Postgres or MySQL database, and what your app writes to it.",
       "about": "Fills an SQLite, Postgres or MySQL database, runs statements, and waits until your app has written a row. Every test gets a database of its own.",
-      "needs": "macOS, Linux",
+      "needs": "macOS, Linux. SQLite also on Windows",
       "example": ["import { test, expect } from 'everytest';", "", "test('adds a customer', async ({ database }) => {", "  await database.run('CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)');", "  await database.insert('customers', { name: 'Ada' });", "  await expect(database.table('customers')).toContainRow({ name: 'Ada' });", "});"],
       "options": { "under": "databaseOptions", "list": [["server", "Where every test gets a database of its own: a server that runs already, an image to start one from, or <code>postgres</code>, <code>mysql</code> or <code>mariadb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
     },

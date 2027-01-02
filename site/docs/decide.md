@@ -11,7 +11,7 @@ Try it beside what you have. Your Playwright tests stay as they are, so both can
 
 ## What happens to our data?
 
-- **It stays with you.** EveryTest has no telemetry and does not look for updates. What a run leaves is in `.everytest` and `test-results` of your project.
+- **It stays with you.** EveryTest has no telemetry and does not look for updates. A run calls only whom your tests call. [A test of ours](https://github.com/M0xoo/everytest/blob/main/selftest/core/connections.spec.ts) checks that on Linux, for a page, a request and a program in a terminal. What a run leaves is in `.everytest` and `test-results` of your project.
 - **Only a key sends it on.** With `EVERYTEST_KEY`, or `EVERYTEST_PROJECT` in CI, a run goes to the server that you name. [What the server gets](/docs/server/#runs), and that is not your code.
 - **Passwords are left out of the text,** if they are typed into password fields. Pictures and videos show what was on the screen.
 - **Deleting is for good.** A run, its project or its team takes its events and pictures with it. Backups you made keep them.
@@ -51,6 +51,5 @@ EveryTest is free, under the [Apache License 2.0](https://github.com/M0xoo/every
 
 - A list of who did what in a team.
 - A way to move single projects from one server to another. A backup moves the whole server.
-- A test behind a company's proxy with a certificate of its own. It may work, but nobody has tried it for us.
 
 Something else you need to know? [Ask in an issue](https://github.com/M0xoo/everytest/issues).

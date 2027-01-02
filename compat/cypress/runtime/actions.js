@@ -87,7 +87,7 @@ const scrollInto = (element, behavior) => {
   element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' });
 };
 
-/** Whether an element is where it was a frame ago. Scripts move elements too, which only shows by looking twice. */
+/** Whether an element is where it was a frame ago, or 20 ms where frames take longer, as Cypress has it. Scripts move elements too, which only shows by looking twice. */
 const standsStill = async (element) => {
   const animations = element.ownerDocument.getAnimations().filter(({ playState, effect }) => playState === 'running' && effect?.target?.contains(element));
   // What never ends is not waited for.
@@ -95,7 +95,7 @@ const standsStill = async (element) => {
   // An animation stands at its beginning in its first frame.
   for (let frames = animations.length ? 2 : 1; frames; frames--) {
     const before = element.getBoundingClientRect();
-    await page.nextFrame();
+    await Promise.race([page.nextFrame(), wait(20)]);
     const after = element.getBoundingClientRect();
     if (Math.hypot(after.left - before.left, after.top - before.top) > (setting('animationDistanceThreshold') ?? 5)) return false;
   }
@@ -113,7 +113,6 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
   return retry(async () => {
     const subject = command.ask();
     const element = isJQuery(subject) ? subject[0] : subject;
-    const shown = describeElement(element);
     if (force) return found({ element, subject, point: pointIn(element, place), target: element });
     if (isScrolled) scrollInto(element, options.scrollBehavior ?? setting('scrollBehavior'));
     const style = styleOf(element);
@@ -126,7 +125,7 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
     }
     if (!mayBeReadonly && element.readOnly && element.matches('input, textarea')) stop(failure(command, `this element is readonly:\n\n\`${shortHtml(element)}\``));
     if ((options.waitForAnimations ?? setting('waitForAnimations')) !== false && !(await standsStill(element))) {
-      stop(`\`cy.${command.name}()\` could not be issued because this element is currently animating:\n\n\`${shown}\`\n\nYou can fix this problem by:\n  - Passing \`{force: true}\` which disables all error checking\n  - Passing \`{waitForAnimations: false}\` which disables waiting on animations\n  - Passing \`{animationDistanceThreshold: 20}\` which decreases the sensitivity`);
+      stop(`\`cy.${command.name}()\` could not be issued because this element is currently animating:\n\n\`${shortHtml(element)}\`\n\nYou can fix this problem by:\n  - Passing \`{force: true}\` which disables all error checking\n  - Passing \`{waitForAnimations: false}\` which disables waiting on animations\n  - Passing \`{animationDistanceThreshold: 20}\` which decreases the sensitivity`);
     }
     const point = pointIn(element, place);
     if (mayBeCovered) return found({ element, subject, point, target: element });

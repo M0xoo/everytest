@@ -32,7 +32,7 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
+        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OPENAPI, OWNER, Refusal, SIGN_IN,
         SIGNED_IN, TOKENS, Way,
     },
     backup,
@@ -144,6 +144,10 @@ pub async fn serve(file: &Path) -> Result<()> {
     for (name, chosen) in config.ci {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
+    let mut connections = BTreeMap::new();
+    for (name, (of, chosen)) in config.connections {
+        connections.insert(name, (of, Opened::open(chosen, everytest_protocol::news::KIND, &config.directory).await?));
+    }
     let machines = match config.machines {
         Some(chosen) => {
             let machines = Machines::open(chosen, &config.directory, &store).await?;
@@ -154,7 +158,8 @@ pub async fn serve(file: &Path) -> Result<()> {
     };
     let news = News::new(config.private_webhooks)?;
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, news, clock: config.clock });
+    let accounts =
+        Arc::new(Accounts { store, ways, ci, connections, address, on, keep_runs, limits, machines, news, clock: config.clock });
     if config.clock == Clock::Own {
         let clearing = Arc::clone(&accounts);
         tokio::spawn(async move {
@@ -273,6 +278,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
             Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
+        ("GET", OPENAPI) => Ok(typed("application/json", whole(include_str!("../openapi.json")))),
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
@@ -342,6 +348,24 @@ async fn reading(
     }
 }
 
+/// A message of a coding agent.
+async fn for_agent(accounts: &Accounts, reader: &Reader, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
+    if request.method() != Method::POST {
+        // An agent asks with GET whether it can listen here, and goes on without.
+        let message = "send each message with POST".into();
+        return Err(Refused { status: StatusCode::METHOD_NOT_ALLOWED, message });
+    }
+    let answer = accounts.tell_agent(reader, &read(request, LARGEST, PATIENCE).await?).await?;
+    Ok(answer.map_or_else(
+        || {
+            let mut heard = Response::new(whole(Bytes::new()));
+            *heard.status_mut() = StatusCode::ACCEPTED;
+            heard
+        },
+        |answer| ok(&answer),
+    ))
+}
+
 /// What a key gets, or a job.
 async fn for_key(
     accounts: &Arc<Accounts>,
@@ -351,6 +375,7 @@ async fn for_key(
 ) -> std::result::Result<Answer, Refused> {
     match (request.method().as_str(), parts) {
         ("GET", ["key"]) => Ok(ok(&key)),
+        (_, ["mcp"]) => for_agent(accounts, &Reader::Project(Box::new(key)), request).await,
         ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
         ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
         ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
@@ -376,7 +401,7 @@ async fn for_key(
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
     let parts: Vec<_> = path.strip_prefix("/v1/").unwrap_or_default().split('/').collect();
-    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs") {
+    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs" | "mcp") {
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
@@ -387,15 +412,25 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("PUT", ["runs", id, "pictures", name]) if *id == its => {
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
             }
+            ("GET", ["runs", id, "pack"]) if *id == its => Ok(ok(&accounts.pack(&key).await?)),
+            ("PUT", ["runs", id, "pack"]) if *id == its => Ok(ok(&accounts.take_pack(&key, id, body(request).await?).await?)),
+            ("GET", ["runs", id, "pack", pack, number]) if *id == its => {
+                Ok(typed("application/octet-stream", whole(accounts.piece(&key, pack, number).await?)))
+            }
+            ("PUT", ["runs", id, "pack", pack, number]) if *id == its => {
+                Ok(ok(&accounts.take_piece(&key, id, pack, number, &part(request).await?).await?))
+            }
             _ => Err(Refused::forbidden("this key can only tell what happens in one run")),
         };
     }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
-        if key.reads && method != Method::GET {
+        // Agents only read, though each of their messages comes with POST.
+        let is_reading = method == Method::GET || parts == ["mcp"];
+        if key.reads && !is_reading {
             return Err(Refused::forbidden("this key can only read"));
         }
-        if method != Method::GET {
+        if !is_reading {
             return for_key(accounts, key, &parts, request).await;
         }
         let pace = accounts.pace(token).await?;
@@ -413,6 +448,9 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         return Ok(answer);
     }
     let me = accounts.who(token).await?;
+    if parts == ["mcp"] {
+        return for_agent(accounts, &Reader::Somebody(me), request).await;
+    }
     match (method.as_str(), parts.as_slice()) {
         ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
         ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),
@@ -440,8 +478,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("GET", ["accounts", account, "projects"]) => Ok(ok(&accounts.projects(&me, account).await?)),
         ("POST", ["accounts", account, "projects"]) => Ok(ok(&accounts.make_project(&me, account, body(request).await?).await?)),
         ("PATCH", ["accounts", account, "projects", project]) => {
-            let ProjectLimit { minutes } = body(request).await?;
-            Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
+            Ok(ok(&accounts.change_project(&me, account, project, body(request).await?).await?))
         }
         ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
         ("GET", ["accounts", account, "projects", project, "webhooks"]) => {

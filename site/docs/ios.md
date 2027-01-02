@@ -17,7 +17,7 @@ test('asks before it looks where you are', async ({ ios }) => {
 });
 ```
 
-`askPermissions` has the app ask. Without it, the app has all permissions from the start.
+`askPermissions` has the app ask. Without it, the app has its permissions from the start, except for notifications: answer that question in the test.
 
 You need no Xcode project and no test bundle, only an app built for the simulator.
 

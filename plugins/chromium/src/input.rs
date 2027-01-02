@@ -413,14 +413,14 @@ impl Page {
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
-        self.let_draw().await;
+        self.catch_up().await;
         let (moves_caret, _): (bool, _) = self.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
         self.held().is_ahead |= moves_caret;
         Ok(())
     }
 
     pub async fn select_text(&self, target: &RawValue, deadline: Instant) -> Result<()> {
-        self.let_draw().await;
+        self.catch_up().await;
         let ((), _) = self.inject_at(target, "select_text", RawValue::to_owned, deadline).await?;
         self.held().is_ahead = true;
         Ok(())

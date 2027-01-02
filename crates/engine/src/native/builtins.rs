@@ -1478,6 +1478,28 @@ impl Drop for Walk {
 }
 
 impl Collection {
+    /// An empty one.
+    pub fn value(is_map: bool) -> Value {
+        Value::Host(Rc::new(Self { is_map, ..Self::map(Vec::new()) }))
+    }
+
+    /// The name of its class, unless it is a weak one.
+    pub fn named(&self) -> Option<&'static str> {
+        (!self.is_weak).then_some(if self.is_map { "map" } else { "set" })
+    }
+
+    /// Its items one after the other, with each key before its value.
+    pub fn parts(&self) -> Vec<Value> {
+        let entries = self.entries.borrow();
+        entries.iter().flatten().flat_map(|(key, value)| [Some(key), self.is_map.then_some(value)]).flatten().cloned().collect()
+    }
+
+    /// Has it hold what `parts` answered for another one.
+    pub fn set_parts(&self, parts: &[Value]) {
+        let entry = |part: &[Value]| Some((part[0].clone(), part[part.len() - 1].clone()));
+        *self.entries.borrow_mut() = parts.chunks(if self.is_map { 2 } else { 1 }).map(entry).collect();
+    }
+
     fn tidy(&self) {
         if self.walks.get() == 0 {
             self.entries.borrow_mut().retain(Option::is_some);

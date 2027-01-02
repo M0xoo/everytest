@@ -5,7 +5,6 @@ mod check;
 mod gesture;
 mod lock;
 mod matching;
-mod named;
 mod picture;
 mod screen;
 
@@ -22,7 +21,6 @@ use everytest_plugin_sdk::{
 pub use gesture::Finger;
 use gesture::{Direction, SWIPES_IN, stroke};
 pub use lock::Lock;
-pub use named::{Named, named};
 use picture::Picture;
 pub use screen::{Area, Element, Point, Screen, find};
 use serde_json::{Value, json};

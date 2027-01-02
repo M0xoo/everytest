@@ -7,18 +7,13 @@ permissions:
 concurrency:
   group: windows-pages-trial
   cancel-in-progress: true
-defaults:
-  run:
-    shell: bash
 jobs:
-  live:
-    strategy:
-      fail-fast: false
-      matrix:
-        which: [with, without]
-    name: seen live, ${{ matrix.which }} the change
+  looks:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,12 +24,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - if: matrix.which == 'without'
-        run: cp record-old.rs crates/engine/src/record.rs && git diff
-      - run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-chromium -p everytest-html -p everytest-storage -p everytest-oauth -p everytest-oidc
-      - if: ${{ !cancelled() }}
-        timeout-minutes: 12
+      - run: cargo build --release --locked -p everytest-desktop --example probe
+      - run: ./build.ps1
+        shell: pwsh
+        working-directory: examples/desktop/windows
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
+        working-directory: compat/playwright/electron
+      - timeout-minutes: 8
         run: |
-          export PATH="$PATH:/c/Program Files/Git/usr/bin"
-          mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
-          bad=0; for _ in 1 2 3; do EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs server -- runs.spec.ts --project server --grep 'seen while it goes on' || bad=1; done; exit $bad
+          probe=target/release/examples/probe.exe
+          for app in Order Workbench Notes; do "$probe" 10 examples/desktop/windows/build/$app.exe; done
+          "$probe" 10 compat/playwright/electron/node_modules/electron/dist/electron.exe examples/electron/app

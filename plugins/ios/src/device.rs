@@ -14,7 +14,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Point, Screen};
-use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot, program};
+use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
@@ -293,7 +293,7 @@ pub fn directory() -> Result<PathBuf> {
 
 /// What runs in a simulator is a process of this computer.
 pub async fn is_running(pid: u64) -> bool {
-    let said = program::output(Command::new("/bin/ps").args(["-p", &pid.to_string()])).await;
+    let said = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await;
     said.map_or(true, |said| said.status.success())
 }
 
@@ -752,7 +752,7 @@ fn is_put_into(old: &str, what: &str, now: &str) -> bool {
 /// Something that an app says about itself.
 async fn told_by(app: &Path, key: &str) -> Option<String> {
     let mut command = Command::new("/usr/bin/plutil");
-    let said = program::output(command.args(["-extract", key, "raw", "-o", "-"]).arg(app.join("Info.plist"))).await.ok()?;
+    let said = command.args(["-extract", key, "raw", "-o", "-"]).arg(app.join("Info.plist")).output().await.ok()?;
     said.status.success().then(|| String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 

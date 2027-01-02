@@ -63,7 +63,7 @@ window.__everytest_read_again = async (index, scripts) => {
   }
   chance.rewind();
   chance.depth = 1;
-  if (component) await page.frame.contentWindow.__everytest_import(...scripts).catch((error) => loadErrors.push(toError(error)));
+  if (component) await page.frame.contentWindow.__everytest_import(scripts[0]).catch((error) => loadErrors.push(toError(error)));
   else for (const src of scripts) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next })));
   chance.depth = 0;
   return JSON.stringify({ before, now: numbered()[index]?.body ?? null, error: loadErrors.splice(0)[0]?.message ?? null });

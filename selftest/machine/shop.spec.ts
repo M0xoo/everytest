@@ -24,12 +24,6 @@ test('sets up once, and brings back what the browser left', async ({ project, ch
   // The setup made it and the test changed it, so it is no work of the test.
   expect(project.has('stock.txt')).toBe(false);
   await expect.poll(() => machines.left()).toEqual([]);
-  // Studio finds the run here, with the name of the project here.
-  const [run, ...others] = project.runs();
-  expect(others).toEqual([]);
-  expect(run.events[0]).toMatchObject({ event: 'run', root: project.directory, place: 'vm' });
-  expect(project.read(`.everytest/runs/${run.name}/sources/shop.spec.ts.txt`)).toBe(project.read('shop.spec.ts'));
-  expect(JSON.stringify(run.events)).not.toContain('made-for-this-test');
   const second = await check('shop.spec');
   expect(second.said).toContain('1 passed');
   expect(second.said).not.toContain('Setting up');
@@ -124,15 +118,6 @@ test.describe('on another computer', () => {
     const { said, exitCode } = await third;
     expect(said).toContain('the run did not end, as its sandbox is gone');
     expect(said).not.toContain('failed');
-    expect(exitCode).toBe(1);
-  });
-
-  test('a service that would start beside its sandbox is refused, before anything starts', async ({ project, check }) => {
-    project.edit('everytest.yml', '  setup:\n', '  services:\n    cache: { redis: 8 }\n  setup:\n');
-    const { said, exitCode } = await check('--on', 'ssh://box', 'shop.spec');
-    expect(said).toContain('the service `cache` of everytest.yml starts beside the sandbox `vm`, and cannot be started on ssh://box yet');
-    expect(said).not.toContain('Setting up:');
-    expect(running('firecracker')).toEqual([]);
     expect(exitCode).toBe(1);
   });
 

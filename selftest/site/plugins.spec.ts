@@ -78,11 +78,8 @@ test('read_docs has every page as it is', async ({ shop }) => {
   const { stdout } = await shop.run(['sh', '-c', script, process.env.EVERYTEST_UNDER_TEST!], { input: `${input.join('\n')}\n` });
   const answers = new Map(stdout.trim().split('\n').map((line) => JSON.parse(line)).map((answer) => [answer.id, answer.result]));
   const tools = answers.get(1).tools.map((tool) => tool.name);
-  // A server has tools of its own, in a part of their own.
-  const [, before, ofServer, after] = read('site/docs/mcp.md').match(/^([^]*?)(\n## The runs on your team's server\n[^]*?)(\n## [^]*)$/)!;
-  const named = (text: string) => [...text.matchAll(/^\| `(\w+)` \|/gm)].map(([, name]) => name).sort();
-  expect(named(before + after)).toEqual(tools.sort());
-  expect(named(ofServer)).toEqual([...read('crates/server/src/mcp.rs').matchAll(/^ {12}"name": "(\w+)",$/gm)].map(([, name]) => name).sort());
+  const told = [...read('site/docs/mcp.md').matchAll(/^\| `(\w+)` \|/gm)].map(([, name]) => name);
+  expect(told.sort()).toEqual(tools.sort());
   const listed = answers.get(1).tools.find((tool) => tool.name === 'read_docs').inputSchema.properties.page.description;
   for (const [i, page] of PAGES.entries()) {
     expect(answers.get(i + 2).content[0].text.startsWith(read(`site/docs/${page}.md`)), page).toBe(true);

@@ -41,8 +41,6 @@ pub struct Ground {
     /// The folder of the whole project, if that is another one.
     pub root: Option<PathBuf>,
     pub services: Vec<Service>,
-    /// What stands for the services that somebody else has started already, such as `{db.url}` and its value.
-    pub known: Vec<(String, String)>,
     pub steps: Vec<Step>,
     pub servers: Vec<Server>,
     /// Variables that all of it and the tests see. Like the commands, they can have `{app.port}` and `{app.url}`.
@@ -57,8 +55,6 @@ pub struct Service {
     pub name: String,
     pub plugin: String,
     pub options: Map<String, Value>,
-    /// The actions whose answers somebody wants to know besides the address, such as `management`.
-    pub asks: Vec<String>,
 }
 
 /// A command that gets the project ready.

@@ -9,9 +9,9 @@ use std::{
 };
 
 use everytest_protocol::{
-    ErrorCode, Method, SessionId,
-    connection::{DATA, Data, ENDED, PLACE, SAID, START, STAYS, Said, Start, Target},
-    from_json, program,
+    Method, SessionId,
+    connection::{DATA, Data, ENDED, PLACE, SAID, STAYS, Said, Start, Target},
+    from_json,
 };
 use tokio::{
     process::Command,
@@ -65,14 +65,12 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
     let mark = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
     // The same folder that the files of a project would be in.
     let folder = format!("\"$HOME/everytest/check-{mark}${{{PLACE}:+-${PLACE}}}\"");
-    checks.tell("lets EveryTest write to its folder in /tmp", writes(rooms).await);
     checks.tell("keeps two at once apart", apart(rooms, &folder).await);
     if stays {
         checks.tell("has the same files the next time", again(rooms, &folder).await);
     } else {
         checks.tell("begins as new each time", anew(rooms, &folder).await);
         if can_keep {
-            checks.tell("refuses to begin as one that it never kept", never_kept(rooms, &mark).await);
             checks.tell("goes on from what it kept, and changes do not come back", kept(rooms, &folder, &mark).await);
         }
     }
@@ -81,16 +79,6 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
     if stays {
         let _ = rooms.run(&format!("rm -rf \"$HOME/everytest/check-{mark}\"*")).await;
     }
-}
-
-/// The sockets of sessions are there, as their paths have to be short.
-async fn writes(rooms: &Rooms<'_>) -> Checked {
-    // No `mkdir -p`: it also looks at `/tmp`, which may be closed.
-    let script = "folder=/tmp/everytest-sessions-$(id -u); mkdir -m 700 $folder 2>/dev/null; mkdir $folder/check-$$ && \
-                  rmdir $folder/check-$$";
-    let (room, seen) = rooms.start(None, &format!("({script}) 2>&1 || true")).await?;
-    room.close().await?;
-    if seen.trim().is_empty() { Ok(String::new()) } else { Err(format!("EveryTest cannot start there: {}", seen.trim())) }
 }
 
 async fn apart(rooms: &Rooms<'_>, folder: &str) -> Checked {
@@ -114,40 +102,17 @@ async fn anew(rooms: &Rooms<'_>, folder: &str) -> Checked {
     if seen.contains("old") { Err("a file of the one before was still there".into()) } else { Ok(String::new()) }
 }
 
-/// Says where the home is.
-const HOME: &str = "(cd && pwd -P)";
-
-/// Only after `invalid` is the setup done. Whatever starts without a word has none.
-async fn never_kept(rooms: &Rooms<'_>, mark: &str) -> Checked {
-    let plugin = Arc::new(Plugin::start(rooms.program, rooms.name).await.map_err(|error| error.to_string())?);
-    let mut target = rooms.target.clone();
-    target.options.insert(FROM.to_owned(), format!("never-{mark}").into());
-    let refused = async {
-        let (_ends, session, _events) = open(&plugin, &target).await?;
-        let start = Start { command: "exit 0".to_owned(), here: Vec::new() };
-        plugin.ask(Method::Call, Some(session), Some(START), &start).await
-    };
-    match timeout(PATIENCE, refused).await {
-        Ok(Err(error)) if error.code == ErrorCode::Invalid => Ok(String::new()),
-        Ok(Err(error)) => Err(format!("it needs the code `invalid`, and not {:?}: {error}", error.code)),
-        Ok(Ok(_)) => Err(format!("it started one, though it has nothing with the name in `{FROM}`")),
-        Err(_) => Err(format!("it did not answer within {} s", PATIENCE.as_secs())),
-    }
-}
-
 async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
     let name = format!("check-{mark}");
-    let setup = format!("mkdir -p {folder} && echo setup > {folder}/kept && {HOME}");
-    let (room, home) = rooms.start(None, &setup).await?;
+    let (room, _) = rooms.start(None, &format!("mkdir -p {folder} && echo setup > {folder}/kept")).await?;
     let can_keep = room.ends.keep(&name).await.map_err(|error| format!("`keep` failed: {error}"))?;
     room.close().await?;
     if !can_keep {
         return Ok("it has no `keep`, so every run does the setup".into());
     }
-    let mut now = String::new();
     for _ in 0..2 {
-        let look = format!("{HOME}; mkdir -p {folder}; cat {folder}/kept 2>&1; echo changed > {folder}/kept");
-        let (room, seen) = rooms.start(Some(&name), &look).await?;
+        let (room, seen) =
+            rooms.start(Some(&name), &format!("mkdir -p {folder}; cat {folder}/kept 2>&1; echo changed > {folder}/kept")).await?;
         room.close().await?;
         if seen.contains("changed") {
             return Err("one had what another one changed after `keep`".into());
@@ -155,11 +120,6 @@ async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
         if !seen.contains("setup") {
             return Err(format!("with `{FROM}`, a file from before `keep` was not there"));
         }
-        now = seen.lines().next().unwrap_or_default().to_owned();
-    }
-    let was = home.trim_end();
-    if now != was {
-        return Err(format!("its home was {was} and is {now} now, so the setup runs again each time"));
     }
     Ok(String::new())
 }
@@ -216,6 +176,7 @@ impl Rooms<'_> {
 
 impl Room {
     async fn does(&mut self, script: &str) -> Answer<String> {
+        use everytest_protocol::connection::START;
         let start = Start { command: format!("{{ {script}; }} && echo {DONE} && cat"), here: Vec::new() };
         let started = self.plugin.ask(Method::Call, Some(self.session), Some(START), &start).await;
         started.map_err(|error| format!("`start` failed: {error}"))?;
@@ -249,7 +210,7 @@ struct Process {
 }
 
 async fn processes() -> Answer<Vec<Process>> {
-    let listed = program::output(Command::new("ps").args(["-axo", "pid=,ppid=,stat=,comm="])).await;
+    let listed = Command::new("ps").args(["-axo", "pid=,ppid=,stat=,comm="]).output().await;
     let listed = listed.map_err(|error| format!("cannot list the processes: {error}"))?;
     let read = |line: &str| {
         let mut parts = line.split_whitespace();

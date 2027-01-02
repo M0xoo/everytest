@@ -2,10 +2,9 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire, SourceMap } from 'node:module';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { stripVTControlCharacters } from 'node:util';
-import { BASE, compared, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, packageOf, PAGE, withLoader } from './components.mjs';
+import { BASE, homeOf, importFrom, inSlashes, majorOf, MISSING, mountFor, OURS, packageOf, PAGE, withLoader } from './components.mjs';
 
 /** As with Cypress: plugins ask for it by this name. */
 const ENTRY = 'main';
@@ -17,7 +16,6 @@ const NOT_OURS = ['HtmlWebpackPlugin', 'CleanWebpackPlugin', 'PreloadPlugin'];
 
 const configOf = async (root, { framework, webpackConfig }) => {
   let own = webpackConfig;
-  let path;
   if (!own && framework === 'create-react-app') {
     // It reads the variables of `.env` for the kind of build that it is asked for.
     process.env.NODE_ENV ??= 'development';
@@ -30,14 +28,14 @@ const configOf = async (root, { framework, webpackConfig }) => {
       const found = ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map((end) => join(folder, `webpack.config.${end}`)).find(existsSync);
       return found || dirname(folder) === folder ? found : upwards(dirname(folder));
     };
-    path = upwards(root);
+    const path = upwards(root);
     if (!path) throw new Error(`the component tests of ${root} are bundled by webpack, and there is neither \`webpackConfig\` nor a webpack.config file`);
     own = await import(pathToFileURL(path).href);
   }
   while (own?.default) own = own.default;
   if (typeof own === 'function') own = await own({}, { mode: 'development' });
   if (Array.isArray(own)) throw new Error('component tests with several webpack configs in one are not supported yet');
-  return { own, path };
+  return own;
 };
 
 /** What webpack writes stays in memory. */
@@ -128,19 +126,12 @@ const ourServer = async ({ asked, folders, answer }) => {
 
 export const serveWithWebpack = async (project, html) => {
   const { root, config, support } = project;
-  const isNext = config.devServer.framework === 'next';
-  const webpackOf = async () => {
-    const { default: webpack } = await importFrom(root, 'webpack');
-    if (majorOf(root, 'webpack') !== 5) throw new Error('component tests with webpack 4 and older are not supported yet');
-    return { ...(await configOf(root, config.devServer)), webpack };
-  };
-  const { own, path: configFile, webpack } = await (isNext ? (await import('./next.mjs')).nextConfigOf(root, config.devServer) : webpackOf());
+  const { default: webpack } = await importFrom(root, 'webpack');
+  if (majorOf(root, 'webpack') !== 5) throw new Error('component tests with webpack 4 and older are not supported yet');
+  const own = await configOf(root, config.devServer);
   const { alias, externals } = mounts(project);
   const vue = packageOf(root, 'vue');
   const wanted = new Set(support ? [support] : []);
-  /** Test files that were made anew, and how often. */
-  const renewed = new Map();
-  const requestOf = (file) => (renewed.has(file) ? `${file}?again=${renewed.get(file)}` : file);
   const folder = join(root, 'node_modules', '.everytest');
   const aliases = Array.isArray(own.resolve?.alias) ? [...own.resolve.alias, ...Object.entries(alias).map(([name, to]) => ({ name: name.slice(0, -1), alias: to, onlyModule: true }))] : { ...own.resolve?.alias, ...alias };
   const compiler = webpack({
@@ -152,9 +143,8 @@ export const serveWithWebpack = async (project, html) => {
     devtool: 'source-map',
     devServer: undefined,
     entry: () => {
-      const loads = [...wanted, ...[...renewed.keys()].map(requestOf)].map((file) => `${JSON.stringify(inSlashes(file))}: () => import(${JSON.stringify(file)})`);
-      const load = '(file, chunk, id) => (chunk ? __webpack_require__.e(chunk).then(() => __webpack_require__(id)) : files[decodeURI(file)]())';
-      return { [ENTRY]: `data:text/javascript,${encodeURIComponent(`const files = { ${loads.join(', ')} }; window.__everytest_import = ${load};`)}` };
+      const loads = [...wanted].map((file) => `${JSON.stringify(inSlashes(file))}: () => import(${JSON.stringify(file)})`);
+      return { [ENTRY]: `data:text/javascript,${encodeURIComponent(`const files = { ${loads.join(', ')} }; window.__everytest_import = (file) => files[decodeURI(file)]();`)}` };
     },
     output: { path: folder, publicPath: BASE, filename: '[name].js', chunkFilename: '[id].js', devtoolModuleFilenameTemplate: '[absolute-resource-path]' },
     externals: [externals, ...[own.externals ?? []].flat()],
@@ -168,54 +158,13 @@ export const serveWithWebpack = async (project, html) => {
         ...(config.modifyObstructiveCode === false ? [] : [{ enforce: 'post', test: /\.([cm]?[jt]sx?|vue|svelte)$/, exclude: [/[/\\]node_modules[/\\]/, OURS], loader: fileURLToPath(new URL('webpack-loader.mjs', import.meta.url)) }]),
       ],
     },
-    // A page that stays open gets single modules anew: each needs its own name, and all that it exports.
-    optimization: { ...own.optimization, moduleIds: 'named', chunkIds: 'named', concatenateModules: false, usedExports: false, mangleExports: false, minimize: false, splitChunks: false, runtimeChunk: false, emitOnErrors: true },
+    optimization: { ...own.optimization, minimize: false, splitChunks: false, runtimeChunk: false, emitOnErrors: true },
     plugins: (own.plugins ?? []).filter((plugin) => !NOT_OURS.includes(plugin?.constructor.name)),
   });
   const output = memory();
   compiler.outputFileSystem = output;
-  // What a test may need once it is changed.
-  const { RuntimeGlobals } = webpack;
-  const HELPERS = ['compatGetDefaultExport', 'createFakeNamespaceObject', 'definePropertyGetters', 'global', 'harmonyModuleDecorator', 'hasOwnProperty', 'makeNamespaceObject', 'nodeModuleDecorator', 'publicPath'].map((name) => RuntimeGlobals[name]);
-  compiler.hooks.compilation.tap('everytest', ({ hooks }) => void hooks.additionalTreeRuntimeRequirements.tap('everytest', (chunk, needed) => HELPERS.forEach((one) => needed.add(one))));
   const maps = new Map();
-  const began = Date.now();
   let built = Promise.resolve();
-  let compilation;
-  const build = () => {
-    maps.clear();
-    built = built.then(() => new Promise((done, failed) => compiler.run((error, stats) => {
-      if (error) return failed(error);
-      compilation = stats.compilation;
-      done();
-    })));
-    return built;
-  };
-  const helpers = () => compilation.chunkGraph.getTreeRuntimeRequirements(compilation.entrypoints.get(ENTRY).getRuntimeChunk());
-  const moduleOf = (request) => {
-    const { moduleGraph, entries } = compilation;
-    const loads = moduleGraph.getModule(entries.get(ENTRY).dependencies[0]).blocks.flatMap(({ dependencies }) => dependencies);
-    return moduleGraph.getModule(loads.find((one) => one.request === request));
-  };
-  const codeOf = (module) => compilation.codeGenerationResults.get(module, compilation.entrypoints.get(ENTRY).getRuntimeChunk().runtime).sources.get('javascript')?.source().toString() ?? '';
-  /** What the tests of a file are made of, without packages. */
-  const partsOf = (file) => {
-    const spec = moduleOf(file);
-    const open = [spec, ...(support ? [moduleOf(support)] : [])];
-    const modules = new Set();
-    for (const one of open) {
-      if (!one || modules.has(one) || one.resource?.startsWith(OURS) || /[/\\]node_modules[/\\]/.test(one.resource)) continue;
-      modules.add(one);
-      for (const { module, resolvedModule } of compilation.moduleGraph.getOutgoingConnections(one)) open.push(module, resolvedModule);
-    }
-    const paths = new Set();
-    const taking = (take) => ({ add: take, addAll: (all) => [...all].forEach(take) });
-    const files = taking((path) => paths.add(path));
-    const others = taking(() => {});
-    for (const one of modules) one.addCacheDependencies?.(files, others, others, others);
-    return [...paths].filter((path) => isAbsolute(path) && path !== spec.resource && !/[/\\]node_modules[/\\]/.test(path) && !path.startsWith(OURS));
-  };
-  const hasChanged = (path) => (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > began;
   const made = (address) => output.files.get(join(folder, ...address.split('/')));
 
   const asked = own.devServer && typeof own.devServer === 'object' ? own.devServer : {};
@@ -246,25 +195,9 @@ export const serveWithWebpack = async (project, html) => {
       const added = files.filter((file) => !wanted.has(file));
       if (!added.length) return built;
       for (const file of added) wanted.add(file);
-      await build();
-    },
-    /** Makes a test file anew, for a page that keeps all else. */
-    async again(file) {
+      maps.clear();
+      built = built.then(() => new Promise((done, failed) => compiler.run((error) => (error ? failed(error) : done()))));
       await built;
-      const other = [...(configFile ? [configFile] : []), ...partsOf(file)].find(hasChanged);
-      if (other) return { problem: `${relative(root, other)} changed` };
-      const code = codeOf(moduleOf(requestOf(file)));
-      const there = new Set(helpers());
-      renewed.set(file, (renewed.get(file) ?? 0) + 1);
-      await build();
-      const module = moduleOf(requestOf(file));
-      const [error] = module.getErrors() ?? [];
-      if (error) return { error: new Error(stripVTControlCharacters(error.message)) };
-      const missing = [...helpers()].find((one) => one.startsWith('__webpack_require__.') && !there.has(one));
-      if (missing) return { problem: `the test file now needs \`${missing}\` of webpack` };
-      const { chunkGraph } = compilation;
-      const [chunk] = chunkGraph.getModuleChunks(module);
-      return { ...compared(code, codeOf(module)), address: [null, chunk.id, chunkGraph.getModuleId(module)] };
     },
     placeOf(stack) {
       for (const [, address, line, column] of String(stack ?? '').matchAll(/\/__cypress\/src\/([^\s?()]+?):(\d+):(\d+)/g)) {

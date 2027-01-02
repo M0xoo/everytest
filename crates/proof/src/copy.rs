@@ -8,14 +8,13 @@ use std::{
 };
 
 use everytest_engine::{Error, Result, paths::canonical};
-use everytest_protocol::program;
 
 /// What earlier runs left behind, which no copy needs.
 const LEFT_BEHIND: &[&str] = &[".everytest", "test-results", "playwright-report", "blob-report"];
 
 /// The answer of Git in `directory`.
 pub fn git(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
-    let output = program::output_blocking(Command::new("git").arg("-C").arg(directory).args(arguments));
+    let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
     let output = output.map_err(|source| Error::Io { context: "cannot run git".into(), source })?;
     if output.status.success() {
         return Ok(output.stdout);

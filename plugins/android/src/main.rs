@@ -4,8 +4,6 @@ mod adb;
 mod device;
 mod keys;
 mod pool;
-mod ports;
-mod refusals;
 mod settings;
 
 use std::{
@@ -18,7 +16,7 @@ use std::{
 
 use adb::Output;
 use device::Device;
-use everytest_app_sdk::{Driver, Named, actions, answer, film_actions, named, view};
+use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, from_json, phases, serve,
     settings, to_json,
@@ -60,8 +58,8 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    /// A device by its name in `adb devices`, or several. Without it, any emulator, but never a real phone.
-    serial: Option<Named>,
+    /// A device by its name in `adb devices`. Without it, any emulator, but never a real phone.
+    serial: Option<String>,
     avd: Option<String>,
     /// How many emulators may run, for as many tests at once.
     devices: Option<usize>,
@@ -114,7 +112,7 @@ impl Plugin for Android {
 
     fn options(&self) -> Option<Vec<Setting>> {
         settings(&[
-            ("serial", "A device by its name in `adb devices`, or a list of them. A real one is only used when it is named"),
+            ("serial", "A device by its name in `adb devices`"),
             ("avd", "The emulator to start"),
             ("devices", "How many emulators may run, for as many tests at once"),
             ("app", "An APK to install"),
@@ -139,9 +137,9 @@ impl Plugin for Android {
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {
         let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let mut options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
-        let serials = named(&setup.env, options.serial.take());
-        let wanted = Wanted { serials: &serials, avd: options.avd.as_deref(), at_most: options.devices.unwrap_or(1) };
+        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
+        let wanted =
+            Wanted { serial: options.serial.as_deref(), avd: options.avd.as_deref(), at_most: options.devices.unwrap_or(1) };
         let device = self.pool.take(&wanted).await?;
         let phone = Phone::begin(&device, &self.pool, setup.directory, options, setup.timeout.map(Duration::from_millis)).await;
         if phone.is_err() {
@@ -239,7 +237,7 @@ impl Phone {
             None => options.package,
         };
         for port in options.ports {
-            device.reverse(port).await?;
+            device.adb.reverse(port).await?;
         }
         let since = device.adb.shell("date '+%m-%d %H:%M:%S.000'").await?.trim().to_owned();
         let phone = Self {
@@ -278,9 +276,6 @@ impl Phone {
     }
 
     async fn launch(&self, clear: bool, url: Option<&str>) -> Result<()> {
-        if clear {
-            self.device.is_for_tests(self.package()?, "empty").await?;
-        }
         let package = quoted(self.package()?);
         let before = if clear {
             // Which takes the permissions too.
@@ -323,7 +318,6 @@ impl Phone {
     }
 
     async fn clear(&self, package: &str) -> Result<()> {
-        self.device.is_for_tests(package, "empty").await?;
         let said = self.device.adb.run(&format!("pm clear {}", quoted(package))).await?;
         if said.stdout.contains("Success") {
             return Ok(());
@@ -344,9 +338,6 @@ impl Phone {
             let known = if permission == "all" { "." } else { permission };
             let known = PERMISSIONS.iter().find(|(short, _)| *short == known).map_or(known, |(_, pattern)| pattern);
             lines.push(changing(command, &name, known));
-        }
-        if !lines.is_empty() {
-            self.device.is_for_tests(package, "change the permissions of").await?;
         }
         self.device.adb.run(&format!("({}) > /dev/null 2>&1; true", lines.join("; "))).await.map(drop)
     }
@@ -393,10 +384,6 @@ impl Phone {
             let name = free_name(file, &taken);
             let path = format!("{folder}/{name}");
             taken.insert(name);
-            if self.device.is_real() {
-                let undo = quoted(&format!("rm -f {}", quoted(&path)));
-                settings::change(adb, &format!("remember {} {undo}", quoted(&path)), "true").await?;
-            }
             adb.push(&content, &path).await?;
             self.device.show_in_gallery(&path).await?;
         }
@@ -410,20 +397,9 @@ impl Phone {
         }
     }
 
-    /// What was logged since the test began. On a real device only by the app, as the rest is nobody's business.
-    async fn logged(&self, form: &str) -> Result<String> {
-        let of = if self.device.is_real() {
-            let package = self.package()?;
-            format!("--uid=$(pm list packages -U {0} | sed -n 's/^package:{0} uid://p')", package)
-        } else {
-            String::new()
-        };
-        self.device.adb.shell(&format!("logcat -d -v {form} {of} -T '{}'", self.since)).await
-    }
-
     /// Why the app is gone, if it crashed.
     async fn crashes(&self) -> Vec<String> {
-        let logged = self.logged("raw -b crash").await.unwrap_or_default();
+        let logged = self.device.adb.shell(&format!("logcat -d -v raw -b crash -T '{}'", self.since)).await.unwrap_or_default();
         let lines = logged.lines().filter(|line| !line.starts_with("---------"));
         lines.take(15).map(|line| line.replace('\t', "  ")).collect()
     }
@@ -511,26 +487,16 @@ impl Phone {
                     "landscape-right" => 3,
                     other => return Err(PluginError::invalid(format!("expected portrait or landscape, not {other}"))),
                 };
-                let notes = "setting system accelerometer_rotation; setting system user_rotation";
                 let settle = "settings put system accelerometer_rotation 0";
-                settings::change(adb, notes, &format!("{settle}; settings put system user_rotation {rotation}")).await?;
+                adb.shell(&format!("{settle}; settings put system user_rotation {rotation}")).await?;
             }
             "setColorScheme" => {
                 let night = if either("dark", "light")? { "yes" } else { "no" };
-                // The command writes both settings, also where there were none.
-                let notes = r#"was=$(cmd uimode night); remember night "cmd uimode night ${was##* }"
-                    setting secure ui_night_mode; setting secure ui_night_mode_custom_type"#;
-                settings::change(adb, notes, &format!("cmd uimode night {night}")).await?;
+                adb.shell(&format!("cmd uimode night {night}")).await?;
             }
             "setOffline" => {
                 let state = if first == &Value::Bool(false) { "disable" } else { "enable" };
-                if state == "enable" && adb.is_wireless() {
-                    let why = format!("{} is reached over the network, which this would cut; use a cable", adb.serial);
-                    return Err(PluginError::invalid(why));
-                }
-                let notes =
-                    r#"was=$(cmd connectivity airplane-mode); remember airplane "cmd connectivity airplane-mode ${was%d}""#;
-                settings::change(adb, notes, &format!("cmd connectivity airplane-mode {state}")).await?;
+                adb.shell(&format!("cmd connectivity airplane-mode {state}")).await?;
             }
             "colorScheme" => {
                 let is_dark = adb.shell("cmd uimode night").await?.contains("yes");
@@ -541,7 +507,7 @@ impl Phone {
                 let said = adb.shell("dumpsys activity activities | grep -m 1 -E 'topResumedActivity|ResumedActivity:'").await?;
                 return Ok(said.split_whitespace().find(|word| word.contains('/')).map(|name| name.trim_end_matches('}')).into());
             }
-            "logs" => return Ok(self.logged("brief").await?.into()),
+            "logs" => return Ok(adb.shell(&format!("logcat -d -v brief -T '{}'", self.since)).await?.into()),
             other => return Err(PluginError::unsupported(other)),
         }
         Ok(Value::Null)
@@ -558,11 +524,6 @@ fn free_name(file: &Path, taken: &HashSet<String>) -> String {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let mut arguments = std::env::args().skip(1);
-    if let (Some(ports::KEEPER), Some(serial)) = (arguments.next().as_deref(), arguments.next()) {
-        ports::keep(serial).await;
-        return Ok(());
-    }
     serve(Android::default()).await
 }
 

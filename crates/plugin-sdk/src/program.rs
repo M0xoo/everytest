@@ -2,7 +2,6 @@
 
 use std::{process::ExitStatus, time::Duration};
 
-pub use everytest_protocol::program::{output, output_blocking, wait_with_output, wait_with_output_blocking};
 use everytest_protocol::{
     connection::{DATA, Data, SAID, Said},
     to_json,

@@ -10,7 +10,7 @@ use std::{
     process,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime},
 };
@@ -18,20 +18,16 @@ use std::{
 use everytest_engine::{Error, Result, connect};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional_with_sizes},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc},
     task::{AbortHandle, JoinSet},
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep},
 };
 
 /// How much of a connection may be on its way, so that one that nobody reads does not hold up the others.
 const WINDOW: usize = 1 << 20;
 const PIECE: usize = 64 * 1024;
-/// How many connections there may be at once.
-const MOST: usize = 1000;
-/// How long it may take to find out whether both sides have the same ports.
-const SOON: Duration = Duration::from_secs(1);
 /// How long an agent whose connection was lost may take to let go of the ports.
 const LETTING_GO: Duration = Duration::from_secs(5);
 /// How often an agent looks whether another one took over.
@@ -64,8 +60,6 @@ pub type Pieces = mpsc::Sender<(Piece, Vec<u8>)>;
 
 struct Way {
     say: mpsc::UnboundedSender<Vec<u8>>,
-    /// How many bytes have come that are not where they belong yet.
-    waiting: Arc<AtomicUsize>,
     room: Arc<Semaphore>,
     task: AbortHandle,
 }
@@ -92,18 +86,11 @@ impl Tunnel {
     pub fn take(&self, piece: Piece, bytes: Vec<u8>) {
         match piece {
             Piece::Began { stream, port } => {
-                let has_room = self.ways.lock().unwrap().len() < MOST;
-                let place = self.places.get(&port).filter(|_| has_room).cloned();
+                let place = self.places.get(&port).cloned();
                 self.begin(stream, None, async move { connect(&place?).await });
             }
             Piece::Said { stream, .. } => {
-                let mut ways = self.ways.lock().unwrap();
-                let Some(way) = ways.get(&stream) else { return };
-                // Nobody knows who the other side is, and it could fill the memory.
-                if way.waiting.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len() > WINDOW {
-                    way.task.abort();
-                    ways.remove(&stream);
-                } else {
+                if let Some(way) = self.ways.lock().unwrap().get(&stream) {
                     let _ = way.say.send(bytes);
                 }
             }
@@ -123,8 +110,6 @@ impl Tunnel {
     fn begin(&self, stream: u64, first: Option<Piece>, socket: impl Future<Output = Option<TcpStream>> + Send + 'static) {
         let (say, said) = mpsc::unbounded_channel();
         let room = Arc::new(Semaphore::new(WINDOW));
-        let waiting = Arc::new(AtomicUsize::new(0));
-        let its_waiting = Arc::clone(&waiting);
         let (ways, pieces, its_room) = (Arc::clone(&self.ways), self.pieces.clone(), Arc::clone(&room));
         // The task ends with the same lock, so it is not gone before it is known.
         let mut all = self.ways.lock().unwrap();
@@ -133,7 +118,7 @@ impl Tunnel {
                 let _ = pieces.send((first, Vec::new())).await;
             }
             let passed = match socket.await {
-                Some(socket) => pass(stream, socket, said, &its_waiting, &its_room, &pieces).await,
+                Some(socket) => pass(stream, socket, said, &its_room, &pieces).await,
                 None => Err(ErrorKind::ConnectionRefused.into()),
             };
             ways.lock().unwrap().remove(&stream);
@@ -141,7 +126,7 @@ impl Tunnel {
                 let _ = pieces.send((Piece::Broke { stream }, Vec::new())).await;
             }
         });
-        all.insert(stream, Way { say, waiting, room, task: task.abort_handle() });
+        all.insert(stream, Way { say, room, task: task.abort_handle() });
     }
 }
 
@@ -150,7 +135,6 @@ async fn pass(
     stream: u64,
     socket: TcpStream,
     mut said: mpsc::UnboundedReceiver<Vec<u8>>,
-    waiting: &AtomicUsize,
     room: &Semaphore,
     pieces: &Pieces,
 ) -> io::Result<()> {
@@ -175,34 +159,11 @@ async fn pass(
     let home = async {
         while let Some(bytes) = said.recv().await.filter(|bytes| !bytes.is_empty()) {
             writer.write_all(&bytes).await?;
-            waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
             pieces.send((Piece::Heard { stream, bytes: bytes.len() }, Vec::new())).await.map_err(gone)?;
         }
         writer.shutdown().await
     };
     tokio::try_join!(away, home).map(|_| ())
-}
-
-/// Says `word` to whoever connects to the port that it answers.
-pub async fn sign(word: String) -> io::Result<(u16, AbortHandle)> {
-    let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let port = door.local_addr()?.port();
-    let saying = tokio::spawn(async move {
-        while let Ok((mut socket, _)) = door.accept().await {
-            let _ = timeout(SOON, socket.write_all(word.as_bytes())).await;
-        }
-    });
-    Ok((port, saying.abort_handle()))
-}
-
-/// Whether that port says `word`, so that this computer has the ports of whoever asked for it.
-pub async fn is_signed(port: u16, word: &str) -> bool {
-    let reading = async {
-        let mut said = Vec::new();
-        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?.take(word.len() as u64).read_to_end(&mut said).await?;
-        Ok::<_, io::Error>(said == word.as_bytes())
-    };
-    matches!(timeout(SOON, reading).await, Ok(Ok(true)))
 }
 
 /// Open ports that lead to another computer.
@@ -219,9 +180,8 @@ impl Drop for Doors {
 
 impl Doors {
     /// Opens `ports` for programs of this computer. The agent of a connection that was lost may still have them: `mark` says to it
-    /// that this one is next. Those in `near` lead to their place there, if it answers. Answers also which of them `localhost` may
-    /// not lead to.
-    pub async fn open(ports: &[u16], mut near: HashMap<u16, String>, mark: &Path, pieces: Pieces) -> Result<(Self, Vec<u16>)> {
+    /// that this one is next. Answers also which of them `localhost` may not lead to.
+    pub async fn open(ports: &[u16], mark: &Path, pieces: Pieces) -> Result<(Self, Vec<u16>)> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let name = format!("{} {now:?}", process::id());
         fs::write(mark, &name).map_err(|source| Error::Io { context: format!("cannot write {}", mark.display()), source })?;
@@ -230,8 +190,8 @@ impl Doors {
         for &port in ports {
             let door = listen(Ipv4Addr::LOCALHOST.into(), port, LETTING_GO).await.map_err(|error| {
                 Error::Setup(format!(
-                    "port {port} cannot be opened there for the app or service on your computer: {error}. Stop what uses it there, or give \
-                     it another port"
+                    "port {port} cannot be opened there for the app on your computer: {error}. Stop what uses it there, or give \
+                     the app another port"
                 ))
             })?;
             doors.push((port, door));
@@ -243,26 +203,14 @@ impl Doors {
                 Err(_) => {}
             }
         }
-        for port in ports {
-            if let Some(place) = near.get(port)
-                && connect(place).await.is_none()
-            {
-                near.remove(port);
-            }
-        }
         let tunnel = Arc::new(Tunnel::new(HashMap::new(), pieces));
         let next = Arc::new(AtomicU64::new(0));
         let mut open = JoinSet::new();
         for (port, door) in doors {
-            let (tunnel, next, near) = (Arc::clone(&tunnel), Arc::clone(&next), near.get(&port).cloned());
+            let (tunnel, next) = (Arc::clone(&tunnel), Arc::clone(&next));
             open.spawn(async move {
-                let mut straight = JoinSet::new();
                 loop {
-                    while straight.try_join_next().is_some() {}
                     match door.accept().await {
-                        Ok((socket, _)) if near.is_some() && straight.len() < MOST => {
-                            straight.spawn(lead(socket, near.clone()));
-                        }
                         Ok((socket, _)) => {
                             let stream = next.fetch_add(1, Ordering::Relaxed);
                             tunnel.begin(stream, Some(Piece::Began { stream, port }), ready(Some(socket)));
@@ -282,14 +230,6 @@ impl Doors {
         });
         Ok((Self { tunnel, task: task.abort_handle() }, unsure))
     }
-}
-
-/// Leads a connection to another place that this computer reaches.
-async fn lead(mut socket: TcpStream, place: Option<String>) -> io::Result<()> {
-    let mut there = connect(&place.unwrap_or_default()).await.ok_or(ErrorKind::ConnectionRefused)?;
-    socket.set_nodelay(true)?;
-    there.set_nodelay(true)?;
-    copy_bidirectional_with_sizes(&mut socket, &mut there, PIECE, PIECE).await.map(|_| ())
 }
 
 async fn listen(ip: IpAddr, port: u16, patience: Duration) -> io::Result<TcpListener> {
@@ -315,7 +255,7 @@ mod tests {
         let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
         let (away, mut leaves) = mpsc::channel(16);
         let (back, mut arrives) = mpsc::channel(16);
-        let (doors, _) = Doors::open(&[free], HashMap::new(), mark, away).await.unwrap();
+        let (doors, _) = Doors::open(&[free], mark, away).await.unwrap();
         let here = Tunnel::new(HashMap::from([(free, place)]), back);
         let there = Arc::clone(&doors.tunnel);
         tokio::spawn(async move {
@@ -389,25 +329,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn who_sends_more_than_there_is_room_for_is_cut_off() {
-        let (back, _arrives) = mpsc::channel(16);
-        let here = Tunnel::new(HashMap::new(), back);
-        // It never connects, so nothing arrives where it belongs.
-        here.begin(7, None, std::future::pending());
-        here.take(Piece::Said { stream: 7, bytes: WINDOW }, vec![0; WINDOW]);
-        assert!(here.ways.lock().unwrap().contains_key(&7));
-        here.take(Piece::Said { stream: 7, bytes: 1 }, vec![0]);
-        assert!(here.ways.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn knows_its_own_ports() {
-        let (port, saying) = sign("word".to_owned()).await.unwrap();
-        assert!(is_signed(port, "word").await && !is_signed(port, "work").await);
-        saying.abort();
-    }
-
-    #[tokio::test]
     async fn leads_only_where_it_should() {
         let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (back, mut arrives) = mpsc::channel(16);
@@ -417,39 +338,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leads_to_a_near_place_itself_if_it_answers() {
-        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let place = app.local_addr().unwrap().to_string();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = app.accept().await {
-                let _ = socket.write_all(b"near").await;
-            }
-        });
-        let gone = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
-        let mark = mark("near");
-        for (place, is_near) in [(place, true), (gone, false)] {
-            let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-            let (pieces, mut leaves) = mpsc::channel(16);
-            let (_doors, _) = Doors::open(&[free], HashMap::from([(free, place)]), &mark, pieces).await.unwrap();
-            let mut socket = TcpStream::connect(("127.0.0.1", free)).await.unwrap();
-            if is_near {
-                let mut said = String::new();
-                socket.read_to_string(&mut said).await.unwrap();
-                assert_eq!(said, "near");
-                assert!(leaves.try_recv().is_err());
-            } else {
-                assert_eq!(leaves.recv().await.unwrap().0, Piece::Began { stream: 0, port: free });
-            }
-        }
-        fs::remove_file(mark).unwrap();
-    }
-
-    #[tokio::test]
     async fn the_next_agent_gets_the_ports() {
         let mark = mark("next");
         let (_lost, port) = tunnel("127.0.0.1:1".to_owned(), &mark).await;
         let (pieces, _) = mpsc::channel(1);
-        assert!(Doors::open(&[port], HashMap::new(), &mark, pieces).await.is_ok());
+        assert!(Doors::open(&[port], &mark, pieces).await.is_ok());
         fs::remove_file(mark).unwrap();
     }
 }

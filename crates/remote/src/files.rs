@@ -10,8 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-use everytest_engine::{Error, Result, is_script, record_of};
-use everytest_protocol::{event::RUNS, program};
+use everytest_engine::{Error, Result, is_script};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use sha2::{Digest, Sha256};
 
@@ -55,7 +54,7 @@ pub fn address(root: &Path) -> Option<String> {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
-    let output = program::output_blocking(Command::new("git").arg("-C").arg(directory).args(arguments));
+    let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
     let output = output.map_err(|error| io::Error::other(format!("cannot run `git`: {error}")))?;
     if !output.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().replace('\n', "\n    ")));
@@ -417,19 +416,12 @@ pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<V
 /// `made` stay there.
 pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf], made: &HashSet<PathBuf>) -> Vec<Found> {
     let sent: HashMap<&str, &Entry> = sent.iter().map(|entry| (entry.path.as_str(), entry)).collect();
-    let mut paths = walk(root, Some(since));
-    // A test that waited carries on in the record of the run before, and all of that is needed.
-    let records: HashSet<String> = paths.iter().filter_map(|path| record(path).map(|(folder, _)| folder.to_owned())).collect();
-    paths.retain(|path| record(path).is_none());
-    for folder in records {
-        paths.extend(walk(&root.join(&folder), None).into_iter().map(|file| format!("{folder}/{file}")));
-    }
-    let found = paths.into_iter().filter_map(|path| {
+    let found = walk(root, Some(since)).into_iter().filter_map(|path| {
         let now = entry(root, path).ok().flatten().filter(|entry| entry.kind != Kind::Link)?;
         if sent.get(now.path.as_str()).is_some_and(|was| was.hash == now.hash) {
             return None;
         }
-        let left = if record(&now.path).is_some() { Left::Record } else { kind_of(&root.join(&now.path), leaves) };
+        let left = kind_of(&root.join(&now.path), leaves);
         if left == Left::Changed
             && (is_own(&now.path) || !sent.contains_key(now.path.as_str()) && made.contains(&root.join(&now.path)))
         {
@@ -438,14 +430,6 @@ pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf], 
         Some(Found { path: now.path, hash: now.hash, left })
     });
     found.collect()
-}
-
-/// The folder with what is kept of a run, and the file in it that this path means.
-pub fn record(path: &str) -> Option<(&str, &str)> {
-    let at = format!("/{path}").find(&format!("/{RUNS}/"))? + RUNS.len() + 1;
-    let name = record_of(Path::new(&path[at..]))?;
-    let end = at + name.len();
-    Some((&path[..end], &path[end + 1..]))
 }
 
 /// What a file is to a run that leaves something in these places.
@@ -471,9 +455,8 @@ pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
     let is_ignored = |path: &&&str| {
         let full = root.join(path);
         let folder = full.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(root);
-        let asked = program::output_blocking(
-            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full),
-        );
+        let asked =
+            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full).output();
         !asked.is_ok_and(|output| output.status.code() == Some(1))
     };
     paths.iter().filter(is_ignored).map(|path| (*path).to_owned()).collect()
@@ -488,8 +471,7 @@ fn ignored_at_once(root: &Path, paths: &[&str]) -> Option<HashSet<String>> {
     if let Some(mut input) = process.stdin.take() {
         std::thread::spawn(move || input.write_all(given.as_bytes()));
     }
-    let output =
-        program::wait_with_output_blocking(process).ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
+    let output = process.wait_with_output().ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
     Some(String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect())
 }
 
@@ -515,19 +497,6 @@ mod tests {
         let mut draft = Draft::new(root, path)?;
         draft.file.write_all(content)?;
         draft.put(kind)
-    }
-
-    #[test]
-    fn knows_what_is_kept_of_a_run() {
-        let run = ".everytest/runs/0000000000007-ab";
-        assert_eq!(record(&format!("{run}/events.jsonl")), Some((run, "events.jsonl")));
-        let inside = format!("shop/{run}");
-        assert_eq!(record(&format!("{inside}/sources/tests/a.ts.txt")), Some((inside.as_str(), "sources/tests/a.ts.txt")));
-        for other in
-            [run, ".everytest/runs/.gitignore", ".everytest/runs/mine/events.jsonl", "a.everytest/runs/0000000000007-ab/x"]
-        {
-            assert_eq!(record(other), None);
-        }
     }
 
     #[test]

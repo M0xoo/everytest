@@ -4,7 +4,6 @@ mod engine;
 mod options;
 
 use std::{
-    collections::HashMap,
     io,
     sync::{
         Arc, Mutex as Held,
@@ -15,7 +14,7 @@ use std::{
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
-    connection::{Data, ENDED, Ended, KIND, Ports, REACH, Reached, SAID, SANDBOX, START, Said, Start, Target, WRITE},
+    connection::{Data, ENDED, Ended, KIND, SAID, SANDBOX, START, Said, Start, Target, WRITE},
     from_json,
     program::{emit, follow},
     serve, to_json,
@@ -113,15 +112,6 @@ impl Plugin for Containers {
                 let container = session.container.lock().await.take();
                 let container = container.ok_or_else(|| PluginError::invalid("nothing runs, so there is nothing to keep"))?;
                 container.keep(&name).await.map_err(PluginError::internal)?;
-            }
-            REACH => {
-                let Ports { ports } = from_json(params)?;
-                let container = session.container.lock().await;
-                let places = match container.as_ref() {
-                    Some(container) => container.reach(&ports).await.map_err(PluginError::internal)?,
-                    None => HashMap::new(),
-                };
-                return to_json(&Reached { places });
             }
             _ => return Err(PluginError::unsupported(action)),
         }

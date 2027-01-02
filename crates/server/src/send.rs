@@ -310,6 +310,7 @@ impl Sending {
             // Nothing ran, so nothing is kept.
             Err(error) if is_over && error.kind() == ErrorKind::NotFound => return Ok(()),
             Err(error) if is_over => return Err(Failed::Refused(error.to_string())),
+            // On Windows nobody can read it before the run is over.
             Err(_) => return Ok(()),
         }
         let id = match &self.id {

@@ -457,8 +457,7 @@ pub fn story(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let reasons = test.reasons();
     let all: usize = reasons.iter().map(|(_, count)| count).sum();
     for (said, count) in reasons.into_iter().take(4) {
-        let whole = text(said.clone()).font(BODY.lh(18.0)).color(paint.ink).max_lines(3).wrap_anywhere();
-        let said = whole.help_when_truncated(said).grow(1.0).min_w(0.0);
+        let said = text(said).font(BODY.lh(18.0)).color(paint.ink).max_lines(3).wrap_anywhere().grow(1.0).min_w(0.0);
         let often = label(format!("{count} of {all}"), SMALL, paint.faint).shrink();
         top = top.child(row().w_full().gap(12.0).child(said).child(often));
     }

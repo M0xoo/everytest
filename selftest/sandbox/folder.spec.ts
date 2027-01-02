@@ -1,6 +1,6 @@
 // Runs in a folder of their own on this computer.
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { everytest, expect, freePort, isRunning, test } from './shop';
 
@@ -171,47 +171,6 @@ test('a failed test waits in its folder and carries on there', async ({ shop }) 
   expect(second.said).toContain('Carried on');
   expect(second.said).not.toContain('was changed here and by the tests');
   expect(second.exitCode).toBe(0);
-});
-
-test('what is kept of a run comes back, as if it had been here', async ({ shop, project }) => {
-  const git = (...given: string[]) => execFileSync('git', ['-C', shop.directory, '-c', 'user.name=a', '-c', 'user.email=a@example.com', ...given], { encoding: 'utf8' });
-  git('init', '-q', '-b', 'harvest');
-  git('remote', 'add', 'origin', 'https://example.com/fruit/shop.git');
-  git('add', '.');
-  git('commit', '-q', '-m', 'Apples');
-  shop.edit('a.spec.ts', "toBe('x')", "toBe('y')");
-  expect((await shop.check()).exitCode).toBe(1);
-  const [first, ...others] = project.runs('shop');
-  expect(others).toEqual([]);
-  expect(first.events[0]).toMatchObject({ event: 'run', root: shop.directory, place: 'folder', project: 'example.com/fruit/shop', branch: 'harvest', message: 'Apples' });
-  expect(first.events[0].on).toBeUndefined();
-  const copy = `shop/.everytest/runs/${first.name}`;
-  expect(project.read(`${copy}/sources/a.spec.ts.txt`)).toBe(project.read('shop/a.spec.ts'));
-  // Nothing in it means the folder that the tests ran in.
-  for (const path of filesIn(project.at(copy))) expect(read(path)).not.toContain(project.at('home'));
-  expect(git('status', '--porcelain', '--untracked-files=all')).not.toContain('.everytest/runs');
-  // The test waits, and what it does now belongs to the same run.
-  shop.edit('a.spec.ts', "toBe('y')", 'toMatch(/^x+$/)');
-  expect((await shop.check()).said).toContain('Carried on');
-  const again = project.runs('shop');
-  expect(again[0].name).toBe(first.name);
-  expect(again[0].events.length).toBeGreaterThan(first.events.length);
-  expect(again[0].events.slice(1, first.events.length)).toEqual(first.events.slice(1));
-});
-
-test('nothing is kept when nobody wants it, or where it cannot be', async ({ shop, project }) => {
-  // The app goes on, and has an order more the second time.
-  shop.edit('a.spec.ts', "toBe('x')", 'toMatch(/^x+$/)');
-  expect((await shop.check('--record', 'false')).exitCode).toBe(0);
-  expect(project.has('shop/.everytest/runs')).toBe(false);
-  project.write({ 'shop/.everytest/runs/.gitignore': '*\n' });
-  chmodSync(project.at('shop/.everytest/runs'), 0o555);
-  const { said, exitCode } = await shop.check();
-  chmodSync(project.at('shop/.everytest/runs'), 0o755);
-  expect(said).toContain('! cannot keep the run in .everytest/runs: ');
-  expect(said).toContain('1 passed');
-  expect(exitCode).toBe(0);
-  expect(project.runs('shop')).toEqual([]);
 });
 
 test('a failed test goes on with the app as it was changed', async ({ shop }) => {

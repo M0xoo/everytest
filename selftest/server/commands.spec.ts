@@ -1,6 +1,4 @@
-// `everytest cloud runs | run | wait | stop | again`: what they print, how they end, and what a key opens.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// `everytest cloud runs | run | wait | stop`: what they print, how they end, and what a key opens.
 import { type Server, type Somebody, enter, everytest, expect, test } from './team';
 
 const lines = (...events: object[]) => events.map(event => `${JSON.stringify(event)}\n`).join('');
@@ -77,43 +75,4 @@ test('a key opens the runs of its project, and goes to its own server only', asy
   expect([hidden.exitCode, hidden.stderr]).toEqual([1, expect.stringContaining('only opens the runs of its own project')]);
   const elsewhere = await command(['cloud', 'run', `https://tests.example.com/runs/${mine}`]);
   expect([elsewhere.exitCode, elsewhere.stderr]).toEqual([1, expect.stringContaining('nothing here opens')]);
-});
-
-test('the tests of a run are run again, all of them or those that failed', async ({ server, person, request }) => {
-  const mia = await enter(server, person, request, 'mia');
-  const shop = await project(server, mia, 'shop');
-  const { run, home } = person('nobody');
-  const folder = join(home, 'tests [new]');
-  mkdirSync(folder);
-  const write = (name: string, body: string) => writeFileSync(join(folder, name), `import { test } from 'everytest';\n${body}\n`);
-  writeFileSync(join(home, 'playwright.config.ts'), `export default { testDir: 'tests [new]', projects: [{ name: 'one' }, { name: 'two' }] };`);
-  write('pay.spec.ts', `test('opens › closes', () => {});\ntest('pays', () => { if (test.info().project.name === 'one' && !process.env.MENDED) throw new Error('no money'); });`);
-  write('old.spec.ts', `test('goes away', () => {});`);
-  const env = { EVERYTEST_KEY: shop.key, CI: '1' };
-  expect((await run(['check'], env)).exitCode).toBe(1);
-  const [red] = (await mia.ask('GET', '/accounts/mia/runs')).body.runs;
-  expect(red).toMatchObject({ state: 'failed', tests: 6, failed: 1 });
-
-  // A test that is new since then is not part of it.
-  write('new.spec.ts', `test('is new', () => {});`);
-  const failed = await run(['cloud', 'again', red.id, '--failed'], env);
-  expect(failed.exitCode, failed.stderr).toBe(1);
-  expect(failed.stdout).toMatch(/\b1 failed/);
-  expect(failed.stdout).not.toContain('passed');
-  const mended = await run(['cloud', 'again', red.id, '--failed'], { ...env, MENDED: '1' });
-  expect([mended.exitCode, mended.stdout]).toEqual([0, expect.stringMatching(/\b1 passed/)]);
-  const [, , first] = (await mia.ask('GET', '/accounts/mia/runs')).body.runs;
-  expect(first.id).toBe(red.id);
-
-  rmSync(join(folder, 'old.spec.ts'));
-  const all = await run(['cloud', 'again', `${server.address}/runs/${red.id}`], { ...env, MENDED: '1' });
-  expect([all.exitCode, all.stdout]).toEqual([0, expect.stringMatching(/\b4 passed/)]);
-  expect(all.stderr).toContain('2 of 6 tests of that run are not in this project any more');
-
-  rmSync(join(folder, 'pay.spec.ts'));
-  const gone = await run(['cloud', 'again', red.id], env);
-  expect([gone.exitCode, gone.stderr]).toEqual([1, expect.stringContaining('none of the tests of that run are in this project')]);
-  const going = await shop.begin('going');
-  const early = await run(['cloud', 'again', going], env);
-  expect([early.exitCode, early.stderr]).toEqual([1, expect.stringContaining('is not over yet')]);
 });

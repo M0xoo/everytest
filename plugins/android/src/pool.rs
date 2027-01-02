@@ -11,7 +11,7 @@ use std::{
 };
 
 use everytest_app_sdk::Lock;
-use everytest_plugin_sdk::{PluginError, Result, program};
+use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
     process::{Child, Command},
     sync::{Mutex, Notify},
@@ -24,7 +24,6 @@ use crate::{
 };
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
-const RESTS_AFTER: Duration = Duration::from_secs(60);
 const SETTLES_WITHIN: Duration = Duration::from_secs(60);
 
 /// Without a window or sound, and without changing the virtual device it is made of.
@@ -35,8 +34,7 @@ const OWN_PORTS: Range<u16> = 5600..5680;
 
 /// Which device a test asks for.
 pub struct Wanted<'a> {
-    /// Any of these, if there are some.
-    pub serials: &'a [String],
+    pub serial: Option<&'a str>,
     pub avd: Option<&'a str>,
     /// How many devices there may be before no more are started.
     pub at_most: usize,
@@ -69,57 +67,27 @@ impl Pool {
         }
     }
 
-    pub async fn give_back(self: &Arc<Self>, device: &Arc<Device>) {
+    pub async fn give_back(&self, device: &Arc<Device>) {
         device.let_go().await;
-        let uses = device.uses().await;
-        self.free(device).await;
-        if device.is_real() {
-            let (pool, device) = (Arc::clone(self), Arc::clone(device));
-            tokio::spawn(async move {
-                sleep(RESTS_AFTER).await;
-                pool.rest(&device, uses).await;
-            });
-        }
-    }
-
-    async fn free(&self, device: &Device) {
         self.state.lock().await.in_use.remove(&device.adb.serial);
         self.returned.notify_waiters();
     }
 
-    /// Leaves a real device as it was, unless it was used again. The session may wait much longer for the next run.
-    async fn rest(&self, device: &Device, uses: u64) {
-        let mut state = self.state.lock().await;
-        if device.uses().await != uses || !state.in_use.insert(device.adb.serial.clone()) {
-            return;
-        }
-        drop(state);
-        device.restore().await;
-        self.free(device).await;
-    }
-
     /// The device, or nothing if one has to be given back first.
     async fn find(&self, wanted: &Wanted<'_>) -> Result<Option<Arc<Device>>> {
-        for serial in wanted.serials {
-            adb::reach(serial).await?;
-        }
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let running = adb::devices().await?;
         state.known.retain(|device| running.contains(&device.adb.serial));
-        if let Some(serial) = wanted.serials.iter().find(|serial| !running.contains(serial)) {
-            let there = if running.is_empty() { "none".to_owned() } else { running.join(", ") };
-            return Err(PluginError::invalid(format!("there is no device {serial}; those that are ready: {there}")));
-        }
         let mut fitting = state.starting.len();
         for serial in running.iter().filter(|serial| !state.starting.contains(*serial)) {
             // Nobody's own phone is touched unless it is asked for by name.
-            let fits = match (wanted.serials, wanted.avd) {
-                ([_, ..], _) => wanted.serials.contains(serial),
-                (_, _) if !serial.starts_with("emulator-") => false,
-                (_, _) if is_own(serial) && !state.known.iter().any(|device| device.adb.serial == *serial) => false,
-                (_, None) => true,
-                (_, Some(avd)) => {
+            let fits = match (wanted.serial, wanted.avd) {
+                (Some(wanted), _) => serial == wanted,
+                (None, _) if !serial.starts_with("emulator-") => false,
+                (None, _) if is_own(serial) && !state.known.iter().any(|device| device.adb.serial == *serial) => false,
+                (None, None) => true,
+                (None, Some(avd)) => {
                     let name = Adb { serial: serial.clone() }.shell("getprop ro.boot.qemu.avd_name").await;
                     name.is_ok_and(|name| name.trim() == avd)
                 }
@@ -139,7 +107,10 @@ impl Pool {
                 return Ok(Some(device));
             }
         }
-        if !wanted.serials.is_empty() || fitting >= wanted.at_most.max(1) {
+        if let Some(serial) = wanted.serial.filter(|_| fitting == state.starting.len()) {
+            return Err(PluginError::invalid(format!("there is no device {serial}; there is: {}", running.join(", "))));
+        }
+        if wanted.serial.is_some() || fitting >= wanted.at_most.max(1) {
             return Ok(None);
         }
         let mut serials = OWN_PORTS.step_by(2).map(|port| format!("emulator-{port}"));
@@ -158,7 +129,7 @@ impl Pool {
         if started.is_err() {
             self.returned.notify_waiters();
         }
-        let device = Arc::new(started.map_err(|error| with_phones(error, &running))?);
+        let device = Arc::new(started?);
         state.known.push(Arc::clone(&device));
         state.in_use.insert(serial);
         Ok(Some(device))
@@ -175,15 +146,6 @@ impl Pool {
     }
 }
 
-/// Adds how to use the phones that are there, which nobody named.
-fn with_phones(error: PluginError, running: &[String]) -> PluginError {
-    let Some(phone) = running.iter().find(|serial| !serial.starts_with("emulator-")) else { return error };
-    let how = format!(
-        "{phone} is connected, but tests only run on a real device that is named: androidOptions: {{ serial: '{phone}' }}"
-    );
-    PluginError::new(error.code, format!("{}\n{how}", error.message))
-}
-
 fn is_own(serial: &str) -> bool {
     let port = serial.strip_prefix("emulator-").and_then(|port| port.parse().ok());
     port.is_some_and(|port: u16| OWN_PORTS.contains(&port))
@@ -195,7 +157,7 @@ async fn start(avd: Option<&str>, serial: &str, lock: Lock) -> Result<Device> {
     let avd = match avd {
         Some(avd) => avd.to_owned(),
         None => {
-            let list = program::output(Command::new(&emulator).arg("-list-avds")).await.map_err(missing)?;
+            let list = Command::new(&emulator).arg("-list-avds").output().await.map_err(missing)?;
             let list = String::from_utf8_lossy(&list.stdout).into_owned();
             let first = list.lines().find(|line| !line.contains(' ') && !line.is_empty()).map(ToOwned::to_owned);
             first.ok_or_else(|| PluginError::invalid("there is no virtual device; make one with `avdmanager create avd`"))?
@@ -315,7 +277,7 @@ mod tests {
     #[ignore = "starts an emulator"]
     async fn the_settings_come_back_however_sessions_end() {
         let pool = Pool::default();
-        let own = pool.take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
+        let own = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
         let (adb, serial) = (&own.adb, &own.adb.serial);
         let choose = NAMES.iter().zip(CHOSEN).map(|(name, value)| match value {
             "null" => format!("settings delete global {name}"),
@@ -391,7 +353,7 @@ mod tests {
     #[ignore = "starts an emulator"]
     async fn a_place_is_kept_and_the_device_finds_its_own_again() {
         let pool = Pool::default();
-        let own = pool.take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
+        let own = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
         let adb = &own.adb;
         let is_at = async |place: &str| {
             let said = adb.shell("dumpsys location").await.unwrap();
@@ -421,7 +383,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "starts an emulator"]
     async fn tells_a_touch_that_did_not_begin() {
-        let device = Pool::default().take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
+        let device = Pool::default().take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
         let touch = async |x, y| device.touch(&Finger::tap(Point { x, y })).await.unwrap();
         assert!(!touch(-50.0, -50.0).await, "there is nothing outside of the screen");
         assert!(touch(200.0, 600.0).await);
@@ -436,8 +398,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "starts an emulator"]
     async fn a_device_that_nobody_uses_is_free_for_others() {
-        let pool = Arc::new(Pool::default());
-        let wanted = Wanted { serials: &[], avd: None, at_most: 1 };
+        let pool = Pool::default();
+        let wanted = Wanted { serial: None, avd: None, at_most: 1 };
         let device = pool.take(&wanted).await.unwrap();
         device.look().await.unwrap();
         assert!(!others_can_use(&device.adb).await, "it is in use");
@@ -457,7 +419,7 @@ mod tests {
     #[ignore = "starts an emulator"]
     async fn says_who_has_the_device() {
         let pool = Pool::default();
-        let device = pool.take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
+        let device = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
         device.look().await.unwrap();
         let said = Device::new(device.adb.serial.clone(), None).look().await.unwrap_err().to_string();
         pool.stop().await;

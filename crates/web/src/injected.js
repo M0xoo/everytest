@@ -1066,16 +1066,6 @@
     return point;
   }
 
-  /** What lies over `element` where the pointer would land, looked at without scrolling to it. */
-  function coverOf(element) {
-    if (!isVisible(element)) return null;
-    const drawn = drawnOf(element);
-    const box = boxesOf(drawn)[0] ?? drawn.getBoundingClientRect();
-    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-    const hit = isOutside(point) ? null : hitTest(point);
-    return hit && !accepts(element, hit) ? `${describe(element)} is covered by ${describe(hit)}` : null;
-  }
-
   /** An element without its texts and values, which a test may have typed. */
   function nameless(element) {
     const classes = [...element.classList].map((name) => `.${name}`).join('');
@@ -2089,10 +2079,9 @@
       const lines = outline();
       const centre = similar[0]?.element ?? (target && query(target)[0]);
       const focus = centre ? lines.findIndex(({ element }) => element && (element === centre || centre.contains(element) || element.contains(centre) && !element.children.length)) : -1;
-      const wanted = target && query(target)[0];
-      const missing = Boolean(target && !wanted);
+      const missing = Boolean(target && !query(target).length);
       return {
-        ok: { url: location.href, title: document.title, missing, covered: wanted ? coverOf(wanted) : null, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus, areas: lines.map(({ element }) => areaOf(element)), similar_areas: similar.map(({ element }) => areaOf(element)), size: [innerWidth, innerHeight] },
+        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus, areas: lines.map(({ element }) => areaOf(element)), similar_areas: similar.map(({ element }) => areaOf(element)), size: [innerWidth, innerHeight] },
       };
     },
     title: () => ({ ok: document.title }),

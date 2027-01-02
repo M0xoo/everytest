@@ -152,12 +152,7 @@ export class Tab {
   send(method, params = {}) {
     return this.#call('cdp_send', { session: this.#cdp, method, params });
   }
-  /** What the page reports with `sendBeacon` and has not arrived yet. */
-  #reports = new Set();
-  #reported = () => {};
   async close() {
-    // A page that is closed takes along what it has just sent, as when the component of the last test goes.
-    if (this.#reports.size) await Promise.race([new Promise((resolve) => (this.#reported = resolve)), new Promise((done) => setTimeout(done, 500))]);
     this.#connection.unlisten(PLUGIN, this.#session);
     await this.#connection.request(PLUGIN, 'close', { session: this.#session });
   }
@@ -201,20 +196,9 @@ export class Tab {
     return result.value;
   }
   /** Tells the page something, in the order in which it is told: the frame in this context, or else the page itself. */
-  #told = Promise.resolve();
-  #next = null;
-  /** Calls may overtake each other on their way, so one goes at a time, with all that has come meanwhile: an answer never comes before its request. */
   tell(message, contextId) {
-    if (!this.#next || this.#next.contextId !== contextId) {
-      const next = (this.#next = { contextId, messages: [] });
-      this.#told = this.#told.then(() => {
-        if (this.#next === next) this.#next = null;
-        const expression = `for (const text of ${JSON.stringify(next.messages)}) try { __everytest_receive(text); } catch {}`;
-        return this.send('Runtime.evaluate', { expression, ...(contextId && { contextId }) });
-      }).catch(() => {});
-    }
-    this.#next.messages.push(JSON.stringify(message));
-    return this.#told;
+    const expression = `__everytest_receive(${JSON.stringify(JSON.stringify(message))})`;
+    return this.send('Runtime.evaluate', { expression, ...(contextId && { contextId }) }).catch(() => {});
   }
 
   #event({ method, params }) {
@@ -223,11 +207,7 @@ export class Tab {
     else if (method === 'Inspector.targetCrashed') this.lost?.('it has crashed');
     if (this.#logs) this.#logged(method, params);
     if (method === 'Network.requestWillBeSent' && ['XHR', 'Fetch'].includes(params.type)) this.#kind(params.requestId).resolve(params.type.toLowerCase());
-    else if (method === 'Network.requestWillBeSent' && params.type === 'Ping') this.#reports.add(params.requestId);
-    else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-      this.#kinds.delete(params.requestId);
-      if (this.#reports.delete(params.requestId) && !this.#reports.size) this.#reported();
-    }
+    else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') this.#kinds.delete(params.requestId);
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
     else if (method === 'Network.loadingFailed' && params.canceled && this.#heardOf.has(params.requestId)) this.tell({ news: { kind: 'left', id: this.#heardOf.get(params.requestId), isUnderWay: true } });
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {

@@ -323,11 +323,14 @@ Object.assign(cy, {
   },
   getSubjectFromChain: (chain) => (chain ? subjectOf(chain) : undefined),
   timeout: (ms) => state.runnable?.timeout(ms),
-  retry: (ask, options) => Bluebird.resolve(askAgain(ask, options)),
+  retry: async (fn) => {
+    await wait(50);
+    return fn();
+  },
   isCy: Cypress.isCy,
   $$: (selector, context) => $(selector, context ?? page.document),
   getRemotejQueryInstance: (subject) => (isJQuery(subject) && page.window.jQuery ? page.window.jQuery(subject.toArray()) : undefined),
-  verifyUpcomingAssertions: (...given) => Bluebird.resolve(verifyUpcoming(...given)),
+  verifyUpcomingAssertions: NOT_HERE('cy.verifyUpcomingAssertions()'),
   queue: {
     get: () => state.queue,
     names: () => state.queue.map(({ name }) => name),

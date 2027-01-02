@@ -16,7 +16,7 @@ use super::{
     request::ApiResponse,
     snapshots,
     steps::{Pauses, record, spend},
-    value::{ClassValue, Fields, Flow, Host, Local, Stop, Thrown, Value},
+    value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
 };
 
 /// Every method below, for telling whether a file can run before it does.
@@ -194,19 +194,13 @@ fn fits(name: &str, not: bool, mut arguments: Vec<Value>) -> Flow<Value> {
 
 // --- comparing ---
 
-fn is_instance(value: &Value, class: &Rc<ClassValue>) -> bool {
+fn is_instance(value: &Value, class: &Rc<super::value::ClassValue>) -> bool {
     let object = match value {
         Value::Object(object) => object,
         Value::Error(error) if let Some(object) = &error.object => object,
-        Value::Host(_) if let Some(remote) = value.as_host::<Remote>() => {
-            return remote.own.get().is_some_and(|own| descends(Some(&own.class), class));
-        }
         _ => return false,
     };
-    descends(object.class.as_ref(), class)
-}
-
-fn descends(mut own: Option<&Rc<ClassValue>>, class: &Rc<ClassValue>) -> bool {
+    let mut own = object.class.as_ref();
     while let Some(here) = own {
         if Rc::ptr_eq(here, class) {
             return true;
@@ -762,8 +756,7 @@ impl Expectation {
             };
             return record(world, title, "call", work).await;
         }
-        let is_kind = &**method == "toBeInstanceOf" && matches!(arguments.first(), Some(Value::Class(_)));
-        if !is_kind && !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
+        if !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
             for value in [&received].into_iter().chain(arguments) {
                 only_local(value, "checking the content")?;
             }

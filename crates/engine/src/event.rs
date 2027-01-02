@@ -9,7 +9,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::{mask::Mask, program};
+use everytest_protocol::mask::Mask;
 use tokio::process::Command;
 
 pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
@@ -132,8 +132,6 @@ pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
         commit: commit.map(ToOwned::to_owned),
         pull: pull(known),
         machine: machine(),
-        on: None,
-        place: None,
         person: known("GITHUB_ACTOR").or_else(|| known("USER")).or_else(|| known("USERNAME")),
         agent: first(&agents),
         ci: first(&services),
@@ -151,7 +149,7 @@ fn pull(known: impl Fn(&str) -> Option<String>) -> Option<String> {
 }
 
 async fn git(root: &Path, arguments: &[&str]) -> Option<String> {
-    let output = program::output(Command::new("git").arg("-C").arg(root).args(arguments)).await.ok()?;
+    let output = Command::new("git").arg("-C").arg(root).args(arguments).output().await.ok()?;
     let said = String::from_utf8(output.stdout).ok()?;
     output.status.success().then(|| said.trim_end().to_owned())
 }
@@ -212,9 +210,6 @@ pub fn clean(event: &mut Event, mask: &Mask) {
         Event::Seen { view, .. } => {
             let Seen { title, url, lines, similar, .. } = view;
             [title].into_iter().chain(url).chain(lines).chain(similar).for_each(clean);
-        }
-        Event::Stuck { covered, view: Seen { title, url, lines, similar, .. }, .. } => {
-            covered.iter_mut().chain([title]).chain(url).chain(lines).chain(similar).for_each(clean);
         }
         Event::Ended { errors, page_errors, annotations, attachments, .. } => {
             errors.iter_mut().flat_map(|error| [&mut error.message].into_iter().chain(&mut error.snippet)).for_each(clean);

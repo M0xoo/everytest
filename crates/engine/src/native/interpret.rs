@@ -1,14 +1,6 @@
 //! Runs programs.
 
-use std::{
-    cell::{OnceCell, RefCell},
-    cmp::Ordering,
-    future::poll_fn,
-    rc::Rc,
-    sync::Arc,
-    task::Poll,
-    time::Duration,
-};
+use std::{cell::RefCell, cmp::Ordering, future::poll_fn, rc::Rc, sync::Arc, task::Poll, time::Duration};
 
 use everytest_language::{
     Binary, Class, Entry, Expr, ExprKind, Function, Item, Logical, Method, MethodKind, Name, Parameter, Pattern, Stmt, StmtKind,
@@ -43,8 +35,6 @@ const OWNER: &str = "\0owner";
 const CLASS: &str = "class of this";
 /// Where a generator meets whoever goes through it.
 const MEETING: &str = "yield";
-/// The class that `new` was asked of, while an object is being made in Node.
-const TARGET: &str = "new.target";
 
 /// Functions that hand on what they are given without looking into it.
 const KEEPING: &[&str] =
@@ -488,22 +478,13 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
 // --- classes ---
 
 async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) -> Flow<Value> {
-    let mut above = None;
     let (parent, error) = match &class.extends {
         Some(parent) => match evaluate(world, parent, scope).await? {
             Value::Class(parent) => {
                 let error = parent.error;
-                above = parent.in_node.get().cloned();
                 (Some(parent), error)
             }
             Value::Native(native) if builtins::ERRORS.contains(&native.name) => (None, Some(native.name)),
-            other if let Some(remote) = other.as_host::<Remote>() => {
-                if !remote.is_callable {
-                    return Err(Stop::type_error(format!("Class extends value {} is not a constructor or null", other.show())));
-                }
-                above = Some(remote);
-                (None, None)
-            }
             other => return Err(Stop::gap(format_args!("a class that extends {}", other.show()))),
         },
         None => (None, None),
@@ -517,18 +498,12 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
         scope: Rc::clone(&inner),
         statics: Rc::default(),
         decorated: Decorated::default(),
-        in_node: OnceCell::new(),
     });
     inner.declare(&class.name, Value::Class(Rc::clone(&value)));
     for method in class.methods.iter().filter(|method| method.is_static && method.kind == MethodKind::Plain) {
         value.statics.fields.borrow_mut().insert(Arc::clone(&method.name), closure(&method.function, &inner));
     }
     let made = decorate(world, &value).await?;
-    if let Some(above) = above {
-        let methods = class.methods.iter().filter(|method| !method.is_static && !method.name.starts_with('#'));
-        let members: Vec<_> = methods.map(|method| (method, method_of(&value, &method.function, &method.name))).collect();
-        above.extend(world, &value, &members).await?;
-    }
     let of_class = Scope::inside(&inner);
     of_class.declare(&THIS.into(), Value::Class(Rc::clone(&value)));
     for field in class.fields.iter().filter(|field| field.is_static) {
@@ -539,15 +514,6 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
         value.statics.fields.borrow_mut().insert(Arc::clone(&field.name), initial);
     }
     Ok(made)
-}
-
-/// A method of a class as a value, or what a decorator made of it.
-fn method_of(owner: &Rc<ClassValue>, function: &Arc<Function>, name: &str) -> Value {
-    let decorated = owner.decorated.methods.borrow().get(name).cloned();
-    decorated.unwrap_or_else(|| {
-        let (function, scope) = (Arc::clone(function), Rc::clone(&owner.scope));
-        Value::Function(Rc::new(Closure { function, scope, class: Some(Rc::clone(owner)) }))
-    })
 }
 
 /// Lets the decorators of a class change it, and answers what became of it.
@@ -637,7 +603,7 @@ fn construct<'a>(
         match (&class.class.constructor, &class.parent) {
             (Some(constructor), parent) => {
                 if parent.is_none() && class.error.is_none() {
-                    initialize(world, class, &Value::Object(Rc::clone(this))).await?;
+                    initialize(world, class, this).await?;
                 }
                 let this = Some(Value::Object(Rc::clone(this)));
 
@@ -648,51 +614,16 @@ fn construct<'a>(
             }
             (None, Some(parent)) => {
                 construct(world, parent, this, arguments).await?;
-                initialize(world, class, &Value::Object(Rc::clone(this))).await
+                initialize(world, class, this).await
             }
             (None, None) => {
                 if let Some(kind) = class.error {
                     become_error(world, this, kind, arguments).await?;
                 }
-                initialize(world, class, &Value::Object(Rc::clone(this))).await
+                initialize(world, class, this).await
             }
         }
     })
-}
-
-/// Makes an object of a class that extends one in Node, where the object lives. `target` is the class that `new` was asked of.
-fn make_in_node<'a>(
-    world: &'a Rc<World>,
-    class: &'a Rc<ClassValue>,
-    target: &'a Rc<ClassValue>,
-    arguments: Vec<Value>,
-) -> Running<'a, Value> {
-    Box::pin(async move {
-        let Some(constructor) = &class.class.constructor else {
-            let this = make_above(world, class, target, arguments).await?;
-            initialize(world, class, &this).await?;
-            return Ok(this);
-        };
-        // `super` puts the object in here, as there is none before.
-        let coming = Rc::new(Object::default());
-        coming.fields.borrow_mut().insert(TARGET.into(), Value::Class(Rc::clone(target)));
-        let this = Some(Value::Object(Rc::clone(&coming)));
-        match run_function(world, constructor, &class.scope, this, Some(class), arguments).await? {
-            Value::Undefined => {}
-            _ => return Err(Stop::gap("a constructor that returns something")),
-        }
-        let what = "Must call super constructor in derived class before accessing 'this' or returning from derived constructor";
-        coming.get(THIS).ok_or_else(|| Stop::named("ReferenceError", what.to_owned()))
-    })
-}
-
-/// What `super(...)` does in a class that extends one in Node.
-async fn make_above(world: &Rc<World>, class: &Rc<ClassValue>, target: &Rc<ClassValue>, arguments: Vec<Value>) -> Flow<Value> {
-    if let Some(parent) = &class.parent {
-        return make_in_node(world, parent, target, arguments).await;
-    }
-    let in_node = target.in_node.get().ok_or_else(|| Stop::gap("a class in Node that is not there yet"))?;
-    in_node.make(world, target, &arguments).await
 }
 
 /// Gives a new object what the errors it extends have.
@@ -706,10 +637,10 @@ async fn become_error(world: &Rc<World>, this: &Rc<Object>, kind: &'static str, 
 }
 
 /// Gives a new object the fields its class declares.
-async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Value) -> Flow<()> {
+async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Rc<Object>) -> Flow<()> {
     let scope = Scope::inside(&class.scope);
-    scope.declare(&THIS.into(), this.clone());
-    let this_value = || Some(this.clone());
+    scope.declare(&THIS.into(), Value::Object(Rc::clone(this)));
+    let this_value = || Some(Value::Object(Rc::clone(this)));
     let initializers = class.decorated.initializers.borrow().clone();
     for initializer in initializers {
         call(world, &initializer, this_value(), Vec::new()).await?;
@@ -723,11 +654,7 @@ async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Value) -> 
         for change in changes {
             value = call(world, &change, this_value(), vec![value]).await?;
         }
-        match this {
-            Value::Object(this) => drop(this.fields.borrow_mut().insert(Arc::clone(&field.name), value)),
-            _ if let Some(remote) = this.as_host::<Remote>() => remote.set_own(world, &field.name, value, true).await?,
-            _ => {}
-        }
+        this.fields.borrow_mut().insert(Arc::clone(&field.name), value);
     }
     Ok(())
 }
@@ -800,19 +727,14 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         if is_getter {
             return begin_method(world, &function, owner, Some(object.clone()), Vec::new()).await;
         }
-        return Ok(method_of(&owner, &function, name));
+        let decorated = owner.decorated.methods.borrow().get(name).cloned();
+        return Ok(decorated.unwrap_or_else(|| {
+            let scope = Rc::clone(&owner.scope);
+            Value::Function(Rc::new(Closure { function, scope, class: Some(owner) }))
+        }));
     }
     if let Some(remote) = object.as_host::<Remote>() {
-        let Some(own) = remote.own.get() else { return remote.member(world, name).await };
-        let field = own.fields.borrow().get(name).cloned();
-        return match (field, inherited(&own.class, name)) {
-            (Some(field), _) => Ok(field),
-            (_, Some((owner, function, true))) => begin_method(world, &function, owner, Some(object.clone()), Vec::new()).await,
-            (_, Some((owner, function, false))) => Ok(method_of(&owner, &function, name)),
-            _ if name == "constructor" => Ok(Value::Class(Rc::clone(&own.class))),
-            _ if name.starts_with('#') => Err(Stop::gap("a private member of another class")),
-            _ => remote.member(world, name).await,
-        };
+        return remote.member(world, name).await;
     }
     if let Value::Error(error) = object
         && let Some(own) = &error.object
@@ -835,26 +757,7 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         }
         return Ok(host.get(name).unwrap_or_else(|| bound(object, name)));
     }
-    if let Value::Class(class) = object
-        && let Some(in_node) = class.in_node.get()
-        && !has_static(class, name)
-        && !matches!(name, "name" | "prototype")
-    {
-        return in_node.member(world, name).await;
-    }
     builtins::member(object, name)
-}
-
-/// Whether a class of the test has a static member, itself or from one it extends.
-fn has_static(class: &Rc<ClassValue>, name: &str) -> bool {
-    class.statics.fields.borrow().contains_key(name) || class.parent.as_ref().is_some_and(|parent| has_static(parent, name))
-}
-
-/// Whether the test has the member itself, of an object in Node that its class made.
-fn is_own(object: &Value, name: &str) -> bool {
-    object.as_host::<Remote>().is_some_and(|remote| {
-        remote.own.get().is_some_and(|own| own.fields.borrow().contains_key(name) || inherited(&own.class, name).is_some())
-    })
 }
 
 /// Whether every object has the member `name` in JavaScript.
@@ -923,10 +826,6 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
             {
                 call_member(world, &Value::Object(Rc::clone(own)), name, arguments).await
             }
-            Value::Host(_) if is_own(object, name) => {
-                let function = member(world, object, name).await?;
-                call(world, &function, Some(object.clone()), arguments).await
-            }
             Value::Host(host) => {
                 // A part of a buffer is made in Node.
                 if !matches!(&**name, "slice" | "subarray") {
@@ -939,20 +838,14 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                 browser::slow_down(world, host.kind(), name).await;
                 Ok(answer)
             }
-            Value::Class(own_class) => {
-                let mut class = Some(own_class);
+            Value::Class(class) => {
+                let mut class = Some(class);
                 while let Some(here) = class {
                     let function = here.statics.fields.borrow().get(name).cloned();
                     if let Some(function) = function {
                         return call(world, &function, Some(object.clone()), arguments).await;
                     }
                     class = here.parent.as_ref();
-                }
-                if let Some(in_node) = own_class.in_node.get()
-                    && accessor(own_class, name, MethodKind::Getter, true).is_none()
-                {
-                    let found = in_node.invoke(world, name, Some(name), &arguments, false).await?;
-                    return Ok(bridge::as_promise(world, found).await);
                 }
                 let function = member(world, object, name).await?;
                 call(world, &function, Some(object.clone()), arguments).await
@@ -1001,9 +894,7 @@ pub async fn set_member(world: &Rc<World>, object: &Value, key: &Value, value: V
     if key.as_text().is_some_and(|key| &**key == "__proto__") {
         return Err(Stop::gap("changing what an object inherits from"));
     }
-    let remote = object.as_host::<Remote>();
     let (class, is_static) = match object {
-        Value::Host(_) => (remote.as_ref().and_then(|remote| Some(&remote.own.get()?.class)), false),
         Value::Object(own) => (own.class.as_ref(), false),
         Value::Class(class) => (Some(class), true),
         _ => (None, false),
@@ -1014,7 +905,6 @@ pub async fn set_member(world: &Rc<World>, object: &Value, key: &Value, value: V
     }
     match object {
         Value::Host(_) if let Some(proxy) = object.as_host::<Proxy>() => proxy.set(world, key, value).await,
-        Value::Host(_) if let Some(remote) = &remote => remote.set_own(world, &key.to_text(), value, false).await,
         Value::Object(object) => {
             let key = object.key(key.to_key());
             object.fields.borrow_mut().insert(key, value);
@@ -1304,7 +1194,6 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             let class = evaluate(world, class, scope).await?;
             let arguments = items(world, arguments, scope).await?;
             match &class {
-                Value::Class(class) if class.in_node.get().is_some() => make_in_node(world, class, class, arguments).await?,
                 Value::Class(class) => {
                     let this = Rc::new(Object { class: Some(Rc::clone(class)), ..Object::default() });
                     construct(world, class, &this, arguments).await?;
@@ -1478,22 +1367,12 @@ async fn evaluate_call(
         let (Some(Value::Object(this)), Some(Value::Class(class))) = (scope.get(THIS), scope.get(CLASS)) else {
             return Err(Stop::error("'super' keyword unexpected here"));
         };
-        if class.in_node.get().is_some() {
-            let Some(Value::Class(target)) = this.get(TARGET) else {
-                return Err(Stop::named("ReferenceError", "Super constructor may only be called once".to_owned()));
-            };
-            let made = make_above(world, &class, &target, arguments).await?;
-            this.fields.borrow_mut().insert(THIS.into(), made.clone());
-            scope.assign(THIS, made.clone());
-            initialize(world, &class, &made).await?;
-            return Ok(Value::Undefined);
-        }
         if let Some(parent) = &class.parent {
             construct(world, parent, &this, arguments).await?;
         } else if let Some(kind) = class.error {
             become_error(world, &this, kind, arguments).await?;
         }
-        initialize(world, &class, &Value::Object(this)).await?;
+        initialize(world, &class, &this).await?;
         return Ok(Value::Undefined);
     }
     let ExprKind::Member { object, key, optional: optional_member } = &callee.kind else {
@@ -1525,14 +1404,6 @@ async fn evaluate_call(
             Some(Value::Class(parent)) => inherited(&parent, &name),
             _ => None,
         };
-        if found.is_none()
-            && let Some(Value::Class(class)) = scope.get(CLASS)
-            && let Some(in_node) = class.in_node.get()
-            && let Some(remote) = scope.get(THIS).and_then(|this| this.as_host::<Remote>())
-        {
-            let found = remote.invoke_super(world, in_node, &name, &arguments).await?;
-            return wait(bridge::as_promise(world, found).await).await;
-        }
         let Some((owner, function, _)) = found else {
             return Err(Stop::type_error(format!("(intermediate value).{name} is not a function")));
         };
@@ -1553,11 +1424,11 @@ async fn evaluate_call(
     }
     let name = key.to_key();
     *world.calling.borrow_mut() = Some(scope.place(callee.at));
-    if let Some(remote) = object.as_host::<Remote>().filter(|_| !is_own(&object, &name)) {
+    if let Some(remote) = object.as_host::<Remote>() {
         let found = remote.invoke(world, &name, Some(&name), &arguments, awaited).await?;
         return Ok(bridge::as_promise(world, found).await);
     }
-    if matches!(&object, Value::Host(host) if host.takes_time(&name)) && !awaited && !is_own(&object, &name) {
+    if matches!(&object, Value::Host(host) if host.takes_time(&name)) && !awaited {
         world.is_answer_used.set(true);
         // What takes time goes on while the test does something else.
         let (world, object) = (Rc::clone(world), object.clone());
@@ -1622,6 +1493,9 @@ impl Target {
 
     async fn set(&self, world: &Rc<World>, scope: &Rc<Scope>, value: Value) -> Flow<()> {
         match self {
+            Self::Member { object, key } if let Some(remote) = object.as_host::<Remote>() => {
+                remote.set(world, &key.to_text(), &value).await
+            }
             Self::Variable(name) => {
                 if scope.assign(name, value) {
                     Ok(())

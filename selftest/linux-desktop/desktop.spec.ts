@@ -1,6 +1,6 @@
 // Tests apps of Linux with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
@@ -32,6 +32,7 @@ const test = base.extend<Fixtures>({
     test.skip(!canRun, 'these apps need Linux with GTK, Qt and Sway');
     const everytest = process.env.EVERYTEST_UNDER_TEST;
     if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
+    if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
     await use(async (folder, ...given) => {
       const command = [everytest, 'check', '--no-session', '--output', info.outputPath('run'), ...given];
       const { stdout, stderr, exitCode } = await terminal.exec(command, { cwd: folder, env });

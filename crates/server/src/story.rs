@@ -47,17 +47,11 @@ pub struct Reason {
     /// What the screen had then. It is not kept with the reason, only with the run.
     #[serde(skip)]
     pub seen: Option<Seen>,
-    /// What else went wrong in its pages. Kept as little.
-    #[serde(skip)]
-    pub troubles: Vec<String>,
 }
-
-/// What is the same in all reasons that are alike.
-pub type Essence = (Option<String>, String, Option<String>);
 
 impl Reason {
     /// The same for the same reason, however long it was waited for.
-    pub fn essence(&self) -> Essence {
+    pub fn essence(&self) -> (Option<String>, String, Option<String>) {
         static TIMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+)?\s?m?s\b").expect("is a regular expression"));
         // The rest of the error of a step says what was there instead, which may differ.
         let error = if self.step.is_some() { self.error.lines().next().unwrap_or_default() } else { &self.error };
@@ -82,8 +76,6 @@ struct Try {
     shows: Option<Shown>,
     seen: Option<Seen>,
     errors: Vec<Problem>,
-    /// Errors of its pages, and requests that failed.
-    troubles: Vec<String>,
     has_ended: bool,
     is_failure: bool,
     is_skipped: bool,
@@ -113,13 +105,6 @@ impl Try {
     /// Why it failed, in one line.
     fn line(&self, test: &Listed) -> String {
         cut(self.reason(test).error.lines().next().unwrap_or_default(), LINE)
-    }
-
-    fn trouble(&mut self, said: &str) {
-        let said = cut(said.lines().next().unwrap_or_default(), LINE);
-        if self.troubles.len() < NAMES && !self.troubles.contains(&said) {
-            self.troubles.push(said);
-        }
     }
 
     fn outcome(&self, test: &Listed) -> Outcome {
@@ -169,7 +154,6 @@ impl Try {
             tests: 1,
             picture,
             text,
-            troubles: self.troubles.clone(),
             seen: self.seen.as_ref().map(|seen| Seen {
                 title: cut(&seen.title, NAME),
                 url: seen.url.as_deref().map(|url| cut(url, NAME)),
@@ -252,19 +236,12 @@ impl Story {
                     now.seen = Some(view);
                 }
             }
-            Event::Request { test, method, url, status, error, .. } => {
-                let why = error.or_else(|| status.filter(|status| *status >= 400).map(|status| status.to_string()));
-                if let (Some(now), Some(why)) = (self.tries.get_mut(&test), why) {
-                    now.trouble(&format!("{method} {url}: {why}"));
-                }
-            }
-            Event::Ended { test, status, is_failure, is_aside, duration, errors, page_errors, .. } => {
+            Event::Ended { test, status, is_failure, is_aside, duration, errors, .. } => {
                 let now = self.tries.entry(test).or_default();
                 (now.has_ended, now.is_failure) = (true, has_failed(&status, is_failure));
                 now.is_skipped = status == "skipped";
                 (now.is_aside, now.is_cut_off, now.duration) = (is_aside, status == "interrupted", duration);
                 now.errors = errors;
-                page_errors.iter().for_each(|error| now.trouble(error));
             }
             _ => {}
         }

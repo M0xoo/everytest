@@ -1,7 +1,7 @@
 // A project of its own for every test, in which the EveryTest under test runs.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,6 +11,7 @@ export { expect } from 'everytest';
 
 export const everytest = process.env.EVERYTEST_UNDER_TEST!;
 if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
+if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
 
 /** On a Mac the usual folder is too deep for the name of a socket. */
 const temporary = process.platform === 'win32' ? tmpdir() : '/tmp';
@@ -72,16 +73,6 @@ export class Project {
     const text = this.read(name);
     if (!text.includes(from)) throw new Error(`${name} has no ${from}`);
     writeFileSync(this.at(name), text.replace(from, () => to));
-  }
-
-  /** What is kept of its runs: the name of each, and what happened. */
-  runs(folder = '') {
-    const all = join(folder, '.everytest/runs');
-    const names = this.has(all) ? readdirSync(this.at(all)).filter((name) => name !== '.gitignore') : [];
-    return names.sort().map((name) => {
-      const lines = this.read(join(all, name, 'events.jsonl')).trimEnd().split('\n');
-      return { name, events: lines.map((line) => JSON.parse(line)) };
-    });
   }
 
   async run(command: string | string[], env: Environment = {}) {

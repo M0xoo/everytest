@@ -1,6 +1,5 @@
 //! What plugins for the services of an app have in common: starting a server, and waiting until something is written.
 
-mod certificates;
 mod messages;
 mod server;
 
@@ -14,7 +13,6 @@ use tokio::{
 };
 
 pub use crate::{
-    certificates::trusted,
     messages::{Message, check, shown},
     server::{Server, folders, path, random},
 };

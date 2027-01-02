@@ -10,8 +10,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   Node, and the run says why.
 - Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
 - Tests of command line programs in a terminal, full-screen ones too.
-- Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name by its serial number or address.
-  A phone that is connected but not named is left alone, and one that is named is left as it was, also when the run is killed.
+- Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
 - Tests of iPhone and iPad apps, in simulators, or on an iPhone you name, which is not tried on a real one yet.
 - Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.
@@ -42,13 +41,11 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. `cy.prompt` does not run yet; it and commands EveryTest does not know stop with their name.
-- Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite or webpack of your project, a
-  `devServer` function of its own, Next.js 14 to 16 or Create React App. With Vite or webpack a test that failed is carried on, and
-  an agent tries steps with a component that stays.
+- Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite or webpack of
+  your project, a `devServer` function of its own or Create React App. With Vite a test that failed is carried on, and an agent tries
+  steps with a component that stays.
 - The reporter of a Cypress project, its own or one from npm, hears of each test what it hears in Cypress.
 - Plugins that listen to Cypress's command log get page loads, requests, sessions and the details of each command, as in Cypress.
-- Cypress plugins with commands that ask again themselves run, as `cypress-xpath` and `cypress-pipe` do. A command or a `then` of a
-  Cypress project may return a promise next to `cy` commands.
 - In a Cypress project a test goes on from the command that failed, an agent tries `cy` commands in an open page, secrets are hidden,
   and `everytest check` takes the options of `cypress run`.
 - Tests written for Appium run on Android emulators, unchanged and in their own language: start `everytest appium` instead of
@@ -58,8 +55,6 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   to begin.
 - The server also runs in containers, with a compose file whose proxy gets the certificate by itself, or as a service of Linux:
   `everytest server setup --service`.
-- Coding agents can read the runs on a server over MCP, at `/v1/mcp`, and get all they need to mend a failure in one answer. That and
-  `everytest show` now also say which requests failed, and whether a test fails on `main` too.
 - Programs of your own can read the runs on a server with a key, page by page. Each answer says how often the key can still read in this
   minute.
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
@@ -68,7 +63,6 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.
 - `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
-- `everytest cloud again` runs the tests of such a run again in your project, all or with `--failed` those that failed.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
   one of several computers over SSH, and leaves nothing there.
 - A server whose disk is almost full takes no new runs and says why, and deleting runs gives their room back to the disk.

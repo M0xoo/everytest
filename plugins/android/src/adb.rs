@@ -6,16 +6,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use everytest_plugin_sdk::{PluginError, Result, program};
+use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     process::Command,
-    time::{Instant, sleep},
+    time::sleep,
 };
-
-/// One that was just connected is not ready at once.
-const READY_WITHIN: Duration = Duration::from_secs(5);
 
 /// A program of the Android SDK.
 pub fn tool(folder: &str, name: &str) -> PathBuf {
@@ -33,7 +30,7 @@ async fn connect() -> Result<TcpStream> {
         return Ok(stream);
     }
     let adb = tool("platform-tools", "adb");
-    let started = program::output(Command::new(&adb).arg("start-server")).await;
+    let started = Command::new(&adb).arg("start-server").output().await;
     started
         .map_err(|error| PluginError::invalid(format!("cannot run {}: {error}; is the Android SDK installed?", adb.display())))?;
     for _ in 0..50 {
@@ -74,67 +71,12 @@ async fn ask(stream: &mut TcpStream, service: &str) -> Result<()> {
     accepted(stream).await
 }
 
-/// What the adb server itself answers.
-async fn server(service: &str) -> Result<String> {
-    let mut stream = connect().await?;
-    ask(&mut stream, service).await?;
-    counted(&mut stream).await
-}
-
 /// The devices that are ready.
 pub async fn devices() -> Result<Vec<String>> {
-    let list = server("host:devices").await?;
+    let mut stream = connect().await?;
+    ask(&mut stream, "host:devices").await?;
+    let list = counted(&mut stream).await?;
     Ok(list.lines().filter_map(|line| line.strip_suffix("\tdevice")).map(ToOwned::to_owned).collect())
-}
-
-async fn state(serial: &str) -> Result<Option<String>> {
-    let list = server("host:devices").await?;
-    let states = list.lines().filter_map(|line| line.split_once('\t'));
-    Ok(states.into_iter().find(|(name, _)| *name == serial).map(|(_, state)| state.to_owned()))
-}
-
-/// Connects to a device in the network if it is not yet, and says what is in the way of one that is there but not ready.
-pub async fn reach(serial: &str) -> Result<()> {
-    let is_address = serial.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    let mut said = String::new();
-    if is_address {
-        let before = state(serial).await?;
-        if before.as_deref() == Some("offline") {
-            // It would stay so.
-            let _ = server(&format!("host:disconnect:{serial}")).await;
-        }
-        if before.is_none_or(|state| state == "offline") {
-            said = server(&format!("host:connect:{serial}")).await?;
-        }
-    }
-    let end = Instant::now() + READY_WITHIN;
-    loop {
-        let state = state(serial).await?;
-        let why = match state.as_deref() {
-            Some("device") => return Ok(()),
-            None if is_address => {
-                format!("cannot connect to {serial}: {said}. Is it in this network, with wireless debugging turned on?")
-            }
-            None => return Ok(()),
-            Some("unauthorized" | "authorizing") => {
-                format!("{serial} does not trust this computer yet. Unlock it and tap Allow where it asks about debugging")
-            }
-            Some(state) if state.starts_with("no permissions") => {
-                format!(
-                    "this user may not open the USB device {serial}: https://developer.android.com/studio/run/device#setting-up"
-                )
-            }
-            Some("offline" | "connecting") if is_address => {
-                format!("{serial} does not answer. Turn wireless debugging off and on again")
-            }
-            Some("offline" | "connecting") => format!("{serial} does not answer. Unlock it, unplug it and plug it in again"),
-            Some(state) => format!("{serial} is not ready for tests: adb calls it \"{state}\""),
-        };
-        if Instant::now() >= end {
-            return Err(PluginError::invalid(why));
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
 }
 
 /// What a shell on the device says next.
@@ -173,10 +115,6 @@ pub struct Adb {
 }
 
 impl Adb {
-    pub fn is_wireless(&self) -> bool {
-        self.serial.contains(':') || self.serial.contains("._adb-tls-")
-    }
-
     /// A connection to a service on the device.
     pub async fn open(&self, service: &str) -> Result<TcpStream> {
         let mut stream = connect().await?;
@@ -250,9 +188,8 @@ impl Adb {
     /// Tells an emulator something about the world around it.
     pub async fn emulator(&self, command: &[&str]) -> Result<()> {
         let adb = tool("platform-tools", "adb");
-        let said = program::output(Command::new(adb).args(["-s", &self.serial, "emu"]).args(command))
-            .await
-            .map_err(PluginError::internal)?;
+        let said =
+            Command::new(adb).args(["-s", &self.serial, "emu"]).args(command).output().await.map_err(PluginError::internal)?;
         let answer = String::from_utf8_lossy(&said.stdout);
         if said.status.success() && !answer.contains("KO:") {
             return Ok(());
@@ -281,19 +218,5 @@ impl Adb {
     pub async fn reverse(&self, port: u16) -> Result<()> {
         let mut stream = self.open(&format!("reverse:forward:tcp:{port};tcp:{port}")).await?;
         accepted(&mut stream).await
-    }
-
-    pub async fn end_reverse(&self, port: u16) -> Result<()> {
-        let mut stream = self.open(&format!("reverse:killforward:tcp:{port}")).await?;
-        accepted(&mut stream).await
-    }
-
-    /// The port of this computer that `localhost:port` on the device leads to.
-    pub async fn reversed(&self, port: u16) -> Result<Option<String>> {
-        let mut stream = self.open("reverse:list-forward").await?;
-        let list = counted(&mut stream).await?;
-        let there = format!("tcp:{port}");
-        let ways = list.lines().filter_map(|line| line.rsplit_once(' '));
-        Ok(ways.into_iter().find(|(from, _)| from.ends_with(&format!(" {there}"))).map(|(_, to)| to.to_owned()))
     }
 }

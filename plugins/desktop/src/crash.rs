@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, program};
+use everytest_plugin_sdk::{PluginError, Result};
 use libc::{mach_msg_type_number_t, mach_port_t, posix_spawnattr_t};
 use tokio::process::Command;
 
@@ -325,7 +325,7 @@ fn name_of(address: Address) -> Option<String> {
 async fn ask_for_name(address: Address, image: &Image) -> Option<String> {
     let mut command = Command::new("/usr/bin/atos");
     command.arg("-o").arg(&image.path).arg("-l").arg(format!("{:#x}", image.loaded_at)).arg(format!("{address:#x}"));
-    let answer = program::output(&mut command).await.ok()?;
+    let answer = command.output().await.ok()?;
     let name = String::from_utf8_lossy(&answer.stdout).trim().to_owned();
     (!name.is_empty() && !name.starts_with("0x")).then_some(name)
 }

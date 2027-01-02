@@ -133,9 +133,8 @@ function createTest(layers) {
       else suiteBeingDeclared('test.setTimeout()').timeout = timeout;
     },
     info: () => {
-      const info = current.test?.info ?? current.hookInfo;
-      if (!info) throw new Error('test.info() can only be called while a test is running');
-      return info;
+      if (!current.test) throw new Error('test.info() can only be called while a test is running');
+      return current.test.info;
     },
     expect,
   });

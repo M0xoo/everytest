@@ -235,8 +235,10 @@ jobs:
       matrix:
         # a new part is in the last one
         include:
-          - name: server, remote
-            parts: server remote
+          - name: server
+            parts: server
+          - name: remote
+            parts: remote
           - name: machine
             parts: machine
           - name: all others

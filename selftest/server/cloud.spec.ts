@@ -109,6 +109,30 @@ test('knows where it is', async () => { writeFileSync('where.txt', [process.env.
   expect(filesWith(shop, key)).toEqual([]);
 });
 
+test('as many tests run there at once as it has processors, unless the config says another number', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  const processors = navigator.hardwareConcurrency;
+  test.skip(processors < 2, 'there is only one processor');
+  // Each waits until all of them are there.
+  const waits = (run: string, name: string, timeout: number) => `import { readdirSync, writeFileSync } from 'node:fs';
+import { test, expect } from 'everytest';
+test('${name}', async () => {
+  writeFileSync('${run}-${name}.txt', '');
+  await expect.poll(() => readdirSync('.').filter(name => name.startsWith('${run}-')).length, { timeout: ${timeout} }).toBe(${processors});
+});
+`;
+  const files = (run: string, timeout: number) => Object.fromEntries(Array.from({ length: processors }, (_, at) => [`t${at}.spec.ts`, waits(run, `t${at}`, timeout)]));
+  shop.write(files('all', 10_000));
+  const all = await shop.check(key);
+  expect(all.exitCode, all.stdout + all.stderr).toBe(0);
+  expect(all.stdout).toContain(`${processors} passed`);
+  shop.write({ ...files('one', 500), 'everytest.config.ts': 'export default { workers: 1, maxFailures: 1 };\n' });
+  const one = await shop.check(key);
+  expect(one.exitCode, one.stdout + one.stderr).toBe(1);
+  expect(one.stdout).toContain('1 failed');
+});
+
 test('a test that fails there fails here, and is among what is to fix', async ({ cloud, shop, person, request }) => {
   const rosa = await enter(cloud, person, request, 'rosa');
   const key = await keyFor(rosa, 'shop');

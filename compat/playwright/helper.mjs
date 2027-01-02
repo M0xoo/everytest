@@ -15,7 +15,7 @@ import { elementRuntime } from './loader.mjs';
 // With its fixed limit of 64 MB outside the heap, V8 goes through all of a large heap again for every two pictures. A
 // Node before 24 does not know the setting and prints an error.
 const collect = Number(process.versions.node.split('.')[0]) >= 24 ? collector() : null;
-const MOST_OUTSIDE = 256 << 20;
+const MOST_OUTSIDE = 512 << 20;
 let leastOutside = 0;
 
 function collector() {

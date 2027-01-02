@@ -1,19 +1,20 @@
 //! Starting and stopping the host, and asking it.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     env, fs,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
+use everytest_web::INJECTED;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     net::TcpStream,
@@ -22,7 +23,12 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::host::{Ask, Number, Say};
+use crate::{
+    cookies::Cookie,
+    host::{Ask, Number, Say},
+    settings::Surroundings,
+    tab::Tab,
+};
 
 /// How long the host may take until it has loaded WebKit.
 const ANNOUNCEMENT: Duration = Duration::from_secs(30);
@@ -31,6 +37,73 @@ const PAUSE: Duration = Duration::from_millis(5);
 
 /// Who waits for an answer, in the order of the questions; nobody can any more once the host is gone.
 type Waiting = Option<VecDeque<oneshot::Sender<Result<Option<Number>>>>>;
+
+/// Lets scripts of the page tell the test something, by way of ours.
+pub const TELL: &str = "globalThis.__everytest_call = (text) => {
+    document.dispatchEvent(new CustomEvent('__everytest_call', { detail: String(text) }));
+};";
+/// What our own scripts tell of a document: where it goes without a new one, and what the page's own scripts say to the test.
+const LISTEN: &str = "{
+    const early = [];
+    const tell = (what) => {
+        if (!globalThis.__everytest_frame) return void early.push(what);
+        webkit.messageHandlers.everytest.postMessage(JSON.stringify({ frame: globalThis.__everytest_frame, ...what }));
+    };
+    globalThis.__everytest_met = () => early.splice(0).forEach(tell);
+    document.addEventListener('__everytest_call', ({ detail }) => tell({ call: detail }));
+    navigation.addEventListener('currententrychange', () => tell({ url: location.href }));
+}";
+
+/// What every document runs in our world before its own scripts.
+pub fn early() -> String {
+    format!("{INJECTED}\n{LISTEN}")
+}
+
+/// Who hears of what.
+#[derive(Default)]
+struct Routes {
+    tabs: HashMap<Number, Weak<Tab>>,
+    /// What came for pages that nobody has joined yet.
+    early: HashMap<Number, Vec<Say>>,
+    /// Hears of pages that others opened: the page, and who opened it.
+    newcomers: Option<mpsc::UnboundedSender<(Number, Number)>>,
+    /// Who asked for the cookies, in turn.
+    cookies: VecDeque<oneshot::Sender<Vec<Cookie>>>,
+}
+
+impl Routes {
+    fn take_in(&mut self, news: Say) -> Option<(Arc<Tab>, Say)> {
+        let page = match &news {
+            Say::Opened { page, opener } => {
+                let told = self.newcomers.as_ref().map(|newcomers| newcomers.send((*page, *opener)));
+                return told.and(None);
+            }
+            Say::Cookies { .. } => {
+                if let (Some(asker), Say::Cookies { cookies }) = (self.cookies.pop_front(), news) {
+                    let _ = asker.send(cookies);
+                }
+                return None;
+            }
+            Say::Closed { page }
+            | Say::Crashed { page }
+            | Say::Deciding { page }
+            | Say::LoadFailed { page, .. }
+            | Say::Dialog { page, .. }
+            | Say::WantsFiles { page, .. }
+            | Say::Called { page, .. }
+            | Say::Download { page, .. }
+            | Say::DownloadOver { page, .. } => *page,
+            Say::Ready | Say::Done { .. } | Say::Failed { .. } => return None,
+        };
+        match self.tabs.get(&page) {
+            Some(tab) => tab.upgrade().map(|tab| (tab, news)),
+            None => {
+                self.early.entry(page).or_default().push(news);
+                None
+            }
+        }
+    }
+}
 
 /// A screen that nobody sees.
 pub struct Screen {
@@ -61,6 +134,9 @@ pub struct Browser {
     process: Turns<Child>,
     asks: mpsc::UnboundedSender<Vec<u8>>,
     waiting: Arc<Mutex<Waiting>>,
+    routes: Arc<Mutex<Routes>>,
+    /// How many dots a pixel has in it.
+    pub dots: u32,
     /// Where the inspector listens.
     pub place: String,
     /// The pages of the inspector that we have joined.
@@ -69,17 +145,27 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Starts a host in the time zone `zone`, and has `hear` take in what it tells, then nothing at the end.
-    pub async fn launch(screen: &Screen, zone: Option<&str>, hear: impl Fn(Option<Say>) + Send + 'static) -> Result<Self> {
+    /// Starts a host where `around` holds.
+    pub async fn launch(screen: &Screen, around: &Surroundings) -> Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = env::temp_dir().join(format!("everytest-webkit-{}-{number}", std::process::id()));
         fs::create_dir_all(&folder).map_err(PluginError::internal)?;
-        match start(screen, zone, &folder).await {
+        match start(screen, around, &folder).await {
             Ok((process, lines, asks, place)) => {
                 let waiting = Arc::new(Mutex::new(Some(VecDeque::new())));
-                tokio::spawn(listen(lines, Arc::clone(&waiting), hear));
-                Ok(Self { process: Turns::new(process), asks, waiting, place, joined: Turns::default(), folder })
+                let routes = Arc::<Mutex<Routes>>::default();
+                tokio::spawn(listen(lines, Arc::clone(&waiting), Arc::clone(&routes)));
+                Ok(Self {
+                    process: Turns::new(process),
+                    asks,
+                    waiting,
+                    routes,
+                    dots: around.dots,
+                    place,
+                    joined: Turns::default(),
+                    folder,
+                })
             }
             Err(error) => {
                 let _ = fs::remove_dir_all(&folder);
@@ -106,6 +192,35 @@ impl Browser {
             waiting.push_back(sender);
         }
         receiver.await.unwrap_or_else(|_| Err(gone()))
+    }
+
+    /// Has `tab` hear of what happens in the page `number`, also of what did until now.
+    pub fn follow(&self, number: Number, tab: &Arc<Tab>) {
+        let early = {
+            let mut routes = self.routes.lock().unwrap();
+            routes.tabs.insert(number, Arc::downgrade(tab));
+            routes.early.remove(&number)
+        };
+        early.into_iter().flatten().for_each(|news| tab.notice(news));
+    }
+
+    /// Hears of pages that other pages open from now on: each page, and who opened it.
+    pub fn watch(&self) -> mpsc::UnboundedReceiver<(Number, Number)> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.routes.lock().unwrap().newcomers = Some(sender);
+        receiver
+    }
+
+    /// Every cookie that the pages have.
+    pub async fn cookies(&self) -> Result<Vec<Cookie>> {
+        let (tell, told) = oneshot::channel();
+        self.routes.lock().unwrap().cookies.push_back(tell);
+        self.ask(&Ask::TellCookies).await?;
+        told.await.map_err(|_| gone())
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.waiting.lock().unwrap().is_none()
     }
 
     /// The path of the page that the inspector has longest of those nobody joined. Pages are to be joined in the order they came.
@@ -147,7 +262,7 @@ async fn paths(place: &str) -> Result<Vec<(u64, String)>> {
 
 type Started = (Child, Lines<BufReader<ChildStdout>>, mpsc::UnboundedSender<Vec<u8>>, String);
 
-async fn start(screen: &Screen, zone: Option<&str>, folder: &Path) -> Result<Started> {
+async fn start(screen: &Screen, around: &Surroundings, folder: &Path) -> Result<Started> {
     let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|free| free.local_addr());
     let place = free.map_err(PluginError::internal)?.to_string();
     let ours = env::current_exe().map_err(PluginError::internal)?;
@@ -163,11 +278,12 @@ async fn start(screen: &Screen, zone: Option<&str>, folder: &Path) -> Result<Sta
         .env("NO_AT_BRIDGE", "1")
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .env("XDG_DATA_HOME", folder.join("data"))
+        .env("GDK_SCALE", around.dots.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(zone) = zone {
+    if let Some(zone) = &around.zone {
         command.env("TZ", zone);
     }
     let mut process = command.spawn().map_err(PluginError::internal)?;
@@ -205,13 +321,16 @@ async fn last_words(errors: ChildStderr) -> String {
     last
 }
 
-async fn listen(mut lines: Lines<BufReader<ChildStdout>>, waiting: Arc<Mutex<Waiting>>, hear: impl Fn(Option<Say>)) {
+async fn listen(mut lines: Lines<BufReader<ChildStdout>>, waiting: Arc<Mutex<Waiting>>, routes: Arc<Mutex<Routes>>) {
     while let Ok(Some(line)) = lines.next_line().await {
         let answer = match serde_json::from_str(&line) {
             Ok(Say::Done { page }) => Ok(page),
             Ok(Say::Failed { why }) => Err(PluginError::internal(why)),
             Ok(news) => {
-                hear(Some(news));
+                let told = routes.lock().unwrap().take_in(news);
+                if let Some((tab, news)) = told {
+                    tab.notice(news);
+                }
                 continue;
             }
             Err(_) => continue,
@@ -222,7 +341,10 @@ async fn listen(mut lines: Lines<BufReader<ChildStdout>>, waiting: Arc<Mutex<Wai
         }
     }
     waiting.lock().unwrap().take();
-    hear(None);
+    let Routes { tabs, .. } = std::mem::take(&mut *routes.lock().unwrap());
+    for tab in tabs.into_values().filter_map(|tab| tab.upgrade()) {
+        tab.end();
+    }
 }
 
 fn gone() -> PluginError {

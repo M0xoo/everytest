@@ -83,3 +83,19 @@ pub struct Focus {
     is_sent: i8,
     pub is_in: i16,
 }
+
+/// Why something did not work, as GLib tells it.
+#[repr(C)]
+pub struct Failure {
+    domain: u32,
+    code: c_int,
+    pub message: *const c_char,
+}
+
+/// A list of GLib.
+#[repr(C)]
+pub struct List {
+    pub data: Object,
+    pub next: *mut List,
+    previous: *mut List,
+}

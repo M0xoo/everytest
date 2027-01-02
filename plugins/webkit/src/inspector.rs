@@ -41,8 +41,10 @@ impl Future for Pending {
 
 pub enum Heard<'a> {
     /// What the page in the process `target` tells.
+    /// `is_early` while that process does not show the page yet.
     Event {
         target: &'a str,
+        is_early: bool,
         method: &'a str,
         params: &'a RawValue,
     },
@@ -180,12 +182,19 @@ impl Inspector {
         }
         let Some(method) = method else { return };
         // What a process asks of the network brings the page there, so it cannot wait until it is.
-        if !method.starts_with("Network.")
-            && let Some(early) = self.routes.lock().unwrap().early.get_mut(target)
-        {
-            return early.push(message);
-        }
-        (self.hear)(Heard::Event { target, method, params: params.unwrap_or(RawValue::NULL) });
+        let is_early = {
+            let mut routes = self.routes.lock().unwrap();
+            let early = routes.early.get_mut(target);
+            if let Some(early) = early {
+                if !method.starts_with("Network.") {
+                    return early.push(message);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        (self.hear)(Heard::Event { target, is_early, method, params: params.unwrap_or(RawValue::NULL) });
     }
 
     /// A process for the page, be it the first or one that it may move to.

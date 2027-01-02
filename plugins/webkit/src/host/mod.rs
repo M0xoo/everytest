@@ -18,9 +18,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use self::library::{Callback, Library, Object, Text};
-use crate::WORLD;
+use crate::{WORLD, cookies::Cookie};
 
 pub type Number = u64;
+
+/// What libsoup numbers from nothing on.
+const POLICIES: &[&str] = &["None", "Lax", "Strict"];
 
 /// How the plugin asks.
 #[derive(Serialize, Deserialize)]
@@ -32,8 +35,21 @@ pub enum Ask {
         accepts_insecure: bool,
         downloads: Option<PathBuf>,
     },
+    /// Where the files go that pages download; without it they get none.
+    KeepDownloads {
+        directory: Option<PathBuf>,
+    },
     /// A page that no other opened.
     Open,
+    /// Lets a page that another opened go where it wants to.
+    GoOn {
+        page: Number,
+    },
+    /// Goes through the history, and names the page if there is somewhere to go.
+    Traverse {
+        page: Number,
+        delta: i64,
+    },
     Load {
         page: Number,
         url: String,
@@ -57,6 +73,8 @@ pub enum Ask {
         y: f64,
         button: u32,
         state: u32,
+        /// Whether a click begins that has nothing to do with the one before.
+        is_new: bool,
     },
     Wheel {
         page: Number,
@@ -93,13 +111,27 @@ pub enum Ask {
     SetOffline {
         is_offline: bool,
     },
+    /// The name and password for servers that ask, or for those of `origin` alone.
     SignIn {
         username: String,
         password: String,
+        origin: Option<String>,
     },
+    SetPlace {
+        latitude: f64,
+        longitude: f64,
+        accuracy: f64,
+    },
+    AddCookie {
+        cookie: Cookie,
+    },
+    /// They are told later, as others know them.
+    TellCookies,
     Grant {
         permissions: Vec<String>,
     },
+    /// The answer tells that all before it was told.
+    Nothing,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -151,16 +183,29 @@ pub enum Say {
         takes_many: bool,
     },
     Called {
+        page: Number,
         message: String,
+    },
+    /// A frame may go to another document, for which it has yet to ask.
+    Deciding {
+        page: Number,
+    },
+    LoadFailed {
+        page: Number,
+        why: String,
     },
     Download {
         download: Number,
-        page: Option<Number>,
+        page: Number,
         url: String,
         name: String,
     },
+    Cookies {
+        cookies: Vec<Cookie>,
+    },
     DownloadOver {
         download: Number,
+        page: Number,
         is_whole: bool,
     },
 }
@@ -176,6 +221,10 @@ pub enum DialogKind {
 
 struct Page {
     view: Object,
+    scripts: Object,
+    /// Whether it may go nowhere yet, and where it wants to.
+    is_held: bool,
+    decision: Object,
     dialog: Object,
     chooser: Object,
 }
@@ -183,13 +232,17 @@ struct Page {
 struct Host {
     library: Library,
     began: Instant,
+    /// How many milliseconds were left out, for clicks not to be taken for one double click.
+    skipped: Cell<u32>,
     next: Cell<Number>,
     context: Cell<Object>,
     downloads_to: RefCell<Option<PathBuf>>,
-    credentials: RefCell<Option<(CString, CString)>>,
+    credentials: RefCell<Option<(CString, CString, Option<String>)>>,
+    place: Cell<Option<(f64, f64, f64)>>,
     granted: RefCell<Vec<String>>,
     pages: RefCell<HashMap<Number, Page>>,
-    downloads: RefCell<HashMap<Number, Object>>,
+    /// With the page that asked for each.
+    downloads: RefCell<HashMap<Number, (Object, Number)>>,
 }
 
 /// A line that waits for the loop, which is the only one that may touch what GTK has.
@@ -236,10 +289,12 @@ pub fn run(early: &str) -> Result<(), String> {
     let host: &'static Host = Box::leak(Box::new(Host {
         library,
         began: Instant::now(),
+        skipped: Cell::new(0),
         next: Cell::new(1),
         context: Cell::new(null_mut()),
         downloads_to: RefCell::default(),
         credentials: RefCell::default(),
+        place: Cell::default(),
         granted: RefCell::default(),
         pages: RefCell::default(),
         downloads: RefCell::default(),
@@ -308,11 +363,65 @@ impl Host {
                     let data = (library.webkit_web_context_get_website_data_manager)(context);
                     (library.webkit_website_data_manager_set_tls_errors_policy)(data, c_int::from(!accepts_insecure));
                     self.connect(context, c"download-started", download_started as Callback, 0);
+                    self.place.set(None);
+                    let places = (library.webkit_web_context_get_geolocation_manager)(context);
+                    self.connect(places, c"start", place_wanted as Callback, 0);
                     self.downloads_to.replace(downloads);
                     self.credentials.take();
                     self.granted.take();
                 }
                 Ask::Open => return Ok(Some(self.open(null_mut()))),
+                Ask::GoOn { page } => {
+                    let decision = self.pages.borrow_mut().get_mut(&page).map_or(null_mut(), |page| {
+                        page.is_held = false;
+                        std::mem::replace(&mut page.decision, null_mut())
+                    });
+                    if !decision.is_null() {
+                        (library.webkit_policy_decision_use)(decision);
+                        (library.g_object_unref)(decision);
+                    }
+                }
+                Ask::Traverse { page, delta } => {
+                    let view = self.view(page)?;
+                    let list = (library.webkit_web_view_get_back_forward_list)(view);
+                    let item =
+                        (library.webkit_back_forward_list_get_nth_item)(list, c_int::try_from(delta).unwrap_or(c_int::MAX));
+                    if item.is_null() {
+                        return Ok(None);
+                    }
+                    (library.webkit_web_view_go_to_back_forward_list_item)(view, item);
+                    return Ok(Some(page));
+                }
+                Ask::KeepDownloads { directory } => {
+                    self.downloads_to.replace(directory);
+                }
+                Ask::Nothing => {}
+                Ask::SetPlace { latitude, longitude, accuracy } => {
+                    self.place.set(Some((latitude, longitude, accuracy)));
+                    self.tell_place();
+                }
+                Ask::AddCookie { cookie } => {
+                    let Cookie { name, value, domain, path, expires, http_only, secure, same_site } = cookie;
+                    let (name, value, domain, path) = (c(&name), c(&value), c(&domain), c(&path));
+                    let made = (library.soup_cookie_new)(name.as_ptr(), value.as_ptr(), domain.as_ptr(), path.as_ptr(), -1);
+                    if expires >= 0 {
+                        let date = (library.g_date_time_new_from_unix_utc)(expires);
+                        (library.soup_cookie_set_expires)(made, date);
+                        (library.g_date_time_unref)(date);
+                    }
+                    (library.soup_cookie_set_http_only)(made, http_only.into());
+                    (library.soup_cookie_set_secure)(made, secure.into());
+                    let policy = POLICIES.iter().position(|policy| *policy == same_site).unwrap_or(0);
+                    (library.soup_cookie_set_same_site_policy)(made, c_int::try_from(policy).unwrap_or(0));
+                    let jar = (library.webkit_web_context_get_cookie_manager)(self.context.get());
+                    (library.webkit_cookie_manager_add_cookie)(jar, made, null_mut(), null(), null_mut());
+                    (library.soup_cookie_free)(made);
+                }
+                Ask::TellCookies => {
+                    let jar = (library.webkit_web_context_get_cookie_manager)(self.context.get());
+                    let host = std::ptr::from_ref(self).cast_mut().cast();
+                    (library.webkit_cookie_manager_get_all_cookies)(jar, null_mut(), cookies_told as Callback, host);
+                }
                 Ask::Load { page, url } => (library.webkit_web_view_load_uri)(self.view(page)?, c(&url).as_ptr()),
                 Ask::Close { page } => self.close(page),
                 Ask::Resize { page, width, height } => {
@@ -329,7 +438,10 @@ impl Host {
                     (library.gtk_widget_send_focus_change)(view, event);
                     (library.gdk_event_free)(event);
                 }
-                Ask::Pointer { page, does, x, y, button, state } => {
+                Ask::Pointer { page, does, x, y, button, state, is_new } => {
+                    if is_new {
+                        self.skipped.set(self.skipped.get() + 1000);
+                    }
                     let view = self.view(page)?;
                     let kind = match does {
                         Pointer::Move => events::MOVE,
@@ -396,7 +508,7 @@ impl Host {
                 }
                 Ask::CancelDownload { download } => {
                     let found = self.downloads.borrow().get(&download).copied();
-                    if let Some(download) = found {
+                    if let Some((download, _)) = found {
                         (library.webkit_download_cancel)(download);
                     }
                 }
@@ -411,8 +523,8 @@ impl Host {
                         (library.webkit_website_data_manager_set_network_proxy_settings)(data, 0, null_mut());
                     }
                 }
-                Ask::SignIn { username, password } => {
-                    self.credentials.replace((!username.is_empty()).then_some((c(&username), c(&password))));
+                Ask::SignIn { username, password, origin } => {
+                    self.credentials.replace((!username.is_empty()).then_some((c(&username), c(&password), origin)));
                 }
                 Ask::Grant { permissions } => {
                     self.granted.replace(permissions);
@@ -445,7 +557,7 @@ impl Host {
             );
             let any = event.cast::<events::Any>();
             (*any).window = (library.g_object_ref)((library.gtk_widget_get_window)(view));
-            (*any).time = u32::try_from(self.began.elapsed().as_millis()).unwrap_or(u32::MAX);
+            (*any).time = u32::try_from(self.began.elapsed().as_millis()).unwrap_or(u32::MAX).saturating_add(self.skipped.get());
             fill(event);
             (library.gtk_widget_event)(view, event);
             (library.gdk_event_free)(event);
@@ -485,6 +597,9 @@ impl Host {
                 (c"permission-request", wants_permission as Callback),
                 (c"authenticate", wants_password as Callback),
                 (c"web-process-terminated", crashed as Callback),
+                (c"decide-policy", decides as Callback),
+                (c"load-failed", load_failed as Callback),
+                (c"context-menu", no_menu as Callback),
             ] {
                 self.connect(view, signal, does, 0);
             }
@@ -493,20 +608,35 @@ impl Host {
             (library.gtk_container_add)(window, view);
             (library.gtk_widget_show_all)(window);
             let number = self.number();
-            self.pages.borrow_mut().insert(number, Page { view, dialog: null_mut(), chooser: null_mut() });
+            self.pages.borrow_mut().insert(
+                number,
+                Page { view, scripts, is_held: !opener.is_null(), decision: null_mut(), dialog: null_mut(), chooser: null_mut() },
+            );
             number
         }
     }
 
+    fn tell_place(&self) {
+        let Some((latitude, longitude, accuracy)) = self.place.get() else { return };
+        let library = &self.library;
+        // SAFETY: on the thread of GTK, as all of this, and the context lives until the next one begins.
+        unsafe {
+            let places = (library.webkit_web_context_get_geolocation_manager)(self.context.get());
+            let place = (library.webkit_geolocation_position_new)(latitude, longitude, accuracy);
+            (library.webkit_geolocation_manager_update_position)(places, place);
+            (library.webkit_geolocation_position_free)(place);
+        }
+    }
+
     fn close(&self, page: Number) {
-        let Some(Page { view, dialog, chooser }) = self.pages.borrow_mut().remove(&page) else { return };
+        let Some(Page { view, decision, dialog, chooser, .. }) = self.pages.borrow_mut().remove(&page) else { return };
         // SAFETY: the view was in `pages`, so it is not destroyed yet.
         unsafe {
             if !dialog.is_null() {
                 self.end_dialog(dialog, false, None);
             }
-            if !chooser.is_null() {
-                (self.library.g_object_unref)(chooser);
+            for left in [decision, chooser].into_iter().filter(|left| !left.is_null()) {
+                (self.library.g_object_unref)(left);
             }
             (self.library.gtk_widget_destroy)((self.library.gtk_widget_get_toplevel)(view));
         }
@@ -538,12 +668,16 @@ unsafe fn known(host: Object) -> &'static Host {
 
 // What WebKit calls. SAFETY of all: the arguments are those of the signal, and `host` is ours.
 
-unsafe extern "C" fn called(_: Object, result: Object, host: Object) {
+unsafe extern "C" fn called(scripts: Object, result: Object, host: Object) {
     // SAFETY: see above; the string is ours to free.
     unsafe {
-        let library = &known(host).library;
+        let host = known(host);
+        let library = &host.library;
         let text = (library.jsc_value_to_string)((library.webkit_javascript_result_get_js_value)(result));
-        say(&Say::Called { message: read(text) });
+        let page = host.pages.borrow().iter().find(|(_, page)| page.scripts == scripts).map(|(number, _)| *number);
+        if let Some(page) = page {
+            say(&Say::Called { page, message: read(text) });
+        }
         (library.g_free)(text.cast());
     }
 }
@@ -573,6 +707,46 @@ unsafe extern "C" fn crashed(view: Object, _: c_int, host: Object) {
     if let Some(page) = unsafe { known(host) }.page_of(view) {
         say(&Say::Crashed { page });
     }
+}
+
+unsafe extern "C" fn decides(view: Object, decision: Object, kind: c_int, host: Object) -> c_int {
+    const RESPONSE: c_int = 2;
+    // SAFETY: see above; only an answer has the function that is asked of one.
+    unsafe {
+        let host = known(host);
+        let library = &host.library;
+        if kind == RESPONSE {
+            if (library.webkit_response_policy_decision_is_mime_type_supported)(decision) == 0 {
+                (library.webkit_policy_decision_download)(decision);
+                return 1;
+            }
+            return 0;
+        }
+        let Some(number) = host.page_of(view) else { return 0 };
+        if let Some(page) = host.pages.borrow_mut().get_mut(&number)
+            && page.is_held
+            && page.decision.is_null()
+        {
+            page.decision = (library.g_object_ref)(decision);
+            return 1;
+        }
+        say(&Say::Deciding { page: number });
+        0
+    }
+}
+
+unsafe extern "C" fn load_failed(view: Object, _: c_int, _: Text, error: *const events::Failure, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe {
+        if let Some(page) = known(host).page_of(view) {
+            say(&Say::LoadFailed { page, why: read((*error).message) });
+        }
+        1
+    }
+}
+
+unsafe extern "C" fn no_menu(_: Object, _: Object, _: Object, _: Object, _: Object) -> c_int {
+    1
 }
 
 unsafe extern "C" fn dialog(view: Object, dialog: Object, host: Object) -> c_int {
@@ -643,7 +817,16 @@ unsafe extern "C" fn wants_password(_: Object, request: Object, host: Object) ->
         let library = &host.library;
         let is_wrong = (library.webkit_authentication_request_is_retry)(request) != 0;
         let credentials = host.credentials.borrow();
-        let Some((username, password)) = credentials.as_ref().filter(|_| !is_wrong) else {
+        let origin = (library.webkit_authentication_request_get_security_origin)(request);
+        let asks = (library.webkit_security_origin_to_string)(origin);
+        let is_meant = |known: &&(CString, CString, Option<String>)| {
+            let of = known.2.as_deref().map(|of| of.trim_end_matches('/').to_lowercase());
+            !is_wrong && of.is_none_or(|of| of == read(asks))
+        };
+        let known = credentials.as_ref().filter(is_meant);
+        (library.g_free)(asks.cast_mut().cast());
+        (library.webkit_security_origin_unref)(origin);
+        let Some((username, password, _)) = known else {
             // Without any, the page gets the answer that asked for them.
             (library.webkit_authentication_request_authenticate)(request, null_mut());
             return 1;
@@ -655,11 +838,48 @@ unsafe extern "C" fn wants_password(_: Object, request: Object, host: Object) ->
     }
 }
 
+unsafe extern "C" fn place_wanted(_: Object, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe { known(host) }.tell_place();
+    1
+}
+
+unsafe extern "C" fn cookies_told(jar: Object, result: Object, host: Object) {
+    // SAFETY: see above; the list and what is in it are ours to free.
+    unsafe {
+        let library = &known(host).library;
+        let list = (library.webkit_cookie_manager_get_all_cookies_finish)(jar, result, null_mut());
+        let mut cookies = Vec::new();
+        let mut link = list;
+        while !link.is_null() {
+            let cookie = (*link).data;
+            let expires = (library.soup_cookie_get_expires)(cookie);
+            let policy = usize::try_from((library.soup_cookie_get_same_site_policy)(cookie)).unwrap_or(0);
+            cookies.push(Cookie {
+                name: read((library.soup_cookie_get_name)(cookie)),
+                value: read((library.soup_cookie_get_value)(cookie)),
+                domain: read((library.soup_cookie_get_domain)(cookie)),
+                path: read((library.soup_cookie_get_path)(cookie)),
+                expires: if expires.is_null() { -1 } else { (library.g_date_time_to_unix)(expires) },
+                http_only: (library.soup_cookie_get_http_only)(cookie) != 0,
+                secure: (library.soup_cookie_get_secure)(cookie) != 0,
+                same_site: (*POLICIES.get(policy).unwrap_or(&"None")).to_owned(),
+            });
+            (library.soup_cookie_free)(cookie);
+            link = (*link).next;
+        }
+        (library.g_list_free)(list);
+        say(&Say::Cookies { cookies });
+    }
+}
+
 unsafe extern "C" fn download_started(_: Object, download: Object, host: Object) {
     // SAFETY: see above; the download is ours until it is over.
     unsafe {
         let host = known(host);
-        host.downloads.borrow_mut().insert(host.number(), (host.library.g_object_ref)(download));
+        // A page that is only there for the download may be gone by now.
+        let page = host.page_of((host.library.webkit_download_get_web_view)(download)).unwrap_or(0);
+        host.downloads.borrow_mut().insert(host.number(), ((host.library.g_object_ref)(download), page));
         host.connect(download, c"decide-destination", named as Callback, 0);
         host.connect(download, c"failed", failed as Callback, 0);
         host.connect(download, c"finished", finished as Callback, 0);
@@ -667,14 +887,15 @@ unsafe extern "C" fn download_started(_: Object, download: Object, host: Object)
 }
 
 impl Host {
-    fn number_of(&self, download: Object) -> Option<Number> {
-        self.downloads.borrow().iter().find(|(_, known)| **known == download).map(|(number, _)| *number)
+    /// The number of a download, and its page.
+    fn number_of(&self, download: Object) -> Option<(Number, Number)> {
+        self.downloads.borrow().iter().find(|(_, (known, _))| *known == download).map(|(number, (_, page))| (*number, *page))
     }
 
     fn end_download(&self, download: Object, is_whole: bool) {
-        let Some(number) = self.number_of(download) else { return };
+        let Some((number, page)) = self.number_of(download) else { return };
         self.downloads.borrow_mut().remove(&number);
-        say(&Say::DownloadOver { download: number, is_whole });
+        say(&Say::DownloadOver { download: number, page, is_whole });
         // SAFETY: `download_started` took hold of it, and it is in no list any more.
         unsafe { (self.library.g_object_unref)(download) };
     }
@@ -685,8 +906,7 @@ unsafe extern "C" fn named(download: Object, name: Text, host: Object) -> c_int 
     unsafe {
         let host = known(host);
         let library = &host.library;
-        let Some(number) = host.number_of(download) else { return 0 };
-        let page = host.page_of((library.webkit_download_get_web_view)(download));
+        let Some((number, page)) = host.number_of(download) else { return 0 };
         let url = read((library.webkit_uri_request_get_uri)((library.webkit_download_get_request)(download)));
         say(&Say::Download { download: number, page, url, name: read(name) });
         match &*host.downloads_to.borrow() {

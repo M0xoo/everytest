@@ -3,7 +3,10 @@
 
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use everytest_plugin_sdk::{Events, PluginError, Result, to_json};
@@ -13,9 +16,16 @@ use everytest_web::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{broadcast, oneshot, watch},
+    time::Instant,
+};
 
-use crate::inspector::{Heard, Inspector};
+use crate::{
+    host::{DialogKind, Say},
+    inspector::{Heard, Inspector},
+    network::Traffic,
+};
 
 /// What we call the main frame, whose own id changes with the process that shows it.
 pub const ROOT: &str = "main";
@@ -168,6 +178,15 @@ pub struct Tab {
     pub topics: Mutex<BTreeSet<Topic>>,
     /// Elements that events told about, which the engine knows by their place here.
     pub nodes: Mutex<Vec<String>>,
+    pub traffic: Mutex<Traffic>,
+    /// Whether requests are told of before they go out.
+    pub intercepts: AtomicBool,
+    /// Why documents did not come.
+    pub failures: broadcast::Sender<String>,
+    /// The host lets a frame go somewhere, and we have not seen it ask for that yet.
+    pub is_deciding: AtomicBool,
+    /// Who made the page ask for files.
+    chooser: Mutex<Option<oneshot::Sender<()>>>,
     /// What the inspector calls the main frame right now.
     root: Mutex<String>,
     reporter: Mutex<Reporter>,
@@ -182,6 +201,11 @@ impl Tab {
             state: watch::Sender::new(state),
             topics: Mutex::default(),
             nodes: Mutex::default(),
+            traffic: Mutex::default(),
+            intercepts: AtomicBool::default(),
+            failures: broadcast::Sender::new(8),
+            is_deciding: AtomicBool::default(),
+            chooser: Mutex::default(),
             root: Mutex::default(),
             reporter: Mutex::default(),
         });
@@ -197,7 +221,7 @@ impl Tab {
         )
         .await?;
         let _ = tab.inspector.set(Arc::clone(&inspector));
-        for method in ["Page.enable", "DOM.enable", "Network.enable"] {
+        for method in ["Page.enable", "DOM.enable", "Network.enable", "Console.enable"] {
             drop(inspector.keep(method, json!({}), |_| true));
         }
         tab.learn_frames(Some(&inspector.request::<Learnt>("Page.getResourceTree", json!({})).await?.frame_tree), None);
@@ -261,6 +285,95 @@ impl Tab {
         }
     }
 
+    /// Hears when the page asks for files, which the test then does not.
+    pub fn expect_chooser(&self) -> oneshot::Receiver<()> {
+        let (tell, asked) = oneshot::channel();
+        *self.chooser.lock().unwrap() = Some(tell);
+        asked
+    }
+
+    /// Takes in what the host tells of the page.
+    pub fn notice(&self, news: Say) {
+        match news {
+            Say::Closed { .. } => self.end(),
+            Say::Deciding { .. } => self.is_deciding.store(true, Ordering::Relaxed),
+            // Nobody may be waiting for a document.
+            Say::LoadFailed { why, .. } => drop(self.failures.send(why)),
+            Say::Called { message, .. } => self.notice_call(&message),
+            Say::WantsFiles { .. } => {
+                if let Some(asker) = self.chooser.lock().unwrap().take() {
+                    let _ = asker.send(());
+                }
+            }
+            Say::Dialog { kind, message, text, .. } => {
+                let kind = match kind {
+                    DialogKind::Alert => "alert",
+                    DialogKind::Confirm => "confirm",
+                    DialogKind::Prompt => "prompt",
+                    DialogKind::BeforeUnload => "beforeunload",
+                };
+                self.report("dialog", json!({ "data": { "type": kind, "message": message, "defaultPrompt": text } }));
+            }
+            Say::Download { download, url, name, .. } => {
+                self.report("download", json!({ "data": { "id": download.to_string(), "url": url, "name": name } }));
+            }
+            Say::DownloadOver { download, is_whole, .. } => {
+                self.report("download_over", json!({ "id": download.to_string(), "completed": is_whole }));
+            }
+            _ => {}
+        }
+    }
+
+    /// What a page wrote into its console, and errors that no script caught.
+    fn notice_entry(&self, entry: &Value) {
+        let text = entry["text"].as_str().unwrap_or_default();
+        let level = entry["level"].as_str().unwrap_or_default();
+        let trace = &entry["stackTrace"];
+        let frames = if trace.is_array() { trace } else { &trace["callFrames"] };
+        match entry["source"].as_str() {
+            Some("javascript") if level == "error" => {
+                self.report("page_error", text.into());
+                if self.wants(Topic::Console) {
+                    let lines = frames.as_array().into_iter().flatten().map(describe_call).collect::<String>();
+                    let details = json!({ "text": "Uncaught", "exception": { "description": format!("{text}{lines}") } });
+                    self.report("exception", json!({ "data": { "exceptionDetails": details, "frame": null } }));
+                }
+            }
+            Some("console-api") => {
+                if level == "error" {
+                    self.report("page_error", text.into());
+                }
+                if self.wants(Topic::Console) {
+                    let kind = entry["type"].as_str().filter(|kind| *kind != "log").unwrap_or(level);
+                    let text = [json!({ "type": "string", "value": text })];
+                    let args = entry["parameters"].as_array().map_or(&text[..], Vec::as_slice);
+                    let data = json!({ "type": kind, "args": args, "stackTrace": { "callFrames": frames }, "frame": null });
+                    self.report("console", json!({ "data": data }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What a script of ours in the page tells.
+    fn notice_call(&self, message: &str) {
+        #[derive(Deserialize)]
+        struct Told {
+            frame: String,
+            url: Option<String>,
+            call: Option<String>,
+        }
+        let Ok(Told { frame, url, call }) = serde_json::from_str(message) else { return };
+        if let Some(url) = url {
+            self.move_within(&frame, &url);
+        }
+        if let Some(call) = call {
+            let frame = self.ours(&frame);
+            let data = json!({ "context": frame, "frame": Self::frame_id(&frame), "payload": call });
+            self.report("call", json!({ "data": data }));
+        }
+    }
+
     fn hear(self: &Arc<Self>, heard: Heard<'_>) {
         match heard {
             Heard::Closed => self.end(),
@@ -272,10 +385,16 @@ impl Tab {
                     true
                 });
             }
-            Heard::Event { target, method, params } => {
+            Heard::Event { target, is_early, method, params } => {
                 let Ok(params) = serde_json::from_str::<Value>(params.get()) else { return };
                 if method == "Runtime.executionContextCreated" {
                     return self.meet_world(target, &params["context"]);
+                }
+                if method.starts_with("Network.") {
+                    return self.notice_request(target, is_early, method, &params);
+                }
+                if method == "Console.messageAdded" {
+                    return self.notice_entry(&params["message"]);
                 }
                 self.change(|state, news| self.apply(state, method, &params, news).is_some());
             }
@@ -370,7 +489,9 @@ impl Tab {
         // Ours know which frame they are in, as nobody else says what an `<iframe>` shows.
         let expression = match world {
             World::Page => "globalThis".to_owned(),
-            World::Injected => format!("globalThis.__everytest_frame = {}; globalThis", json!(frame)),
+            World::Injected => {
+                format!("globalThis.__everytest_frame = {}; globalThis.__everytest_met?.(); globalThis", json!(frame))
+            }
         };
         let asked = inspector.send_to(target, "Runtime.evaluate", json!({ "expression": expression, "contextId": id }));
         let (tab, frame) = (Arc::clone(self), frame.to_owned());
@@ -424,6 +545,16 @@ impl Tab {
 #[serde(rename_all = "camelCase")]
 struct Learnt {
     frame_tree: Tree,
+}
+
+/// A line of a stack, as pages elsewhere show it.
+fn describe_call(call: &Value) -> String {
+    let number = |name: &str| call[name].as_u64().unwrap_or_default();
+    let place = format!("{}:{}:{}", call["url"].as_str().unwrap_or_default(), number("lineNumber"), number("columnNumber"));
+    match call["functionName"].as_str().filter(|name| !name.is_empty()) {
+        Some(name) => format!("\n    at {name} ({place})"),
+        None => format!("\n    at {place}"),
+    }
 }
 
 fn gone(id: String) -> (&'static str, Value) {

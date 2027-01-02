@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 use tokio::{sync::mpsc, time::timeout};
 
 use super::{
-    World,
+    World, bridge,
     browser::{Page, params},
     builtins,
     handles::JsHandle,
@@ -149,7 +149,11 @@ impl Listeners {
                 match purpose {
                     Purpose::Tell { function, this, blame, .. } => {
                         let this = this.and_then(|this| this.upgrade()).map(Value::Host);
-                        blame.take(call_on_and_wait(&world, &function, this, vec![value]).await.map(drop));
+                        let told = async {
+                            bridge::sync(&world).await?;
+                            call_on_and_wait(&world, &function, this, vec![value]).await
+                        };
+                        blame.take(told.await.map(drop));
                     }
                     Purpose::Await { accepts, found } => {
                         let answer = match accepts(world, value.clone()).await {

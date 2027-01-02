@@ -1,6 +1,7 @@
 //! Presses in the window, with a stand-in for the engine that tells what it is told to.
 
 use std::{
+    cell::RefCell,
     env, fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
@@ -9,13 +10,13 @@ use std::{
     process,
     sync::atomic::{AtomicU32, Ordering},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 mod looks;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, LOCK, PICTURES, RUNS, SOURCES};
+use jiff::ZonedDateTime;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use serde_json::{Value, json};
 
@@ -27,6 +28,7 @@ use crate::{
     state::{Goal, Panel, State},
     team::Place,
     view::view,
+    words,
 };
 
 const TEST: &str = "\
@@ -208,9 +210,14 @@ fn says_why_the_tests_did_not_run() {
     fs::remove_dir_all(root).unwrap();
 }
 
+thread_local! {
+    /// The time it is for a test, where that must not depend on when it runs.
+    pub static NOW: RefCell<Option<ZonedDateTime>> = const { RefCell::new(None) };
+}
+
 /// Keeps a run in the folder as EveryTest does, `ago` hours before now.
 fn keep(root: &Path, ago: u64, events: &str, more: &Value) -> PathBuf {
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 - ago * 3_600_000;
+    let started = words::now().timestamp().as_millisecond() as u64 - ago * 3_600_000;
     let folder = root.join(RUNS).join(format!("{started:013}-{ago}"));
     fs::create_dir_all(folder.join(PICTURES)).unwrap();
     fs::create_dir_all(folder.join(SOURCES)).unwrap();
@@ -683,7 +690,7 @@ fn team(answers: Vec<(&'static str, Value)>) -> Place {
 }
 
 fn team_run(id: &str, number: u32, ago: u64, more: &Value) -> Value {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let now = words::now().timestamp().as_millisecond() as u64;
     let mut run = json!({ "id": id, "number": number, "project": "shop", "branch": "main", "by": { "name": "Ada", "kind": "person" },
         "started": now - ago * 1000, "duration": 6100.0, "state": "passed", "tests": 2, "done": 2, "failed": 0 });
     for (name, value) in more.as_object().unwrap() {

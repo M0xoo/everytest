@@ -411,6 +411,15 @@ pub fn uncoloured(text: &str) -> String {
     parts.fold(first, |said, part| said + part.trim_start_matches(|sign| matches!(sign, '0'..='?')).get(1..).unwrap_or_default())
 }
 
+/// The time it is. A test can set it.
+pub fn now() -> ZonedDateTime {
+    #[cfg(all(test, unix))]
+    if let Some(now) = crate::tests::NOW.with_borrow(Clone::clone) {
+        return now;
+    }
+    ZonedDateTime::now()
+}
+
 /// The day of `at`, seen from `today`.
 pub fn day(at: &ZonedDateTime, today: Date) -> String {
     let day = at.date();

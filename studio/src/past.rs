@@ -105,7 +105,7 @@ impl Past {
 
     /// When something happened, `at` milliseconds after the run began.
     pub fn since(&self, at: f64) -> Option<Instant> {
-        let ago = Timestamp::now().as_millisecond() - self.at.timestamp().as_millisecond();
+        let ago = words::now().timestamp().as_millisecond() - self.at.timestamp().as_millisecond();
         Instant::now().checked_sub(Duration::from_secs_f64((ago as f64 - at).max(0.0) / 1000.0))
     }
 

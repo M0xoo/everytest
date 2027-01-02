@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    fs,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -714,6 +715,8 @@ impl Context {
         self.main.take();
         self.downloads.take().iter().for_each(|download| download.forget());
         let closed = world.line.request(world, PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
+        // It stays while other contexts have files in it.
+        let _ = fs::remove_dir(windows::downloads_of(world));
         if self.is_whole {
             self.browser.lose(world);
         }

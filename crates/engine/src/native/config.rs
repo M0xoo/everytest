@@ -5,10 +5,13 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
+use everytest_language::Name;
+use indexmap::IndexMap;
+use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -92,6 +95,8 @@ pub struct Project {
     pub ignores_snapshots: bool,
     /// The options its tests run with.
     pub options: Value,
+    /// As tests see it, all of them the same.
+    described: OnceCell<Value>,
 }
 
 /// Regular expressions, and globs turned into them.
@@ -185,6 +190,9 @@ pub fn replaced(config: &Value, overrides: &Json) -> Flow<Value> {
     let replace = |below: &Value| {
         let mut fields = merged(below, &overrides);
         fields.insert("use".into(), Value::object(merged(&below.field("use"), &overrides.field("use"))));
+        if let plugins @ Value::Object(_) = overrides.field("plugins") {
+            fields.insert("plugins".into(), Value::object(merged(&below.field("plugins"), &plugins)));
+        }
         fields
     };
     let mut fields = replace(config);
@@ -293,6 +301,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             output_dir: path(either("outputDir"), "test-results"),
             metadata: first_of([either("metadata"), Value::object(Fields::default())]),
             options: Value::object(options),
+            described: OnceCell::new(),
         }))
     });
     let web_servers = servers.iter().map(|server| {
@@ -390,8 +399,58 @@ impl Config {
 
 /// `devices`: what to set for a page to look as it does on each of them.
 pub fn devices() -> Value {
-    serde_json::from_str(include_str!("../../../../compat/playwright/devices.json"))
-        .map_or(Value::Undefined, |known: serde_json::Value| Value::from_json(&known))
+    /// Read once for all workers.
+    static KNOWN: LazyLock<Vec<(Name, Device)>> = LazyLock::new(|| {
+        let known: IndexMap<&str, Device> = serde_json::from_str(DEVICES).expect("a list of devices");
+        known.into_iter().map(|(name, device)| (name.into(), device)).collect()
+    });
+    let names = ["userAgent", "viewport", "deviceScaleFactor", "isMobile", "hasTouch", "defaultBrowserType", "screen"];
+    let names = names.map(Name::from);
+    let sides = ["width", "height"].map(Name::from);
+    let size = |size: &Size| Value::object(sides.iter().cloned().zip([size.width.into(), size.height.into()]).collect());
+    let device = |device: &Device| {
+        let fields = [
+            Value::Text(Arc::clone(&device.user_agent.0)),
+            size(&device.viewport),
+            device.device_scale_factor.into(),
+            Value::Bool(device.is_mobile),
+            Value::Bool(device.has_touch),
+            Value::Text(Arc::clone(&device.default_browser_type.0)),
+        ];
+        Value::object(names.iter().cloned().zip(fields.into_iter().chain(device.screen.as_ref().map(size))).collect())
+    };
+    Value::object(KNOWN.iter().map(|(name, known)| (Arc::clone(name), device(known))).collect())
+}
+
+const DEVICES: &str = include_str!("../../../../compat/playwright/devices.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Device {
+    user_agent: Text,
+    viewport: Size,
+    device_scale_factor: f64,
+    is_mobile: bool,
+    has_touch: bool,
+    default_browser_type: Text,
+    screen: Option<Size>,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "&str")]
+struct Text(Name);
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Self(text.into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Size {
+    width: f64,
+    height: f64,
 }
 
 impl Config {
@@ -429,7 +488,7 @@ impl Config {
         let workers = crate::processors().div_ceil(2);
         let fields: [(&str, Value); 8] = [
             ("rootDir", self.test_root().display().to_string().into()),
-            ("projects", Value::list(self.projects.iter().map(|project| describe(project)))),
+            ("projects", Value::list(self.projects.iter().map(|project| project.describe()))),
             ("workers", self.workers.as_ref().and_then(|count| count.parse().ok()).unwrap_or(workers as f64).into()),
             ("forbidOnly", self.forbid_only.into()),
             ("maxFailures", (self.max_failures as f64).into()),
@@ -441,25 +500,37 @@ impl Config {
     }
 }
 
-/// The project as tests see it.
-pub fn describe(project: &Project) -> Value {
-    let fields: [(&str, Value); 9] = [
-        ("repeatEach", f64::from(project.rounds).into()),
-        ("name", project.name.as_str().into()),
-        ("testDir", project.test_dir.display().to_string().into()),
-        ("outputDir", project.output_dir.display().to_string().into()),
-        ("snapshotDir", project.snapshot_dir.display().to_string().into()),
-        ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),
-        ("retries", f64::from(project.retries).into()),
-        ("metadata", project.metadata.clone()),
-        ("use", project.options.clone()),
-    ];
-    Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+impl Project {
+    /// As tests see it.
+    pub fn describe(&self) -> Value {
+        self.described.get_or_init(|| self.to_value()).clone()
+    }
+
+    fn to_value(&self) -> Value {
+        let fields: [(&str, Value); 9] = [
+            ("repeatEach", f64::from(self.rounds).into()),
+            ("name", self.name.as_str().into()),
+            ("testDir", self.test_dir.display().to_string().into()),
+            ("outputDir", self.output_dir.display().to_string().into()),
+            ("snapshotDir", self.snapshot_dir.display().to_string().into()),
+            ("timeout", (self.timeout.as_secs_f64() * 1000.0).into()),
+            ("retries", f64::from(self.retries).into()),
+            ("metadata", self.metadata.clone()),
+            ("use", self.options.clone()),
+        ];
+        Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_every_device_as_it_is_in_the_file() {
+        let known: Json = serde_json::from_str(DEVICES).unwrap();
+        assert_eq!(devices().to_json().unwrap().to_string(), known.to_string());
+    }
 
     #[test]
     fn finds_files_by_patterns() {

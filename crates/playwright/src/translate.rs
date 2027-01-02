@@ -30,7 +30,10 @@ impl<'s> Lines<'s> {
         if let Some(origin) = self.origins.get(line - 1) {
             return *origin;
         }
-        let column = self.source.get(self.starts[line - 1]..offset).map_or(0, |before| before.encode_utf16().count());
+        let column = self
+            .source
+            .get(self.starts[line - 1]..offset)
+            .map_or(0, |before| if before.is_ascii() { before.len() } else { before.encode_utf16().count() });
         Position { line: number(line), column: number(column + 1) }
     }
 }
@@ -226,7 +229,7 @@ impl Translator<'_> {
     // --- statements ---
 
     fn block(&mut self, body: &[ast::Statement], imports: &mut Vec<Import>, exports: &mut Vec<Export>) -> Block {
-        let mut block = Block::new();
+        let mut block = Block::with_capacity(body.len());
         for statement in body {
             self.module_statement(statement, imports, exports, &mut block);
         }
@@ -234,7 +237,7 @@ impl Translator<'_> {
     }
 
     fn inner_block(&mut self, body: &[ast::Statement]) -> Block {
-        let mut block = Block::new();
+        let mut block = Block::with_capacity(body.len());
         for (index, statement) in body.iter().enumerate() {
             self.statement(statement, &mut block);
             if let ast::Statement::VariableDeclaration(declaration) = statement
@@ -1216,7 +1219,7 @@ impl Translator<'_> {
     }
 
     fn object(&mut self, object: &ast::ObjectExpression) -> ExprKind {
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(object.properties.len());
         let mut accessors = Vec::new();
         for property in &object.properties {
             entries.push(match property {

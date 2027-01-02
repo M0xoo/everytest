@@ -30,6 +30,13 @@ pub fn time_of(value: &Value) -> Option<f64> {
     value.as_host::<Date>().map(|date| date.0.get())
 }
 
+/// Has a date stand for another time.
+pub fn set_time(value: &Value, milliseconds: f64) {
+    if let Some(date) = value.as_host::<Date>() {
+        date.0.set(clipped(milliseconds));
+    }
+}
+
 /// `new Date(…)`.
 pub fn construct(arguments: &[Value]) -> Value {
     match arguments {

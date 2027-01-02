@@ -35,12 +35,13 @@ function between(ratios) {
 const found = [];
 let hasFailed = false;
 for (const name of options.suites.split(',')) {
-  const { suite, tools, copies, run, end } = await prepare(name, (all) => {
+  const { suite, tools, copies, run, standApart, end } = await prepare(name, (all) => {
     const us = all.find((tool) => tool.name === 'EveryTest');
     return builds.map((binary) => ({ ...us, binary }));
   });
   for (const { mode, ...how } of CASES) {
     const seconds = [[], []];
+    if (how.atOnce === 1) standApart();
     for (let round = 0; round <= rounds; round++) {
       for (const which of round % 2 ? [0, 1] : [1, 0]) {
         const result = await run(tools[which], { ...how, pause: 300 });

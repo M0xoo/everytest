@@ -16,6 +16,8 @@ export default {
   copies: 25,
   repaired: REPAIRED,
   servers: ['server.mjs'],
+  /** It has about as much to do as the tools, so it matters where it runs. */
+  isServerBusy: true,
   /** Every request that the server got, and its answer. */
   effect: (lines) => lines('log'),
   async ready() {

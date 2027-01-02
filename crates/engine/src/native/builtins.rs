@@ -621,16 +621,25 @@ fn split_by(text: &str, regex: &Regex) -> Flow<Vec<Value>> {
 
 /// Which text comes first where people read English, for what every keyboard has.
 fn in_order(a: &str, b: &str) -> Option<Ordering> {
+    a.chars().chain(b.chars()).all(|character| rank(character).is_some()).then(|| by_name(a, b))
+}
+
+/// The same for any text. What not every keyboard has comes last.
+pub fn by_name(a: &str, b: &str) -> Ordering {
+    let ranks =
+        |text: &str| text.chars().map(|character| rank(character).unwrap_or(1000 + u32::from(character))).collect::<Vec<_>>();
+    // Small letters come first.
+    let case = |text: &str| text.chars().map(|character| character.is_ascii_uppercase()).collect::<Vec<_>>();
+    ranks(a).cmp(&ranks(b)).then_with(|| case(a).cmp(&case(b)))
+}
+
+fn rank(character: char) -> Option<u32> {
     const SIGNS: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789";
-    let rank = |character: char| match character {
+    match character {
         ' ' => Some(0),
         'a'..='z' | 'A'..='Z' => Some(100 + u32::from(character.to_ascii_lowercase())),
         _ => SIGNS.find(character).and_then(|at| u32::try_from(at + 1).ok()),
-    };
-    let ranks = |text: &str| text.chars().map(rank).collect::<Option<Vec<_>>>();
-    // Small letters come first.
-    let case = |text: &str| text.chars().map(|character| character.is_ascii_uppercase()).collect::<Vec<_>>();
-    Some(ranks(a)?.cmp(&ranks(b)?).then_with(|| case(a).cmp(&case(b))))
+    }
 }
 
 /// A number with commas, as English writes it.
@@ -1483,6 +1492,28 @@ impl Drop for Walk {
 }
 
 impl Collection {
+    /// An empty one.
+    pub fn value(is_map: bool) -> Value {
+        Value::Host(Rc::new(Self { is_map, ..Self::map(Vec::new()) }))
+    }
+
+    /// The name of its class, unless it is a weak one.
+    pub fn named(&self) -> Option<&'static str> {
+        (!self.is_weak).then_some(if self.is_map { "map" } else { "set" })
+    }
+
+    /// Its items one after the other, with each key before its value.
+    pub fn parts(&self) -> Vec<Value> {
+        let entries = self.entries.borrow();
+        entries.iter().flatten().flat_map(|(key, value)| [Some(key), self.is_map.then_some(value)]).flatten().cloned().collect()
+    }
+
+    /// Has it hold what `parts` answered for another one.
+    pub fn set_parts(&self, parts: &[Value]) {
+        let entry = |part: &[Value]| Some((part[0].clone(), part[part.len() - 1].clone()));
+        *self.entries.borrow_mut() = parts.chunks(if self.is_map { 2 } else { 1 }).map(entry).collect();
+    }
+
     fn tidy(&self) {
         if self.walks.get() == 0 {
             self.entries.borrow_mut().retain(Option::is_some);

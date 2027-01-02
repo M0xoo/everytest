@@ -191,6 +191,11 @@ fn every_word_fits_in_an_earlier_run() {
         all.extend(everywhere(&mut window, "output"));
         window.update(|state, _| (state.panel, state.lists_runs) = (Panel::Steps, true));
         all.extend(everywhere(&mut window, "the list of runs"));
+        window.update(|state, _| {
+            state.lists_runs = false;
+            state.opened.as_mut().unwrap().past.at = "2020-09-23T05:31[UTC]".parse().unwrap();
+        });
+        all.extend(everywhere(&mut window, "a run of long ago"));
     }
     assert!(all.is_empty(), "{}", all.join("\n"));
 }

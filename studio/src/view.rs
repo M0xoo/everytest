@@ -474,14 +474,17 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
     if let Some(test) = test {
         let file = test.listed.file.clone();
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let least = (name.chars().count() as f32 * 7.0).min(120.0);
+        // The name of the file, the line after it, and the gaps.
         place = place
+            .min_w(least + 22.0)
             .child(
                 press("open-file", format!("Open {name} in your editor"), move |_, tx| {
                     let _ = tx.open_path(&file);
                 })
                 .help(format!("Open {name} in your editor"))
                 .shrink()
-                .min_w((name.chars().count() as f32 * 7.0).min(120.0))
+                .min_w(least)
                 .radius(4.0)
                 .hover_fill(paint.up)
                 .child(label(name, BODY, paint.soft).a11y_hidden()),
@@ -496,7 +499,10 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
         let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
         let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
         if let Some(branch) = &past.branch {
-            inside = inside.child(label("on", BODY, paint.faint)).child(label(&**branch, BODY, paint.soft).max_w(200.0));
+            // Where there is little room, the branch gets shorter before the day does.
+            inside = inside
+                .child(label("on", BODY, paint.faint).shrink_by(0.0))
+                .child(label(&**branch, BODY, paint.soft).max_w(200.0).shrink_by(1000.0));
         }
         return bar
             .child(inside)
@@ -504,7 +510,7 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
                 press("now", back, |state, _| state.leave_run())
                     .h(26.0)
                     .px(10.0)
-                    .shrink()
+                    .shrink_by(0.0)
                     .center()
                     .radius(6.0)
                     .hover_fill(paint.up)
@@ -512,7 +518,7 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, (lights, right): (f
             )
             .child(el().w(6.0).shrink())
             .child(if state.can_run_again() {
-                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected())
+                button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected()).shrink_by(0.0)
             } else if *is_of_team {
                 el()
             } else {

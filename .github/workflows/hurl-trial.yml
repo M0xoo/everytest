@@ -1,36 +1,49 @@
-name: Requests that are cut, with Node and Rust
+name: The board's rule by pairs
 on:
   push:
     branches: [all-trial]
 permissions:
   contents: read
 jobs:
-  compare:
-    strategy:
-      fail-fast: false
-      matrix:
-        program: [cut-in-node, land-together-19]
+  site:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.program }}
+          ref: paired-rule
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
         working-directory: compat/playwright/conformance
-      - run: cargo build --release --locked
-      # the tests are those of the mend, whichever program runs them
-      - run: git fetch -q --depth=1 origin cut-in-node && git checkout -q FETCH_HEAD -- compat/playwright/conformance
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: site
+      - run: cargo build --release --locked && node selftest/run.mjs --judge
+      - run: node selftest/run.mjs site
       - run: |
-          for runtime in rust node; do
-            echo "== $runtime"; if [ $runtime = node ]; then export EVERYTEST_RUNTIME=node; else unset EVERYTEST_RUNTIME; fi
-            xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest" || bad=yes
-          done
-          for script in watch mask cases; do echo "== $script, node"; EVERYTEST_RUNTIME=node node $script.mjs "$GITHUB_WORKSPACE/target/release/everytest" || bad=yes; done
-          test -z "$bad"
-        working-directory: compat/playwright/conformance
+          node site/build.mjs; grep -o 'With 20 rounds or more[^<]*' site/dist/compare/index.html
+          grep -o '<p class="verdict[^<]*' site/dist/compare/index.html | sort | uniq -c
+        shell: bash
+        env:
+          SITE_SHOW: compare
+  path:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: paired-rule
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: cargo build --release --locked -p everytest
+      - run: |
+          node bench/measure.mjs api target/release/everytest --rounds 20 --tools hurl --out results > /dev/null
+          node bench/board.mjs show results/api.json
+          node bench/board.mjs add results/api.json > /dev/null; git diff --stat; git diff bench/board.json | grep seconds | head -2 | cut -c1-200
+          node bench/gate.mjs target/release/everytest target/release/everytest --suites api
         shell: bash

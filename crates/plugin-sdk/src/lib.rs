@@ -5,11 +5,13 @@
 
 mod pattern;
 pub mod phases;
+pub mod program;
 
 use std::{
     collections::HashMap,
-    future::Future,
+    future::{Future, poll_fn},
     io, mem,
+    pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -173,10 +175,13 @@ async fn listen<P: Plugin>(server: &Arc<Server<P>>, mut reader: impl AsyncBufRea
         while calls.try_join_next().is_some() {}
         let server = Arc::clone(server);
         // The latest forecast is the one that counts, so each waits for the one before.
+        let is_call = request.method == Method::Call;
         let turn = (request.method == Method::Prepare).then(|| {
             let (done, next) = oneshot::channel();
             (mem::replace(&mut last_forecast, next), done)
         });
+        // What is asked for first also begins first, as the next may depend on it.
+        let (begun, has_begun) = oneshot::channel::<()>();
         calls.spawn(async move {
             let _done;
             if let Some((earlier, done)) = turn {
@@ -185,13 +190,23 @@ async fn listen<P: Plugin>(server: &Arc<Server<P>>, mut reader: impl AsyncBufRea
             }
             let id = request.id;
             let _guard = Panic { id, out: server.out.clone() };
-            let (outcome, phases) = phases::of(request.method.phase(), server.handle(request)).await;
+            let mut work = pin!(phases::of(request.method.phase(), server.handle(request)));
+            let mut begun = Some(begun);
+            let (outcome, phases) = poll_fn(|context| {
+                let outcome = work.as_mut().poll(context);
+                begun.take();
+                outcome
+            })
+            .await;
             let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),
                 Err(error) => (None, Some(error)),
             };
             let _ = server.out.send(Message { id: Some(id), result, error, phases, ..Message::default() });
         });
+        if is_call {
+            let _ = has_begun.await;
+        }
     }
     Ok(calls)
 }
@@ -322,6 +337,50 @@ mod tests {
         let server = Arc::new(server);
         listen(&server, &asked[..]).await.unwrap().join_all().await;
         assert_eq!(*server.plugin.known.lock().unwrap(), [1, 29, 3]);
+    }
+
+    /// Writes down what it is asked for.
+    #[derive(Default)]
+    struct Noting {
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Plugin for Noting {
+        type Session = ();
+
+        fn name(&self) -> &str {
+            "noting"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn actions(&self) -> Vec<Action> {
+            Vec::new()
+        }
+        async fn open(&self, _: Option<&RawValue>, _: Events) -> Result<()> {
+            Ok(())
+        }
+        async fn call(&self, (): &(), action: &str, _: Option<&RawValue>) -> Result<Json> {
+            self.asked.lock().unwrap().push(action.to_owned());
+            to_json(&())
+        }
+        async fn close(&self, (): &()) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn calls_begin_in_the_order_they_were_made() {
+        let expected: Vec<String> = (0..2000).map(|number| number.to_string()).collect();
+        let mut asked = Vec::new();
+        for (id, action) in expected.iter().enumerate() {
+            write_frame(&mut asked, &json!({ "id": id, "method": "call", "session": 1, "action": action })).await.unwrap();
+        }
+        let (out, _outgoing) = mpsc::unbounded_channel();
+        let sessions = Mutex::new(HashMap::from([(1, Arc::new(()))]));
+        let server = Arc::new(Server { plugin: Noting::default(), sessions, next_session: AtomicU64::new(2), out });
+        listen(&server, &asked[..]).await.unwrap().join_all().await;
+        assert_eq!(*server.plugin.asked.lock().unwrap(), expected);
     }
 
     #[tokio::test]

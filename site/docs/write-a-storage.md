@@ -92,7 +92,7 @@ These are for files, such as the pictures of a run, and only for a plugin with `
 { "id": 6, "method": "call", "session": 1, "action": "keep", "params": { "name": "acme/shop/7/1.png", "bytes": "iVBORw0KGgo=", "expires": 1798550000 } }
 ```
 
-`fetch` has the `name` and answers the bytes in base64, or `null` if there is no such file or it expired. `drop` has a `prefix` and removes all files whose names begin with it, for good. Answer `null` to that too. Without `expires`, or if it is `null`, a file stays until it is dropped. One that expired has to be out of reach at once, and may leave the disk later. Several servers can use the same place, each with a program of yours: what one keeps must not get lost while another drops something else. The names look like paths and come from outside: do not use them as paths without making sure that they stay in your folder.
+`fetch` has the `name` and answers the bytes in base64, or `null` if there is no such file or it expired. `drop` has a `prefix` and removes all files whose names begin with it. If `for_good` is `true`, not even an old version of them may be left, such as a bucket can keep. Answer `null` to that too. Without `expires`, or if it is `null`, a file stays until it is dropped. One that expired has to be out of reach at once, and may leave the disk later. Several servers can use the same place, each with a program of yours: what one keeps must not get lost while another drops something else. The names look like paths and come from outside: do not use them as paths without making sure that they stay in your folder.
 
 ### copy, restore and room
 

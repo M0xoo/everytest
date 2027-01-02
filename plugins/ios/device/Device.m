@@ -1,5 +1,6 @@
 // Runs in the simulator and tells what is on its screen. It talks to the system's own automation service through Apple's
-// XCUIAutomation, which comes with Xcode and is loaded from there; no test bundle and no xcodebuild are needed.
+// XCUIAutomation, which comes with Xcode and is loaded from there; no test bundle and no xcodebuild are needed. For a real
+// iPhone, Runner.m makes them.
 //
 // Reads requests from stdin and writes answers to stdout, one JSON object per line.
 
@@ -272,6 +273,25 @@ static void say(FILE *out, NSDictionary *answer) {
     fflush(out);
 }
 
+/// Answers one request a line until there are no more.
+static void serve(Device *device, FILE *in, FILE *out) {
+    say(out, @{ @"ok" : @"ready" });
+    char *line = NULL;
+    size_t size = 0;
+    for (ssize_t length; (length = getline(&line, &size, in)) > 0;) {
+        @autoreleasepool {
+            NSData *data = [NSData dataWithBytes:line length:length];
+            @try {
+                say(out, @{ @"ok" : [device answer:[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]] });
+            } @catch (NSException *exception) {
+                say(out, @{ @"error" : exception.reason ?: exception.name });
+            }
+        }
+    }
+    free(line);
+}
+
+#ifndef RUNNER
 int main(int count, char **arguments) {
     @autoreleasepool {
         // Whatever else is printed in here is not an answer.
@@ -285,19 +305,8 @@ int main(int count, char **arguments) {
             say(out, @{ @"error" : exception.reason });
             return 1;
         }
-        say(out, @{ @"ok" : @"ready" });
-        char *line = NULL;
-        size_t size = 0;
-        for (ssize_t length; (length = getline(&line, &size, stdin)) > 0;) {
-            @autoreleasepool {
-                NSData *data = [NSData dataWithBytes:line length:length];
-                @try {
-                    say(out, @{ @"ok" : [device answer:[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]] });
-                } @catch (NSException *exception) {
-                    say(out, @{ @"error" : exception.reason ?: exception.name });
-                }
-            }
-        }
+        serve(device, stdin, out);
     }
     return 0;
 }
+#endif

@@ -181,20 +181,21 @@ jobs:
         shell: bash
         working-directory: compat/playwright/conformance
       - run: cargo clippy --locked --all-targets -p everytest-terminal -- -D warnings
-      - run: cargo test --locked -p everytest-terminal
+      - run: cargo test --locked -p everytest-terminal -p everytest-folder
         if: ${{ !cancelled() }}
       - id: build
-        run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-acp -p everytest-chromium -p everytest-database -p everytest-html -p everytest-android -p everytest-desktop -p everytest-kafka -p everytest-mail -p everytest-mongodb -p everytest-rabbitmq -p everytest-redis -p everytest-s3
+        run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-acp -p everytest-folder -p everytest-chromium -p everytest-database -p everytest-html -p everytest-android -p everytest-desktop -p everytest-kafka -p everytest-mail -p everytest-mongodb -p everytest-rabbitmq -p everytest-redis -p everytest-s3 -p everytest-storage -p everytest-oauth -p everytest-oidc
         if: ${{ !cancelled() }}
       # the build in selftest/runner is older than terminals and pages on Windows, so a copy of this one judges
       - name: Self-tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 12
+        timeout-minutes: 14
         shell: bash
         run: |
           export PATH="$PATH:/c/Program Files/Git/usr/bin"
           mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
           EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs core
+          EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs server -- runs.spec.ts --project server --grep 'seen while it goes on'
   # Cypress projects: every test ends, says and sees the same in Cypress itself
   cypress:
     if: ${{ !github.event.pull_request.draft }}

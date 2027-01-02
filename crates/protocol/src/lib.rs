@@ -12,6 +12,8 @@ pub mod files;
 pub mod format;
 pub mod machines;
 pub mod mask;
+pub mod news;
+pub mod program;
 pub mod report;
 pub mod secrets;
 pub mod sign_in;

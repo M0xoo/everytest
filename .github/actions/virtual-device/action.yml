@@ -1,0 +1,23 @@
+name: Virtual device
+description: Starts an Android emulator on port 5554, which adb also reaches over the network at localhost:5555
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        IMAGE: system-images;android-34;default;x86_64
+      run: |
+        sudo chmod 666 /dev/kvm
+        # the emulator wants 7 GB for it, and the runner has 6 left
+        sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
+        export ANDROID_AVD_HOME="$HOME/.android/avd"
+        mkdir -p "$ANDROID_AVD_HOME"
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+        echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
+        # the processor draws the screen: the same layout, in a quarter of the pixels
+        sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
+        nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
+        adb="$ANDROID_HOME/platform-tools/adb"
+        timeout 300 "$adb" wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done; am wait-for-broadcast-idle' || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+        "$adb" connect localhost:5555
+        timeout 60 "$adb" -s localhost:5555 wait-for-device

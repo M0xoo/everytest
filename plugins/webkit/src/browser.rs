@@ -58,9 +58,12 @@ const LISTEN: &str = "{
     navigation.addEventListener('currententrychange', () => tell({ url: location.href }));
 }";
 
+/// WebKit has no word for having nothing to do.
+const IDLE: &str = "globalThis.requestIdleCallback ??= (ring) => requestAnimationFrame(() => setTimeout(ring));";
+
 /// What every document runs in our world before its own scripts.
 pub fn early() -> String {
-    format!("{INJECTED}\n{LISTEN}")
+    format!("{IDLE}\n{INJECTED}\n{LISTEN}")
 }
 
 /// Who hears of what.

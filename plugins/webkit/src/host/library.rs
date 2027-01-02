@@ -101,6 +101,9 @@ library! {
     fn webkit_web_view_get_type() -> c_ulong;
     fn webkit_web_view_get_settings(Object) -> Object;
     fn webkit_settings_set_enable_developer_extras(Object, c_int);
+    fn webkit_settings_set_enable_page_cache(Object, c_int);
+    fn gtk_widget_get_allocated_width(Object) -> c_int;
+    fn gtk_widget_get_allocated_height(Object) -> c_int;
     fn webkit_web_view_get_back_forward_list(Object) -> Object;
     fn webkit_web_view_go_to_back_forward_list_item(Object, Object);
     fn webkit_back_forward_list_get_nth_item(Object, c_int) -> Object;

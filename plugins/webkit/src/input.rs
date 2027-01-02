@@ -42,8 +42,6 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 const FONTS_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
-/// How many pixels a page scrolls with one turn of the wheel.
-const NOTCH: f64 = 40.0;
 /// How far input that the test did not wait for is ahead of what comes after it.
 const HEAD_START: Duration = Duration::from_millis(100);
 
@@ -109,10 +107,7 @@ impl Page {
                     }
                     Ask::Key { page, is_down, value: value_of(&key), code: place_of(&key.code), state }
                 }
-                // GTK counts in turns of the wheel.
-                Step::Wheel(delta_x, delta_y) => {
-                    Ask::Wheel { page, x, y, delta_x: delta_x / NOTCH, delta_y: delta_y / NOTCH, state }
-                }
+                Step::Wheel(delta_x, delta_y) => Ask::Wheel { page, x, y, delta_x, delta_y, state },
                 Step::Rest(time) => {
                     sleep(time).await;
                     continue;

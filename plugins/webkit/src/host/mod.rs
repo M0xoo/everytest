@@ -473,11 +473,16 @@ impl Host {
                         }
                     });
                 }
-                Ask::Wheel { page, x, y, delta_x, delta_y, state } => self.send(self.view(page)?, events::WHEEL, |event| {
-                    let event = &mut *event.cast::<events::Wheel>();
-                    (event.x, event.y, event.x_root, event.y_root, event.state) = (x, y, x, y, state);
-                    (event.direction, event.delta_x, event.delta_y) = (events::SMOOTH, delta_x, delta_y);
-                }),
+                Ask::Wheel { page, x, y, delta_x, delta_y, state } => {
+                    let view = self.view(page)?;
+                    let across = turns(delta_x, (library.gtk_widget_get_allocated_width)(view));
+                    let down = turns(delta_y, (library.gtk_widget_get_allocated_height)(view));
+                    self.send(view, events::WHEEL, |event| {
+                        let event = &mut *event.cast::<events::Wheel>();
+                        (event.x, event.y, event.x_root, event.y_root, event.state) = (x, y, x, y, state);
+                        (event.direction, event.delta_x, event.delta_y) = (events::SMOOTH, across, down);
+                    });
+                }
                 Ask::Key { page, is_down, value, code, state } => {
                     let value = match value {
                         KeyValue::Character(character) => (library.gdk_unicode_to_keyval)(character.into()),
@@ -602,7 +607,10 @@ impl Host {
             let view =
                 (library.g_object_new)(kind, c"user-content-manager".as_ptr(), scripts, from.as_ptr(), source, null::<c_char>());
             (library.g_object_unref)(scripts);
-            (library.webkit_settings_set_enable_developer_extras)((library.webkit_web_view_get_settings)(view), 1);
+            let settings = (library.webkit_web_view_get_settings)(view);
+            (library.webkit_settings_set_enable_developer_extras)(settings, 1);
+            // The inspector does not tell when a document comes back from there.
+            (library.webkit_settings_set_enable_page_cache)(settings, 0);
             for (signal, does) in [
                 (c"create", create as Callback),
                 (c"close", closed as Callback),
@@ -886,6 +894,11 @@ unsafe extern "C" fn cookies_told(jar: Object, result: Object, host: Object) {
         (library.g_list_free)(list);
         say(&Say::Cookies { cookies });
     }
+}
+
+/// How many turns of the wheel move a view of this size so many pixels: WebKit goes further with one the larger it is.
+fn turns(pixels: f64, size: c_int) -> f64 {
+    pixels / f64::from(size.max(1)).powf(2.0 / 3.0).floor()
 }
 
 unsafe extern "C" fn download_started(_: Object, download: Object, host: Object) {

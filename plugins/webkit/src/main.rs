@@ -15,6 +15,7 @@ mod tab;
 
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
     path::PathBuf,
     process::ExitCode,
     sync::{
@@ -412,6 +413,10 @@ impl Plugin for WebKit {
             idle = begin(idle.browser, &around, Terms { accepts_insecure, downloads: downloads.clone() }).await?;
         }
         let Idle { browser, page, .. } = idle;
+        if let Some(downloads) = &downloads {
+            // WebKit gives a download up when its folder is not there.
+            fs::create_dir_all(downloads).map_err(PluginError::internal)?;
+        }
         browser.ask(&Ask::KeepDownloads { directory: downloads }).await?;
         page.apply(&settings).await?;
         page.ask(Ask::Focus { page: page.number, is_in: true }).await?;

@@ -29,6 +29,7 @@ for (const { command, url } of recipe.start ?? []) {
     await sleep(500);
   }
 }
+if (process.env.PROBE) run(`node ${join(import.meta.dirname, 'probe.mjs')} ${process.env.PROBE}`, folder);
 const report = resolve('report.json');
 const all = (suite, titles = []) => [
   ...(suite.specs ?? []).map((spec) => ({ spec, name: [...titles, spec.title].join(' > ') })),
@@ -53,7 +54,7 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
     const [command, ...before] = tools[tool];
     const args = [...before, ...(process.env.ONLY ?? '').split(' ').filter(Boolean), ...(recipe.projects ?? []).map((name) => `--project=${name}`), '--retries=0', `--reporter=json${tool === 'playwright' && round === Number(rounds) ? `,${join(import.meta.dirname, 'steps.cjs')}` : ''}`, ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
-    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report, STEPS_FILE: resolve('steps.jsonl') } });
+    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, killSignal: 'SIGINT', env: { ...testEnv, PLAYWRIGHT_JSON_OUTPUT_NAME: report, STEPS_FILE: resolve('steps.jsonl'), PROBE_TOOL: tool } });
     const took = (Date.now() - began) / 1000;
     if (tool === 'everytest' && round <= 1) for (const [, why] of (stdout + stderr).matchAll(/Node goes on with a test file[^\n]*\n((?: {4}[^\n]*\n)+)/g)) console.log(`NODE ${round} ${why.trim().replace(/\s+/g, ' ')}`);
     if (!existsSync(report)) {

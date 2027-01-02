@@ -261,7 +261,7 @@ async fn paths(place: &str) -> Result<Vec<(u64, String)>> {
         let kind: String = parts.next()?.chars().take_while(char::is_ascii_alphanumeric).collect();
         Some((number, format!("/socket/{connection}/{number}/{kind}")))
     };
-    Ok(answer.split("/socket/").skip(1).filter_map(number).collect())
+    Ok(answer.split("socket/").skip(1).filter_map(number).collect())
 }
 
 type Started = (Child, Lines<BufReader<ChildStdout>>, mpsc::UnboundedSender<Vec<u8>>, String);
@@ -299,7 +299,11 @@ async fn start(screen: &Screen, around: &Surroundings, folder: &Path) -> Result<
     let mut lines = BufReader::new(output).lines();
     match timeout(ANNOUNCEMENT, lines.next_line()).await {
         Ok(Ok(Some(line))) if matches!(serde_json::from_str(&line), Ok(Say::Ready)) => {}
-        Ok(_) => return Err(PluginError::invalid(said.await.unwrap_or_default())),
+        Ok(_) => {
+            // It is of no use, and says no more once it is gone.
+            let _ = process.kill().await;
+            return Err(PluginError::invalid(said.await.unwrap_or_default()));
+        }
         Err(_) => return Err(PluginError::timeout("WebKitGTK did not start")),
     }
     let (asks, mut asked) = mpsc::unbounded_channel::<Vec<u8>>();

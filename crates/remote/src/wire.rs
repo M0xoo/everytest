@@ -1,6 +1,6 @@
 //! What a computer and the agent on another machine say to each other: lines of JSON, some followed by bytes.
 
-use std::{io, path::PathBuf};
+use std::{collections::HashMap, io, path::PathBuf};
 
 use everytest_engine::{Options, parts::Line};
 use everytest_protocol::{read_frame, write_frame};
@@ -40,6 +40,9 @@ pub struct Project {
     /// Whether a run ends when whoever started it is gone.
     #[serde(default)]
     pub is_bound: bool,
+    /// The run to look at, if another computer began it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joins: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +76,15 @@ impl std::fmt::Debug for Tells {
     }
 }
 
+/// What the program gets that carries the pack of a project between its server and `folder`.
+#[derive(Serialize, Deserialize)]
+pub struct Packing {
+    pub tells: Tells,
+    pub folder: PathBuf,
+    /// Whether the server gets it from here.
+    pub keeps: bool,
+}
+
 /// What the program gets on its stdin that tells about a run.
 #[derive(Serialize, Deserialize)]
 pub struct Telling {
@@ -86,6 +98,8 @@ pub struct Telling {
 pub enum Order {
     /// Comes first.
     Project(Project),
+    /// Comes before the files, if a server may have those of the last run. Nothing answers it.
+    Pack(Tells),
     /// All files of the project. Answered with [`Answer::Wants`] once no run uses them.
     Files(Vec<Entry>),
     /// The content of one of them follows, or a piece of it, compressed.
@@ -95,7 +109,15 @@ pub enum Order {
         is_more: bool,
     },
     /// Opens these ports there, on the machine alone. Answered with [`Answer::Open`].
-    Open(Vec<u16>),
+    Open {
+        ports: Vec<u16>,
+        /// A port of the other computer and the word it says. Whoever hears it there has the same ports anyway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign: Option<(u16, String)>,
+        /// Where some of them are reached from there without the other computer.
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        near: HashMap<u16, String>,
+    },
     /// Something of a connection to one of them.
     App(Piece),
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
@@ -125,8 +147,11 @@ pub enum Order {
     Results {
         run: String,
     },
-    /// Answered with [`Answer::Content`] for each.
-    Fetch(Vec<String>),
+    /// Answered with [`Answer::Content`] for each. Of the first, this many bytes came before.
+    Fetch {
+        paths: Vec<String>,
+        from: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +161,8 @@ pub enum Left {
     Report,
     /// Something in a folder for results.
     Artifact,
+    /// A part of what is kept of a run.
+    Record,
     /// Another file that is new or not as it was sent.
     Changed,
 }

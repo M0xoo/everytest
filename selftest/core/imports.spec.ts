@@ -37,3 +37,30 @@ test('packs its title', async ({ page }) => {
   const { exitCode, said } = await project.check();
   expect(exitCode, said).toBe(0);
 });
+
+test('a class can extend one from a helper that needs Node, whatever file comes first', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': 'export default { workers: 1 };',
+    'plugin.ts': `import { gzipSync } from 'node:zlib';
+export class Plugin {
+  ask(what: string) { return gzipSync(what)[0]; }
+}`,
+    'store.ts': `import { Plugin } from './plugin';
+export class Store extends Plugin {
+  read = () => this.ask('read');
+}`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+import { Plugin } from './plugin';
+class Own extends Plugin {
+  twice() { return this.ask('a') * 2; }
+}
+test('a', () => expect(new Own().twice()).toBe(62));`,
+    'b.spec.ts': `import { expect, test } from 'everytest';
+import { Store } from './store';
+test('b', () => expect(new Store().read()).toBe(31));`,
+  });
+  for (const files of [['a.spec.ts', 'b.spec.ts'], ['b.spec.ts', 'a.spec.ts'], ['a.spec.ts'], ['b.spec.ts']]) {
+    const { exitCode, said } = await project.check(...files);
+    expect(exitCode, `${files}: ${said}`).toBe(0);
+  }
+});

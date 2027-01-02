@@ -20,7 +20,8 @@ const test = base.extend<{ project: Project }>({
     for (const name of ['GITHUB_ACTIONS', 'GITLAB_CI', 'CLAUDECODE', 'CURSOR_AGENT', 'GEMINI_CLI', 'GITHUB_ACTOR']) project.env[name] = null;
     await use(project);
     await project.run([process.env.EVERYTEST_UNDER_TEST!, 'stop', '--all']);
-    rmSync(project.directory, { recursive: true, force: true });
+    // Windows may take seconds to clear away what was stopped in there.
+    rmSync(project.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   },
 });
 
@@ -162,6 +163,20 @@ test('a test that waited and is carried on with stays in its run', async ({ serv
   expect(runs).toHaveLength(1);
   expect(runs[0]).toMatchObject({ number: 1, state: 'passed', tests: 1, done: 1, failed: 0 });
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body).toMatchObject({ failing: 0, fixes: [] });
+});
+
+for (const where of ['session', 'no-session']) test(`a run is seen while it goes on, and ends when somebody stops it: ${where}`, async ({ server, person, request, project }) => {
+  const rosa = await enter(server, person, request, `rosa-live-${where}`);
+  const env = { EVERYTEST_KEY: await keyFor(rosa, rosa.account, 'shop'), EVERYTEST_SERVER: server.address };
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('waits', async () => { await new Promise(done => setTimeout(done, 25_000)); });\n" });
+  const checking = project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', ...(where === 'session' ? [] : ['--no-session'])], env);
+  const run = async () => (await rosa.ask('GET', `/accounts/${rosa.account}/runs`)).body.runs[0];
+  await expect.poll(run, { timeout: 15_000 }).toMatchObject({ state: 'running', tests: 1, done: 0 });
+  expect((await rosa.ask('POST', `/runs/${(await run()).id}/stop`)).status).toBe(200);
+  const { exitCode, said } = await checking;
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('somebody stopped this run on its page');
+  expect(await run()).toMatchObject({ state: 'stopped', done: 0 });
 });
 
 // What AWS Lambda says in place of the server.
@@ -506,6 +521,28 @@ test('the largest part that is taken is there as it came', async ({ server, pers
   expect((await send(server, key, 'POST', `/runs/${run}/events?from=1`, '{"event":"finished","passed":true,"duration":9}\n')).status).toBe(200);
   const events = await request.get(`${server.address}/v1/runs/${run}/events?from=0`, { headers: { authorization: `Bearer ${rosa.token}` } });
   expect((await events.text()).startsWith(line)).toBe(true);
+});
+
+test('the end of a large run does not wait for each of its parts', async ({ shape, person, request }) => {
+  test.skip(shape !== 'server', 'it has files of its own, whose plugin would start with each request');
+  const own = await serve(shape, `files: { plugin: ${JSON.stringify(join(__dirname, 'slow.mjs'))} }\n`);
+  try {
+    const rosa = await enter(own, person, request, 'rosa');
+    const key = await keyFor(rosa, 'rosa', 'shop');
+    const run = await begin(own, key, 'a');
+    const post = (from: number, text: string) => send(own, key, 'POST', `/runs/${run}/events?from=${from}`, text);
+    await post(0, lines(found('a'), began('a')));
+    // Too large for an entry, each of them.
+    const part = `${JSON.stringify({ event: 'made-up', text: 'x'.repeat(70_000) })}\n`;
+    for (let at = 0; at < 30; at++) expect((await post(2 + at, part)).status).toBe(200);
+    const before = Date.now();
+    expect((await post(32, lines(ended('a', 'no button'), finished(false)))).status).toBe(200);
+    // One after the other they take 6 s.
+    expect(Date.now() - before).toBeLessThan(3000);
+    expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ state: 'failed', tests: 1, failed: 1 });
+  } finally {
+    await own.end();
+  }
 });
 
 test('a storage that ends is started again', async ({ shape, person, request, terminal }) => {

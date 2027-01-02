@@ -346,6 +346,8 @@ curl "https://tests.acme.com/v1/accounts/acme/runs?limit=50" -H "Authorization: 
 
 They come newest first, up to 100 at once. If there are more, `next` is in the answer: ask again with `before=` and that number. Each answer to a key says in `RateLimit-Remaining` how often it can still read in this minute, and in `RateLimit-Reset` in how many seconds the next one begins. After that the server answers 429, and `Retry-After` says when to come back. Sending results is never held up. Whatever goes wrong, the answer is `{ "error": "…" }` and says why.
 
+All that a key can read is described in `/v1/openapi.json` of your server, in the form of OpenAPI 3.1. Tools make a client from it, and no key is needed to get it.
+
 For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
 
 ```sh
@@ -356,6 +358,8 @@ curl https://tests.acme.com/v1/accounts/acme/keys \
 
 `TOKEN` is your own sign-in.
 
+For runs on [machines of the server](#machines-and-limits), it keeps the files of a project for up to 7 days after their last use. An owner can switch that off for each project.
+
 ## Runs
 
 With a [key](#projects-and-keys), `everytest check` runs your tests where it is, and sends the run to the server while it goes on:
@@ -364,7 +368,7 @@ With a [key](#projects-and-keys), `everytest check` runs your tests where it is,
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets your user name on the computer, or at GitHub in its jobs, the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. It does not get your code, the files that `--trace` makes, pictures over 4 MB, which the command names, or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets your user name on the computer, or at GitHub in its jobs, the branch, the commit and the first line of its message, and the addresses of the repository and the pull request. Unless the tests run [on its machines](#machines-and-limits), it does not get your code. It never gets the files that `--trace` makes, pictures over 4 MB, which the command names, or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. It tries for up to a minute after the last test. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`.
 
@@ -383,6 +387,7 @@ everytest cloud runs acme/shop
 everytest cloud run r_…
 everytest cloud wait r_…
 everytest cloud stop r_…
+everytest cloud again r_… --failed
 ```
 
 | | |
@@ -391,8 +396,9 @@ everytest cloud stop r_…
 | `run` | The same as `everytest show`. It takes the id of a run or the address of its page |
 | `wait` | Waits until the run is over, and shows it |
 | `stop` | Stops the run |
+| `again` | Runs the tests of that run again, or with `--failed` only those that failed or did not get their turn. It takes them from the project you are in, as they are now; `--on` says [where to run them](/docs/remote/) |
 
-With `--json` each prints what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
+With `--json` the first four print what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
 
 ```sh
 everytest cloud wait r_… && ./deploy.sh
@@ -450,6 +456,17 @@ Any job of that repository gets in, on every branch. GitHub gives pull requests 
 
 For a GitLab of your own, add its address as `issuer` to `service: gitlab`. For another service that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
 
+### Tell the pull request
+
+A plugin can tell a pull request how its runs go. Name it under `connections`, with the same name as the service under `ci`, or with that one as `ci`:
+
+```yaml
+connections:
+  github: { plugin: ./tell-github.mjs }
+```
+
+Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. EveryTest brings no such plugin yet. Yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
+
 ### Limits
 
 A run can take up to 256 MB. Deleting a project or a team removes its runs, with their events and pictures, from the server for good. [Backups](#backups) still have them.
@@ -466,7 +483,17 @@ With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on suc
 everytest check --on everytest
 ```
 
-It waits until there is a machine, sends your project there, and brings back what the tests leave. The machine itself tells the server how the run goes, with a key that can do nothing else. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends; the command names that page when the run begins. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
+It waits until there is a machine, sends your project there, and brings back what the tests leave. As many tests run there at once as it has processors, unless your config or `--workers` says another number. The machine itself tells the server how the run goes, with a key that can only do that and reach the files of its project. So the run goes on when your computer sleeps or loses its connection, and its page shows how it ends; the command names that page when the run begins. What the tests leave is then only brought back if your computer is there again within a minute of the end. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
+
+Each run has a new machine. So that not every file has to be sent each time, the server keeps the files of your project for the next one, and then only gets those whose content changed. It keeps them for up to 7 days after their last use, and removes them with the project. Only runs of the same project can read them. What looks like a secret and is not in Git is never sent.
+
+An owner can switch this off for a project, which also removes what is kept. Each run then gets all files from your computer, as the first one does:
+
+```sh
+curl -X PATCH https://tests.acme.com/v1/accounts/acme/projects/shop \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{ "keeps_files": false }'
+```
 
 ```yaml server.yml
 machines: { plugin: ./our-machines.mjs }
@@ -616,8 +643,8 @@ The credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_
 You make both yourself, and nobody else needs to reach them:
 
 - The table has the partition key `group` and the sort key `name`, both of them strings. Turn on its time to live for `expires`.
-- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing.
-- The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
+- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing. Let another one delete what begins with `pack/` after 6 days: these are the files of projects, and the server removes them itself unless it is off. If the bucket keeps old versions, let it delete those of `pack/` after a day.
+- The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` and `s3:ListBucketVersions` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it, and `s3:DeleteObjectVersion` for `pack/*`, so that the files of a project leave no old versions.
 
 ## Versions
 

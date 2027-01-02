@@ -15,7 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, version: 16.7.0 }
+          - { os: ubuntu-24.04, version: 16.7.0 }
+          - { os: ubuntu-24.04, version: 15.21.2 }
+          - { os: ubuntu-24.04, version: 13.17.0, browser: 131.0.6778.264 }
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,86 +40,31 @@ jobs:
           curl -fsSo "$RUNNER_TEMP/chrome.zip" "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
           unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
       - run: |
-          cat > "$RUNNER_TEMP/drawn-spec.mjs" <<'FILE'
-          // The three tests of actions.cy.js that hang on when Chrome draws, each many times. usage: node drawn-spec.mjs <conformance> <times>
-          import { readFileSync, writeFileSync } from 'node:fs';
-          const [folder, times] = process.argv.slice(2);
-          const text = readFileSync(`${folder}/cypress/e2e/actions.cy.js`, 'utf8');
-          const head = text.slice(0, text.indexOf("describe('the mouse'"));
-          const cut = (title) => { const a = text.indexOf(`  it('${title}', () => {`), b = text.indexOf('\n  });\n', a); if (a < 0 || b < 0) throw new Error(title); return text.slice(a, b + 7); };
-          const pressed = text.match(/^  const pressed = .*$/m)[0];
-          const tests = ['waits for what a script moves', 'types keys with names', 'clears'].map((title) => cut(title).replace(`it('${title}'`, `it('${title} ' + n`));
-          const scripts = {
-            'a script, 20px a frame, without end': `let at = 0; const step = () => { b.style.left = (at = (at + 20) % 400) + 'px'; requestAnimationFrame(step); }; step()`,
-            'a script, 6px a frame, without end': `let at = 0; const step = () => { b.style.left = (at = (at + 6) % 400) + 'px'; requestAnimationFrame(step); }; step()`,
-            'a script, 20px each 5 ms, without end': `let at = 0; setInterval(() => { b.style.left = (at = (at + 20) % 400) + 'px'; }, 5)`,
-          };
-          const button = '<button id="b" style="position:absolute">x</button>';
-          const pages = { ...Object.fromEntries(Object.entries(scripts).map(([name, script]) => [name, `${button}<script>${script}</script>`])),
-            'css, 10px a frame, for 5 s': `<style>@keyframes move { from { left: 0 } to { left: 3000px } } #b { animation: move 5s linear forwards }</style>${button}` };
-          const movers = Object.entries(pages).map(([name, page]) => `
-            it('moves: ${name} ' + n, () => {
-              show(${JSON.stringify(page + '<script>b.onclick = () => { window.left = getComputedStyle(b).left }</script>')});
-              let start;
-              cy.get('#b').then(() => { start = performance.now(); });
-              cy.get('#b').click().then(() => { window.clicked = performance.now() - start; });
-              cy.window().its('left').should('be.a', 'string');
-            });
-          `).join('');
-          writeFileSync(`${folder}/cypress/e2e/drawn.cy.js`, `${head}
-          describe('drawn', () => {
-          ${pressed}
-            beforeEach(() => { window.clicked = null; });
-            afterEach(function () {
-              const { title, state } = this.currentTest;
-              cy.window({ log: false }).then({ timeout: 20000 }, (win) => new Cypress.Promise((done) => { const at = []; const step = (now) => { at.push(now); if (at.length > 20) done(at[20] - at[0]); else win.requestAnimationFrame(step); }; win.requestAnimationFrame(step); }))
-                .then((took) => cy.task('facts', { drawn: title, state, took, clicked: window.clicked }, { log: false }));
-            });
-            for (let n = 1; n <= ${times}; n++) {
-          ${tests.join('\n')}${movers}  }
-          });
-          `);
-          FILE
-          cat > "$RUNNER_TEMP/drawn-read.mjs" <<'FILE'
-          // usage: node drawn-read.mjs <facts>...   (named <tool>-<round>)
+          cat > "$RUNNER_TEMP/same-facts.mjs" <<'FILE'
+          // usage: node same-facts.mjs <folder>   what each test of a file saw in Cypress and in EveryTest, by round
           import { readFileSync } from 'node:fs';
-          import { basename } from 'node:path';
-          import { createHash } from 'node:crypto';
-          const seen = {};
-          for (const file of process.argv.slice(2)) {
-            const tool = basename(file).split('-')[0];
-            const rows = readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-            for (const row of rows) {
-              const title = (row.drawn ?? row.title ?? '').match(/(waits for what a script moves|types keys with names|clears|moves: .*?) \d+$/)?.[1];
-              if (!title) continue;
-              const of = ((seen[title] ??= {})[tool] ??= { n: 0, failed: 0, took: [], clicked: [], logs: {}, rest: {} });
-              if (row.drawn) { of.n++; if (row.state !== 'passed') of.failed++; of.took.push(Math.round(row.took)); if (row.clicked != null) of.clicked.push(Math.round(row.clicked)); continue; }
-              const hash = (value) => createHash('sha1').update(JSON.stringify(value)).digest('hex').slice(0, 6);
-              const logs = row.facts.filter(([name]) => name !== 'value');
-              const where = hash(logs), rest = hash(row.facts.map(([name, log]) => [name, Array.isArray(log) ? log.filter((line) => !line.startsWith('select ')) : log]));
-              of.logs[where] = (of.logs[where] ?? 0) + 1; of.rest[rest] = (of.rest[rest] ?? 0) + 1;
-            }
-          }
-          for (const [title, tools] of Object.entries(seen)) for (const [tool, { n, failed, took, clicked, logs, rest }] of Object.entries(tools)) {
-            took.sort((a, b) => a - b); clicked.sort((a, b) => a - b);
-            console.log(`DRAWN ${title} | ${tool}: ${n} runs, ${failed} failed, 20 frames ${took[0]}-${took[n >> 1]}-${took.at(-1)} ms${clicked.length ? `, clicked after ${clicked[0]}-${clicked[clicked.length >> 1]}-${clicked.at(-1)} ms` : ''}, logs ${JSON.stringify(logs)}, without select ${JSON.stringify(rest)}`);
+          const of = (path) => new Map(readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, JSON.stringify(facts)]));
+          for (const n of [1, 2, 3]) {
+            const [theirs, ours] = ['cypress', 'everytest'].map((tool) => of(`${process.argv[2]}/${tool}-${n}`));
+            const other = [...theirs].filter(([title, facts]) => ours.get(title) !== facts).map(([title]) => title);
+            console.log(`SAME round ${n}: ${theirs.size - other.length} of ${theirs.size}; not: ${other.join(' | ')}`);
+            for (const [tool, all] of [['cypress', theirs], ['everytest', ours]]) console.log(`SAME ${tool}: ${[...all].find(([title]) => title.includes('gives up on what a script'))?.[1]?.slice(0, 230)}`);
           }
           FILE
-          cat > "$RUNNER_TEMP/drawn-run.sh" <<'FILE'
+          cat > "$RUNNER_TEMP/same-run.sh" <<'FILE'
           #!/bin/bash
           # In a conformance folder with Cypress: rounds of both tools in turns. usage: drawn-run.sh <everytest> <rounds> <out>
           set -uo pipefail; B=$1 N=$2 O=$3; mkdir -p "$O"; export EFFECTS="$O/effects" CYPRESS_FROM_SHELL=shell
           node --input-type=module -e 'import { serve } from "./server.mjs"; import { begin } from "./witness.mjs"; begin(process.env.EFFECTS); await serve([4600, 4601]);' & P=$!; sleep 2
           for n in $(seq "$N"); do
-            a() { FACTS="$O/cypress-$n" npx cypress run --browser "${BROWSER:-chrome}" --spec cypress/e2e/drawn.cy.js > "$O/cypress-$n.txt" 2>&1; }
-            b() { FACTS="$O/everytest-$n" "$B" check cypress/e2e/drawn.cy.js > "$O/everytest-$n.txt" 2>&1; }
+            a() { FACTS="$O/cypress-$n" npx cypress run --browser "${BROWSER:-chrome}" --spec cypress/e2e/actions.cy.js > "$O/cypress-$n.txt" 2>&1; }
+            b() { FACTS="$O/everytest-$n" "$B" check cypress/e2e/actions.cy.js > "$O/everytest-$n.txt" 2>&1; }
             if (( n % 2 )); then a; b; else b; a; fi
           done
-          kill $P; node "$(dirname "$0")/drawn-read.mjs" "$O"/cypress-? "$O"/everytest-?
+          kill $P; node "$(dirname "$0")/same-facts.mjs" "$O"
           FILE
-          node "$RUNNER_TEMP/drawn-spec.mjs" . 10
-          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} bash "$RUNNER_TEMP/drawn-run.sh" "$GITHUB_WORKSPACE/target/debug/everytest" 3 "$RUNNER_TEMP/out"
-          for f in "$RUNNER_TEMP"/out/*.txt; do echo "== $(basename "$f")"; grep -E '^ +[0-9]+ (passed|failed|skipped|passing|failing)|CypressError' "$f" | sort | uniq -c | sort -rn | head -5; done
+          xvfb-run -a bash "$RUNNER_TEMP/same-run.sh" "$GITHUB_WORKSPACE/target/debug/everytest" 3 "$RUNNER_TEMP/out"
+          grep -hE "^ +[0-9]+ (passed|failed|passing|failing)|✖ .*failed" "$RUNNER_TEMP"/out/*.txt
         shell: bash {0}
         working-directory: compat/cypress/conformance
         env:

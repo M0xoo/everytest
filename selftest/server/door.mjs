@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { constants } from 'node:os';
 import { join } from 'node:path';
 import { begin } from './machines.mjs';
 
@@ -58,7 +59,7 @@ server.on('upgrade', ({ url, headers }, socket, first) => {
     program.stdin.on('error', () => {});
     program.stdout.on('data', data => socket.writable && socket.write(frame(BYTES, data)));
     program.stderr.on('data', data => tell({ said: String(data) }));
-    program.on('close', code => (tell({ ended: { code } }), socket.end()));
+    program.on('close', (code, signal) => (tell({ ended: { code: code ?? 128 + constants.signals[signal] } }), socket.end()));
   });
   socket.on('error', () => {});
   socket.on('close', () => (clearInterval(pulse), program?.kill()));

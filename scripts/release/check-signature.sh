@@ -11,7 +11,10 @@ notarized=1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tar -xzf "$1" -C "$work"
-for program in "$work"/*/everytest*; do
+for program in "$work"/*/everytest* "$work"/*/*.app; do
+  [ -e "$program" ] || continue
+  kind=install
+  [ ! -d "$program" ] || kind=execute
   xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$program"
   codesign --verify --strict -R="anchor apple generic and certificate leaf = H\"$ours\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$program"
   # Into a file: codesign would stop at a closed pipe.
@@ -19,7 +22,7 @@ for program in "$work"/*/everytest*; do
   grep -q 'flags=.*runtime' "$work/said"
   if [ -n "$notarized" ]; then
     codesign --verify --strict -R=notarized --check-notarization "$program"
-    spctl --assess --type install -v "$program" 2>"$work/said" || { cat "$work/said" >&2; exit 1; }
+    spctl --assess --type "$kind" -v "$program" 2>"$work/said" || { cat "$work/said" >&2; exit 1; }
     # Where Gatekeeper is off, as on some machines of GitHub, it accepts everything and names no source.
     grep -q 'source=Notarized Developer ID' "$work/said" || spctl --status 2>&1 | grep -q disabled || { cat "$work/said" >&2; exit 1; }
     # An unknown program with this mark would make macOS ask the user.

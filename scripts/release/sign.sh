@@ -49,7 +49,8 @@ mkdir "$work/programs"
 while [ "$1" != -- ]; do
   tar -xzf "$1" -C "$work/programs"
   name=$(basename "$1" .tar.gz)
-  for program in "$work/programs/$name"/everytest*; do
+  for program in "$work/programs/$name"/everytest* "$work/programs/$name"/*.app; do
+    [ -e "$program" ] || continue
     codesign --force --options runtime --timestamp --sign "$identity" "$program" 2>"$work/said" || {
       cat "$work/said" >&2
       exit 1

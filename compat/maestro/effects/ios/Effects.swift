@@ -5,6 +5,7 @@ import EventKit
 import Photos
 import Security
 import UIKit
+import UserNotifications
 
 /// Writes into a file what reached the app.
 enum Told {
@@ -189,6 +190,19 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
             }
             view.addSubview(clock)
             RunLoop.main.add(timer, forMode: .common)
+        }
+        if UserDefaults.standard.bool(forKey: "notifies") {
+            let ask = button("Notify me") { [late] in
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { may, _ in
+                    DispatchQueue.main.async {
+                        Told.tell("may notify", may)
+                        late.text = "Answered"
+                    }
+                }
+            }
+            ask.frame = CGRect(x: 200, y: 110, width: 150, height: 44)
+            ask.layer.zPosition = 1
+            DispatchQueue.main.async { [unowned self] in view.addSubview(ask) }
         }
         // A change that comes while the app starts is none for the page.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] timer in

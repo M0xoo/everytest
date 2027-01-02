@@ -62,6 +62,9 @@ and in 6 of 24 scrolls a little back. The comparison fails if anything else is d
 its text get to the app on two ways, so their order is not compared. And now and then Android loses the usual keyboard in the switch:
 EveryTest has to bring it back each time, while with Appium that is not counted as a difference.
 
+On iOS, Appium types while the keyboard is still coming up, and sometimes the app has all of the text before. EveryTest types once the
+field has the keyboard. When the keyboard came is therefore not compared there, only that it did.
+
 The camera of the emulator needs a place for an image, which `appium.yml` gives it before the emulator starts.
 
 `test_moving.py` touches what is still on its way: a sheet that slides in, rows that push others down, a screen that another one with

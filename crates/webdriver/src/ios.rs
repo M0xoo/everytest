@@ -107,7 +107,7 @@ const TYPES: &[&str] = &[
     "StatusItem",
 ];
 
-/// What the source calls the traits, by their bits.
+/// What the source calls the traits, by their bits. It begins with the highest.
 const TRAITS: &[(u64, &str)] = &[
     (1 << 0, "Button"),
     (1 << 1, "Link"),
@@ -125,13 +125,14 @@ const TRAITS: &[(u64, &str)] = &[
     (1 << 13, "AllowsDirectInteraction"),
     (1 << 14, "CausesPageTurn"),
     (1 << 16, "Header"),
+    (1 << 53, "ToggleButton"),
 ];
 
 const SELECTED: u64 = 1 << 3;
 const DISABLED: u64 = 1 << 8;
 
 /// What is known of an element, but not a part of the source.
-const ONLY_ASKED: &[&str] = &["selected", "focused", "placeholderValue"];
+const ONLY_ASKED: &[&str] = &["selected", "focused"];
 
 const FIELDS: &[&str] = &["TextField", "SecureTextField", "SearchField", "TextView"];
 
@@ -167,7 +168,7 @@ fn add(told: &Value, place: (Option<usize>, usize), path: &str, clip: Area, node
     attributes.extend(texts.into_iter().filter_map(|(name, text)| Some((name, text?.to_owned()))));
     // The smallest area of whole points that has all of it.
     let whole = |start: f64, end: f64| ((end.ceil() - start.floor()) as i64).to_string();
-    let named = TRAITS.iter().filter(|(bit, _)| traits & bit != 0).map(|(_, name)| *name);
+    let named = TRAITS.iter().rev().filter(|(bit, _)| traits & bit != 0).map(|(_, name)| *name);
     attributes.extend([
         ("enabled", truth(traits & DISABLED == 0)),
         ("visible", truth(!shown.is_empty())),
@@ -733,7 +734,7 @@ mod tests {
         assert_eq!(attribute(10, "visible"), "false");
         assert!(super::attribute(&shop, 4, "accessible").is_err());
         assert_eq!(attribute(0, "index"), "false");
-        assert_eq!(attribute(4, "traits"), "Button, NotEnabled");
+        assert_eq!(attribute(4, "traits"), "NotEnabled, Button");
     }
 
     #[test]
@@ -766,6 +767,7 @@ mod tests {
         assert!(
             source.contains("<XCUIElementTypeStaticText type=\"XCUIElementTypeStaticText\" value=\"Milk &amp; &lt;eggs&gt;\"")
         );
+        assert!(source.contains("placeholderValue=\"What to buy\""));
         assert!(!source.contains("focused"));
     }
 

@@ -49,11 +49,9 @@ def started(driver):
 
 
 def elsewhere(driver):
-    went = lambda: Outside().events().count("behind")
-    before = went()
     simctl("launch", "com.apple.Preferences")
     for _ in range(60):
-        if went() > before:
+        if [line for line in Outside().events() if line in ("in front", "behind")][-1:] == ["behind"]:
             return
         time.sleep(0.5)
     pytest.fail(f"{UNPREPARED}: the app does not go behind another")

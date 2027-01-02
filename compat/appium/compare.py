@@ -45,6 +45,8 @@ PROVEN_BY_EFFECT = ("test_session[", "test_session_that_ends[", "test_effect[", 
 LEAVES_ALONE = "[leaves alone: "
 # These are a keyboard themselves for a moment.
 TAKES_KEYBOARD = ("test_effect[type", "test_effect[performEditorAction")
+# On iOS, Appium types while the keyboard is still coming up, and sometimes after.
+TYPES_ON_IOS = "test_effect[send keys"
 READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
 
 
@@ -118,6 +120,12 @@ def on_keyboard(name, said):
     return said
 
 
+def without_haste(said):
+    """What was typed on iOS, as if the keyboard had been there from the first letter."""
+    came = lambda state: sorted(state["log"], key=lambda line: line != "keyboard")
+    return {key: {**state, "log": came(state)} if "no keyboard" not in state["log"] else state for key, state in said.items()}
+
+
 def run(name, options, folder, tests, swallows=False):
     report, said = folder / "report.xml", folder / "said.jsonl"
     report.unlink(missing_ok=True)
@@ -153,8 +161,12 @@ def run(name, options, folder, tests, swallows=False):
             "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:900],
             "id": f"{case.get('classname')}.py::{case.get('name')}",
             "seconds": float(case.get("time")),
-            "said": on_keyboard(name, answers.get(case.get("name"), {})) if case.get("name").startswith(TAKES_KEYBOARD) else answers.get(case.get("name"), {}),
+            "said": answers.get(case.get("name"), {}),
         }
+        if case.get("name").startswith(TAKES_KEYBOARD):
+            found[case.get("name")]["said"] = on_keyboard(name, found[case.get("name")]["said"])
+        if options.platform == "ios" and case.get("name").startswith(TYPES_ON_IOS):
+            found[case.get("name")]["said"] = without_haste(found[case.get("name")]["said"])
     slowest = sorted(found, key=lambda test: -found[test]["seconds"])[:8]
     print(f"  {len(found)} tests, the slowest: " + ", ".join(f"{test} {found[test]['seconds']:.0f} s" for test in slowest), file=sys.stderr, flush=True)
     return found

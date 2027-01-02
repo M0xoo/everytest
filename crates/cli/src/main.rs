@@ -1086,6 +1086,7 @@ async fn run_until(
     stopped: impl Future<Output = ()>,
 ) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
+    engine.write_before_the_end();
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let print = async {
         while let Some(output) = output.recv().await {

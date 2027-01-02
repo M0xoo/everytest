@@ -32,8 +32,8 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
-        SIGNED_IN, TOKENS, Way,
+        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, Refusal, SIGN_IN, SIGNED_IN,
+        TOKENS, Way,
     },
     backup,
     config::{self, Clock},
@@ -406,6 +406,14 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("PUT", ["runs", id, "pictures", name]) if *id == its => {
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
             }
+            ("GET", ["runs", id, "pack"]) if *id == its => Ok(ok(&accounts.pack(&key).await?)),
+            ("PUT", ["runs", id, "pack"]) if *id == its => Ok(ok(&accounts.take_pack(&key, id, body(request).await?).await?)),
+            ("GET", ["runs", id, "pack", pack, number]) if *id == its => {
+                Ok(typed("application/octet-stream", whole(accounts.piece(&key, pack, number).await?)))
+            }
+            ("PUT", ["runs", id, "pack", pack, number]) if *id == its => {
+                Ok(ok(&accounts.take_piece(&key, id, pack, number, &part(request).await?).await?))
+            }
             _ => Err(Refused::forbidden("this key can only tell what happens in one run")),
         };
     }
@@ -464,8 +472,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("GET", ["accounts", account, "projects"]) => Ok(ok(&accounts.projects(&me, account).await?)),
         ("POST", ["accounts", account, "projects"]) => Ok(ok(&accounts.make_project(&me, account, body(request).await?).await?)),
         ("PATCH", ["accounts", account, "projects", project]) => {
-            let ProjectLimit { minutes } = body(request).await?;
-            Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
+            Ok(ok(&accounts.change_project(&me, account, project, body(request).await?).await?))
         }
         ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
         ("GET", ["accounts", account, "projects", project, "webhooks"]) => {

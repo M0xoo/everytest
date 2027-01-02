@@ -76,6 +76,15 @@ impl std::fmt::Debug for Tells {
     }
 }
 
+/// What the program gets that carries the pack of a project between its server and `folder`.
+#[derive(Serialize, Deserialize)]
+pub struct Packing {
+    pub tells: Tells,
+    pub folder: PathBuf,
+    /// Whether the server gets it from here.
+    pub keeps: bool,
+}
+
 /// What the program gets on its stdin that tells about a run.
 #[derive(Serialize, Deserialize)]
 pub struct Telling {
@@ -89,6 +98,8 @@ pub struct Telling {
 pub enum Order {
     /// Comes first.
     Project(Project),
+    /// Comes before the files, if a server may have those of the last run. Nothing answers it.
+    Pack(Tells),
     /// All files of the project. Answered with [`Answer::Wants`] once no run uses them.
     Files(Vec<Entry>),
     /// The content of one of them follows, or a piece of it, compressed.

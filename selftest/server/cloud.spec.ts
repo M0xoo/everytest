@@ -1,7 +1,9 @@
 // `everytest check --on everytest`: the tests of a project run on a machine that the server gives, and what comes of it is here and there.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { ask as s3, dynamo } from './aws';
 import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
@@ -39,7 +41,12 @@ const test = base.extend<{ cloud: Server & { stop(): Promise<void>; start(): Pro
     await use({
       home,
       env,
-      write: files => Object.entries(files).forEach(([name, text]) => writeFileSync(join(project, name), text)),
+      write: files => {
+        for (const [name, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(project, name)), { recursive: true });
+          writeFileSync(join(project, name), text);
+        }
+      },
       read: name => readFileSync(join(project, name), 'utf8'),
       has: name => existsSync(join(project, name)),
       check: (key, ...given) => terminal.exec(['sh', '-c', 'echo $$ > "$HOME/pid"; exec "$0" "$@"', everytest, 'check', '--on', 'everytest', ...given], { cwd: project, env: { ...env, EVERYTEST_KEY: key ?? null } as any }),
@@ -107,6 +114,125 @@ test('knows where it is', async () => { writeFileSync('where.txt', [process.env.
   expect(shop.read('where.txt')).toBe(`everytest ${readFileSync(join(cloud.folder, `${run.id}-1.home`), 'utf8')} `);
   await expect.poll(() => log(cloud)).toEqual([`start ${run.id}-1 5`, `stop ${run.id}-1`]);
   expect(filesWith(shop, key)).toEqual([]);
+});
+
+const TEXTS = Array.from({ length: 250 }, (_, at) => `text ${at}`);
+/** Reads 250 files, and goes on until the machine has sent them to the server. */
+const READS = `import { test } from 'everytest';
+import { readFileSync, writeFileSync } from 'node:fs';
+test('reads them', async () => {
+  const texts = Array.from({ length: 250 }, (_, at) => readFileSync('in/' + at + '.txt', 'utf8'));
+  writeFileSync('texts.json', JSON.stringify(texts));
+  await new Promise(done => setTimeout(done, 3000));
+});
+`;
+function writeTexts(shop: Shop) {
+  shop.write({ 'a.spec.ts': READS, ...Object.fromEntries(TEXTS.map((text, at) => [`in/${at}.txt`, text])) });
+}
+/** Does this in the file of SQLite. */
+function change(server: Server, sql: string) {
+  const script = `const store = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    store.exec('PRAGMA busy_timeout = 5000');
+    console.log(JSON.stringify(store.prepare(process.argv[2]).all()))`;
+  return JSON.parse(execFileSync('node', ['-e', script, join(server.folder, 'everytest.db'), sql], { encoding: 'utf8' }));
+}
+/** Whether all files came from the command, and what the tests read. */
+async function reads(shop: Shop, key: string) {
+  const { exitCode, stdout, stderr } = await shop.check(key);
+  expect(exitCode, stdout + stderr).toBe(0);
+  const sent = Number(/Sending (\d+) files/.exec(stdout + stderr)?.[1] ?? 0);
+  return { all: sent > 250, none: sent === 0, texts: JSON.parse(shop.read('texts.json')) };
+}
+
+test('a new machine has the files of the last run, and only what changed is sent', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  writeTexts(shop);
+  expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
+  shop.write({ 'in/7.txt': 'changed' });
+  const changed = TEXTS.map((text, at) => (at === 7 ? 'changed' : text));
+  expect(await reads(shop, key)).toEqual({ all: false, none: true, texts: changed });
+  // Another project has nothing of them, and they go with their own.
+  expect((await reads(shop, await keyFor(rosa, 'office'))).all).toBe(true);
+  expect((await rosa.ask('DELETE', `/accounts/${rosa.account}/projects/shop`)).status).toBe(200);
+  expect((await reads(shop, await keyFor(rosa, 'shop'))).all).toBe(true);
+});
+
+test('a project that keeps no files has none on the server, and its tests run', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  const keeps = async (keeps_files: boolean) => {
+    const { status, body } = await rosa.ask('PATCH', `/accounts/${rosa.account}/projects/shop`, { keeps_files });
+    expect({ status, keeps_files: body.keeps_files }).toEqual({ status: 200, keeps_files });
+  };
+  writeTexts(shop);
+  await reads(shop, key);
+  const [, bucket] = /bucket: ([^,]+)/.exec(readFileSync(join(cloud.folder, 'server.yml'), 'utf8')) ?? [];
+  const versions = async () => ((await s3('s3', 'GET', `/${bucket}?prefix=pack%2F&versions=`)).match(/<Key>/g) ?? []).length;
+  if (bucket) expect(await versions()).toBeGreaterThan(0);
+  await keeps(false);
+  // Not even an old version is left.
+  if (bucket) expect(await versions()).toBe(0);
+  expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
+  // Neither what was there before nor what came since.
+  await keeps(true);
+  expect((await reads(shop, key)).all).toBe(true);
+  expect((await reads(shop, key)).none).toBe(true);
+});
+
+test('the server itself removes files whose day has come', async ({ cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  writeTexts(shop);
+  await reads(shop, key);
+  // As if it was the first day of 1970 plus one, and for all files of the project.
+  const files = `pack/${rosa.account}/shop/`;
+  const yml = readFileSync(join(cloud.folder, 'server.yml'), 'utf8');
+  const [, table] = /table: ([^,]+)/.exec(yml) ?? [];
+  const [, bucket] = /bucket: ([^,]+)/.exec(yml) ?? [];
+  const name = '00000001-' + 'a'.repeat(43);
+  if (table) await dynamo('PutItem', { TableName: table, Item: { group: { S: 'old-packs' }, name: { S: name }, value: { S: JSON.stringify(files) }, version: { N: '1' } } });
+  else change(cloud, `INSERT INTO entries (key, value, version) VALUES ('old-packs/${name}', '"${files}"', 1)`);
+  const left = async () =>
+    bucket
+      ? ((await s3('s3', 'GET', `/${bucket}?prefix=pack%2F&versions=`)).match(/<Key>/g) ?? []).length
+      : change(cloud, "SELECT name FROM files WHERE name LIKE 'pack/%'").length;
+  expect(await left()).toBeGreaterThan(0);
+  await cloud.stop();
+  await cloud.start();
+  const afterClock = async () => {
+    await request.post(`${cloud.address}/v1/clock`);
+    return await left();
+  };
+  await expect.poll(afterClock, { timeout: 30_000 }).toBe(0);
+  // The next run has to send them again, and is fine.
+  expect(await reads(shop, key)).toEqual({ all: true, none: false, texts: TEXTS });
+});
+
+test('files that no run used for 7 days are gone, and each day of use begins them anew', async ({ cloud, shop, shape, person, request }) => {
+  test.skip(shape === 'aws', 'it changes the file of SQLite');
+  const rosa = await enter(cloud, person, request, 'rosa');
+  const key = await keyFor(rosa, 'shop');
+  const DAY = 24 * 60 * 60;
+  const sql = (text: string) => change(cloud, text);
+  const kept = () => sql("SELECT name, expires FROM files WHERE name LIKE 'pack/%' ORDER BY name");
+  writeTexts(shop);
+  await reads(shop, key);
+  const first = kept();
+  expect(first.length).toBeGreaterThan(0);
+  for (const { expires } of first) expect(expires).toBeLessThanOrEqual(Date.now() / 1000 + 6 * DAY);
+  sql(`UPDATE entries SET value = json_set(value, '$.made', json_extract(value, '$.made') - ${2 * DAY}) WHERE key LIKE 'pack/%'`);
+  expect((await reads(shop, key)).none).toBe(true);
+  const second = kept();
+  expect(second.length).toBe(first.length);
+  expect(second.map(({ name }) => name)).not.toEqual(first.map(({ name }) => name));
+  // Seven days go by, and nobody writes anything.
+  await cloud.stop();
+  for (const table of ['entries', 'files']) sql(`UPDATE ${table} SET expires = expires - ${7 * DAY} WHERE ${table === 'files' ? 'name' : 'key'} LIKE 'pack/%'`);
+  await cloud.start();
+  await rosa.ask('GET', '/me');
+  await expect.poll(kept).toEqual([]);
+  expect((await reads(shop, key)).all).toBe(true);
 });
 
 test('a test that fails there fails here, and is among what is to fix', async ({ cloud, shop, person, request }) => {
@@ -366,6 +492,8 @@ test('what a machine tells the server with can do nothing else', async ({ cloud,
   for (const [method, path] of [
     ['POST', `/runs/${second}/events?from=0`],
     ['POST', '/runs'],
+    ['GET', `/runs/${second}/pack`],
+    ['PUT', `/runs/${second}/pack`],
     ['POST', `/runs/${id}/token`],
     ['POST', `/runs/${id}/stop`],
     ['POST', `/runs/${id}/shells`],
@@ -374,4 +502,11 @@ test('what a machine tells the server with can do nothing else', async ({ cloud,
     ['GET', '/me'],
   ])
     expect((await ask(token, method, path)).status, `${method} ${path}`).toBe(403);
+  // Only a machine asks for the files that wait for it, and nobody else hears whether there are any.
+  const reader = (await rosa.ask('POST', `/accounts/${rosa.account}/keys`, { name: 'reader', project: 'shop', reads: true })).body.key;
+  const piece = `/runs/${id}/pack/${'a'.repeat(43)}/0`;
+  for (const path of [`/runs/${id}/pack`, piece])
+    for (const method of ['GET', 'PUT'])
+      for (const given of [key, other, reader]) expect((await ask(given, method, path)).status, `${method} ${path}`).toBe(403);
+  expect((await ask(token, 'GET', piece)).status).toBe(404);
 });

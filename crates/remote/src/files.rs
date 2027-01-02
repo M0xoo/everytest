@@ -317,6 +317,12 @@ impl Draft {
         Ok(())
     }
 
+    /// Adds what is not compressed.
+    pub fn write(&mut self, content: &[u8]) -> io::Result<()> {
+        self.size += content.len() as u64;
+        self.file.write_all(content)
+    }
+
     pub fn size(&self) -> u64 {
         self.size
     }

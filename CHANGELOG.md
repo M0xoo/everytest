@@ -11,7 +11,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
 - Tests of command line programs in a terminal, full-screen ones too.
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
-- Tests of iPhone and iPad apps, in simulators.
+- Tests of iPhone and iPad apps, in simulators, or on an iPhone you name, which is not tried on a real one yet.
 - Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.

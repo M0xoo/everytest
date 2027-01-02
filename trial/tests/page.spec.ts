@@ -39,3 +39,12 @@ test('keeps cookies', async ({ context, page, at }) => { await context.addCookie
 test('finds no cookies', async ({ page, at }) => { await page.goto(at); expect(await page.evaluate(() => document.cookie)).toBe(''); });
 test('moves within', async ({ page, at }) => { await page.goto(at); await page.evaluate(() => history.pushState(null, '', '/else')); expect(page.url()).toBe(`${at}/else`); });
 test('scrolls', async ({ page, at }) => { await page.goto(at); await page.mouse.move(100, 400); await page.mouse.wheel(0, 200); await expect.poll(() => page.evaluate(() => scrollY)).toBe(200); });
+test('tells', async ({ page, at }) => {
+  await page.exposeFunction('told', (a: number) => a + 1);
+  await page.goto(at);
+  expect(await page.evaluate(() => (globalThis as any).told(1))).toBe(2);
+});
+test('asks', async ({ page, at }) => {
+  await page.goto(at);
+  expect(await page.evaluate(() => [typeof (globalThis as any).navigation, typeof (globalThis as any).requestIdleCallback, navigator.userAgent].join())).toBe('');
+});

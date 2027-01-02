@@ -22,25 +22,19 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -qqy xvfb libwebkit2gtk-4.1-0 > /dev/null
       - run: cargo build --locked
       - run: cargo test --locked -p everytest-webkit
-      - name: one test
-        if: ${{ !cancelled() }}
-        working-directory: trial
-        run: |
-          EVERYTEST_WEBKIT_TRACE=$PWD/trace.txt timeout -k 5 20 "$EVERYTEST" check --no-session --retries 0 -g loads && echo fine || echo "ended with $?"
-          cut -c1-420 trace.txt | head -90
-          ps -A -o pid,ppid,etime,args | grep -iE "webkit|xvfb" | cut -c1-160 || true
-          pkill -f everytest || true
       - name: every test
         if: ${{ !cancelled() }}
         working-directory: trial
         run: |
-          for name in evaluates clicks 'follows a link' types 'works in a frame' routes hears 'takes a picture' 'chooses files' 'asks for files' 'answers a dialog' 'opens a window' downloads 'keeps cookies' 'finds no cookies' 'moves within' scrolls; do
+          dpkg-query -W -f '${Version}\n' libwebkit2gtk-4.1-0
+          timeout -k 5 90 "$EVERYTEST" check --no-session --retries 0
+      - name: a closer look
+        if: failure()
+        working-directory: trial
+        run: |
+          for name in 'follows a link' downloads 'moves within' scrolls tells; do
             rm -f trace.txt
             if EVERYTEST_WEBKIT_TRACE=$PWD/trace.txt timeout -k 5 20 "$EVERYTEST" check --no-session --retries 0 -g "$name" > out.txt 2>&1; then echo "GOOD $name"; else
-              echo "BAD $name"; head -25 out.txt | cut -c1-220; grep -vE "INJECTED|<l" trace.txt | cut -c1-330 | tail -45; fi
+              echo "BAD $name"; grep -vE "INJECTED|<l" trace.txt | cut -c1-400 | tail -150; fi
             pkill -f everytest-webkit || true
           done
-      - name: all at once
-        if: ${{ !cancelled() }}
-        working-directory: trial
-        run: timeout -k 5 90 "$EVERYTEST" check --no-session --retries 0

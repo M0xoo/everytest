@@ -197,7 +197,8 @@ async fn reaches(rooms: &Rooms<'_>, mark: &str) -> Checked {
 
 async fn leads_to(rooms: &Rooms<'_>, port: u16, mark: &str) -> Checked {
     let (mut room, _) = rooms.start(None, &format!("echo {DONE}; {ASK}")).await?;
-    let asked = room.plugin.ask(Method::Call, Some(room.session), Some(REACH), &Ports { ports: vec![port] });
+    let ports = Ports { ports: vec![port] };
+    let asked = room.plugin.ask(Method::Call, Some(room.session), Some(REACH), &ports);
     let answer = match timeout(LAST_WORDS, asked).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) if error.code == ErrorCode::Unsupported => {

@@ -126,7 +126,7 @@ impl App {
     /// Asks it to close as a user would. One that asks back has nobody to answer.
     pub async fn stop(&self) {
         let began = Instant::now();
-        let is_quick = variant("quick") || variant("fresh");
+        let is_quick = variant("kill");
         trial(&format!("priorities {:?}", self.process.priorities()));
         if variant("raise") {
             self.process.raise();
@@ -167,7 +167,12 @@ impl App {
         trial(&format!("stop asked {asked} ms, left {left}, folder held {}", held()));
         if is_quick {
             let _ = spawn_blocking(move || gone.join()).await;
-            if held() || variant("fresh") {
+            let asked = Instant::now();
+            while held() && asked.elapsed() < Duration::from_millis(500) {
+                sleep(Duration::from_millis(2)).await;
+            }
+            trial(&format!("free after {} ms, folder held {}", asked.elapsed().as_millis(), held()));
+            if held() {
                 trial("another folder");
                 super::process::FOLDER.fetch_add(1, Ordering::Relaxed);
             }

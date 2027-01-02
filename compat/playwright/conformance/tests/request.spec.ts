@@ -85,6 +85,9 @@ test('sends again what was cut off', async ({ request }) => {
   expect(await echo(await request.post(to(2), { data: 'x', maxRetries: 2 }))).toMatchObject({ method: 'POST', body: 'x' });
   await expect(request.post(to(3), { data: 'x', maxRetries: 2 })).rejects.toThrow();
   await expect(request.post(to(1), { data: 'x' })).rejects.toThrow();
+  // on a connection that an answer came over
+  expect(await echo(await request.post(to(0), { data: 'x' }))).toMatchObject({ body: 'x' });
+  await expect(request.post(to(4), { data: 'x' })).rejects.toThrow();
 });
 
 test('logs in when asked to', async ({ playwright }) => {

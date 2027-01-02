@@ -6,7 +6,7 @@ use url::Url;
 
 use crate::{
     accounts::{Accounts, Somebody, now},
-    api::{Deliveries, Delivery, Happened, MadeWebhook, NewWebhook, Role, Try, Webhook},
+    api::{Deliveries, Delivery, Happened, MadeWebhook, NewWebhook, Role, State, Try, Webhook},
     http::Refused,
     news::{Sent, delivery_group, due},
     projects::{no_project, touched_project},
@@ -26,6 +26,12 @@ pub struct Hook {
     pub url: Url,
     /// What it wants to hear.
     pub events: Vec<Happened>,
+    /// The chat that it is a channel of.
+    #[serde(default)]
+    pub chat: Option<String>,
+    /// The only branch that it hears of.
+    #[serde(default)]
+    pub branch: Option<String>,
     /// What messages are signed with. It has to be here as it is, as each of them needs it.
     pub secret: String,
     /// The id of who made it.
@@ -39,6 +45,15 @@ fn hook_key(account: &str, project: &str, id: &str) -> String {
 
 fn no_webhook() -> Refused {
     Refused::not_found("there is no such webhook")
+}
+
+impl Hook {
+    /// Whether it wants to hear this of a run. A chat hears that a branch is red only once.
+    pub fn wants(&self, happened: Happened, branch: Option<&str>, previous: Option<State>) -> bool {
+        self.events.contains(&happened)
+            && self.branch.as_deref().is_none_or(|only| branch == Some(only))
+            && !(self.chat.is_some() && happened == Happened::Failed && previous == Some(State::Failed))
+    }
 }
 
 impl Accounts {
@@ -63,10 +78,10 @@ impl Accounts {
     }
 
     async fn shown_hook(&self, id: String, hook: Hook) -> Result<Webhook, PluginError> {
-        let Hook { url, events, by, made, .. } = hook;
+        let Hook { url, events, chat, branch, by, made, .. } = hook;
         let by = self.store.read::<Somebody>(format!("person/{by}")).await?;
         let by = by.map(|somebody| somebody.value.name).unwrap_or_default();
-        Ok(Webhook { id, url, events, by, made: milliseconds(made), last: None })
+        Ok(Webhook { id, url, events, chat, branch, by, made: milliseconds(made), last: None })
     }
 
     pub async fn make_webhook(
@@ -76,7 +91,7 @@ impl Accounts {
         project: &str,
         webhook: NewWebhook,
     ) -> Result<MadeWebhook, Refused> {
-        let NewWebhook { url, events } = webhook;
+        let NewWebhook { url, events, chat, branch } = webhook;
         if url.as_str().len() > LONGEST || !url.username().is_empty() || url.password().is_some() {
             return Err(Refused::invalid(format!("an address has at most {LONGEST} letters, and no name or password in it")));
         }
@@ -86,7 +101,16 @@ impl Accounts {
         if !self.news.calls_private && is_inside(&url) {
             return Err(Refused::invalid(NOT_PUBLIC));
         }
-        let events = events.unwrap_or_else(|| Happened::ALL.to_vec());
+        if let Some(chat) = chat.as_ref().filter(|chat| !self.chats.contains_key(*chat)) {
+            return Err(Refused::invalid(format!(
+                "this server knows no chat {chat:?}: its owner adds it below `chats` in server.yml"
+            )));
+        }
+        let (all, main): (&[_], _) = match chat {
+            Some(_) => (&[Happened::Failed, Happened::Recovered], Some("main".to_owned())),
+            None => (&Happened::ALL, None),
+        };
+        let (events, branch) = (events.unwrap_or_else(|| all.to_vec()), branch.or(main));
         if events.is_empty() {
             return Err(Refused::invalid("a webhook needs at least one event"));
         }
@@ -99,7 +123,15 @@ impl Accounts {
             }
             let id = format!("w_{}", &random()?[..22]);
             let secret = webhook_secret()?;
-            let hook = Hook { url: url.clone(), events: events.clone(), secret: secret.clone(), by: me.to_owned(), made: now() };
+            let hook = Hook {
+                url: url.clone(),
+                events: events.clone(),
+                chat: chat.clone(),
+                branch: branch.clone(),
+                secret: secret.clone(),
+                by: me.to_owned(),
+                made: now(),
+            };
             if self.store.write(vec![new(hook_key(account, project, &id), &hook, None), held]).await? {
                 return Ok(MadeWebhook { secret, about: self.shown_hook(id, hook).await? });
             }

@@ -306,6 +306,8 @@ sign-in:
 | `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file, `aws` [in DynamoDB](#dynamodb-and-s3) |
 | `files` | The plugin that keeps pictures and other large things; the one of `storage` if you say nothing |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
+| `connections` | What [tells pull requests](#tell-the-pull-request) how their runs go; can be left out |
+| `chats` | The chats that [webhooks](/docs/webhooks/#tell-a-channel) can write to, each with a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
 | `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |
@@ -465,7 +467,16 @@ connections:
   github: { plugin: ./tell-github.mjs }
 ```
 
-Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. EveryTest brings no such plugin yet. Yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
+For GitLab there is the plugin `gitlab`. It writes one comment in the merge request, and each run renews it:
+
+```yaml
+connections:
+  gitlab: { plugin: gitlab, token: { secret: GITLAB_COMMENTS } }
+```
+
+The token is a project or group access token with the role *Reporter* and the scope `api`. For a GitLab of your own, add its address as `url`.
+
+Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. A plugin of yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
 
 ### Limits
 

@@ -25,15 +25,13 @@ jobs:
       - run: app/build.sh
         working-directory: examples/desktop
       - run: echo mine > "$RUNNER_TEMP/mine.txt" && open -a TextEdit "$RUNNER_TEMP/mine.txt" && sleep 3
-      - name: The new self-tests with main and with the mend, in turns
-        working-directory: selftest/desktop
+      - name: The page of an app that stays hidden, twenty times with each build
+        working-directory: selftest/desktop/suites
         run: |
-          for n in 1 2 3; do for build in main target/release; do
-            pkill -x board || true; pkill -x Workbench || true; pkill -x Notes || true; open -a TextEdit "$RUNNER_TEMP/mine.txt"; sleep 1
-            echo "== $n $build"
-            EVERYTEST_UNDER_TEST="$GITHUB_WORKSPACE/$build/everytest" ../../judge/everytest check --no-session --retries=0 --reporter=list -g 'behind again at once|scrolls smoothly' > /tmp/said.txt 2>&1 || true
-            grep -E 'ms in front|passed|failed|✗|✓|Expected|Received' /tmp/said.txt | grep -v 'SEEN {' | cut -c1-400 || true
-          done; done
+          for build in main target/release; do
+            echo "== $build"
+            ../../../$build/everytest check --no-session --retries=0 --workers=1 --repeat-each=10 --reporter=list hidden-page.spec.ts 2>&1 | grep -v 'SEEN {' | cut -c1-200 | grep -E '✓|✗|passed|failed|Error' || true
+          done
       - name: The examples
         if: ${{ !cancelled() }}
         working-directory: examples/desktop

@@ -45,12 +45,20 @@ const PAGES = {
   '/hanging': page('<h1>Hanging</h1><img src="/api/slow">'),
   '/cookie': page('<p id="seen"></p><script>seen.textContent = document.cookie || "none"; document.cookie = "visited=yes"</script>'),
 };
+/** How often what has a name is still cut off before it is answered. */
+const cuts = new Map();
 const api = async (request, response, url) => {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
   const answer = (status, headers, body = '') => response.writeHead(status, headers).end(body);
   const { 'content-type': type = null, authorization = null, cookie = null, 'x-extra': extra = null } = request.headers;
   switch (url.pathname) {
+    case '/api/cut': {
+      const name = url.searchParams.get('name');
+      const left = cuts.get(name) ?? Number(url.searchParams.get('times'));
+      cuts.set(name, left - 1);
+      if (left > 0) return request.socket.destroy();
+    } // falls through
     case '/api/echo': {
       const body = Buffer.concat(chunks).toString();
       const boundary = type?.match(/boundary=(.*)/)?.[1];

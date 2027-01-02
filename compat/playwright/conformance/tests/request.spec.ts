@@ -80,6 +80,13 @@ test('follows redirects', async ({ request }) => {
   await expect(request.get('/api/loop', { maxRedirects: 3 })).rejects.toThrow();
 });
 
+test('sends again what was cut off', async ({ request }) => {
+  const to = (times: number) => `/api/cut?times=${times}&name=${times}-${test.info().testId}-${test.info().retry}`;
+  expect(await echo(await request.post(to(2), { data: 'x', maxRetries: 2 }))).toMatchObject({ method: 'POST', body: 'x' });
+  await expect(request.post(to(3), { data: 'x', maxRetries: 2 })).rejects.toThrow();
+  await expect(request.post(to(1), { data: 'x' })).rejects.toThrow();
+});
+
 test('logs in when asked to', async ({ playwright }) => {
   const context = await playwright.request.newContext({ httpCredentials: { username: 'ada', password: 'pw' } });
   expect(await (await context.get('/api/private')).text()).toBe('Basic YWRhOnB3');

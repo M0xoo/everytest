@@ -635,6 +635,16 @@ impl Value {
         any.downcast().ok()
     }
 
+    /// Where it is, if it is a list, an object or something the engine made, and how many hold it.
+    pub fn whereabouts(&self) -> Option<(*const (), usize)> {
+        match self {
+            Self::List(list) => Some((Rc::as_ptr(list).cast(), Rc::strong_count(list))),
+            Self::Object(object) => Some((Rc::as_ptr(object).cast(), Rc::strong_count(object))),
+            Self::Host(host) => Some((Rc::as_ptr(host).cast(), Rc::strong_count(host))),
+            _ => None,
+        }
+    }
+
     /// A field of an object, or undefined.
     pub fn field(&self, name: &str) -> Value {
         match self {

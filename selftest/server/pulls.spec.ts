@@ -143,3 +143,17 @@ test('only a job tells a pull request, in its own repository, for as long as tha
   expect(its.told().length).toBe(2);
   expect(its.comments()).toMatchObject([{ says: `run.failed ${own}` }]);
 });
+
+test('a run that somebody stops or that goes silent is told too', async ({ server, person, request }) => {
+  test.setTimeout(120_000);
+  const its = await shop(server, person, request, 'rosa-stops');
+  const stopped = await its.begin('stopped');
+  await its.tell(stopped, 0, begin(its.pull));
+  const silent = await its.begin('silent');
+  await its.tell(silent, 0, begin(its.pull.replace('/7', '/8')));
+  await expect.poll(() => its.told().length).toBe(2);
+  expect((await its.owner.ask('POST', `/runs/${stopped}/stop`)).status).toBe(200);
+  const says = () => its.comments().map(comment => comment.says).sort();
+  await expect.poll(says).toEqual([`run.started ${silent}`, `run.stopped ${stopped}`]);
+  await expect.poll(says, { timeout: 80_000 }).toEqual([`run.stopped ${silent}`, `run.stopped ${stopped}`].sort());
+});

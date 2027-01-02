@@ -14,6 +14,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Options, Result, cache, made, parts::Line, paths, room_in, session, session::Reply};
+use everytest_protocol::connection::PLACE;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -26,7 +27,7 @@ use crate::{
     about::About,
     files::{Draft, Pieces, compare, left},
     plugin::{apart, is_ours, locate},
-    tunnel::Doors,
+    tunnel::{Doors, is_signed},
     wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
@@ -68,7 +69,8 @@ impl Home {
         }
         let home = env::home_dir().ok_or_else(|| Error::Setup("this user has no home directory".into()))?;
         // Not in a folder with a dot, as many tools leave out what is in one.
-        let base = home.join("everytest").join(&project.key);
+        let place = env::var(PLACE).ok().filter(|place| is_name(place)).map(|place| format!("-{place}")).unwrap_or_default();
+        let base = home.join("everytest").join(project.key.clone() + &place);
         // Next to it is what EveryTest keeps itself.
         let is_taken = ["runs", USED, SENT, FETCHED, DOORS].contains(&project.name.to_lowercase().as_str());
         let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
@@ -403,7 +405,13 @@ impl Agent {
                 let written = written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
                 self.draft = written.map(|draft| (index, draft));
             }
-            Order::Open(ports) => {
+            Order::Open { ports, sign, near } => {
+                if let Some((port, word)) = sign
+                    && is_signed(port, &word).await
+                {
+                    self.answer(Answer::Open(Vec::new())).await;
+                    return Ok(());
+                }
                 let outbox = self.outbox.clone();
                 let (sender, mut pieces) = mpsc::channel(16);
                 tokio::spawn(async move {
@@ -412,7 +420,7 @@ impl Agent {
                     }
                 });
                 self.doors = None;
-                let (doors, unsure) = Doors::open(&ports, &self.home()?.doors, sender).await?;
+                let (doors, unsure) = Doors::open(&ports, near, &self.home()?.doors, sender).await?;
                 self.doors = Some(doors);
                 self.answer(Answer::Open(unsure)).await;
             }

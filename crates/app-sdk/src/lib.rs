@@ -5,6 +5,7 @@ mod check;
 mod gesture;
 mod lock;
 mod matching;
+mod named;
 mod picture;
 mod screen;
 
@@ -21,6 +22,7 @@ use everytest_plugin_sdk::{
 pub use gesture::Finger;
 use gesture::{Direction, SWIPES_IN, stroke};
 pub use lock::Lock;
+pub use named::{Named, named};
 use picture::Picture;
 pub use screen::{Area, Element, Point, Screen, find};
 use serde_json::{Value, json};
@@ -312,6 +314,7 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
     });
     let mut before = None;
     let mut seen: Option<Screen> = None;
+    let mut has_scrolled = false;
     loop {
         let find = |screen: &Screen| {
             let index = match only_one(screen, usage)? {
@@ -340,11 +343,17 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
             _ => until(driver, end, find).await?,
         };
         match found {
-            Found::At(point, element) if before.replace(point) == Some(point) || (!D::TOUCHES_PLACES && position.is_none()) => {
+            // Web pages glide to where they scroll, and what is clicked would have moved on by then.
+            Found::At(point, element)
+                if before.replace(point) == Some(point) || !(D::TOUCHES_PLACES || position.is_some() || has_scrolled) =>
+            {
                 return Ok(Finger { on: position.is_none().then_some(element), ..Finger::tap(point) });
             }
             Found::At(..) => phases::spend(phases::NOTICE, sleep(STILL_FOR)).await,
-            Found::OutOfSight(screen) => seen = scroll_to(driver, usage, None, end, screen).await?,
+            Found::OutOfSight(screen) => {
+                has_scrolled = true;
+                seen = scroll_to(driver, usage, None, end, screen).await?;
+            }
             Found::UnderKeyboard => {
                 if !driver.hide_keyboard().await? {
                     scroll_to(driver, usage, None, end, None).await?;
@@ -400,6 +409,11 @@ async fn scroll_to<D: Driver>(
     end: Instant,
     mut seen: Option<Screen>,
 ) -> Result<Option<Screen>> {
+    let is_in_sight = |screen: &Screen, element: usize| {
+        let Element { is_visible, area, .. } = &screen.elements[element];
+        let front = screen.covering(element, area.middle());
+        *is_visible && !area.is_empty() && (front.is_none() || front != screen.keyboard)
+    };
     let mut in_vain = 0;
     let mut is_new = true;
     loop {
@@ -408,12 +422,7 @@ async fn scroll_to<D: Driver>(
             None => driver.look().await?,
         };
         let found = find(&screen, &usage.target)?;
-        let is_in_sight = |element: &usize| {
-            let Element { is_visible, area, .. } = &screen.elements[*element];
-            let front = screen.covering(*element, area.middle());
-            *is_visible && !area.is_empty() && (front.is_none() || front != screen.keyboard)
-        };
-        if found.iter().any(is_in_sight) {
+        if found.iter().any(|element| is_in_sight(&screen, *element)) {
             return Ok(keep::<D>(&screen));
         }
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
@@ -421,14 +430,13 @@ async fn scroll_to<D: Driver>(
             && let Some(element) = found.first()
             && driver.show(*element).await?
         {
-            let moved = |now: &Screen| {
-                Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
+            // The app may still be at it when something has changed: a swipe on top of it would go too far.
+            let shown = |now: &Screen| {
+                let is_shown = find(now, &usage.target)?.iter().any(|element| is_in_sight(now, *element));
+                Ok(if is_shown { Ok(keep::<D>(now)) } else { Err("it is not in sight yet".to_owned()) })
             };
-            match until(driver, soon, moved).await {
-                Ok(now) => {
-                    seen = now;
-                    continue;
-                }
+            match until(driver, soon, shown).await {
+                Ok(now) => return Ok(now),
                 Err(PluginError { code: ErrorCode::Timeout, .. }) => continue,
                 Err(error) => return Err(error),
             }
@@ -704,7 +712,8 @@ async fn perform<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: 
         "area" => {
             let area = |screen: &Screen| {
                 Ok(only_one(screen, usage)?.and_then(|element| {
-                    let (whole, area) = (screen.whole().ok_or_else(nothing)?, screen.elements[element].area);
+                    let (whole, element) = (screen.whole().ok_or_else(nothing)?, &screen.elements[element]);
+                    let area = element.whole.unwrap_or(element.area);
                     let across = |x: f64| (x - whole.left) / (whole.right - whole.left);
                     let down = |y: f64| (y - whole.top) / (whole.bottom - whole.top);
                     Ok(json!({
@@ -976,41 +985,68 @@ mod tests {
         assert_eq!(touches, 0);
     }
 
-    /// A list that is longer than the screen, with a button further down.
+    /// A list that is longer than the screen, with a button further down. One that glides is on its way at each look.
     #[derive(Default)]
-    struct List {
+    struct List<const GLIDES: bool> {
         scrolled: Mutex<f64>,
+        left: Mutex<f64>,
         looks: Mutex<usize>,
         swipes: Mutex<usize>,
     }
 
-    impl Driver for List {
+    impl<const GLIDES: bool> List<GLIDES> {
+        fn top(&self) -> f64 {
+            let mut left = self.left.lock().unwrap();
+            let step = if GLIDES { left.min(20.0) } else { *left };
+            *left -= step;
+            let mut scrolled = self.scrolled.lock().unwrap();
+            *scrolled += step;
+            250.0 - *scrolled
+        }
+    }
+
+    impl<const GLIDES: bool> Driver for List<GLIDES> {
+        const TOUCHES_PLACES: bool = !GLIDES;
         const SCROLLS_IN: Duration = Duration::from_millis(80);
 
         async fn look(&self) -> Result<Screen> {
             *self.looks.lock().unwrap() += 1;
             let area = Area { left: 0.0, top: 0.0, right: 100.0, bottom: 100.0 };
-            let top = 250.0 - *self.scrolled.lock().unwrap();
+            let top = self.top();
             let is_visible = (0.0..=90.0).contains(&top);
             let list = Element { role: "list".into(), area, is_visible: true, is_scrollable: true, ..Element::default() };
             let button = Element {
                 role: "button".into(),
                 area: Area { top, bottom: top + 10.0, ..area },
                 is_visible,
+                is_enabled: true,
                 ..Element::default()
             };
             Ok(Screen { windows: vec![area], elements: vec![list, button], ..Screen::default() })
         }
 
         async fn wait(&self, _: u64, _: Duration) -> Result<()> {
-            unreachable!()
+            assert!(GLIDES, "it moved at once");
+            Ok(())
+        }
+
+        async fn show(&self, _: usize) -> Result<bool> {
+            if GLIDES {
+                *self.left.lock().unwrap() += 200.0;
+            }
+            Ok(GLIDES)
         }
 
         async fn touch(&self, finger: &Finger) -> Result<bool> {
+            if let [(point, _)] = &*finger.path {
+                let top = self.top();
+                assert!((top..top + 10.0).contains(&point.y), "it is at {top} by now, not at {}", point.y);
+                return Ok(true);
+            }
             assert_eq!(finger.path[20].1, Self::SCROLLS_IN);
             assert_eq!(finger.path[21], (finger.path[20].0, Self::SCROLLS_IN + Duration::from_millis(60)), "it rests");
             *self.swipes.lock().unwrap() += 1;
-            *self.scrolled.lock().unwrap() += finger.path[0].0.y - finger.path[finger.path.len() - 1].0.y;
+            *self.left.lock().unwrap() += finger.path[0].0.y - finger.path[finger.path.len() - 1].0.y;
             Ok(true)
         }
 
@@ -1035,12 +1071,22 @@ mod tests {
         }
     }
 
+    fn the_button() -> Usage {
+        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("button")] }];
+        Usage { target, args: Vec::new(), not: false, timeout: 5000 }
+    }
+
+    #[tokio::test]
+    async fn clicks_what_it_scrolled_to_once_that_rests() {
+        let list = List::<true>::default();
+        answer(&list, "click", &the_button(), std::path::Path::new(".")).await.unwrap();
+        assert_eq!(*list.swipes.lock().unwrap(), 0, "it was on its way");
+    }
+
     #[tokio::test]
     async fn looks_once_after_each_swipe() {
-        let list = List::default();
-        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("button")] }];
-        let usage = Usage { target, args: Vec::new(), not: false, timeout: 5000 };
-        answer(&list, "scrollIntoView", &usage, std::path::Path::new(".")).await.unwrap();
+        let list = List::<false>::default();
+        answer(&list, "scrollIntoView", &the_button(), std::path::Path::new(".")).await.unwrap();
         assert_eq!((*list.swipes.lock().unwrap(), *list.looks.lock().unwrap()), (3, 4));
     }
 }

@@ -43,6 +43,9 @@ pub struct Offer {
     /// How many seconds are paid for at least, however soon one ends.
     #[serde(default)]
     pub least: u32,
+    /// What keeps some or all machines from starting right now. Whoever looks after the server gets to read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,7 +86,7 @@ pub struct Wants {
 pub struct Started {
     /// Whether it can be used. If not, the server asks again a moment later.
     pub is_on: bool,
-    /// What it is waited for, for whoever began the run.
+    /// What it waits for, if that is known. Whoever began the run gets to read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }

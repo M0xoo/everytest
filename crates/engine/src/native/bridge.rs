@@ -3,7 +3,7 @@
 //! Data travels as a copy. Everything else stays with the helper, and a [`Remote`] stands for it here.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{self, Cell, RefCell},
     collections::{BTreeSet, HashMap},
     env,
     future::poll_fn,
@@ -13,7 +13,7 @@ use std::{
     task::Poll,
 };
 
-use everytest_language::{Function, Name};
+use everytest_language::{Function, Method, MethodKind, Name, SYMBOL};
 use serde_json::{Map, Value as Json, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -28,7 +28,7 @@ use super::{
     interpret::{call_on_and_wait, start},
     journal::perform,
     steps::record,
-    value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
+    value::{ClassValue, Fields, Flow, Host, Local, Stop, Thrown, Value},
     web::{self, Address, Bytes, Memory},
 };
 use crate::{
@@ -83,6 +83,8 @@ struct Helper {
     next: Cell<u64>,
     /// How often Node was given something to do. Until the next time, nothing changes there.
     turn: Cell<u64>,
+    /// Whether Node does nothing until it is asked again.
+    is_still: Cell<bool>,
     waiting: RefCell<HashMap<u64, oneshot::Sender<Json>>>,
     /// Nothing more will come from Node.
     is_gone: Cell<bool>,
@@ -92,8 +94,62 @@ struct Helper {
     next_buffer: Cell<u64>,
     callbacks: RefCell<Vec<Value>>,
     /// Lists and objects that modules export, with what the helper knows of them.
-    shared: RefCell<HashMap<u64, (Value, Json)>>,
+    shared: RefCell<HashMap<u64, Shared>>,
     environment: RefCell<Fields>,
+    /// Objects that are partly the test's. Nobody else keeps that part when only Node holds them for a while.
+    extended: RefCell<Vec<Rc<Remote>>>,
+}
+
+struct Shared {
+    value: Value,
+    /// What the helper knows of it.
+    known: Json,
+    /// All it consisted of then, if that says everything about it.
+    parts: Option<Vec<Value>>,
+}
+
+impl Shared {
+    fn new(value: Value, known: Json) -> Self {
+        let mut parts = Vec::new();
+        let says_all = every_part(&value, 0, &mut |part| {
+            parts.push(part.clone());
+            true
+        });
+        Self { value, known, parts: says_all.then_some(parts) }
+    }
+
+    fn is_as_known(&self) -> bool {
+        let Some(parts) = &self.parts else { return false };
+        let mut parts = parts.iter();
+        every_part(&self.value, 0, &mut |part| match (part, parts.next()) {
+            (Value::Number(now), Some(Value::Number(then))) => now.to_bits() == then.to_bits(),
+            (now, Some(then)) => now.is_identical(then),
+            (_, None) => false,
+        }) && parts.next().is_none()
+    }
+}
+
+/// Goes through a list or an object and all in it while `is_fine`. Whether it came to the end, and nothing was there
+/// that can change by itself.
+fn every_part(value: &Value, depth: usize, is_fine: &mut impl FnMut(&Value) -> bool) -> bool {
+    const DEEPEST: usize = 100;
+    match value {
+        Value::List(items) if depth < DEEPEST => {
+            let items = items.borrow();
+            is_fine(value) && is_fine(&items.len().into()) && items.iter().all(|item| every_part(item, depth + 1, is_fine))
+        }
+        Value::Object(object) if depth < DEEPEST && object.class.is_none() => {
+            let fields = object.fields.borrow();
+            is_fine(value)
+                && is_fine(&fields.len().into())
+                && fields.iter().all(|(name, field)| is_fine(&Value::Text(name.clone())) && every_part(field, depth + 1, is_fine))
+        }
+        Value::Host(_) => value.as_host::<Remote>().is_some() && is_fine(value),
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) | Value::Function(_) => {
+            is_fine(value)
+        }
+        _ => false,
+    }
 }
 
 /// The name of the first `Buffer` made here. Node counts its own things from one.
@@ -113,15 +169,47 @@ pub struct Remote {
     /// How often the helper told of it. It is kept there until all of them are taken back.
     received: Cell<u64>,
     part: RefCell<Option<Part>>,
+    /// How many numbers an array has, and the turn of the helper that is from.
+    length: RefCell<Option<(u64, Value)>>,
+    /// What `Number(…)` makes of it, if that never changes.
+    number: Cell<Option<f64>>,
+    /// What it has here, if a class of the test made it.
+    pub own: cell::OnceCell<Own>,
+}
+
+/// The part of an object in Node that is the test's.
+pub struct Own {
+    pub class: Rc<ClassValue>,
+    /// What cannot go to Node, such as its lists, which would be copies there.
+    pub fields: RefCell<Fields>,
 }
 
 /// Some numbers of an array, as they are in one turn of the helper.
 struct Part {
     turn: u64,
-    /// Of the whole array.
-    length: Value,
     from: usize,
-    items: Vec<Value>,
+    items: Items,
+}
+
+enum Items {
+    Bytes(Vec<u8>),
+    Values(Vec<Value>),
+}
+
+impl Items {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Values(values) => values.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<Value> {
+        match self {
+            Self::Bytes(bytes) => bytes.get(index).map(|byte| f64::from(*byte).into()),
+            Self::Values(values) => values.get(index).cloned(),
+        }
+    }
 }
 
 /// Arrays of numbers, whose items are asked for many at once.
@@ -273,6 +361,7 @@ impl Helper {
             outgoing,
             next: Cell::default(),
             turn: Cell::default(),
+            is_still: Cell::default(),
             waiting: RefCell::default(),
             is_gone: Cell::default(),
             remotes: RefCell::default(),
@@ -281,6 +370,7 @@ impl Helper {
             callbacks: RefCell::default(),
             shared: RefCell::default(),
             environment: RefCell::new(environment),
+            extended: RefCell::default(),
         });
         tokio::task::spawn_local(write(writer, messages));
         tokio::task::spawn_local(listen(Rc::downgrade(&helper), Rc::downgrade(world), BufReader::new(reader)));
@@ -290,29 +380,39 @@ impl Helper {
     /// Sends a message, with everything the helper has to know before it reads it.
     fn send(self: &Rc<Self>, world: &Rc<World>, mut message: Json) -> Flow<()> {
         let mut changed = Vec::new();
-        for (id, (value, known)) in &mut *self.shared.borrow_mut() {
-            let now = self.pack(value)?;
-            if now != *known {
-                changed.push(json!([id, now]));
-                *known = now;
+        for (id, shared) in &mut *self.shared.borrow_mut() {
+            if shared.is_as_known() {
+                continue;
             }
+            let now = self.pack(&shared.value)?;
+            if now != shared.known {
+                changed.push(json!([id, now]));
+            }
+            *shared = Shared::new(shared.value.clone(), now);
         }
         if !changed.is_empty() {
             message["shared"] = changed.into();
         }
-        let environment = environment_of(world);
-        let mut known = self.environment.borrow_mut();
-        let changed: Vec<_> = environment
-            .iter()
-            .filter(|(name, value)| known.get(*name).is_none_or(|known| !known.is_identical(value)))
-            .map(|(name, value)| json!([&**name, value.to_text()]))
-            .chain(known.keys().filter(|name| !environment.contains_key(*name)).map(|name| json!([&**name, null])))
-            .collect();
-        if !changed.is_empty() {
-            message["env"] = changed.into();
-            *known = environment;
+        if let Value::Object(environment) = &world.environment {
+            let environment = environment.fields.borrow();
+            let mut known = self.environment.borrow_mut();
+            let changed: Vec<_> = environment
+                .iter()
+                .filter(|(name, value)| known.get(*name).is_none_or(|known| !known.is_identical(value)))
+                .map(|(name, value)| json!([&**name, value.to_text()]))
+                .chain(known.keys().filter(|name| !environment.contains_key(*name)).map(|name| json!([&**name, null])))
+                .collect();
+            if !changed.is_empty() {
+                message["env"] = changed.into();
+                known.clone_from(&environment);
+            }
         }
-        self.turn.set(self.turn.get() + 1);
+        // To look at the numbers of one array changes none of another.
+        let only_looks = message["op"] == "part" && message.get("shared").is_none();
+        if !(only_looks && self.is_still.get()) {
+            self.is_still.set(false);
+            self.turn.set(self.turn.get() + 1);
+        }
         self.outgoing.send(message).map_err(|_| Stop::error("the helper in Node is gone"))
     }
 
@@ -329,7 +429,7 @@ impl Helper {
                 }
                 continue;
             }
-            let known = self.shared.borrow().get(&id).map(|(value, _)| value.clone());
+            let known = self.shared.borrow().get(&id).map(|shared| shared.value.clone());
             let Some(value) = known else { continue };
             match (&value, self.unpack(&change[1])?) {
                 (Value::List(old), Value::List(new)) => *old.borrow_mut() = new.take(),
@@ -339,7 +439,7 @@ impl Helper {
             // While the list is taken, packing looks into the value instead of only naming it.
             let mut shared = self.shared.borrow_mut();
             let known = self.pack(&value)?;
-            shared.insert(id, (value, known));
+            shared.insert(id, Shared::new(value, known));
         }
         if let (Some(changes), Value::Object(environment)) = (message["env"].as_array(), &world.environment) {
             for change in changes {
@@ -356,7 +456,7 @@ impl Helper {
 
     /// Something the test does.
     async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
-        let is_read = matches!(operation, "content" | "get" | "list" | "number" | "part" | "text");
+        let is_read = matches!(operation, "content" | "count" | "get" | "list" | "number" | "part" | "text");
         let key = || format!("{operation} {message}");
         let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
         done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
@@ -404,7 +504,7 @@ impl Helper {
         let shared = |value: &Value| {
             // Not while its own content is being packed.
             let shared = self.shared.try_borrow().ok()?;
-            shared.iter().find(|(_, (known, _))| known.is_identical(value)).map(|(id, _)| json!({ "$": "shared", "id": id }))
+            shared.iter().find(|(_, shared)| shared.value.is_identical(value)).map(|(id, _)| json!({ "$": "shared", "id": id }))
         };
         let all = |items: &[Value]| items.iter().map(|item| self.pack_part(item, depth + 1)).collect::<Flow<Vec<_>>>();
         Ok(match value {
@@ -458,6 +558,7 @@ impl Helper {
             | Value::Error(_) => super::values::pack(value),
             // One of ours, such as what settles a promise.
             Value::Native(_) => json!({ "$": "callback", "id": self.callback(value), "is_async": false }),
+            Value::Class(class) if let Some(class) = class.in_node.get() => json!({ "$": "ref", "id": class.id }),
             Value::Class(_) | Value::InPage(_) => {
                 return Err(Stop::gap("giving Node a function that is not one of the test"));
             }
@@ -491,6 +592,9 @@ impl Helper {
             is_error: false,
             is_pending: false,
             part: RefCell::default(),
+            length: RefCell::default(),
+            number: Cell::default(),
+            own: cell::OnceCell::new(),
         }));
         self.buffers.borrow_mut().insert(id, Rc::downgrade(buffer));
     }
@@ -499,12 +603,12 @@ impl Helper {
     fn remote(self: &Rc<Self>, packed: &Map<String, Json>) -> Flow<Value> {
         let id = packed["id"].as_u64().unwrap_or_default();
         if packed["$"] == "shared" {
-            if let Some((value, _)) = self.shared.borrow().get(&id) {
+            if let Some(Shared { value, .. }) = self.shared.borrow().get(&id) {
                 return Ok(value.clone());
             }
             let value = self.unpack(&packed["value"])?;
             let known = self.pack(&value)?;
-            self.shared.borrow_mut().insert(id, (value.clone(), known));
+            self.shared.borrow_mut().insert(id, Shared::new(value.clone(), known));
             return Ok(value);
         }
         if packed["$"] == "bytes" {
@@ -540,6 +644,9 @@ impl Helper {
             is_error: holds("error"),
             is_pending: holds("thenable"),
             part: RefCell::default(),
+            length: RefCell::default(),
+            number: Cell::new(packed.get("number").and_then(Json::as_f64)),
+            own: cell::OnceCell::new(),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
         Ok(Value::Host(remote))
@@ -590,6 +697,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
         }
         if let Some(call) = message["reply"].as_u64() {
             let stands_still = message["stands_still"] == true;
+            helper.is_still.set(stands_still);
             if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
                 let _ = waiting.send(message);
             }
@@ -600,6 +708,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
             let asked = helper.next.get();
             tokio::task::spawn_local(async move {
                 if helper.next.get() == asked {
+                    helper.is_still.set(false);
                     helper.turn.set(helper.turn.get() + 1);
                     let _ = helper.outgoing.send(json!({ "go_on": true }));
                 }
@@ -666,7 +775,7 @@ impl Remote {
 
     pub async fn member(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
         let helper = self.helper()?;
-        if TYPED_ARRAYS.contains(&&*self.kind) {
+        if self.has_numbers() {
             let index = builtins::index(&name.into());
             if let Some(found) = self.known(helper.turn.get(), name, index) {
                 return Ok(found);
@@ -674,38 +783,67 @@ impl Remote {
             if let Some(index) = index {
                 return self.item(world, &helper, index).await;
             }
+            if name == "length" {
+                self.look(world, &helper, 0, 0).await?;
+                return Ok(self.length.borrow().as_ref().map(|(_, length)| length.clone()).unwrap_or_default());
+            }
         }
         helper.ask(world, "get", json!({ "id": self.id, "name": name })).await
     }
 
+    /// Whether it is an array of numbers.
+    pub fn has_numbers(&self) -> bool {
+        TYPED_ARRAYS.contains(&&*self.kind)
+    }
+
+    /// What `member` answers, if that takes no question to Node.
+    pub fn at_hand(&self, name: &str, index: Option<usize>) -> Option<Value> {
+        self.known(self.helper.upgrade()?.turn.get(), name, index)
+    }
+
     /// An item or the length, if it came along with another item and Node did nothing since.
     fn known(&self, turn: u64, name: &str, index: Option<usize>) -> Option<Value> {
+        if name == "length" {
+            return self.length.borrow().as_ref().filter(|(then, _)| *then == turn).map(|(_, length)| length.clone());
+        }
         let part = self.part.borrow();
         let part = part.as_ref().filter(|part| part.turn == turn)?;
-        if name == "length" {
-            return Some(part.length.clone());
-        }
-        part.items.get(index?.checked_sub(part.from)?).cloned()
+        part.items.get(index?.checked_sub(part.from)?)
     }
 
     /// An item, for which those after it come along: a loop over a picture reads millions.
     async fn item(&self, world: &Rc<World>, helper: &Rc<Helper>, index: usize) -> Flow<Value> {
-        const COUNT: usize = 1024;
-        // How often it has to ask depends on what else goes on.
-        helper.cannot_repeat(world);
-        let turn = helper.turn.get() + 1;
-        let found = helper.ask(world, "part", json!({ "id": self.id, "from": index, "count": COUNT })).await?;
-        let Value::List(found) = found else { return Ok(Value::Undefined) };
-        let (length, items) = match &found.borrow()[..] {
-            [length, items @ ..] => (length.clone(), items.to_vec()),
-            [] => return Ok(Value::Undefined),
-        };
-        let item = items.first().cloned().unwrap_or_default();
-        *self.part.borrow_mut() = Some(Part { turn, length, from: index, items });
+        const FEWEST: usize = 1 << 10;
+        const MOST: usize = 1 << 18;
+        // Who walks on behind the last ones gets more each time.
+        let count = self.part.borrow().as_ref().map_or(FEWEST, |part| match index.checked_sub(part.from + part.items.len()) {
+            Some(0..FEWEST) => (part.items.len() * 4).clamp(FEWEST, MOST),
+            _ => FEWEST,
+        });
+        let (turn, items) = self.look(world, helper, index, count).await?;
+        let item = items.get(0).unwrap_or_default();
+        *self.part.borrow_mut() = Some(Part { turn, from: index, items });
         Ok(item)
     }
 
+    /// Some numbers of an array, and the turn of the helper they are from. Its length comes along.
+    async fn look(&self, world: &Rc<World>, helper: &Rc<Helper>, from: usize, count: usize) -> Flow<(u64, Items)> {
+        // How often it has to ask depends on what else goes on.
+        helper.cannot_repeat(world);
+        let turn = helper.turn.get() + u64::from(!helper.is_still.get());
+        let found = helper.ask(world, "part", json!({ "id": self.id, "from": from, "count": count })).await?;
+        let Value::List(found) = found else { return Ok((turn, Items::Values(Vec::new()))) };
+        let (length, items) = match &found.borrow()[..] {
+            [length, Value::Text(bytes)] => (length.clone(), Items::Bytes(web::from_base64(bytes))),
+            [length, items @ ..] => (length.clone(), Items::Values(items.to_vec())),
+            [] => (Value::Undefined, Items::Values(Vec::new())),
+        };
+        *self.length.borrow_mut() = Some((turn, length));
+        Ok((turn, items))
+    }
+
     pub async fn set(&self, world: &Rc<World>, name: &str, value: &Value) -> Flow<()> {
+        self.number.set(None);
         let helper = self.helper()?;
         let value = helper.pack(value)?;
         helper.ask(world, "set", json!({ "id": self.id, "name": name, "value": value })).await.map(drop)
@@ -726,6 +864,7 @@ impl Remote {
         let maker = match (maker, maker.as_host::<Self>()) {
             (Value::Native(maker), _) => json!({ "name": maker.name }),
             (_, Some(remote)) => json!({ "id": remote.id }),
+            (Value::Class(class), _) if let Some(class) = class.in_node.get() => json!({ "id": class.id }),
             _ => return Ok(None),
         };
         self.helper()?.ask(world, "made", json!({ "id": self.id, "by": maker })).await.map(Some)
@@ -737,6 +876,81 @@ impl Remote {
 
     pub async fn construct(&self, world: &Rc<World>, arguments: &[Value]) -> Flow<Value> {
         self.ask_call(world, None, arguments, true, false).await
+    }
+
+    /// Makes the class in Node that `class` is, which extends this one.
+    pub async fn extend(&self, world: &Rc<World>, class: &Rc<ClassValue>, members: &[(&Method, Value)]) -> Flow<()> {
+        let helper = self.helper()?;
+        let members = members.iter().map(|(method, value)| {
+            if method.name.starts_with(SYMBOL) {
+                return Err(Stop::gap("a symbol as the name of a method in a class that extends one in Node"));
+            }
+            let kind = match method.kind {
+                MethodKind::Plain => "value",
+                MethodKind::Getter => "get",
+                MethodKind::Setter => "set",
+            };
+            Ok(json!([&*method.name, kind, helper.pack(value)?]))
+        });
+        let message = json!({ "id": self.id, "name": &*class.class.name, "members": members.collect::<Flow<Vec<_>>>()? });
+        if let Some(made) = helper.ask(world, "extend", message).await?.as_host::<Self>() {
+            let _ = class.in_node.set(made);
+        }
+        Ok(())
+    }
+
+    /// Makes an object of this class, which is `class` in the test.
+    pub async fn make(&self, world: &Rc<World>, class: &Rc<ClassValue>, arguments: &[Value]) -> Flow<Value> {
+        let helper = self.helper()?;
+        let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
+        let made = helper.ask(world, "make", json!({ "id": self.id, "args": arguments })).await?;
+        if let Some(remote) = made.as_host::<Self>() {
+            let _ = remote.own.set(Own { class: Rc::clone(class), fields: RefCell::default() });
+            helper.extended.borrow_mut().push(remote);
+        }
+        Ok(made)
+    }
+
+    /// Changes a member, or gives the object a field of its own.
+    pub async fn set_own(&self, world: &Rc<World>, name: &str, value: Value, is_new: bool) -> Flow<()> {
+        let Some(own) = self.own.get() else {
+            return if name.starts_with('#') {
+                Err(Stop::gap("a private member before its object is made"))
+            } else {
+                self.set(world, name, &value).await
+            };
+        };
+        if name.starts_with('#') {
+            own.fields.borrow_mut().insert(name.into(), value);
+            return Ok(());
+        }
+        let is_plain = matches!(value, Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_));
+        let helper = self.helper()?;
+        let mut message = json!({ "id": self.id, "name": name, "is_new": is_new, "is_kept": false });
+        if is_plain || value.as_host::<Self>().is_some() {
+            let was_kept = own.fields.borrow_mut().shift_remove(name).is_some();
+            if !is_new && !was_kept {
+                return self.set(world, name, &value).await;
+            }
+            message["is_new"] = true.into();
+            message["value"] = helper.pack(&value)?;
+            return helper.ask(world, "field", message).await.map(drop);
+        }
+        message["is_kept"] = true.into();
+        if matches!(value, Value::Function(_) | Value::Native(_)) {
+            message["value"] = helper.pack(&value)?;
+        }
+        helper.ask(world, "field", message).await?;
+        own.fields.borrow_mut().insert(name.into(), value);
+        Ok(())
+    }
+
+    /// Calls a method as the class that `class` extends has it.
+    pub async fn invoke_super(&self, world: &Rc<World>, class: &Self, name: &str, arguments: &[Value]) -> Flow<Value> {
+        let helper = self.helper()?;
+        let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
+        let message = json!({ "id": self.id, "above": class.id, "name": name, "args": arguments });
+        helper.ask(world, "call", message).await
     }
 
     async fn ask_call(
@@ -783,9 +997,22 @@ pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
 /// The number that a value stands for, as `Number(…)` makes it.
 pub async fn number(world: &Rc<World>, value: &Value) -> Flow<f64> {
     match value.as_host::<Remote>() {
-        Some(remote) => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        Some(remote) => match remote.number.get() {
+            Some(number) => Ok(number),
+            None => Ok(remote.helper()?.ask(world, "number", json!({ "id": remote.id })).await?.to_number()),
+        },
         None => Ok(super::builtins::to_number(value)),
     }
+}
+
+/// Runs a function that only looks at its arguments in Node, and answers what it returns if that is a plain value.
+pub async fn count(world: &Rc<World>, code: &str, arguments: &[Value]) -> Flow<Option<Value>> {
+    let helper = world.bridge.helper(world).await?;
+    let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
+    let Value::List(answer) = helper.ask(world, "count", json!({ "code": code, "args": arguments })).await? else {
+        return Ok(None);
+    };
+    Ok(answer.borrow().first().cloned())
 }
 
 /// Waits for a value that is still to come, wherever that is.

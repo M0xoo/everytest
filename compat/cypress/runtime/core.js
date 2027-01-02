@@ -73,8 +73,13 @@ const enqueue = (name, args, chainer, isFirst) => {
   if (state.isAsserting) {
     stop('`cy.should()` failed because you invoked a command inside the callback. `cy.should()` retries the inner function, which would result in commands being added to the queue multiple times. Use `cy.then()` instead of `cy.should()`, or move any commands outside the callback function.\n\nThe command invoked was:\n\n  > `cy.' + name + '()`', { isFinal: true });
   }
-  const command = new Command(name, args, chainer.chainerId, isFirst);
   const inside = state.running.at(-1);
+  // A promise that is given a chain in `then` takes it for another promise, and goes on without a value.
+  if (name === 'then' && typeof args[0] === 'function' && typeof args[1] === 'function' && ['then', 'spread'].includes(inside?.name)) {
+    args[0]();
+    return chainer;
+  }
+  const command = new Command(name, args, chainer.chainerId, isFirst);
   (inside ? inside.nested : state.queue).push(command);
   tell('command:enqueued', { name, args });
   state.wake?.();
@@ -259,6 +264,7 @@ const runQuery = async (command, list, at) => {
   const result = await retry(
     () => {
       base = subjectOf(chain);
+      command.found = base;
       // What is said right behind it is asked first, as some of it holds for nothing too.
       if (!mayBeNothing && !assertions.length) checkExistence(command, base, chain);
       if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
@@ -340,6 +346,7 @@ const runAction = async (command, list, at) => {
   state.running.push(command);
   let gives;
   let inner = [];
+  let isPromised = false;
   try {
     const given = [definition.subject !== false && !definition.retries ? [subject] : [], args].flat(1);
     const start = () => definition.run.apply(definition.isOwn ? command : state.context, given);
@@ -350,12 +357,10 @@ const runAction = async (command, list, at) => {
     if (journal.settled) await journal.settled.finally(() => (journal.settled = null));
     if (isAsync) result = await limited(result, command);
     const hasCommands = command.nested.length > 0;
-    if (!definition.isOwn && isAsync && hasCommands) {
-      stop(`Cypress detected that you returned a promise from a command while also invoking one or more cy commands in that promise.\n\nThe command that returned the promise was:\n\n  > \`cy.${name}()\`\n\nThe cy command you invoked inside the promise was:\n\n  > \`cy.${command.nested[0].name}()\`\n\nBecause Cypress commands are already promise-like, you don't need to wrap them or return your own promise.\n\nCypress will resolve your command with whatever the final Cypress command yields.\n\nThe reason this is an error instead of a warning is because Cypress internally queues commands serially whereas Promises execute as soon as they are invoked. Attempting to reconcile this would prevent Cypress from ever resolving.`);
-    }
     if (hasCommands && isDefined(result) && !(result instanceof Chainer) && result !== cy && !isAsync) stop(MIXED(name, result));
     inner = command.nested;
     gives = result;
+    isPromised = runsAgain && isAsync && result !== undefined;
   } finally {
     state.running.pop();
   }
@@ -365,7 +370,7 @@ const runAction = async (command, list, at) => {
     const isTaken = definition.passesOn && assertionsBehind(list, at).some(({ isDone }) => isDone);
     const from = gives instanceof Chainer && !isTaken ? gives.chainerId : last;
     // What is behind it goes on from there, and may ask again what was asked inside.
-    if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
+    if (!command.keepsChain) state.subjects.set(command.chain, command.keeps !== undefined ? [command.keeps] : isPromised && !isTaken ? [handedOn(gives)] : [...chainOf(from)]);
   } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
     else {
@@ -402,15 +407,62 @@ const refetch = async (command, fetch, timeout, onFail) => {
   return value;
 };
 
+/** `cy.retry`, with which commands of plugins ask again themselves: what went wrong last is in `options.error`. */
+const askAgain = async (ask, options = {}) => {
+  const command = state.running.at(-1);
+  const { run } = state;
+  const now = pristine.now();
+  const timeout = options.timeout ?? setting('defaultCommandTimeout');
+  options._start ??= now;
+  options.total = now - options._start;
+  if (options.total >= timeout) {
+    const error = toError(options.error ?? '');
+    throw reworded(error, `Timed out retrying after ${timeout}ms: ${error.message}`);
+  }
+  // From here on it is the plugin that counts the time.
+  if (command) command.until = options._start + timeout + command.timeout;
+  await wait(options.interval ?? REPEATS.at(-1));
+  await page.stable();
+  return state.run === run ? ask() : new Promise(() => {});
+};
+
+/** `cy.verifyUpcomingAssertions`: holds what is said behind a command of a plugin against `subject`, and lets the plugin find another one until it holds. */
+const verifyUpcoming = async (subject, options = {}, { onRetry, onFail, ensureExistenceFor = 'dom' } = {}) => {
+  const command = state.running.at(-1);
+  // Commands that it has put in line stand between it and what is said behind.
+  const assertions = command.nested.length ? [] : command.assertions;
+  await null;
+  try {
+    if (ensureExistenceFor === 'dom' && !asksForExistence(assertions) && isJQuery(subject)) {
+      if (!subject.length) stop(`Expected to find element: \`${subject.selector ?? ''}\`, but never found it.`, { name: 'AssertionError' });
+      checkAttached(command, subject);
+    }
+    const given = hold(assertions, subject, command);
+    assertions.forEach((assertion) => (assertion.isDone = true));
+    if (assertions.length) command.keeps = given;
+    return subject;
+  } catch (thrown) {
+    const error = toError(thrown);
+    if (error.isFinal || error.isMissing) throw error;
+    onFail?.call(command, error, false, assertions);
+    options.error = error;
+    if (!onRetry) throw error;
+    return askAgain(onRetry, options);
+  }
+};
+
 /** Waits for a promise no longer than the command may take. */
 const limited = (promise, command) => {
   const limit = command.limit ?? command.timeout;
   if (command.limit === Infinity) return promise;
   return new Promise((resolve, reject) => {
-    const timer = pristine.setTimeout(
-      () => reject(new CypressError(command.expired?.(limit) ?? `\`cy.${command.name}()\` timed out after waiting \`${limit}ms\`.\n\nYour callback function returned a promise that never resolved.\n\nThe callback function was:\n\n${command.args.find((one) => typeof one === 'function') ?? ''}`)),
-      limit,
-    );
+    let timer;
+    const expire = () => {
+      const left = (command.until ?? 0) - pristine.now();
+      if (left > 0) timer = pristine.setTimeout(expire, left);
+      else reject(new CypressError(command.expired?.(limit) ?? `\`cy.${command.name}()\` timed out after waiting \`${limit}ms\`.\n\nYour callback function returned a promise that never resolved.\n\nThe callback function was:\n\n${command.args.find((one) => typeof one === 'function') ?? ''}`));
+    };
+    timer = pristine.setTimeout(expire, limit);
     Promise.resolve(promise).then(resolve, reject).finally(() => pristine.clearTimeout(timer));
   });
 };
@@ -477,6 +529,7 @@ const runList = async (list, outer) => {
       command.step = step;
       await page.stable();
       if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
+      if (!isAssertion(command)) await asksInLog.catchUp();
       tell('command:start', command);
       const log = logCommand(command, list[at + 1]);
       try {
@@ -496,6 +549,8 @@ const runList = async (list, outer) => {
       endInLog(command);
       command.isDone = true;
       tell('command:end', command);
+      // Cypress takes its time after these, so that the page has asked by then.
+      if (command.left?.point || command.left?.isThere || command.left?.event) asksInLog.mayAsk = true;
       const late = command.nested;
       if (command.definition.isQuery && late.length) await runList(late, command);
     });

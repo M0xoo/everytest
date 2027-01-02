@@ -1,6 +1,14 @@
 //! Answers the requests.
 
-use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    io::ErrorKind,
+    path::Path,
+    str::FromStr,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
@@ -24,13 +32,14 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
+        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
         SIGNED_IN, TOKENS, Way,
     },
     backup,
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
+    news::News,
     owner,
     projects::KEY,
     runs::{Reader, TELLER},
@@ -80,7 +89,7 @@ impl Refused {
 
     /// Only who runs the server gets to know more.
     fn broken(problem: &impl std::fmt::Display) -> Self {
-        eprintln!("  ! {problem}");
+        log(problem.to_string());
         Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: "the server has a problem, and its log says which".into() }
     }
 }
@@ -97,12 +106,30 @@ impl From<Error> for Refused {
     }
 }
 
+/// Says what went wrong, and the same thing again only after a minute: each request of a run can meet it.
+pub fn log(problem: String) {
+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.as_ref().is_some_and(|(said, since)| *said == problem && since.elapsed() < Duration::from_secs(60)) {
+        return;
+    }
+    eprintln!("  ! {problem}");
+    *last = Some((problem, Instant::now()));
+}
+
 pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Runs the server that `file` describes, until it is interrupted.
 pub async fn serve(file: &Path) -> Result<()> {
     let config = config::read(file)?;
-    let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
+    let listening = |source: std::io::Error| match source.kind() {
+        ErrorKind::AddrInUse => Error::Setup(format!(
+            "another program uses {} already. End it, or name another port as `listen` in {}",
+            config.listen,
+            file.display()
+        )),
+        _ => Error::Io { context: format!("cannot listen on {}", config.listen), source },
+    };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
     let here = listener.local_addr().map_err(listening)?;
     let address = config.reached_at(here)?;
@@ -118,11 +145,16 @@ pub async fn serve(file: &Path) -> Result<()> {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
     let machines = match config.machines {
-        Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
+        Some(chosen) => {
+            let machines = Machines::open(chosen, &config.directory, &store).await?;
+            machines.offer.problems.iter().for_each(|problem| eprintln!("  ! machines: {problem}"));
+            Some(machines)
+        }
         None => None,
     };
+    let news = News::new(config.private_webhooks)?;
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, news, clock: config.clock });
     if config.clock == Clock::Own {
         let clearing = Arc::clone(&accounts);
         tokio::spawn(async move {
@@ -131,6 +163,7 @@ pub async fn serve(file: &Path) -> Result<()> {
             }
         });
         tokio::spawn(Arc::clone(&accounts).tend());
+        tokio::spawn(Arc::clone(&accounts).tell_on());
     }
     if accounts.ways.is_empty() {
         println!("  only the owner can sign in so far, by the link of `everytest server link`");
@@ -165,6 +198,8 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
                 continue;
             }
         };
+        // Otherwise the end of an answer waits for 40 ms, until the other side has confirmed its beginning.
+        let _ = stream.set_nodelay(true);
         let accounts = Arc::clone(&accounts);
         tokio::spawn(async move {
             let service = service_fn(|request| {
@@ -179,9 +214,14 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
     }
 }
 
+fn refusal(refused: Refused) -> Answer {
+    json(refused.status, &Refusal { error: refused.message })
+}
+
 async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer {
-    let mut answer =
-        route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
+    let answered = route(accounts, request).await;
+    accounts.tell_now().await;
+    let mut answer = answered.unwrap_or_else(refusal);
     // Addresses and answers have secrets in them.
     answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
     answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
@@ -222,6 +262,9 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             answer
         }));
     }
+    if let Some(mark) = path.strip_prefix(HERE).and_then(|rest| rest.strip_prefix('/')) {
+        return if accounts.has_mark(mark).await? { Ok(ok(&())) } else { Err(Refused::not_found("this is not known here")) };
+    }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {
             let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
@@ -235,6 +278,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
             accounts.clear_rest().await?;
             accounts.tick_from_outside().await?;
+            accounts.tell_all().await?;
             Ok(json(StatusCode::OK, &()))
         }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
@@ -298,11 +342,60 @@ async fn reading(
     }
 }
 
+/// A message of a coding agent.
+async fn for_agent(accounts: &Accounts, reader: &Reader, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
+    if request.method() != Method::POST {
+        // An agent asks with GET whether it can listen here, and goes on without.
+        let message = "send each message with POST".into();
+        return Err(Refused { status: StatusCode::METHOD_NOT_ALLOWED, message });
+    }
+    let answer = accounts.tell_agent(reader, &read(request, LARGEST, PATIENCE).await?).await?;
+    Ok(answer.map_or_else(
+        || {
+            let mut heard = Response::new(whole(Bytes::new()));
+            *heard.status_mut() = StatusCode::ACCEPTED;
+            heard
+        },
+        |answer| ok(&answer),
+    ))
+}
+
+/// What a key gets, or a job.
+async fn for_key(
+    accounts: &Arc<Accounts>,
+    key: KeyFor,
+    parts: &[&str],
+    request: Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    match (request.method().as_str(), parts) {
+        ("GET", ["key"]) => Ok(ok(&key)),
+        (_, ["mcp"]) => for_agent(accounts, &Reader::Project(Box::new(key)), request).await,
+        ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
+        ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
+        ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
+        ("PUT", ["runs", id, "pictures", name]) => Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+        ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
+        ("POST", ["runs", id, "shells"]) => {
+            let Start { command, .. } = body(request).await?;
+            Ok(lines(accounts.shell(&key, id, command).await?))
+        }
+        ("POST", ["runs", id, "shells", name]) => {
+            Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
+        }
+        (
+            "GET",
+            ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+        ) => reading(accounts, Reader::Project(Box::new(key)), parts, &request).await,
+        _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+    }
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
     let parts: Vec<_> = path.strip_prefix("/v1/").unwrap_or_default().split('/').collect();
-    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs") {
+    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs" | "mcp") {
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
@@ -318,31 +411,32 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
     }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
-        return match (method.as_str(), parts.as_slice()) {
-            ("GET", ["key"]) => Ok(ok(&key)),
-            ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
-            ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
-            ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
-            ("PUT", ["runs", id, "pictures", name]) => {
-                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
-            }
-            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
-            ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
-            ("POST", ["runs", id, "shells"]) => {
-                let Start { command } = body(request).await?;
-                Ok(lines(accounts.shell(&key, id, command).await?))
-            }
-            ("POST", ["runs", id, "shells", name]) => {
-                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
-            }
-            (
-                "GET",
-                ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
-            ) => reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await,
-            _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+        // Agents only read, though each of their messages comes with POST.
+        let is_reading = method == Method::GET || parts == ["mcp"];
+        if key.reads && !is_reading {
+            return Err(Refused::forbidden("this key can only read"));
+        }
+        if !is_reading {
+            return for_key(accounts, key, &parts, request).await;
+        }
+        let pace = accounts.pace(token).await?;
+        let answered = if pace.is_over() {
+            let (most, next) = (accounts.limits.requests, pace.next);
+            Err(Refused {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                message: format!("a key can read {most} times in a minute. Ask again in {next} seconds"),
+            })
+        } else {
+            for_key(accounts, key, &parts, request).await
         };
+        let mut answer = answered.unwrap_or_else(refusal);
+        pace.tell(answer.headers_mut());
+        return Ok(answer);
     }
     let me = accounts.who(token).await?;
+    if parts == ["mcp"] {
+        return for_agent(accounts, &Reader::Somebody(me), request).await;
+    }
     match (method.as_str(), parts.as_slice()) {
         ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
         ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),
@@ -374,6 +468,24 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
         }
         ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
+        ("GET", ["accounts", account, "projects", project, "webhooks"]) => {
+            Ok(ok(&accounts.webhooks(&me, account, project).await?))
+        }
+        ("POST", ["accounts", account, "projects", project, "webhooks"]) => {
+            Ok(ok(&accounts.make_webhook(&me, account, project, body(request).await?).await?))
+        }
+        ("DELETE", ["accounts", account, "projects", project, "webhooks", id]) => {
+            Ok(ok(&accounts.end_webhook(&me, account, project, id).await?))
+        }
+        ("GET", ["accounts", account, "projects", project, "webhooks", id, "deliveries"]) => {
+            let query = query(&request);
+            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
+            let after = query.get("after").map(String::as_str);
+            Ok(ok(&accounts.deliveries(&me, [account, project, id], after, limit).await?))
+        }
+        ("POST", ["accounts", account, "projects", project, "webhooks", id, "deliveries", delivery, "again"]) => {
+            Ok(ok(&accounts.deliver_again(&me, [account, project, id], delivery).await?))
+        }
         ("GET", ["accounts", account, "keys"]) => Ok(ok(&accounts.keys(&me, account).await?)),
         ("POST", ["accounts", account, "keys"]) => Ok(ok(&accounts.make_key(&me, account, body(request).await?).await?)),
         ("DELETE", ["accounts", account, "keys", id]) => Ok(ok(&accounts.withdraw(&me, account, id).await?)),

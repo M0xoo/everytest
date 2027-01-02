@@ -32,11 +32,11 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::{
     sync::{Mutex, mpsc},
-    task,
-    time::timeout,
+    task::{self, JoinHandle},
+    time::{sleep, timeout},
 };
 
-use crate::{BUSY, prepare, run_here, text_environment};
+use crate::{BUSY, prepare, progress::Progress, run_here, text_environment};
 
 type Outcome<T> = everytest_engine::Result<T>;
 
@@ -50,6 +50,8 @@ next, and each answer shows what is there now. Then put the steps that worked in
 only one test ran, and took a second or more to get to the failing step, it waits there and the same call carries on \
 from it. Once the rest passes, that call also runs the whole test from the start: only such a run proves a fix. \
 `from_start` skips the carrying on.
+- run_tests may answer before the run is over, when every test in it seems stuck. That is a hint, not a failure: mend what is \
+plainly wrong, or wait for the end with `go_on`.
 - Before you repair a test, ask failure, with `why`, what broke it. Then decide whether the app or the test is wrong. If the \
 app is, leave the test as it is and report the bug. Do not loosen a check just to make it pass.
 - After a repair, call prove. If it is refused, take the repair back or do it better; if it needs a person, ask one.
@@ -94,13 +96,17 @@ const PAGES: &[(&str, &str)] = pages![
     "reports",
     "speed",
     "profile",
+    "proxy",
     "remote",
     "server",
+    "webhooks",
     "skill",
     "mcp",
     "extend",
     "write-a-plugin",
+    "write-a-browser",
     "write-a-connection",
+    "write-a-sandbox",
     "write-a-report",
     "secrets",
     "write-a-format",
@@ -140,6 +146,9 @@ struct RunTests {
     /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
     #[serde(default)]
     from_start: bool,
+    /// Wait for the end of the run that the last answer said still goes on, instead of a new one. All else is left out then.
+    #[serde(default)]
+    go_on: bool,
     /// The component tests of a Cypress project, in place of the others: `--component` on the command line.
     #[serde(default)]
     component: bool,
@@ -261,13 +270,17 @@ struct ReadDocs {
     /// - reports
     /// - speed
     /// - profile
+    /// - proxy
     /// - remote
     /// - server
+    /// - webhooks
     /// - skill
     /// - mcp
     /// - extend
     /// - write-a-plugin
+    /// - write-a-browser
     /// - write-a-connection
+    /// - write-a-sandbox
     /// - write-a-report
     /// - secrets
     /// - write-a-format
@@ -298,18 +311,42 @@ struct Live {
 struct Server {
     /// One run at a time, as they share a session.
     live: Mutex<Option<Live>>,
+    /// The run that an answer was about before it was over.
+    going: Mutex<Option<Going>>,
     files: AtomicUsize,
+}
+
+/// A run that ends with this.
+struct Going {
+    run: JoinHandle<Outcome<bool>>,
+    printed: mpsc::UnboundedReceiver<Output>,
+    progress: Progress,
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        self.run.abort();
+    }
 }
 
 #[tool_router]
 impl Server {
     #[tool(
         description = "Run the tests of a project, Playwright and Cypress suites included, and answer how they went: for each failure the \
-                       step, the closest matches, errors in the page, and the page as text. Closes what try_steps has open.",
+                       step, the closest matches, errors in the page, and the page as text. When every test that runs seems stuck, \
+                       it answers early with what they wait for, and the run goes on: see `go_on`. Closes what try_steps has open.",
         annotations(title = "Run tests", open_world_hint = true)
     )]
     async fn run_tests(&self, Parameters(asked): Parameters<RunTests>, context: RequestContext<RoleServer>) -> CallToolResult {
         let _turn = self.live.lock().await;
+        let going = self.going.lock().await.take();
+        if asked.go_on {
+            return match going {
+                Some(going) => self.listen(going, context).await,
+                None => CallToolResult::error(vec![ContentBlock::text("  Error: no run goes on; ask for the tests to run")]),
+            };
+        }
+        stop(going).await;
         let mut overrides = json!({ "reporter": [["dot"]] });
         if asked.update_snapshots {
             overrides["updateSnapshots"] = "changed".into();
@@ -318,7 +355,7 @@ impl Server {
             overrides["cypress"] = json!({ "component": true });
         }
         let found_by = asked.component.then(|| "--component".to_owned());
-        let mut options = Options {
+        let options = Options {
             filters: filters(&asked.tests),
             grep: asked.grep,
             again: Again {
@@ -334,36 +371,10 @@ impl Server {
             record: env::var_os("CI").is_none(),
             ..Options::default()
         };
-        answer(context, async |show| {
-            let directory = folder(asked.directory)?;
-            let sandbox = prepare(&directory, &mut options)?;
-            if let Some(on) = asked.on {
-                let ending = match sandbox {
-                    Some(sandbox) if sandbox.machine.is_some() => {
-                        let afar = remote::Afar::find(&on, &directory)?;
-                        sandbox.check(&directory, options, Some(afar), &show).await?
-                    }
-                    sandbox => {
-                        let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
-                        remote::check(&on, &on, &directory, options, given, None, &show).await?
-                    }
-                };
-                return Ok(ending == remote::Ending::Passed);
-            }
-            if let Some(sandbox) = sandbox {
-                let ending = sandbox.check(&directory, options, None, &show).await?;
-                return Ok(ending == remote::Ending::Passed);
-            }
-            if env::var_os("CI").is_none() {
-                match session::run(&directory, &options, &show).await {
-                    Ok(Some(outcome)) => return outcome,
-                    Ok(None) => show(Output::Err(format!("{BUSY}\n"))),
-                    Err(error) => show(Output::Err(format!("  ! {error}\n"))),
-                }
-            }
-            run_here(directory, Options { keep_after: None, ..options }, show).await
-        })
-        .await
+        let (sender, printed) = mpsc::unbounded_channel();
+        let show = move |output| drop(sender.send(output));
+        let run = task::spawn(run(asked.directory, asked.on, options, show));
+        self.listen(Going { run, printed, progress: Progress::default() }, context).await
     }
 
     #[tool(
@@ -392,6 +403,7 @@ impl Server {
     )]
     async fn failure(&self, Parameters(asked): Parameters<Failure>, context: RequestContext<RoleServer>) -> CallToolResult {
         let _turn = self.live.lock().await;
+        stop(self.going.lock().await.take()).await;
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
             apart(&show, move || Ok(case(&directory, asked.test.as_deref(), asked.why.then_some(Wait::Early))?.text())).await
@@ -408,6 +420,7 @@ impl Server {
     )]
     async fn prove(&self, Parameters(asked): Parameters<Prove>, context: RequestContext<RoleServer>) -> CallToolResult {
         let _turn = self.live.lock().await;
+        stop(self.going.lock().await.take()).await;
         answer(context, async |show| {
             let Prove { since, times, only_code, config, directory } = asked;
             let times = times.unwrap_or(TIMES).max(1);
@@ -449,6 +462,7 @@ impl Server {
     )]
     async fn try_steps(&self, Parameters(asked): Parameters<TrySteps>, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut live = self.live.lock().await;
+        stop(self.going.lock().await.take()).await;
         answer(context, async |show| {
             let next = self.next(live.take(), &asked)?;
             let source = source(&next, &asked.code);
@@ -495,7 +509,13 @@ impl Server {
             (None, Some(Ok(manifest))) => {
                 let Manifest { version, .. } = &manifest;
                 let head = format!("# {}, version {version}\n\nA plugin: {}.\n", asked.page, purpose(&asked.page, &manifest));
-                if manifest.kinds.is_empty() { format!("{head}\n{KINDS}{}", actions(&asked.page, &manifest)) } else { head }
+                match manifest.kinds.as_slice() {
+                    [] => format!("{head}\n{KINDS}{}", actions(&asked.page, &manifest)),
+                    kinds if kinds.iter().any(|kind| kind == BROWSER) => {
+                        format!("{head}\n{ASKED_BY_PAGE}{}", actions(&asked.page, &manifest))
+                    }
+                    _ => head,
+                }
             }
             (None, Some(Err(problem))) => return CallToolResult::error(vec![ContentBlock::text(problem)]),
             (None, None) => {
@@ -551,6 +571,43 @@ impl ServerHandler for Server {
 }
 
 impl Server {
+    /// Answers with what a run printed once it is over, or before that if all of it seems stuck. It goes on then.
+    async fn listen(&self, mut going: Going, context: RequestContext<RoleServer>) -> CallToolResult {
+        /// Between two tests it may look so for a moment.
+        const SURE: Duration = Duration::from_secs(1);
+        let token = context.meta.get_progress_token();
+        let (mut text, mut count) = (String::new(), 0.0);
+        loop {
+            let is_stuck = going.progress.is_stuck();
+            tokio::select! {
+                output = going.printed.recv() => match output {
+                    Some(Output::Event(event)) => going.progress.hear(*event),
+                    Some(Output::Out(more) | Output::Err(more)) => {
+                        text += &more;
+                        count += 1.0;
+                        if let Some(token) = &token {
+                            // It keeps clients from giving up on a long run.
+                            let _ = context.peer.notify_progress(ProgressNotificationParam::new(token.clone(), count)).await;
+                        }
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+                () = sleep(SURE), if is_stuck => {
+                    text += &going.progress.tell();
+                    *self.going.lock().await = Some(going);
+                    return CallToolResult::success(vec![ContentBlock::text(text)]);
+                }
+                () = context.ct.cancelled() => return CallToolResult::error(vec![ContentBlock::text("  Error: the call was cancelled")]),
+            }
+        }
+        match (&mut going.run).await {
+            Ok(Ok(_)) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Ok(Err(error)) => CallToolResult::error(vec![ContentBlock::text(format!("{text}  Error: {error}"))]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{text}  Error: it stopped: {error}"))]),
+        }
+    }
+
     /// What this call goes on with: the same as the last one, unless something was changed that needs a fresh start.
     fn next(&self, last: Option<Live>, asked: &TrySteps) -> Outcome<Live> {
         let directory = folder(asked.directory.clone())?;
@@ -570,6 +627,8 @@ impl Server {
                 ".everytest/steps-{}-{number}{}",
                 process::id(),
                 match (is_cypress, component) {
+                    // webpack reads only what the project has a loader for
+                    (true, true) if !directory.join("tsconfig.json").exists() => ".cy.jsx",
                     (true, true) => ".cy.tsx",
                     (true, false) => ".cy.ts",
                     _ => ".ts",
@@ -617,6 +676,11 @@ fn actions(name: &str, manifest: &Manifest) -> String {
 const KINDS: &str = "\
 Each action is a method of the fixture. `act` does something and `read` answers something: `await x.name(…)`. `select` picks a \
 part, and the actions after it are about that. `expect` waits until something is so: `await expect(x).name(…)`, or `.not` before it.
+";
+
+/// What [`actions`] are for a browser, for somebody who writes another one.
+const ASKED_BY_PAGE: &str = "\
+Tests do not call these actions: `page` sends them to the browser. Somebody who writes another browser has to answer them: see `write-a-browser`.
 ";
 
 /// A test file with these steps.
@@ -672,6 +736,51 @@ fn filters(tests: &[String]) -> Vec<Filter> {
     tests.iter().map(|test| Filter::from(test.as_str())).collect()
 }
 
+/// Ends a run before another one needs its place.
+async fn stop(going: Option<Going>) {
+    if let Some(mut going) = going {
+        going.run.abort();
+        let _ = (&mut going.run).await;
+    }
+}
+
+/// Runs the tests where they belong: on another machine, in a sandbox, in the session of the project or here.
+async fn run(
+    directory: Option<PathBuf>,
+    on: Option<String>,
+    mut options: Options,
+    show: impl Fn(Output) + Send + Sync + 'static,
+) -> Outcome<bool> {
+    let directory = folder(directory)?;
+    options.hints = true;
+    let sandbox = prepare(&directory, &mut options)?;
+    if let Some(on) = on {
+        let ending = match sandbox {
+            Some(sandbox) if sandbox.machine.is_some() => {
+                let afar = remote::Afar::find(&on, &directory)?;
+                sandbox.check(&directory, options, Some(afar), &show).await?
+            }
+            sandbox => {
+                let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
+                remote::check(&on, remote::find(&on, &directory)?, &directory, options, given, None, &show).await?
+            }
+        };
+        return Ok(ending == remote::Ending::Passed);
+    }
+    if let Some(sandbox) = sandbox {
+        let ending = sandbox.check(&directory, options, None, &show).await?;
+        return Ok(ending == remote::Ending::Passed);
+    }
+    if env::var_os("CI").is_none() {
+        match session::run(&directory, &options, &show).await {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => show(Output::Err(format!("{BUSY}\n"))),
+            Err(error) => show(Output::Err(format!("  ! {error}\n"))),
+        }
+    }
+    run_here(directory, Options { keep_after: None, ..options }, show).await
+}
+
 /// Does `work`, which takes its time, and shows what it answers. Until then the client hears that it goes on.
 async fn apart(show: impl Fn(Output), work: impl FnOnce() -> Outcome<String> + Send + 'static) -> Outcome<bool> {
     let mut work = task::spawn_blocking(work);
@@ -721,7 +830,7 @@ where
 /// Answers calls until the client hangs up.
 pub async fn serve() -> Outcome<()> {
     let failed = |error: String| Error::Setup(format!("the MCP server stopped: {error}"));
-    let server = Server { live: Mutex::default(), files: AtomicUsize::default() };
+    let server = Server { live: Mutex::default(), going: Mutex::default(), files: AtomicUsize::default() };
     let running = server.serve(stdio()).await.map_err(|error| failed(error.to_string()))?;
     running.waiting().await.map_err(|error| failed(error.to_string()))?;
     Ok(())

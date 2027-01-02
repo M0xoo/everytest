@@ -16,7 +16,7 @@ use super::{
     request::ApiResponse,
     snapshots,
     steps::{Pauses, record, spend},
-    value::{Fields, Flow, Host, Local, Stop, Value},
+    value::{ClassValue, Fields, Flow, Host, Local, Stop, Thrown, Value},
 };
 
 /// Every method below, for telling whether a file can run before it does.
@@ -108,44 +108,40 @@ impl Fits {
         let wanted = argument(&self.arguments, 0);
         let fits = match self.name {
             "anything" => !value.is_nothing(),
-            "any" => match &wanted {
-                Value::Native(native) => match (native.name, value) {
-                    ("String", Value::Text(_))
-                    | ("Number", Value::Number(_))
-                    | ("Boolean", Value::Bool(_))
-                    | ("Array", Value::List(_)) => true,
-                    ("Object", value) => value.type_name() == "object",
-                    ("Error", Value::Error(_)) => true,
-                    (name, Value::Host(host)) => host.kind() == name,
-                    _ => false,
-                },
-                Value::Class(class) => is_instance(value, class),
-                _ => false,
-            },
-            "arrayContaining" => match (value, &wanted) {
-                (Value::List(items), Value::List(wanted)) => {
-                    wanted.borrow().iter().all(|wanted| items.borrow().iter().any(|item| equals(item, wanted, false)))
+            "any" => match (&wanted, value) {
+                (Value::Native(native), Value::Text(_)) => native.name == "String",
+                (Value::Native(native), Value::Number(_)) => native.name == "Number",
+                (Value::Native(native), Value::Bool(_)) => native.name == "Boolean",
+                (Value::Native(native), value) if matches!(native.name, "Object" | "Function" | "BigInt" | "Symbol") => {
+                    value.type_name() == native.name.to_lowercase()
                 }
-                _ => false,
+                _ => is_made_by(value, &wanted).unwrap_or(false),
             },
+            "arrayContaining" => {
+                let Value::List(wanted) = &wanted else { return false };
+                let is_in = |items: &[Value], wanted: &Value| items.iter().any(|item| equals(item, wanted, false));
+                wanted.borrow().is_empty()
+                    || matches!(value, Value::List(items) if wanted.borrow().iter().all(|wanted| is_in(&items.borrow(), wanted)))
+            }
             "arrayOf" => match value {
                 Value::List(items) => items.borrow().iter().all(|item| equals(item, &wanted, false)),
                 _ => false,
             },
-            "objectContaining" => match (value, &wanted) {
-                (Value::Object(object), Value::Object(wanted)) => {
-                    let fields = object.fields.borrow();
-                    wanted
-                        .fields
-                        .borrow()
-                        .iter()
-                        .all(|(name, wanted)| fields.get(name).is_some_and(|field| equals(field, wanted, false)))
+            "objectContaining" => {
+                let Value::Object(wanted) = &wanted else { return false };
+                // `expect.not.objectContaining()` does not fit these either.
+                if value.type_name() != "object" || matches!(value, Value::List(_)) {
+                    return false;
                 }
-                _ => false,
-            },
+                let wanted = wanted.fields.borrow();
+                wanted.iter().all(|(name, wanted)| held(value, name).is_some_and(|held| equals(&held, wanted, false)))
+            }
             "stringContaining" => value.as_text().is_some_and(|text| text.contains(&wanted.to_text())),
             "stringMatching" => value.as_text().is_some_and(|text| matches(&wanted, text)),
-            _ => is_close(value.to_number(), wanted.to_number(), self.arguments.get(1)),
+            _ => match (value, &wanted) {
+                (Value::Number(value), Value::Number(wanted)) => is_close(*value, *wanted, self.arguments.get(1)),
+                _ => return false,
+            },
         };
         fits != self.not
     }
@@ -171,20 +167,46 @@ impl Host for Fits {
 const FITS: [&str; 8] =
     ["any", "anything", "arrayContaining", "arrayOf", "closeTo", "objectContaining", "stringContaining", "stringMatching"];
 
-fn fits(name: &str, not: bool, arguments: Vec<Value>) -> Option<Value> {
-    let name = FITS.into_iter().find(|known| *known == name)?;
-    Some(Value::Host(Rc::new(Fits { name, not, arguments })))
+fn fits(name: &str, not: bool, mut arguments: Vec<Value>) -> Flow<Value> {
+    let Some(name) = FITS.into_iter().find(|known| *known == name) else {
+        return Err(Stop::gap(format_args!("expect.{name}()")));
+    };
+    let wanted = argument(&arguments, 0);
+    let is_kind = wanted.type_name() == "function";
+    let needed = match (name, &wanted) {
+        ("any", Value::Function(_)) => return Err(Stop::gap("expect.any() with a function")),
+        ("any", _) if !is_kind => "a class",
+        ("arrayContaining", wanted) if !matches!(wanted, Value::List(_)) => "a list",
+        ("objectContaining", wanted) if wanted.type_name() != "object" || wanted.is_nothing() => "an object",
+        ("stringContaining", wanted) if !matches!(wanted, Value::Text(_)) => "a text",
+        ("stringMatching", wanted) if !matches!(wanted, Value::Text(_) | Value::Regex(_)) => "a text or a regular expression",
+        ("closeTo", wanted) if !matches!(wanted, Value::Number(_)) => "a number",
+        _ => "",
+    };
+    if !needed.is_empty() {
+        return Err(Stop::type_error(format!("expect.{name}() needs {needed}, not {}", wanted.show())));
+    }
+    if name == "arrayOf" && is_kind {
+        arguments = vec![fits("any", false, arguments)?];
+    }
+    Ok(Value::Host(Rc::new(Fits { name, not, arguments })))
 }
 
 // --- comparing ---
 
-fn is_instance(value: &Value, class: &Rc<super::value::ClassValue>) -> bool {
+fn is_instance(value: &Value, class: &Rc<ClassValue>) -> bool {
     let object = match value {
         Value::Object(object) => object,
         Value::Error(error) if let Some(object) = &error.object => object,
+        Value::Host(_) if let Some(remote) = value.as_host::<Remote>() => {
+            return remote.own.get().is_some_and(|own| descends(Some(&own.class), class));
+        }
         _ => return false,
     };
-    let mut own = object.class.as_ref();
+    descends(object.class.as_ref(), class)
+}
+
+fn descends(mut own: Option<&Rc<ClassValue>>, class: &Rc<ClassValue>) -> bool {
     while let Some(here) = own {
         if Rc::ptr_eq(here, class) {
             return true;
@@ -194,15 +216,41 @@ fn is_instance(value: &Value, class: &Rc<super::value::ClassValue>) -> bool {
     false
 }
 
+/// How two values are compared.
+#[derive(Clone, Copy)]
+struct Way {
+    /// Whether a field that is undefined differs from one that is missing.
+    is_exact: bool,
+    /// Whether objects have to be of the same class. Lists are compared exactly then.
+    is_typed: bool,
+    /// Whether what is received may have more fields.
+    is_part: bool,
+}
+
 /// Whether two values mean the same. Unless `strict`, fields that are undefined count as missing.
 pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
-    if let Some(fits) = expected.as_host::<Fits>() {
-        return fits.accepts(received);
+    agree(received, expected, Way { is_exact: strict, is_typed: strict, is_part: false })
+}
+
+fn agree(received: &Value, expected: &Value, way: Way) -> bool {
+    match (received.as_host::<Fits>(), expected.as_host::<Fits>()) {
+        (None, Some(fits)) => return fits.accepts(received),
+        (Some(fits), None) => return fits.accepts(expected),
+        _ => {}
+    }
+    if received.is_identical(expected) {
+        return true;
     }
     match (received, expected) {
+        (_, Value::Object(expected)) if way.is_part => {
+            let is_object = received.type_name() == "object";
+            let has = |name: &Name, expected: &Value| held(received, name).is_some_and(|held| agree(&held, expected, way));
+            expected.fields.borrow().iter().all(|(name, expected)| is_object && has(name, expected))
+        }
         (Value::List(a), Value::List(b)) => {
+            let way = Way { is_exact: way.is_exact || way.is_typed, ..way };
             let (a, b) = (a.borrow(), b.borrow());
-            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| equals(a, b, strict))
+            (0..a.len().max(b.len())).all(|at| fields_agree(a.get(at), b.get(at), way))
         }
         (Value::Object(a), Value::Object(b)) => {
             let same_class = match (&a.class, &b.class) {
@@ -211,47 +259,49 @@ pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
                 _ => false,
             };
             let (a, b) = (a.fields.borrow(), b.fields.borrow());
-            let counts = |name: &Name, value: &Value| strict || !(matches!(value, Value::Undefined) || name.is_empty());
-            let covers = |a: &Fields, b: &Fields| {
-                a.iter()
-                    .filter(|(name, value)| counts(name, value))
-                    .all(|(name, value)| b.get(name).is_some_and(|other| equals(value, other, strict)))
-            };
-            // The expected side goes last, as it may hold values that stand for others.
-            let has_all = |a: &Fields, b: &Fields| {
-                a.iter().filter(|(name, value)| counts(name, value)).all(|(name, _)| b.contains_key(name))
-            };
-            (same_class || !strict) && has_all(&b, &a) && covers(&a, &b)
+            (same_class || !way.is_typed)
+                && b.iter().all(|(name, expected)| fields_agree(a.get(name), Some(expected), way))
+                && a.iter().all(|(name, value)| b.contains_key(name) || fields_agree(Some(value), None, way))
         }
         (Value::Regex(a), Value::Regex(b)) => a.source == b.source && a.flags == b.flags,
         (Value::Error(a), Value::Error(b)) => a.message == b.message,
         (Value::Host(a), Value::Host(b)) if a.kind() == b.kind() && matches!(a.kind(), "Set" | "Map") => {
+            let way = Way { is_exact: false, ..way };
+            let is_map = a.kind() == "Map";
+            let entries_agree = |a: &Value, b: &Value| match (a, b) {
+                (Value::List(a), Value::List(b)) if is_map => {
+                    a.borrow().iter().zip(b.borrow().iter()).all(|(a, b)| agree(a, b, way))
+                }
+                _ => agree(a, b, way),
+            };
             match (builtins::iterate(received), builtins::iterate(expected)) {
-                (Ok(a), Ok(b)) => a.len() == b.len() && a.iter().all(|a| b.iter().any(|b| equals(a, b, strict))),
+                (Ok(a), Ok(b)) => a.len() == b.len() && a.iter().all(|a| b.iter().any(|b| entries_agree(a, b))),
                 _ => a.describe() == b.describe(),
             }
         }
-        (Value::Host(a), _) => received.is_identical(expected) || a.is_equal(expected),
-        _ => received.is_identical(expected),
+        (Value::Host(a), _) => a.is_equal(expected),
+        _ => false,
     }
 }
 
-/// Whether `received` has everything `expected` has, whatever else it may have.
-fn contains(received: &Value, expected: &Value) -> bool {
+/// Whether what two objects or lists have at the same place agrees, where one of them may have nothing.
+fn fields_agree(received: Option<&Value>, expected: Option<&Value>, way: Way) -> bool {
     match (received, expected) {
-        (Value::Object(object), Value::Object(expected)) => {
-            let fields = object.fields.borrow();
-            expected
-                .fields
-                .borrow()
-                .iter()
-                .all(|(name, expected)| fields.get(name).is_some_and(|field| contains(field, expected)))
+        (Some(received), Some(expected)) => agree(received, expected, way),
+        (Some(only), None) | (None, Some(only)) => {
+            let fits = || only.as_host::<Fits>().is_some_and(|fits| fits.accepts(&Value::Undefined));
+            !way.is_exact && (matches!(only, Value::Undefined) || fits())
         }
-        (Value::List(a), Value::List(b)) => {
-            let (a, b) = (a.borrow(), b.borrow());
-            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| contains(a, b))
-        }
-        _ => equals(received, expected, false),
+        (None, None) => true,
+    }
+}
+
+/// What a value has under a name, if anything.
+fn held(value: &Value, name: &str) -> Option<Value> {
+    match (value, name.parse::<usize>()) {
+        (Value::Object(object), _) => object.fields.borrow().get(name).cloned(),
+        (Value::List(list), Ok(at)) => list.borrow().get(at).cloned(),
+        (other, _) => builtins::member(other, name).ok().filter(|found| !matches!(found, Value::Undefined)),
     }
 }
 
@@ -270,24 +320,18 @@ fn is_close(a: f64, b: f64, digits: Option<&Value>) -> bool {
 /// The value at a path such as `a.b[0]`.
 fn at_path(value: &Value, path: &Value) -> Option<Value> {
     let steps: Vec<String> = match path {
+        Value::Text(path) if path.is_empty() => vec![String::new()],
         Value::List(steps) => steps.borrow().iter().map(Value::to_text).collect(),
         other => other.to_text().split(['.', '[', ']']).filter(|step| !step.is_empty()).map(ToOwned::to_owned).collect(),
     };
-    steps.iter().try_fold(value.clone(), |value, step| match &value {
-        Value::Object(object) => object.fields.borrow().get(step.as_str()).cloned(),
-        Value::List(list) if step != "length" => list.borrow().get(step.parse::<usize>().ok()?).cloned(),
-        other => builtins::member(other, step).ok().filter(|found| !matches!(found, Value::Undefined)),
-    })
+    steps.iter().try_fold(value.clone(), |value, step| held(&value, step))
 }
 
 /// `value instanceof maker`
 pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
     Ok(match (maker, value) {
         (Value::Class(class), value) => is_instance(value, class),
-        (Value::Native(maker), Value::Error(error)) => {
-            let kind = error.object.as_ref().and_then(|object| object.class.as_ref()?.error).unwrap_or(&error.name);
-            matches!(maker.name, "Error" | "Object") || kind == maker.name
-        }
+        (Value::Native(maker), Value::Error(error)) => matches!(maker.name, "Error" | "Object") || kind(error) == maker.name,
         (Value::Native(maker), Value::List(_)) => matches!(maker.name, "Array" | "Object"),
         (Value::Native(maker), Value::Regex(_)) => matches!(maker.name, "RegExp" | "Object"),
         (Value::Native(maker), Value::Promise(_)) => matches!(maker.name, "Promise" | "Object"),
@@ -303,43 +347,74 @@ pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
     })
 }
 
-fn is_error_like(error: &Value, expected: &Value) -> bool {
-    let message = match error {
-        Value::Error(error) => error.message.clone(),
-        other => other.to_text(),
+/// The class of JavaScript's own that an error belongs to.
+fn kind(error: &Thrown) -> &str {
+    error.object.as_ref().and_then(|object| object.class.as_ref()?.error).unwrap_or(&error.name)
+}
+
+/// Whether what was thrown is what `toThrow()` asks for.
+fn is_as_asked(thrown: &Value, asked: &Value) -> Flow<bool> {
+    let own = match (thrown, thrown.field("message")) {
+        (Value::Error(error), _) => Some(error.message.clone()),
+        (_, Value::Text(message)) => Some(message.to_string()),
+        _ => None,
     };
-    match expected {
+    let message = own.clone().unwrap_or_else(|| thrown.to_text());
+    Ok(match asked {
         Value::Undefined => true,
-        Value::Error(expected) => message == expected.message,
-        Value::Native(class) => matches!(error, Value::Error(error) if class.name == "Error" || *error.name == *class.name),
-        Value::Class(class) => is_instance(error, class),
-        pattern => matches(pattern, &message),
-    }
+        Value::Error(asked) => {
+            let is_kind = match (thrown, asked.object.as_ref().and_then(|object| object.class.as_ref())) {
+                (Value::Error(_), Some(class)) => is_instance(thrown, class),
+                (Value::Error(thrown), None) => kind(asked) == "Error" || kind(thrown) == kind(asked),
+                _ => true,
+            };
+            is_kind && own.as_ref() == Some(&asked.message)
+        }
+        Value::Object(_) | Value::List(_) => {
+            matches!(asked.field("message"), Value::Text(asked) if own.as_deref() == Some(&*asked))
+        }
+        Value::Text(_) | Value::Regex(_) => matches(asked, &message),
+        asked if asked.type_name() == "function" => is_made_by(thrown, asked)?,
+        asked if let Some(fits) = asked.as_host::<Fits>() => fits.accepts(thrown),
+        Value::Host(_) => matches(asked, &message),
+        _ => return Err(unfit("toThrow", "a text, a regular expression, a class or an error", asked)),
+    })
+}
+
+fn unfit(name: &str, needed: &str, given: &Value) -> Stop {
+    Stop::type_error(format!("{name}() needs {needed}, not {}", given.show()))
 }
 
 /// Whether a plain value passes, or nothing if there is no such check.
 fn passes(name: &str, received: &Value, arguments: &[Value]) -> Flow<Option<bool>> {
     let expected = argument(arguments, 0);
-    let ordered = |holds: fn(&f64, &f64) -> bool| holds(&received.to_number(), &expected.to_number());
+    let number = |value: &Value| match value {
+        Value::Number(number) => Ok(*number),
+        Value::Host(_) if value.type_name() == "bigint" && name != "toBeCloseTo" => Ok(value.to_number()),
+        _ => Err(unfit(name, "numbers", value)),
+    };
+    let ordered = |holds: fn(&f64, &f64) -> bool| Ok(holds(&number(received)?, &number(&expected)?));
+    let is_object = |value: &Value| value.type_name() == "object" && !value.is_nothing();
     let not_iterable = || Stop::type_error(format!("{} is not iterable", received.show()));
     Ok(Some(match name {
         "toBe" => received.is_identical(&expected),
-        "toBeCloseTo" => is_close(received.to_number(), expected.to_number(), arguments.get(1)),
+        "toBeCloseTo" => is_close(number(received)?, number(&expected)?, arguments.get(1)),
         "toBeDefined" => !matches!(received, Value::Undefined),
         "toBeUndefined" => matches!(received, Value::Undefined),
         "toBeNull" => matches!(received, Value::Null),
-        "toBeInstanceOf" => {
-            is_error_like(received, &expected) || Fits { name: "any", not: false, arguments: vec![expected] }.accepts(received)
-        }
+        "toBeInstanceOf" => is_made_by(received, &expected)?,
         "toBeNaN" => received.as_number().is_some_and(f64::is_nan),
         "toBeTruthy" => received.is_true(),
         "toBeFalsy" => !received.is_true(),
-        "toBeGreaterThan" => ordered(f64::gt),
-        "toBeGreaterThanOrEqual" => ordered(f64::ge),
-        "toBeLessThan" => ordered(f64::lt),
-        "toBeLessThanOrEqual" => ordered(f64::le),
+        "toBeGreaterThan" => ordered(f64::gt)?,
+        "toBeGreaterThanOrEqual" => ordered(f64::ge)?,
+        "toBeLessThan" => ordered(f64::lt)?,
+        "toBeLessThanOrEqual" => ordered(f64::le)?,
         "toContain" => match received {
-            Value::Text(text) => text.contains(&expected.to_text()),
+            Value::Text(text) => match &expected {
+                Value::Text(expected) => text.contains(&**expected),
+                _ => return Err(unfit("toContain", "a text to look for in a text", &expected)),
+            },
             other => builtins::iterate(other).map_err(|_| not_iterable())?.iter().any(|item| item.is_same(&expected)),
         },
         "toContainEqual" => {
@@ -347,15 +422,29 @@ fn passes(name: &str, received: &Value, arguments: &[Value]) -> Flow<Option<bool
         }
         "toEqual" => equals(received, &expected, false),
         "toStrictEqual" => equals(received, &expected, true),
-        "toMatchObject" => contains(received, &expected),
-        "toHaveLength" => builtins::member(received, "length")?.is_identical(&expected),
+        "toMatchObject" => match [received, &expected].into_iter().find(|value| !is_object(value)) {
+            Some(value) => return Err(unfit(name, "objects", value)),
+            None => agree(received, &expected, Way { is_exact: false, is_typed: false, is_part: true }),
+        },
+        "toHaveLength" => match (builtins::member(received, "length"), &expected) {
+            (Ok(Value::Number(length)), Value::Number(expected)) if *expected >= 0.0 && expected.fract() == 0.0 => {
+                length == *expected
+            }
+            (Ok(Value::Number(_)), _) => return Err(unfit(name, "a whole number", &expected)),
+            _ => return Err(unfit(name, "something with a length", received)),
+        },
+        "toHaveProperty" if received.is_nothing() => return Err(unfit(name, "an object", received)),
+        "toHaveProperty" if !matches!(&expected, Value::Text(_) | Value::List(_)) => {
+            return Err(unfit(name, "a path", &expected));
+        }
         "toHaveProperty" => match (at_path(received, &expected), arguments.get(1)) {
             (Some(found), Some(value)) => equals(&found, value, false),
             (found, _) => found.is_some(),
         },
-        "toMatch" => match received.as_text() {
-            Some(text) => matches(&expected, text),
-            None => return Err(Stop::type_error("toMatch() needs a text")),
+        "toMatch" => match (received, &expected) {
+            (Value::Text(text), Value::Text(_) | Value::Regex(_)) => matches(&expected, text),
+            (Value::Text(_), _) => return Err(unfit(name, "a text or a regular expression", &expected)),
+            _ => return Err(unfit(name, "a text", received)),
         },
         _ => return Ok(None),
     }))
@@ -475,7 +564,7 @@ impl Host for Expect {
                 Ok(Value::Host(Rc::new(Self { settings, matchers: Rc::clone(&self.matchers), not: false })))
             }
             "extend" => self.extend(&first),
-            name => fits(name, self.not, arguments).ok_or_else(|| Stop::gap(format_args!("expect.{name}()"))),
+            name => fits(name, self.not, arguments),
         };
         Box::pin(std::future::ready(outcome))
     }
@@ -592,8 +681,15 @@ impl Expectation {
         }
         if let "toThrow" | "toThrowError" = &**method {
             let expected = argument(arguments, 0);
-            let thrown = if is_rejection {
+            let is_error =
+                matches!(&received, Value::Error(_)) || received.as_host::<Remote>().is_some_and(|remote| remote.is_error);
+            let thrown = if is_rejection && is_error {
                 Some(received)
+            } else if received.type_name() != "function" {
+                if !matches!(self.mode, Mode::Resolves | Mode::Rejects) {
+                    return Err(unfit(method, "a function", &received));
+                }
+                None
             } else {
                 match call_and_wait(world, &received, Vec::new()).await {
                     Err(Stop::Thrown(error)) => Some(error),
@@ -601,7 +697,7 @@ impl Expectation {
                     Ok(_) => None,
                 }
             };
-            let pass = thrown.as_ref().is_some_and(|error| is_error_like(error, &expected));
+            let pass = is_as_asked(thrown.as_ref().unwrap_or(&Value::Undefined), &expected)? && thrown.is_some();
             let shown = thrown.as_ref().map_or_else(|| "no error".into(), Value::to_text);
             return self.judge(pass, method, arguments, &thrown.unwrap_or_default(), &shown);
         }
@@ -666,7 +762,8 @@ impl Expectation {
             };
             return record(world, title, "call", work).await;
         }
-        if !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
+        let is_kind = &**method == "toBeInstanceOf" && matches!(arguments.first(), Some(Value::Class(_)));
+        if !is_kind && !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
             for value in [&received].into_iter().chain(arguments) {
                 only_local(value, "checking the content")?;
             }

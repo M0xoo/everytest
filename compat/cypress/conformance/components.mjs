@@ -13,6 +13,8 @@ export const PROJECTS = [
   made('vue-webpack', 'vue/effects.cy.js'),
   made('broken-webpack'),
   made('react-server', 'react/effects.cy.jsx'),
+  made('next', 'parts/effects.cy.tsx', 'next', 'cypress.config.ts'),
+  made('next-given', undefined, 'next', 'given.config.ts'),
   // Only Cypress 13 knows these. `older.mjs` puts their packages there.
   ...(major === 13 ? [made('react-17', 'react/effects.cy.jsx', 'react-17', 'react.config.js'), made('create-react-app', 'src/effects.cy.jsx', 'create-react-app', 'cypress.config.js')] : []),
 ];

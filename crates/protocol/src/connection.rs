@@ -3,15 +3,26 @@
 //! A session is one such program. `open` gets [`Target`]; the action [`START`] gets [`Start`], once, and [`WRITE`] gets
 //! [`Data`] for the program's stdin. The events [`DATA`], [`SAID`] and [`ENDED`] tell what the program does.
 
+use std::collections::HashMap;
+
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 /// What a connection has among the `kinds` of its manifest.
 pub const KIND: &str = "connection";
+/// What it has there, too, if the machine is started for one run and ends with it.
+pub const SANDBOX: &str = "sandbox";
+/// And this, if what is in a sandbox is there the next time, and a test may wait in it after `close`.
+pub const STAYS: &str = "stays";
+/// The variable by which a sandbox tells EveryTest in it which of several places on one computer it is.
+pub const PLACE: &str = "EVERYTEST_PLACE";
 
 pub const START: &str = "start";
 /// Answered once it can take more.
 pub const WRITE: &str = "write";
+
+/// What a sandbox may have: gets [`Ports`] of services on this computer, and answers with [`Reached`].
+pub const REACH: &str = "reach";
 
 /// Carries [`Data`]: what the program wrote to its stdout, in order.
 pub const DATA: &str = "data";
@@ -20,7 +31,7 @@ pub const SAID: &str = "said";
 /// Carries [`Ended`], after all data.
 pub const ENDED: &str = "ended";
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Target {
     /// Where the file is that names the plugin, such as `machines.yml`.
@@ -33,6 +44,10 @@ pub struct Target {
 pub struct Start {
     /// A line for the shell of that machine.
     pub command: String,
+    /// For a sandbox on the computer where EveryTest runs: the same as a program of this computer and its arguments, for
+    /// those that can start it as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub here: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,6 +60,19 @@ pub struct Data {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Said {
     pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Ports {
+    /// Open on 127.0.0.1 of this computer.
+    pub ports: Vec<u16>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reached {
+    /// Where the sandbox itself reaches what has such a port, like `172.17.0.3:5432`. EveryTest passes on the others.
+    pub places: HashMap<u16, String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

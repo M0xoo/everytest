@@ -111,7 +111,7 @@ export function compare(data, board, template, github) {
     hidden: hidden(tools.filter(tool => !tool.results)),
     races: races.map((race, i) => `<button type="button" aria-pressed="${!i}" data-pick="${race.id}">${race.title}</button>`).join(''),
     panels: races.map((race, i) => panel(race, !i)).join('\n'),
-    split: results.some(row => row.app !== null) ? `<section id="split"><div class="wrap head"><h2>The app’s time is not the tool’s time</h2><p>The app’s own time comes from the browser’s own record of when the page was loading and working, read the same way for both tools. We take it off the total, and the rest is the tool’s time.${open ? ' Where the two are not split, we show the total and say so.' : ''}</p></div></section>` : '',
+    split: results.some(row => row.app !== null) ? `<section id="split"><div class="wrap head"><h2>The app’s time is not the tool’s time</h2><p>The app’s own time comes from the browser’s own record of when the page was loading and working, read the same way for both tools. For Electron it is what starting and ending the app takes without a tool. We take it off the total, and the rest is the tool’s time.${open ? ' Where the two are not split, we show the total and say so.' : ''}</p></div></section>` : '',
     kinds: kinds.map(kind => `<tr data-holds><th scope="row"><b>${kind}</b><small>${placed('kinds').find(row => row.kind === kind).about}</small></th>${[['first', 'First run'], ['next', 'Next runs'], ['failure', 'After a failure']].map(([mode, name]) => `<td data-is="${name}">${cell(kind, mode)}</td>`).join('')}</tr>`).join('\n'),
     projects: placed('projects').map(row => item(row, planted(row))).join('\n'),
     close: placed('close').map(row => item(row)).join('\n'),

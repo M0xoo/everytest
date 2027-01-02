@@ -24,31 +24,45 @@ class Asymmetric {
 
 const isObject = (value) => typeof value === 'object' && value !== null;
 
-/** Equality with asymmetric matchers; unless `strict`, undefined properties and types are ignored. */
-function equals(received, expected, strict = false) {
-  if (expected instanceof Asymmetric) return expected.test(received);
-  if (!isObject(received) || !isObject(expected)) return Object.is(received, expected);
-  if (Array.isArray(received) !== Array.isArray(expected)) return false;
-  if (strict && Object.getPrototypeOf(received) !== Object.getPrototypeOf(expected)) return false;
-  if (Array.isArray(expected)) return received.length === expected.length && expected.every((item, i) => equals(received[i], item, strict));
-  const plain = (value) => [Object.prototype, null].includes(Object.getPrototypeOf(value));
-  if (!plain(expected) && (received.constructor !== expected.constructor || Object.keys(expected).length === 0)) {
-    if (received instanceof Error && expected instanceof Error) return received.message === expected.message;
-    return isDeepStrictEqual(received, expected);
+const tag = (value) => Object.prototype.toString.call(value);
+const hasFields = (value) => tag(value) === '[object Object]' || (isObject(value) && !Array.isArray(value) && !(value instanceof Error) && Object.keys(value).length > 0);
+
+/**
+ * Whether two values mean the same. Fields that are undefined count as missing, unless `exact`. With `typed`, classes
+ * have to be the same and lists are compared exactly; with `part`, what is received may have more fields.
+ */
+function agree(received, expected, way) {
+  const isTest = [received instanceof Asymmetric, expected instanceof Asymmetric];
+  if (isTest[0] !== isTest[1]) return isTest[0] ? received.test(expected) : expected.test(received);
+  if (Object.is(received, expected)) return true;
+  if (way.part && hasFields(expected)) return Object.keys(expected).every((key) => isObject(received) && key in received && agree(received[key], expected[key], way));
+  if (!isObject(received) || !isObject(expected) || tag(received) !== tag(expected)) return false;
+  if (way.typed && Object.getPrototypeOf(received) !== Object.getPrototypeOf(expected)) return false;
+  if (received instanceof Error && expected instanceof Error) return received.message === expected.message;
+  if (received instanceof Set || received instanceof Map) {
+    const inside = { ...way, exact: false };
+    const same = received instanceof Set ? (a, b) => agree(a, b, inside) : (a, b) => agree(a[0], b[0], inside) && agree(a[1], b[1], inside);
+    return received.size === expected.size && [...received].every((a) => [...expected].some((b) => same(a, b)));
   }
-  const keys = (value) => Object.keys(value).filter((key) => strict || value[key] !== undefined);
-  const [left, right] = [keys(received), keys(expected)];
-  return left.length === right.length && right.every((key) => key in received && equals(received[key], expected[key], strict));
+  if (!Array.isArray(expected) && tag(expected) !== '[object Object]') return isDeepStrictEqual(received, expected);
+  if (Array.isArray(expected) && way.typed) way = { ...way, exact: true };
+  const mayMiss = (value) => !way.exact && (value === undefined || (value instanceof Asymmetric && value.test(undefined)));
+  return [...new Set([...Object.keys(received), ...Object.keys(expected)])].every((key) => {
+    if (!Object.hasOwn(received, key)) return mayMiss(expected[key]);
+    if (!Object.hasOwn(expected, key)) return mayMiss(received[key]);
+    return agree(received[key], expected[key], way);
+  });
 }
 
-function contains(received, expected) {
-  if (expected instanceof Asymmetric || !isObject(expected) || !isObject(received)) return equals(received, expected);
-  if (Array.isArray(expected)) return Array.isArray(received) && received.length === expected.length && expected.every((item, i) => contains(received[i], item));
-  if (expected instanceof Date || expected instanceof RegExp) return equals(received, expected);
-  return Object.keys(expected).every((key) => key in received && contains(received[key], expected[key]));
+const equals = (received, expected, strict = false) => agree(received, expected, { exact: strict, typed: strict });
+
+function need(name, isRight, needed, value) {
+  if (!isRight) throw new TypeError(`${name}() needs ${needed}, not ${show(value)}`);
 }
 
 function property(value, path) {
+  need('toHaveProperty', value != null, 'an object', value);
+  need('toHaveProperty', typeof path === 'string' || (Array.isArray(path) && path.length), 'a path', path);
   let holder = value;
   for (const key of Array.isArray(path) ? path : path.replace(/\[(\w+)\]/g, '.$1').split('.')) {
     if (holder == null || !(key in Object(holder))) return { found: false };
@@ -58,9 +72,11 @@ function property(value, path) {
 }
 
 function thrown(received, expected) {
+  need('toThrow', typeof received === 'function', 'a function', received);
   let error;
   try {
     received();
+    errorMatches(undefined, expected);
     return { pass: false, received: 'no error' };
   } catch (caught) {
     error = caught;
@@ -69,38 +85,66 @@ function thrown(received, expected) {
 }
 
 function errorMatches(error, expected) {
-  const message = String(error?.message ?? error);
+  const message = typeof error?.message === 'string' ? error.message : String(error);
   if (expected === undefined) return true;
   if (typeof expected === 'string') return message.includes(expected);
   if (expected instanceof RegExp) return expected.test(message);
   if (typeof expected === 'function') return error instanceof expected;
-  return equals(message, expected.message);
+  if (expected instanceof Asymmetric) return expected.test(error);
+  need('toThrow', isObject(expected), 'a text, a regular expression, a class or an error', expected);
+  const isKind = !(error instanceof Error && expected instanceof Error) || expected.constructor.name === 'Error' || error instanceof expected.constructor;
+  return isKind && typeof expected.message === 'string' && error?.message === expected.message;
 }
+
+const isNumber = (value) => typeof value === 'number' || typeof value === 'bigint';
+const ordered = (name, holds) => (a, b) => {
+  for (const value of [a, b]) need(name, isNumber(value), 'numbers', value);
+  return holds(a, b);
+};
+const isClose = (a, b, digits = 2) => a === b || Math.abs(a - b) < 10 ** -digits / 2;
 
 const VALUE_MATCHERS = {
   toBe: (a, b) => Object.is(a, b),
-  toBeCloseTo: (a, b, digits = 2) => a === b || Math.abs(a - b) < 10 ** -digits / 2,
+  toBeCloseTo: (a, b, digits) => {
+    for (const value of [a, b]) need('toBeCloseTo', typeof value === 'number', 'numbers', value);
+    return isClose(a, b, digits);
+  },
   toBeDefined: (a) => a !== undefined,
   toBeFalsy: (a) => !a,
-  toBeGreaterThan: (a, b) => a > b,
-  toBeGreaterThanOrEqual: (a, b) => a >= b,
+  toBeGreaterThan: ordered('toBeGreaterThan', (a, b) => a > b),
+  toBeGreaterThanOrEqual: ordered('toBeGreaterThanOrEqual', (a, b) => a >= b),
   toBeInstanceOf: (a, b) => a instanceof b,
-  toBeLessThan: (a, b) => a < b,
-  toBeLessThanOrEqual: (a, b) => a <= b,
+  toBeLessThan: ordered('toBeLessThan', (a, b) => a < b),
+  toBeLessThanOrEqual: ordered('toBeLessThanOrEqual', (a, b) => a <= b),
   toBeNaN: (a) => Number.isNaN(a),
   toBeNull: (a) => a === null,
   toBeTruthy: (a) => Boolean(a),
   toBeUndefined: (a) => a === undefined,
-  toContain: (a, b) => (typeof a === 'string' ? a.includes(b) : [...a].includes(b)),
+  toContain: (a, b) => {
+    if (typeof a !== 'string') return [...a].indexOf(b) !== -1;
+    need('toContain', typeof b === 'string', 'a text to look for in a text', b);
+    return a.includes(b);
+  },
   toContainEqual: (a, b) => [...a].some((item) => equals(item, b)),
   toEqual: (a, b) => equals(a, b),
-  toHaveLength: (a, b) => a?.length === b,
+  toHaveLength: (a, b) => {
+    need('toHaveLength', typeof a?.length === 'number', 'something with a length', a);
+    need('toHaveLength', Number.isSafeInteger(b) && b >= 0, 'a whole number', b);
+    return a.length === b;
+  },
   toHaveProperty: (a, path, ...value) => {
     const result = property(a, path);
     return result.found && (!value.length || equals(result.value, value[0]));
   },
-  toMatch: (a, b) => (b instanceof RegExp ? b.test(a) : a.includes(b)),
-  toMatchObject: contains,
+  toMatch: (a, b) => {
+    need('toMatch', typeof a === 'string', 'a text', a);
+    need('toMatch', typeof b === 'string' || b instanceof RegExp, 'a text or a regular expression', b);
+    return typeof b === 'string' ? a.includes(b) : b.test(a);
+  },
+  toMatchObject: (a, b) => {
+    for (const value of [a, b]) need('toMatchObject', isObject(value), 'objects', value);
+    return agree(a, b, { part: true });
+  },
   toStrictEqual: (a, b) => equals(a, b, true),
   toThrow: thrown,
   toThrowError: thrown,
@@ -285,7 +329,8 @@ function createExpect(custom = {}, settings = {}) {
         const outcome = await Promise.resolve(typeof promise === 'function' ? promise() : promise).then((value) => ({ value }), (error) => ({ error }));
         if (rejects !== 'error' in outcome) fail(`expected the promise to ${rejects ? 'reject, but it resolved' : `resolve, but it rejected: ${outcome.error}`}`, settings.soft);
         else if (rejects && /^toThrow/.test(name)) {
-          if (errorMatches(outcome.error, args[0]) === not) fail(`expected the rejection ${not ? 'not ' : ''}to match ${show(args[0])}\n\nReceived: ${outcome.error}`, settings.soft);
+          const isMatch = errorMatches(outcome.error, args[0]) && outcome.error instanceof Error;
+          if (isMatch === not) fail(`expected the rejection ${not ? 'not ' : ''}to match ${show(args[0])}\n\nReceived: ${outcome.error}`, settings.soft);
         } else return matchers(rejects ? outcome.error : outcome.value, not, message)[name](...args);
       },
     });
@@ -334,22 +379,30 @@ function createExpect(custom = {}, settings = {}) {
     return createExpect({ ...custom }, settings);
   };
 
-  const asymmetric = (name, test) => (...args) => new Asymmetric(name, args, (value) => test(value, ...args));
-  const PRIMITIVES = new Map([[String, 'string'], [Number, 'number'], [Boolean, 'boolean'], [Function, 'function'], [BigInt, 'bigint'], [Symbol, 'symbol']]);
+  /** With `isRight` for what it is made with, and `isKind` for what neither it nor its opposite fits. */
+  const asymmetric = (name, test, needed, isRight = () => true, isKind = () => true) => (not) => (...args) => {
+    need(`expect.${name}`, isRight(args[0]), needed, args[0]);
+    return new Asymmetric(`${not ? 'not.' : ''}${name}`, args, (value) => isKind(value) && test(value, ...args) !== not);
+  };
+  const PRIMITIVES = new Map([[String, 'string'], [Number, 'number'], [Boolean, 'boolean'], [Function, 'function'], [BigInt, 'bigint'], [Symbol, 'symbol'], [Object, 'object']]);
+  const isText = (value) => typeof value === 'string';
+  const isClass = (value) => typeof value === 'function';
+  const isA = (value, type) => (PRIMITIVES.has(type) ? typeof value === PRIMITIVES.get(type) : value instanceof type);
   const both = {
-    arrayContaining: (value, items) => Array.isArray(value) && items.every((item) => value.some((other) => equals(other, item))),
-    objectContaining: (value, part) => isObject(value) && Object.keys(part).every((key) => key in value && equals(value[key], part[key])),
-    stringContaining: (value, text) => typeof value === 'string' && value.includes(text),
-    stringMatching: (value, regex) => typeof value === 'string' && new RegExp(regex).test(value),
-    closeTo: (value, number, digits) => VALUE_MATCHERS.toBeCloseTo(value, number, digits),
+    arrayContaining: asymmetric('arrayContaining', (value, items) => items.length === 0 || (Array.isArray(value) && items.every((item) => value.some((other) => equals(other, item)))), 'a list', Array.isArray),
+    arrayOf: asymmetric('arrayOf', (value, each) => Array.isArray(value) && value.every((item) => (isClass(each) ? isA(item, each) : equals(item, each)))),
+    objectContaining: asymmetric('objectContaining', (value, part) => Object.keys(part).every((key) => value !== null && key in value && equals(value[key], part[key])), 'an object', isObject, (value) => typeof value === 'object' && !Array.isArray(value)),
+    stringContaining: asymmetric('stringContaining', (value, text) => isText(value) && value.includes(text), 'a text', isText),
+    stringMatching: asymmetric('stringMatching', (value, regex) => isText(value) && new RegExp(regex).test(value), 'a text or a regular expression', (value) => isText(value) || value instanceof RegExp),
+    closeTo: asymmetric('closeTo', isClose, 'a number', (value) => typeof value === 'number', (value) => typeof value === 'number'),
   };
   expect.not = {};
-  for (const [name, test] of Object.entries(both)) {
-    expect[name] = asymmetric(name, test);
-    expect.not[name] = asymmetric(`not.${name}`, (...args) => !test(...args));
+  for (const [name, make] of Object.entries(both)) {
+    expect[name] = make(false);
+    expect.not[name] = make(true);
   }
-  expect.any = asymmetric('any', (value, type) => (PRIMITIVES.has(type) ? typeof value === PRIMITIVES.get(type) : value instanceof type));
-  expect.anything = asymmetric('anything', (value) => value != null);
+  expect.any = asymmetric('any', isA, 'a class', isClass)(false);
+  expect.anything = asymmetric('anything', (value) => value != null)(false);
   return expect;
 }
 

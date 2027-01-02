@@ -20,7 +20,7 @@ use super::{
     World,
     artifacts::Artifacts,
     browser::{Context, Page},
-    glance,
+    glance, hint,
     plugin::Connection,
     tracing,
     value::{Flow, Place, Stop, Value},
@@ -62,6 +62,11 @@ struct Entry {
 }
 
 impl Timeline {
+    /// Whether what it is of did steps of its own.
+    pub fn has_steps(&self) -> bool {
+        !self.entries.borrow().is_empty()
+    }
+
     fn new(began: Instant, call: u64, is_in_call: bool) -> Rc<Self> {
         Rc::new(Self { began, entries: RefCell::default(), phases: RefCell::default(), call, is_in_call })
     }
@@ -313,7 +318,15 @@ pub async fn record_typing<T>(
     world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
     let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
-    let work = STEPS.scope(Rc::clone(&entry.steps), work);
+    // It can be large and holds the steps inside it, so it stays in one place: a copy for each way to wait doubles at each level.
+    let mut work = pin!(STEPS.scope(Rc::clone(&entry.steps), work));
+    let work = async {
+        if world.console.wants_hints() {
+            Box::pin(hint::during(world, &test, call, &entry.steps, work.as_mut())).await
+        } else {
+            work.as_mut().await
+        }
+    };
     let is_followed = world.console.is_followed();
     let outcome = if is_followed && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
     entry.duration.set(Some(tenths(began.elapsed())));
@@ -368,6 +381,21 @@ pub fn tenths(time: Duration) -> f64 {
 pub struct LastCall {
     pub page: Rc<Page>,
     pub target: Option<serde_json::Value>,
+}
+
+/// What a test waits for right now.
+#[derive(Clone)]
+pub struct Waiting {
+    pub page: Rc<Page>,
+    pub action: String,
+    pub target: Option<serde_json::Value>,
+}
+
+/// The requests of a test's pages.
+struct Traffic {
+    open: Cell<usize>,
+    /// When one began or ended last.
+    last: Cell<Instant>,
 }
 
 /// A fixture with time of its own, for which the test's clock stands still.
@@ -479,6 +507,8 @@ pub struct RunningTest {
     /// The fixtures of plugins it has used.
     pub connections: RefCell<Vec<Rc<Connection>>>,
     pub last_call: RefCell<Option<LastCall>>,
+    pub waiting: RefCell<Option<Waiting>>,
+    traffic: Traffic,
     pub artifacts: Artifacts,
     /// What stands for the last picture that those who watch got.
     pub glanced: Cell<u64>,
@@ -511,6 +541,8 @@ impl RunningTest {
             contexts: RefCell::default(),
             connections: RefCell::default(),
             last_call: RefCell::default(),
+            waiting: RefCell::default(),
+            traffic: Traffic { open: Cell::default(), last: Cell::new(started) },
             artifacts: Artifacts::default(),
             glanced: Cell::default(),
         });
@@ -542,6 +574,18 @@ impl RunningTest {
     /// Milliseconds since the test began.
     pub fn elapsed(&self) -> f64 {
         self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Takes in that a request of a page began or ended.
+    pub fn requested(&self, is_over: bool) {
+        let open = self.traffic.open.get();
+        self.traffic.open.set(if is_over { open.saturating_sub(1) } else { open + 1 });
+        self.traffic.last.set(Instant::now());
+    }
+
+    /// Whether no request is open, and none was for this long.
+    pub fn is_quiet_for(&self, time: Duration) -> bool {
+        self.traffic.open.get() == 0 && self.traffic.last.get().elapsed() >= time
     }
 
     pub fn limit(&self) -> Duration {

@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, program};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
@@ -58,7 +58,8 @@ const FLAGS: &[&str] = &[
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--disable-sync",
-    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding",
+    // On Windows a random port may be one that a closed connection still holds, and then the page does not load.
+    "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding,TcpPortRandomizationWin",
 ];
 
 const HEADLESS_FLAGS: &[&str] = &[
@@ -427,7 +428,7 @@ impl Launch {
             // Asked for its version, it would open a window instead.
             return Some(PluginError::internal(format!("{} ended before it answered", executable.display())));
         }
-        let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
+        let said = program::output(Command::new(executable).arg("--version")).await.ok()?;
         if said.status.success() {
             return None;
         }

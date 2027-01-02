@@ -17,15 +17,19 @@ use tokio::time::sleep;
 
 use crate::{
     accounts::{Accounts, now},
-    api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, LARGEST, NewRun, Role, Run, Runs, State, Tested},
+    api::{
+        Again, Begun, By, Fix, Fixes, Happened, Heard, JobKey, KeyFor, Kind, LARGEST, NewRun, Previous, Role, Run, Runs, State,
+        Tested,
+    },
     config::Clock,
     http::Refused,
     jobs::Running,
     limits::{Going, length},
+    news::{Details, body_group},
     projects::{no_project, touched_project},
     secret::{hash, random},
     store::{Found, Large, changed, new, removed},
-    story::{Reason, Story, has_failed},
+    story::{Essence, Reason, Story, has_failed},
 };
 
 /// How much one run may take, events and pictures together.
@@ -56,7 +60,7 @@ pub const TELLER: &str = "everytest_run_";
 const TELLS_ON: u64 = 60 * 60;
 const DAY: u64 = 24 * 60 * 60;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Kept {
     pub id: String,
     number: u64,
@@ -65,6 +69,9 @@ pub struct Kept {
     commit: Option<String>,
     #[serde(default)]
     message: Option<String>,
+    /// The address of the pull request that it tests.
+    #[serde(default)]
+    pull: Option<String>,
     pub by: By,
     /// The id of the key that it came with.
     pub key: Option<String>,
@@ -140,6 +147,7 @@ impl Kept {
     /// Takes in what can be told without all that was before it.
     fn hear(&mut self, event: &Event) {
         match event {
+            Event::Run(run) => self.pull = run.pull.clone().map(short),
             Event::Found { tests } => self.tests += tests.len(),
             Event::Began { attempt, carries_on, .. } => {
                 self.state = State::Running;
@@ -164,7 +172,22 @@ impl Kept {
     pub fn shown(self, account: &str) -> Run {
         let state = self.state();
         let Self {
-            id, number, project, branch, commit, message, by, started, duration, tests, done, failed, skipped, why, ..
+            id,
+            number,
+            project,
+            branch,
+            commit,
+            message,
+            by,
+            started,
+            duration,
+            tests,
+            done,
+            failed,
+            skipped,
+            why,
+            pull,
+            ..
         } = self;
         let duration = duration.filter(|_| state != State::Running);
         Run {
@@ -184,6 +207,7 @@ impl Kept {
             failed,
             skipped,
             why,
+            pull,
         }
     }
 }
@@ -229,6 +253,9 @@ struct Lines {
 #[derive(Serialize, Deserialize)]
 struct Newest {
     run: String,
+    /// Older servers did not write it down.
+    #[serde(default)]
+    passed: Option<bool>,
     branch: Option<String>,
     started: u64,
     tests: usize,
@@ -240,6 +267,13 @@ struct Newest {
 struct Since {
     since: u64,
     reason: Reason,
+}
+
+/// The newest finished run of the main branch, and why tests failed there.
+struct Main {
+    branch: &'static str,
+    run: String,
+    reasons: HashSet<Essence>,
 }
 
 /// A run, and where it is kept.
@@ -310,7 +344,7 @@ fn short(text: String) -> String {
     if text.chars().count() > LONGEST { text.chars().take(LONGEST).collect() } else { text }
 }
 
-fn events(text: &str) -> impl Iterator<Item = Event> {
+pub fn events_in(text: &str) -> impl Iterator<Item = Event> {
     // A newer command may tell of something that is not known here.
     text.lines().filter_map(|line| serde_json::from_str(line).ok())
 }
@@ -342,7 +376,7 @@ impl Accounts {
         if self.store.room().await?.is_none_or(|room| room >= needed) {
             return Ok(());
         }
-        Err(Refused::conflict("the disk of this server is almost full. Delete runs, or tell whoever runs it to make room"))
+        Err(Refused::conflict("the disk of this server is almost full. Tell whoever runs it to make room"))
     }
 
     /// Begins a run, or says how far it is.
@@ -385,6 +419,7 @@ impl Accounts {
                 branch: branch.clone(),
                 commit: commit.clone(),
                 message: message.clone(),
+                pull: None,
                 by: by.clone(),
                 key: key.id.clone(),
                 started,
@@ -474,18 +509,21 @@ impl Accounts {
             if run.bytes > MOST {
                 return Err(Refused::invalid("this run is too large to be kept"));
             }
+            let is_first = run.lines == 0 && !text.is_empty();
+            let is_back = run.wanted == 0 && run.state() == State::Stopped;
             run.heard = clock();
             run.lines += text.lines().count();
             let mut is_finished = false;
             // It is carried on with, and finds tests that it had already.
             let mut is_again = false;
-            for event in events(text) {
+            for event in events_in(text) {
                 is_again |= run.tests > 0 && matches!(event, Event::Found { .. });
                 is_finished = matches!(event, Event::Finished { .. }) || is_finished && !matches!(event, Event::Began { .. });
                 run.hear(&event);
             }
             let expires = Some(run.expires(self.keep_runs));
             let mut changes = Vec::new();
+            let mut has_ended = None;
             if !text.is_empty() {
                 let text = match &kept {
                     Some(kept) => Large::clone(kept),
@@ -502,15 +540,37 @@ impl Accounts {
                 let story = self.story(id, text).await?;
                 (run.tests, run.done, run.failed, run.skipped) = (story.tests(), story.done(), story.failed(), story.skipped());
                 if is_finished {
-                    changes.extend(self.newest(&account, &mut run, &story).await?);
+                    let (newest, previous) = self.newest(&account, &mut run, &story).await?;
+                    changes.extend(newest);
                     changes.push(self.outcomes(&mut run, &story).await?);
+                    has_ended = Some((story, previous));
                 }
+            }
+            if is_first {
+                changes.extend(self.news(&account, &run, &[Happened::Started], &Details::default()).await?);
+            }
+            if let Some((story, previous)) = has_ended {
+                let is_red = previous.as_ref().is_some_and(|previous| previous.state == State::Failed);
+                let details = Details { previous, failures: story.failures(), flaky: story.flaky() };
+                let happened = [
+                    (Happened::Passed, run.state == State::Passed),
+                    (Happened::Failed, run.state == State::Failed),
+                    (Happened::Recovered, run.state == State::Passed && is_red),
+                    (Happened::Flaky, !details.flaky.is_empty()),
+                ];
+                let happened: Vec<_> = happened.into_iter().filter_map(|(happened, is_so)| is_so.then_some(happened)).collect();
+                changes.extend(self.news(&account, &run, &happened, &details).await?);
+            } else if is_first || is_back {
+                changes.extend(self.watched(&account, &run).await?);
             }
             if run.state == State::Waiting {
                 changes.push(self.waits(&run).await?);
             }
             changes.push(Change { expires, ..changed(key, version, &run) });
             if self.store.write(changes).await? {
+                if is_first || is_finished {
+                    self.news.is_there();
+                }
                 if run.wanted > 0 && (is_finished || text.is_empty()) {
                     self.step().await;
                     // It may have begun, or ended.
@@ -566,7 +626,7 @@ impl Accounts {
         if !is_good {
             return Err(refused());
         }
-        Ok((KeyFor { id: key, job, name: String::new(), account, project, ends: 0 }, run))
+        Ok((KeyFor { id: key, job, name: String::new(), account, project, reads: false, ends: 0 }, run))
     }
 
     /// How many bytes the runs of an account take.
@@ -579,19 +639,28 @@ impl Accounts {
         let mut story = Story::default();
         for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
             let text = self.store.bring(lines.value.text).await?;
-            events(&text).for_each(|event| story.hear(event));
+            events_in(&text).for_each(|event| story.hear(event));
         }
-        events(text).for_each(|event| story.hear(event));
+        events_in(text).for_each(|event| story.hear(event));
         Ok(story)
     }
 
-    /// What makes this run the newest of its project and branch, unless it is not.
-    async fn newest(&self, account: &str, run: &mut Kept, story: &Story) -> Result<Option<Change>, PluginError> {
+    /// What makes this run the newest of its project and branch, unless it is not, and the one that was it before.
+    async fn newest(
+        &self,
+        account: &str,
+        run: &mut Kept,
+        story: &Story,
+    ) -> Result<(Option<Change>, Option<Previous>), PluginError> {
         let key = newest_key(account, &run.project, run.branch.as_deref());
         let before = self.store.read::<Newest>(key.clone()).await?;
         if before.as_ref().is_some_and(|before| before.value.started > run.started) {
-            return Ok(None);
+            return Ok((None, None));
         }
+        let previous = before.as_ref().map(|Found { value: before, .. }| {
+            let has_passed = before.passed.unwrap_or(before.failing == 0);
+            Previous { run: before.run.clone(), state: if has_passed { State::Passed } else { State::Failed } }
+        });
         let (version, earlier) = match before {
             Some(before) => (Some(before.version), self.store.bring(before.value.reasons).await?),
             None => (None, Vec::new()),
@@ -613,6 +682,7 @@ impl Accounts {
         let reasons = self.store.put_away(file_name(&run.id, ""), reasons, expires).await?;
         let newest = Newest {
             run: run.id.clone(),
+            passed: Some(run.state == State::Passed),
             branch: run.branch.clone(),
             started: run.started,
             tests: run.tests,
@@ -620,7 +690,7 @@ impl Accounts {
             reasons,
         };
         let value = Some(serde_json::json!(newest));
-        Ok(Some(Change { key, version, value, expires: Some(expires) }))
+        Ok((Some(Change { key, version, value, expires: Some(expires) }), previous))
     }
 
     /// Keeps a picture that an event is about to name.
@@ -671,8 +741,10 @@ impl Accounts {
     pub async fn text(&self, reader: &Reader, id: &str) -> Result<String, Refused> {
         /// How many lines of a screen are printed. A long page has thousands.
         const SCREEN: usize = 100;
-        let run = self.read_by(reader, id).await?.run.value;
+        let Known { account, run, .. } = self.read_by(reader, id).await?;
+        let run = run.value;
         let story = self.story(id, "").await?;
+        let on_main = if run.failed > 0 { self.on_main(&account, &run).await? } else { None };
         let state = serde_json::to_value(run.state()).map_err(PluginError::internal)?;
         let mut text = format!("{} {}", run.project, state.as_str().unwrap_or_default());
         for (what, value) in [("branch", &run.branch), ("commit", &run.commit)] {
@@ -709,6 +781,17 @@ impl Accounts {
                     let _ = writeln!(text, "    {line}");
                 }
             }
+            if !reason.troubles.is_empty() {
+                let _ = writeln!(text, "  what else went wrong in the page:");
+                for trouble in &reason.troubles {
+                    let _ = writeln!(text, "    {trouble}");
+                }
+            }
+            if let Some(Main { branch, run, reasons }) = &on_main {
+                let too =
+                    if reasons.contains(&reason.essence()) { "fails for the same reason on" } else { "does not fail so on" };
+                let _ = writeln!(text, "  {too} {branch}: its newest run is {run}");
+            }
             if reason.tests > 1 {
                 let _ = writeln!(text, "  {} more failed for the same reason", reason.tests - 1);
             }
@@ -716,6 +799,22 @@ impl Accounts {
         }
         // Whoever sent the run chose the words, and they go to a terminal.
         Ok(text.replace(|letter: char| letter.is_control() && letter != '\n', ""))
+    }
+
+    /// What to compare a run with, if it is of another branch.
+    async fn on_main(&self, account: &str, run: &Kept) -> Result<Option<Main>, PluginError> {
+        const MAIN: [&str; 2] = ["main", "master"];
+        if run.branch.as_deref().is_none_or(|branch| MAIN.contains(&branch)) {
+            return Ok(None);
+        }
+        for main in MAIN {
+            if let Some(newest) = self.store.read::<Newest>(newest_key(account, &run.project, Some(main))).await? {
+                let Newest { run, reasons, .. } = newest.value;
+                let reasons = self.store.bring(reasons).await?.iter().map(|known| known.reason.essence()).collect();
+                return Ok(Some(Main { branch: main, run, reasons }));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn picture(&self, reader: &Reader, id: &str, name: &str) -> Result<Vec<u8>, Refused> {
@@ -738,7 +837,9 @@ impl Accounts {
         let project = self.project_of(reader, account, project).await?;
         let is_meant = |run: &Kept| project.is_none_or(|project| run.project == project);
         let (runs, more) = self.newest_runs(account, before, limit, is_meant).await?;
-        Ok(Runs { runs: runs.into_iter().map(|run| run.shown(account)).collect(), more })
+        let runs: Vec<_> = runs.into_iter().map(|run| run.shown(account)).collect();
+        let next = runs.last().filter(|_| more).map(|run| run.started);
+        Ok(Runs { runs, more, next })
     }
 
     /// Of which project somebody sees the runs, if not of all.
@@ -800,7 +901,7 @@ impl Accounts {
         newest.sort_by_key(|(_, newest)| std::cmp::Reverse(newest.started));
         let mut projects = BTreeMap::new();
         let mut fixes = Vec::new();
-        for (project, Newest { run, branch, started, tests, failing, reasons }) in newest {
+        for (project, Newest { run, branch, started, tests, failing, reasons, .. }) in newest {
             let tested = projects.entry(project.clone()).or_insert((0, 0));
             *tested = (tested.0 + tests, tested.1 + failing);
             let again = going.iter().find(|other| other.project == project && other.branch == branch && other.started > started);
@@ -873,15 +974,18 @@ impl Accounts {
 
     /// Ends a run that waits or goes on, and takes its machines at once. One that is over only gives them back.
     async fn stop(&self, id: &str) -> Result<(), Refused> {
-        while let Some(Known { key, run: Found { value: mut run, version }, .. }) = self.known(id).await? {
+        while let Some(Known { account, key, run: Found { value: mut run, version }, .. }) = self.known(id).await? {
+            let mut changes = Vec::new();
             if matches!(run.state(), State::Waiting | State::Running) {
                 (run.state, run.why) = (State::Stopped, Some("somebody stopped it".into()));
+                changes = self.news(&account, &run, &[Happened::Stopped], &Details::default()).await?;
             } else if run.machines.is_empty() || run.is_let_go {
                 break;
             }
             run.is_let_go = true;
-            let change = Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) };
-            if self.store.write(vec![change]).await? {
+            changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
+            if self.store.write(changes).await? {
+                self.news.is_there();
                 self.step().await;
                 break;
             }
@@ -923,13 +1027,15 @@ impl Accounts {
     /// Removes what belongs to a run that is gone itself.
     async fn clear(&self, id: &str) -> Result<(), PluginError> {
         // Nobody writes them any more, so it goes on until there are none.
-        loop {
-            let lines = self.store.page::<serde::de::IgnoredAny>(&format!("events/{id}/"), None, AT_ONCE).await?;
-            if lines.is_empty() {
-                break;
+        for group in [format!("events/{id}/"), body_group(id)] {
+            loop {
+                let entries = self.store.page::<serde::de::IgnoredAny>(&group, None, AT_ONCE).await?;
+                if entries.is_empty() {
+                    break;
+                }
+                let changes = entries.into_iter().map(|(name, entry)| removed(format!("{group}{name}"), entry.version));
+                self.store.write(changes.collect()).await?;
             }
-            let changes = lines.into_iter().map(|(from, lines)| removed(format!("events/{id}/{from}"), lines.version));
-            self.store.write(changes.collect()).await?;
         }
         self.without_outcomes(id).await?;
         self.store.drop(file_name(id, "")).await?;

@@ -2,10 +2,11 @@ mod appium;
 mod cypress;
 mod flows;
 mod mcp;
+mod progress;
 mod recorder;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -173,6 +174,81 @@ enum CloudCommand {
         #[command(flatten)]
         server: ServerArgs,
     },
+    /// Take that back: its jobs stop sending at once
+    Disallow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that got the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Show the repositories whose CI jobs can send runs
+    Allowed {
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// List the last runs, newest first
+    Runs {
+        /// An account or one of its projects, such as `acme/shop`; can be left out with a key, or with one account
+        of: Option<String>,
+        /// How many
+        #[arg(long, value_name = "NUMBER", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+    /// Show what became of a run, and why its tests failed
+    Run {
+        /// Its id or the address of its page
+        run: String,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+    /// Wait until a run is over. Ends with 0 if it passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if
+    /// nobody can tell
+    Wait {
+        /// Its id or the address of its page
+        run: String,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+    /// Run the tests of a run again, as they are in this project now
+    Again {
+        /// Its id or the address of its page
+        run: String,
+        /// Only those that failed, or did not get their turn
+        #[arg(long)]
+        failed: bool,
+        /// Where to run them, as with `check`
+        #[arg(long, value_name = "WHERE")]
+        on: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+        /// The same as `check` with that.
+        #[arg(skip)]
+        check: Option<Box<Command>>,
+    },
+    /// Stop a run
+    Stop {
+        /// Its id or the address of its page
+        run: String,
+        #[command(flatten)]
+        look: LookArgs,
+    },
+}
+
+#[derive(Args)]
+struct LookArgs {
+    /// Print JSON, as the server has it
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    server: ServerArgs,
 }
 
 #[derive(Subcommand)]
@@ -560,6 +636,18 @@ fn asked() -> (Command, Again) {
         eprintln!("  Error: {error}");
         std::process::exit(1)
     });
+    match read(words) {
+        // The tests of a run are checked as any others.
+        (Command::Cloud(CloudCommand::Again { run, failed, on, server, .. }), _) => {
+            let asked = on.iter().flat_map(|on| ["--on", on]);
+            let (check, again) = read(["everytest", "check"].into_iter().chain(asked).map(OsString::from).collect());
+            (Command::Cloud(CloudCommand::Again { run, failed, on, server, check: Some(Box::new(check)) }), again)
+        }
+        asked => asked,
+    }
+}
+
+fn read(words: Vec<OsString>) -> (Command, Again) {
     let given = Cli::command().get_matches_from(words);
     let command = Cli::from_arg_matches(&given).unwrap_or_else(|error| error.exit()).command;
     (command, again(&given))
@@ -568,7 +656,7 @@ fn asked() -> (Command, Again) {
 async fn act(command: Command, again: Again) -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match command {
-        Command::Check(args) => check(*args, again).await,
+        Command::Check(args) => check(*args, again, None).await,
         Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
         Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
@@ -585,13 +673,49 @@ async fn act(command: Command, again: Again) -> ExitCode {
         },
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await).await,
         Command::Machine { on } => until_agreed(|| remote::look(&on, &directory)).await,
-        Command::Show { address } => server::show(&address).await.map(|()| true),
+        Command::Show { address } => server::show(None, &address, false).await.map(|()| true),
         Command::Sandbox => show_sandbox(&directory).await,
         Command::Login { link: Some(link), .. } => server::login_by_link(&link).await.map(|()| true),
         Command::Login { server, with, .. } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Disallow { repository, to, server }) => {
+            server::disallow(server.server.as_deref(), &repository, to).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Allowed { to, server }) => {
+            server::allowed(server.server.as_deref(), to).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Runs { of, limit, look: LookArgs { json, server } }) => {
+            server::runs(server.server.as_deref(), of.as_deref(), limit, json).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Run { run, look: LookArgs { json, server } }) => {
+            server::show(server.server.as_deref(), &run, json).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Wait { run, look: LookArgs { json, server } }) => {
+            match server::wait(server.server.as_deref(), &run, json).await {
+                Ok(server::State::Passed) => Ok(true),
+                Ok(server::State::Failed) => Ok(false),
+                Ok(_) => return ExitCode::from(3),
+                Err(error) => {
+                    eprintln!("  Error: {error}");
+                    return ExitCode::from(4);
+                }
+            }
+        }
+        Command::Cloud(CloudCommand::Again { run, failed, server, check: as_check, .. }) => {
+            match (server::tests(server.server.as_deref(), &run, failed).await, as_check.map(|command| *command)) {
+                (Ok(tests), Some(Command::Check(args))) if !tests.is_empty() => check(*args, again, Some(tests)).await,
+                (Ok(_), _) => {
+                    println!("  there is nothing to run again");
+                    Ok(true)
+                }
+                (Err(error), _) => Err(error),
+            }
+        }
+        Command::Cloud(CloudCommand::Stop { run, look: LookArgs { json, server } }) => {
+            server::stop(server.server.as_deref(), &run, json).await.map(|()| true)
         }
         Command::Server { act: None, config } => server::serve(&config).await.map(|()| true),
         Command::Server { act: Some(ServerCommand::Setup { config, address, listen, name, service }), .. } => {
@@ -705,9 +829,8 @@ impl Sandbox {
         afar: Option<remote::Afar>,
         show: &(dyn Fn(Output) + Sync),
     ) -> Result<remote::Ending> {
-        let Some(sandbox::Machine { plugin, options: sandbox }) = self.machine else {
-            return remote::check_here(directory, options, self.given, show).await;
-        };
+        let machine = self.machine.unwrap_or_else(|| sandbox::Machine { plugin: remote::FOLDER.to_owned(), options: Map::new() });
+        let sandbox::Machine { plugin, options: sandbox } = machine;
         let asked = remote::Asked { plugin, options: sandbox, file: &self.file };
         remote::check_in(asked, directory, options, self.given, afar, show).await
     }
@@ -723,7 +846,7 @@ fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     if recipe.is_empty() {
         return Ok(None);
     }
-    options.ground = recipe.ground()?;
+    options.ground = recipe.ground();
     services::agree(&options.ground, &recipe.folder.join(sandbox::FILE))?;
     let given = recipe.secrets(&options.env)?;
     Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
@@ -792,12 +915,13 @@ async fn fix(args: FixArgs) -> Result<u8> {
     Ok(code_of(fix.answer))
 }
 
-async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
+async fn check(mut args: CheckArgs, again: Again, only: Option<HashSet<String>>) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let is_debugged = debug(&mut args)?;
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let (on, machines, app_here) = (args.on.clone(), args.machines, args.app_here);
     let proof = server::Proof::from_env();
+    let is_kept = args.record.as_deref() != Some("false");
     if args.ui || args.ui_host.is_some() || args.ui_port.is_some() {
         return studio(&directory).await;
     }
@@ -807,7 +931,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
     if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
-    let mut options = options(args, again, &directory)?;
+    let mut options = Options { only, ..options(args, again, &directory)? };
     let sandbox = prepare(&directory, &mut options)?;
     if is_debugged {
         if let Some(Sandbox { machine: Some(_), .. }) = &sandbox {
@@ -823,7 +947,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         if options.last_run.is_some() || options.env.contains_key("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE") {
             return Err(Error::Setup("--last-failed-file and its variable do not go with --on yet".into()));
         }
-        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        let is_cloud = remote::is_from_server(&on, server::CLOUD, &directory)?;
         if machines.is_some() && (is_cloud || sandbox.as_ref().is_some_and(|sandbox| sandbox.machine.is_some())) {
             let with = if is_cloud { format!("--on {on}") } else { format!("`machine` in {}", sandbox::FILE) };
             return Err(Error::Setup(format!("--machines does not go with {with} yet")));
@@ -862,7 +986,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
         // A group of that name in `machines.yml` means what it says there.
         if is_cloud {
             let show = |output: Output| output.print();
-            return shown_afar(Box::pin(server::check(proof, &directory, options, given, &show)).await).await;
+            return shown_afar(Box::pin(server::check(&on, proof, &directory, options, given, &show)).await).await;
         }
         let run = || async {
             let show = |output: Output| output.print();
@@ -873,7 +997,10 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
                 _ if app_here && !options.list => {
                     remote::check_app_here(&on, &directory, options.clone(), given.clone(), &show).await
                 }
-                _ => remote::check(&on, &on, &directory, options.clone(), given.clone(), None, &show).await,
+                _ => {
+                    remote::check(&on, remote::find(&on, &directory)?, &directory, options.clone(), given.clone(), None, &show)
+                        .await
+                }
             })
             .await
         };
@@ -889,6 +1016,9 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
             shown_afar(sandbox.clone().check(&directory, options.clone(), None, &show).await).await
         };
         return until_agreed(run).await;
+    }
+    if is_kept && !options.list {
+        server::tell_if_kept_back();
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
@@ -1186,6 +1316,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         grep_invert: args.grep_invert,
         only_listed: args.test_list.map(|file| listed(&file, directory)).transpose()?,
         not_listed: args.test_list_invert.map(|file| listed(&file, directory)).transpose()?.unwrap_or_default(),
+        only: None,
         projects: args.project,
         no_deps: args.no_deps,
         last_failed: args.last_failed,
@@ -1207,6 +1338,7 @@ fn options(args: CheckArgs, again: Again, directory: &Path) -> Result<Options> {
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
+        hints: false,
         record: args
             .record
             .as_ref()

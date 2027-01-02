@@ -15,7 +15,7 @@
 .tools button{display:flex;align-items:center;gap:9px;min-height:44px;padding:0 15px;border-radius:10px;box-shadow:inset 0 0 0 1.5px var(--dock-them);font-weight:550;color:var(--dock-soft);white-space:nowrap}.tools button:hover{background:#ffffff14}.tools .waits{box-shadow:none;border:1.5px dashed var(--dock-them)}
 .tools button::before{content:"";width:11px;height:11px;border-radius:3px;box-shadow:inset 0 0 0 1.5px var(--dock-them)}.tools [aria-pressed=true]{color:#eff1f4}.tools [aria-pressed=true]::before{background:#eff1f4;box-shadow:none}
 #hidden{color:var(--dock-soft);margin:10px 0 18px}#nobody{color:var(--dock-soft);padding:40px 0}
-.lanes{position:relative;margin-top:22px}.lane{margin-bottom:18px}
+.lanes{position:relative;container-type:inline-size;margin-top:22px}.lane{margin-bottom:18px}
 .who{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 18px;font-size:1.15rem}.who b{font-weight:600}.of{color:var(--dock-soft)}
 .clock{font-variant-numeric:tabular-nums;white-space:nowrap}
 .who .clock{font-size:clamp(2.6rem,5.4vw,4.6rem);font-weight:560;letter-spacing:-.04em;line-height:1.05}.us .clock{color:var(--plug)}
@@ -60,6 +60,7 @@
 .compare .end .wrap>footer{margin-top:28px}
 .kinds td>div+div{margin-top:24px}.kinds td:has([data-tool]:not([hidden])) .none{display:none}
 /* Large letters in a narrow place: the numbers go under their bar, and the table of what runs where becomes a list. */
+@container(max-width:17em){.track em.in,.axis span:not(:first-child,:last-child){display:none}}
 @container(max-width:17em){.duo p{--room:0px;flex-wrap:wrap}.duo span{width:100%;margin:4px 0 0;white-space:normal}}
 #runs .wrap{container-type:inline-size}
 @container(max-width:17em){.able,.able tbody,.able tr,.able th,.able td{display:block;width:auto!important}.able thead{display:none}.able tr{border-top:1px solid var(--line);padding:16px 0}.able :is(th,td){border:0;padding:4px 0}.able .us{background:none}.able td::after{content:" " attr(data-is);font-weight:400;color:var(--soft)}}

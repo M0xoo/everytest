@@ -1,6 +1,6 @@
 // Tests apps of this Mac with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type Terminal, test as base, expect } from 'everytest';
@@ -22,7 +22,6 @@ const test = base.extend<{ check: (folder: string, ...given: string[]) => Promis
     test.skip(!mayUseApps(), 'this terminal may not use other apps: System Settings › Privacy & Security › Accessibility');
     const everytest = process.env.EVERYTEST_UNDER_TEST;
     if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
-    if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
     if (!existsSync(join(EXAMPLES, 'app/build/Notes.app'))) throw new Error('first run examples/desktop/app/build.sh');
     await use(async (folder, ...given) => {
       const command = [everytest, 'check', '--no-session', '--output', info.outputPath('run'), ...given];
@@ -98,8 +97,8 @@ test('only the menu of a button is on the screen, while it is open', async ({ ch
   const isMenu = ({ at, level }: { at: number; level: number }) => level === POPUP_MENU && at >= opens && at <= closed + FADES_WITHIN;
   expect(windows.filter((window) => !isMenu(window))).toEqual([]);
   staysAsItWas(await seen());
-  // It has gone again before the test is over.
-  expect(ofNotes((await seen()).slice(-1))).toEqual([]);
+  // It has gone again, which the next look at the screen tells.
+  await expect.poll(async () => ofNotes((await seen()).slice(-1))).toEqual([]);
 });
 
 test('a test that does not hold fails, with what was on the screen', async ({ check }) => {

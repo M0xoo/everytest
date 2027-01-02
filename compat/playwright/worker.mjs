@@ -554,7 +554,7 @@ class TestRun {
   #describe(errors, status) {
     return {
       status, expected: this.running.expected, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
-      steps: this.running.steps, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
+      steps: this.running.steps, annotations: this.running.annotations, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
     };
   }
 
@@ -589,6 +589,7 @@ class TestRun {
   pause() {
     this.running.finish();
     current.test = null;
+    current.lastInfo = this.running.info;
   }
 }
 
@@ -608,16 +609,19 @@ async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout: (time) => current.limit?.(time), annotations: [] };
   const own = current.test;
+  const given = own?.info ?? current.lastInfo ?? info;
   const { requestDefaults, contextDefaults } = current;
   Object.assign(current, defaultsOf(table));
   const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
-    const work = () => record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+    current.hookInfo = given;
+    const work = () => record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), given));
     await (own ? work() : alone(work, hook.title, project.timeout));
   } finally {
     errors = await pool.tearDown();
     own?.tell();
+    current.hookInfo = null;
     Object.assign(current, { requestDefaults, contextDefaults });
   }
   if (errors.length) throw errors[0];

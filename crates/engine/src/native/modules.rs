@@ -32,7 +32,7 @@ use super::{
     process, promises,
     request::{self, RequestFactory},
     selector, sockets, tracing,
-    value::{Fields, Flow, Place, Scope, Stop, Value},
+    value::{Fields, Flow, Host, Local, Place, Scope, Stop, Value},
     windows, workers,
 };
 use crate::{formats, paths};
@@ -394,18 +394,23 @@ const LIBRARY: [&str; 2] = ["playwright", "playwright-core"];
 /// What tests import that were written for EveryTest. It has everything Playwright has.
 const OURS: &str = "everytest";
 const PLAYWRIGHT_EXPORTS: &[&str] = &[
+    "_android",
+    "_baseTest",
     "_electron",
+    "_utilityTest",
     "chromium",
     "default",
     "defineConfig",
     "devices",
     "errors",
     "expect",
+    "firefox",
     "mergeExpects",
     "mergeTests",
     "request",
     "selectors",
     "test",
+    "webkit",
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
@@ -565,7 +570,7 @@ impl Modules {
         };
         let none = HashSet::new();
         for (path, file) in read {
-            if (file.obstacles.is_empty() && !file.uses_node(&none)) || self.in_node.borrow().contains(path) {
+            if file.obstacles.is_empty() && !file.uses_node(&none) && !self.in_node.borrow().contains(path) {
                 continue;
             }
             // Whatever imports it may as well be there, as long as that is no test.
@@ -579,8 +584,11 @@ impl Modules {
                                 .iter()
                                 .any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from) || &**from == OURS))
                 };
+                // What already ran here stays here.
+                let ran = |path: &PathBuf| self.evaluated.borrow().contains_key(path);
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)
+                    && (importer == path || !reached.iter().any(ran))
                 {
                     self.in_node.borrow_mut().extend(reached);
                 }
@@ -844,6 +852,19 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
     Ok(File { source, code, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
+/// An export that a file may import, and that only Node goes on with when it is used.
+struct Untranslated(&'static str);
+
+impl Host for Untranslated {
+    fn kind(&self) -> &'static str {
+        self.0
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(std::future::ready(Err(Stop::gap(format_args!("{}.{method}()", self.0)))))
+    }
+}
+
 /// What `@playwright/test` exports.
 fn playwright(world: &World) -> Exports {
     let config = Value::pure("defineConfig", |arguments| match arguments {
@@ -867,6 +888,10 @@ fn playwright(world: &World) -> Exports {
         ("_electron", Value::Host(Rc::new(Electron))),
     ]
     .into_iter()
+    .chain(
+        ["_android", "_baseTest", "_utilityTest", "firefox", "webkit"]
+            .map(|name| (name, Value::Host(Rc::new(Untranslated(name)) as _))),
+    )
     .map(|(name, value)| (Name::from(name), value))
     .collect();
     let late = HashMap::from([("devices".into(), Rc::clone(&world.devices))]);

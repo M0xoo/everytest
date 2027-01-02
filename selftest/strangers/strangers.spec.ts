@@ -277,6 +277,72 @@ test('holds', () => {});
   for (const outcome of ['1 failed', '1 passed at a later try', '1 skipped', '1 failed as expected', '1 passed']) expect(page).toContain(outcome);
 });
 
+test('a sandbox of macOS keeps its setup, and lets no test look outside', async ({ shop }) => {
+  test.skip(process.platform !== 'darwin', 'sandbox-exec is a program of macOS');
+  shop.take('seatbelt.py');
+  // Not in the project, whose files are copied into each machine.
+  const machines = `${shop.directory}-machines`;
+  shop.write({
+    'everytest.yml': `sandbox:
+  machine: { plugin: ./tools/seatbelt.py, folder: ${machines} }
+  setup:
+    run: echo done >> "$HOME/setups"
+    when: [everytest.yml]
+`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('inside', async ({ terminal }) => {
+  await terminal.run('wc -l < "$HOME/setups"');
+  await expect(terminal.getByText('1')).toBeVisible();
+});
+test('outside', async ({ terminal }) => {
+  await terminal.run('cat ${shop.at('everytest.lock')}');
+  await expect(terminal).toHaveExitCode(0, { timeout: 300 });
+});
+`,
+  });
+  for (const setups of [1, 0]) {
+    const { said, exitCode } = await shop.tests();
+    expect(said.match(/Set up in /g) ?? []).toHaveLength(setups);
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toContain('everytest.lock: Operation not permitted');
+    expect(exitCode).toBe(1);
+  }
+  rmSync(machines, { recursive: true });
+});
+
+test('another browser takes the place of chromium', async ({ shop }) => {
+  rmSync(shop.at('bin/everytest-chromium'));
+  cpSync(join(__dirname, 'programs/browser'), shop.at('tools/browser'), { recursive: true });
+  const files = readdirSync(shop.at('tools/browser')).map((name) => JSON.stringify([name, sha256(readFileSync(shop.at(`tools/browser/${name}`)))]));
+  shop.write({
+    'everytest.lock': JSON.stringify({ programs: { './tools/browser': { sha256: sha256(Buffer.from(files.sort().join('\n'))) } } }),
+    'everytest.config.ts': "export default { plugins: { chromium: './tools/browser' } };\n",
+    'shop.spec.ts': `import { expect, test } from 'everytest';
+test.beforeEach(async ({ page }) => {
+  await page.goto('data:text/html,<title>Shop</title><label>Name <input></label><button onclick="o.textContent = \\'Hello \\' + document.querySelector(\\'input\\').value">Greet</button><output id=o></output>');
+  await page.getByLabel('Name').fill('Ada');
+  await page.getByRole('button', { name: 'Greet' }).click();
+});
+test('greets Ada', async ({ page }) => {
+  await expect(page.getByRole('status')).toHaveText('Hello Ada');
+  await expect(page).toHaveTitle('Shop');
+  expect(await page.evaluate(() => 1 + 1)).toBe(2);
+});
+test('greets Bob', async ({ page }) => {
+  await expect(page.getByRole('status')).toHaveText('Hello Bob', { timeout: 300 });
+});
+test('mocks', async ({ page }) => {
+  await page.route('**/*', (route) => route.abort());
+});
+`,
+  });
+  const { said, exitCode } = await shop.tests();
+  expect(said).toContain('2 failed, 1 passed');
+  expect(said).toMatch(/Received: +'Hello Ada'/);
+  expect(said).toContain('page.route(): the browser answered `hold_requests`, which the test needs, with: ');
+  expect(exitCode).toBe(1);
+});
+
 test('letters arrive at a mail server that takes the place of mail', async ({ shop }) => {
   shop.take('mail.py');
   shop.write({

@@ -306,6 +306,8 @@ sign-in:
 | `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file, `aws` [in DynamoDB](#dynamodb-and-s3) |
 | `files` | The plugin that keeps pictures and other large things; the one of `storage` if you say nothing |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
+| `connections` | What [tells pull requests](#tell-the-pull-request) how their runs go; can be left out |
+| `chats` | The chats that [webhooks](/docs/webhooks/#tell-a-channel) can write to, each with a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
 | `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |

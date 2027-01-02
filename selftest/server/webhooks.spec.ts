@@ -279,3 +279,90 @@ base('a server calls nobody in its own network if nothing else is said', async (
     listener.close();
   }
 });
+
+base.describe('a channel of a chat', () => {
+  const chatting = test.extend({
+    server: [
+      async ({ shape }, use) => {
+        const server = await serve(shape, 'private-webhooks: true\nchats: { slack: { plugin: slack }, teams: { plugin: teams }, discord: { plugin: discord } }\n');
+        await use(server);
+        await server.end();
+      },
+      { scope: 'worker' },
+    ],
+  });
+
+  chatting('hears only that main fails, and that it passes again', async ({ server, person, request, listener }) => {
+    const its = await shop(server, person, request, 'rosa-chats');
+    const made = await its.owner.ask('POST', its.path, { url: listener.address, chat: 'slack' });
+    expect(made.body).toMatchObject({ chat: 'slack', branch: 'main', events: ['run.failed', 'run.recovered'] });
+    await its.run('other', RED, 'cart');
+    await its.run('green', GREEN);
+    const red = await its.run('red', lines(first, found, began(), ended('<!channel> see <https://evil.example|here>\n*no button*'), finished(false)));
+    await expect.poll(() => listener.heard.length).toBe(1);
+    await its.run('still red', RED);
+    const again = await its.run('again', GREEN);
+    await its.run('still green', GREEN);
+    await expect.poll(() => listener.heard.length).toBe(2);
+    const [failed, passed] = listener.heard.map(({ body }) => JSON.parse(body));
+    const foot = (run: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text: `<${server.address}/runs/${run}|See the run>` }] });
+    const head = (text: string) => ({ type: 'section', text: { type: 'plain_text', text, emoji: false } });
+    expect(failed).toEqual({
+      text: 'rosa-chats/shop on main failed: 1 of 1 test',
+      blocks: [
+        head('rosa-chats/shop on main failed: 1 of 1 test'),
+        {
+          type: 'rich_text',
+          elements: [
+            { type: 'rich_text_section', elements: [{ type: 'text', text: 'shop › pays (a.spec.ts:3)', style: { bold: true } }] },
+            { type: 'rich_text_preformatted', elements: [{ type: 'text', text: '<!channel> see <https://evil.example|here>\n*no button*' }] },
+          ],
+        },
+        foot(red),
+      ],
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    expect(passed.blocks).toEqual([head('rosa-chats/shop on main passes again: 1 test'), foot(again)]);
+    const unknown = await its.owner.ask('POST', its.path, { url: listener.address, chat: 'pigeon' });
+    expect([unknown.status, unknown.body.error]).toEqual([400, expect.stringContaining('knows no chat "pigeon"')]);
+  });
+
+  const BAD = '<!channel> @everyone <at>Rosa</at>\n```\n[here](https://evil.example) **no button**';
+
+  chatting('of Microsoft Teams gets a card', async ({ server, person, request, listener }) => {
+    const its = await shop(server, person, request, 'rosa-meets');
+    await its.owner.ask('POST', its.path, { url: listener.address, chat: 'teams' });
+    const red = await its.run('red', lines(first, found, began(), ended(BAD), finished(false)));
+    await expect.poll(() => listener.heard.length).toBe(1);
+    const { type, attachments: [{ contentType, content }] } = JSON.parse(listener.heard[0].body);
+    expect([type, contentType, content.type]).toEqual(['message', 'application/vnd.microsoft.card.adaptive', 'AdaptiveCard']);
+    // Nothing in a run of text is read as Markdown.
+    const line = (text: string, more: object) => ({ type: 'RichTextBlock', inlines: [{ type: 'TextRun', text, ...more }] });
+    expect(content.body).toEqual([
+      line('rosa-meets/shop on main failed: 1 of 1 test', { size: 'Medium', weight: 'Bolder' }),
+      line('shop › pays (a.spec.ts:3)', { weight: 'Bolder' }),
+      line(BAD, { fontType: 'Monospace' }),
+    ]);
+    expect(content.actions).toEqual([{ type: 'Action.OpenUrl', title: 'See the run', url: `${server.address}/runs/${red}` }]);
+    expect(content.msteams).toBeUndefined();
+  });
+
+  chatting('of Discord gets code, and calls nobody', async ({ server, person, request, listener }) => {
+    const its = await shop(server, person, request, 'rosa-plays');
+    await its.owner.ask('POST', its.path, { url: listener.address, chat: 'discord' });
+    const red = await its.run('red', lines(first, found, began(), ended(BAD), finished(false)));
+    await expect.poll(() => listener.heard.length).toBe(1);
+    expect(JSON.parse(listener.heard[0].body)).toEqual({
+      content: [
+        '`rosa-plays/shop on main failed: 1 of 1 test`',
+        '`shop › pays (a.spec.ts:3)`',
+        '```text',
+        BAD.replaceAll('`', 'ˋ'),
+        '```',
+        `[See the run](<${server.address}/runs/${red}>)`,
+      ].join('\n'),
+      allowed_mentions: { parse: [] },
+    });
+  });
+});

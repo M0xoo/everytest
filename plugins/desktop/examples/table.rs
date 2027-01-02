@@ -3,9 +3,10 @@
 use std::{env, mem::size_of, process::Command, thread, time::{Duration, Instant}};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, FILETIME, HWND, LPARAM, POINT, WPARAM},
+        Graphics::Gdi::ScreenToClient,
         System::{Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage}, Threading::{GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}},
-        UI::{Accessibility::*, WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SendMessageW}},
+        UI::{Accessibility::*, WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP}},
     },
     core::{BOOL, BSTR, Interface},
 };
@@ -63,9 +64,15 @@ fn main() {
     let root = unsafe { client.ElementFromHandle(window) }.unwrap();
     let named = |name: &str| unsafe { root.FindFirst(TreeScope_Descendants, &client.CreatePropertyCondition(UIA_NamePropertyId, &BSTR::from(name).into()).unwrap()) }.unwrap();
     let select = |element: &IUIAutomationElement, how: i32| unsafe { element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).unwrap().Select(how) };
-    let tab: IUIAutomationSelectionItemPattern = unsafe { named(&given[3]).GetCurrentPatternAs(UIA_SelectionItemPatternId) }.unwrap();
-    unsafe { tab.Select() }.unwrap();
+    let area = unsafe { named(&given[3]).CurrentBoundingRectangle() }.unwrap();
+    let tabs = unsafe { root.FindFirst(TreeScope_Descendants, &client.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TabControlTypeId.0.into()).unwrap()).unwrap().CurrentNativeWindowHandle() }.unwrap();
+    let mut point = POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
+    assert!(unsafe { ScreenToClient(tabs, &raw mut point) }.as_bool());
+    let place = LPARAM(((point.y << 16) | point.x) as isize);
+    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] { unsafe { PostMessageW(Some(tabs), message, WPARAM(0), place) }.unwrap() }
     thread::sleep(Duration::from_secs(1));
+    let rows = unsafe { root.FindAll(TreeScope_Descendants, &client.CreateTrueCondition().unwrap()).unwrap().Length() }.unwrap();
+    assert!(rows > 300, "the table is not open: {rows} elements");
     if let Some(row) = given.get(4) { println!("row: {:?}", select(&named(row), 3)); thread::sleep(Duration::from_secs(1)) }
     let request = |properties: &[UIA_PROPERTY_ID], scope: TreeScope, control: bool, bare: bool| unsafe {
         let request = client.CreateCacheRequest().unwrap();

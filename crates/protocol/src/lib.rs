@@ -302,6 +302,42 @@ pub struct Usage {
     pub not: bool,
     /// How many milliseconds it may take.
     pub timeout: u64,
+    /// What the test passed and JSON has no place for, here and in the target.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<Lost>,
+}
+
+impl Usage {
+    /// Refuses a lookup or a check that lost a part of what it looks for, as it would find too much.
+    pub fn refuse_lost(&self, action: &str) -> Result<(), PluginError> {
+        let has_options_only = ["toBeEmpty", "toExist"].contains(&action);
+        let is_needed = |lost: &&Lost| {
+            lost.action != action
+                || lost.argument == 0 && !has_options_only && (lost.field.is_empty() || action.starts_with("to"))
+        };
+        self.lost.iter().find(is_needed).map_or(Ok(()), |lost| Err(lost.refused()))
+    }
+}
+
+/// A value without JSON, such as `undefined`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Lost {
+    /// The action that it was passed to.
+    pub action: String,
+    /// The position of the argument.
+    pub argument: usize,
+    /// Where it is in the argument, such as `items[0].name`. Empty if it is the argument itself.
+    pub field: String,
+    /// How a test writes it.
+    pub value: String,
+}
+
+impl Lost {
+    pub fn refused(&self) -> PluginError {
+        let Self { action, field, value, .. } = self;
+        let place = if field.is_empty() { String::new() } else { format!(" as \"{field}\"") };
+        PluginError::invalid(format!("{action}() got {value}{place}, which fits nothing. Leave it out if it does not matter"))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -525,6 +525,8 @@ EveryTest waits for your answer until the time of the whole test is up, so keep 
 
 A test can give a check its own time: `toHaveRow('select 1', { timeout: 300 })`. Your `timeout` is then 300, and the object is also the last of your `args`. Do not take it for a value.
 
+JSON has no `undefined`, so `toHaveRow({ name: user.name })` comes without `name` when the user has none, and would then be met by any row. Such a call has `"lost": [{ "action": "toHaveRow", "argument": 0, "field": "name", "value": "undefined" }]`. Refuse it with the code `invalid` if the field matters. In Rust, `usage.refuse_lost(action)?` does that for lookups and checks.
+
 Tests that run at once share your program. The Python, Go and Ruby examples answer one request at a time, so a check that waits holds up the other tests. The JavaScript and Rust ones go on answering while they wait. To do the same in the others, answer each request in a thread of its own, and hold a lock while you print an answer.
 
 One test can do that too: a check waits while the test goes on with other actions of the same session, as in `await Promise.all([expect(notes).toHaveFile('a.txt'), notes.write('a.txt', 'hello')])`.

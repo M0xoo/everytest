@@ -286,6 +286,8 @@ test('fails what is not so', async ({ project }) => {
     "expect(redis.key('jobs')).toContain('a', SOON)",
     "expect(redis.key('cart')).toContain({ of: 2 }, SOON)",
     "expect(redis.key('jobs')).not.toContain('ab', SOON)",
+    "expect(redis.key('cart')).toContain({ of: undefined }, SOON)",
+    "expect(redis.key('none')).toHaveValue(undefined, SOON)",
     "expect(redis.key('jobs')).toHaveCount(1, SOON)",
     "expect(redis.keys('*')).toHaveCount(2, SOON)",
     "expect(redis.keys('*')).not.toHaveCount(3, SOON)",

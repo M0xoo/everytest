@@ -209,5 +209,7 @@ test('fails what is not so', async ({ project }) => {
     "expect(s3.objects()).toHaveCount(1, SOON)",
     "expect(s3.objects('b/')).toHaveCount(2, SOON)",
     "expect(s3.objects('a/')).not.toHaveCount(2, SOON)",
+    "expect(s3.objects(undefined)).toHaveCount(2, SOON)",
+    "expect(s3.object('none')).toHaveValue(undefined, SOON)",
   ]);
 });

@@ -326,6 +326,11 @@ pub trait Host: Any {
         None
     }
 
+    /// The values that its JSON is made of.
+    fn parts(&self) -> &[Value] {
+        &[]
+    }
+
     /// What `typeof` says.
     fn type_name(&self) -> &'static str {
         "object"
@@ -613,6 +618,28 @@ impl Value {
             }
             Self::Host(host) => return host.to_json(),
         })
+    }
+
+    /// What JSON has no place for, with where it is in this, such as `items[0].name`.
+    pub fn without_json(&self, place: &str, found: &mut Vec<(String, String)>) {
+        match self {
+            Self::List(items) => {
+                for (i, item) in items.borrow().iter().enumerate() {
+                    item.without_json(&format!("{place}[{i}]"), found);
+                }
+            }
+            Self::Object(object) => {
+                for (name, value) in object.shown() {
+                    let place = if place.is_empty() { name.to_string() } else { format!("{place}.{name}") };
+                    value.without_json(&place, found);
+                }
+            }
+            Self::Number(number) if number.is_finite() => {}
+            Self::Number(_) => found.push((place.to_owned(), self.show())),
+            _ if self.to_json().is_none() => found.push((place.to_owned(), self.show())),
+            Self::Host(host) => host.parts().iter().for_each(|part| part.without_json(place, found)),
+            _ => {}
+        }
     }
 
     pub fn is_nothing(&self) -> bool {

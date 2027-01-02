@@ -917,7 +917,7 @@ mod tests {
     async fn types(steals: usize, timeout: u64) -> (Result<Value>, String) {
         let app = App { is_focused: Mutex::new(true), steals: Mutex::new(steals), ..App::default() };
         let target = vec![Selected { name: "getByRole".into(), args: vec![json!("textbox")] }];
-        let usage = Usage { target, args: vec![json!(" x")], not: false, timeout };
+        let usage = Usage { target, args: vec![json!(" x")], not: false, timeout, ..Usage::default() };
         let answer = answer(&app, "type", &usage, std::path::Path::new(".")).await;
         let typed = app.typed.lock().unwrap().clone();
         (answer, typed)
@@ -934,7 +934,7 @@ mod tests {
     async fn a_field_nobody_can_see_may_be_for_a_password() {
         for (blank, is_secret) in [(0, false), (usize::MAX, true)] {
             let app = App { is_focused: Mutex::new(true), blank: Mutex::new(blank), ..App::default() };
-            let usage = Usage { target: Vec::new(), args: vec![json!("x")], not: false, timeout: 5000 };
+            let usage = Usage { target: Vec::new(), args: vec![json!("x")], not: false, timeout: 5000, ..Usage::default() };
             let typed = answer(&app, "type", &usage, std::path::Path::new(".")).await.unwrap();
             assert_eq!(typed["is_secret"], is_secret);
         }
@@ -950,7 +950,7 @@ mod tests {
     async fn scrolls(blank: usize, timeout: u64) -> Result<Value> {
         let app = App { blank: Mutex::new(blank), ..App::default() };
         let target = vec![Selected { name: "getByRole".into(), args: vec![json!("textbox")] }];
-        let usage = Usage { target, args: Vec::new(), not: false, timeout };
+        let usage = Usage { target, args: Vec::new(), not: false, timeout, ..Usage::default() };
         answer(&app, "scrollIntoView", &usage, std::path::Path::new(".")).await
     }
 
@@ -963,7 +963,7 @@ mod tests {
     async fn taps(action: &str, refuses: usize, timeout: u64) -> (Result<Value>, usize) {
         let app = App { refuses: Mutex::new(refuses), ..App::default() };
         let target = vec![Selected { name: "getByRole".into(), args: vec![json!("textbox")] }];
-        let usage = Usage { target, args: Vec::new(), not: false, timeout };
+        let usage = Usage { target, args: Vec::new(), not: false, timeout, ..Usage::default() };
         let answer = answer(&app, action, &usage, std::path::Path::new(".")).await;
         let touches = *app.touches.lock().unwrap();
         (answer, touches)
@@ -1073,7 +1073,7 @@ mod tests {
 
     fn the_button() -> Usage {
         let target = vec![Selected { name: "getByRole".into(), args: vec![json!("button")] }];
-        Usage { target, args: Vec::new(), not: false, timeout: 5000 }
+        Usage { target, args: Vec::new(), not: false, timeout: 5000, ..Usage::default() }
     }
 
     #[tokio::test]

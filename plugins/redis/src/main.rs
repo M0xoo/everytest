@@ -8,7 +8,7 @@ use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve, settings,
     to_json,
 };
-use everytest_service_sdk::{ANSWERS_WITHIN, Changes, is_same};
+use everytest_service_sdk::{ANSWERS_WITHIN, Changes, fits, is_same};
 use redis::{Cmd, Value as Answer, aio::MultiplexedConnection, cmd, pipe};
 use serde::Deserialize;
 use serde_json::{Map, Value, value::RawValue};
@@ -104,6 +104,7 @@ impl Plugin for Redis {
 
     async fn call(&self, space: &Space, action: &str, params: Option<&RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         let limit = Duration::from_millis(usage.timeout);
         let text = |at: usize| {
             let text = usage.args.get(at).and_then(Value::as_str);
@@ -295,7 +296,11 @@ async fn expect(space: &Space, matcher: &str, usage: &Usage) -> Result<()> {
 
 /// Whether this is what a test wants: Redis keeps numbers, truth values and JSON as texts.
 fn has(wanted: &Value, value: &Value) -> bool {
+    let is_number = wanted["fits"] == "closeTo"
+        || wanted["fits"] == "any" && ["Boolean", "Number"].iter().any(|kind| wanted["wanted"] == *kind);
+    let parsed = value.as_str().filter(|_| is_number).and_then(|text| serde_json::from_str(text).ok());
     match (wanted, value) {
+        _ if let Some(fits) = fits(wanted, parsed.as_ref().unwrap_or(value), has) => fits,
         (Value::Number(_) | Value::Bool(_), Value::String(text)) => {
             serde_json::from_str(text).is_ok_and(|value| is_same(wanted, &value))
         }
@@ -309,7 +314,9 @@ fn has(wanted: &Value, value: &Value) -> bool {
 
 /// Whether an object, or a text that is one in JSON, has the fields of `wanted`. It can have more.
 fn has_fields(wanted: &Value, value: &Value) -> bool {
-    let Some(wanted) = wanted.as_object().filter(|fields| !fields.contains_key("regex")) else { return false };
+    let Some(wanted) = wanted.as_object().filter(|fields| !fields.contains_key("regex") && !fields.contains_key("fits")) else {
+        return false;
+    };
     let parsed = value.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
     let fields = parsed.as_ref().unwrap_or(value).as_object();
     fields.is_some_and(|fields| wanted.iter().all(|(name, wanted)| fields.get(name).is_some_and(|value| has(wanted, value))))
@@ -384,5 +391,8 @@ mod tests {
         assert!(pass("toContain", json!({ "id": 7 }), &json!(["{\"id\":6}", "{\"id\":7,\"to\":\"ann\"}"])));
         assert!(!pass("toHaveValue", json!([1, 2]), &json!(["1", "2", "3"])));
         assert!(!pass("toContain", json!("a"), &json!(["ab"])));
+        let any = |kind| json!({ "fits": "any", "wanted": kind, "not": false });
+        assert!(pass("toContain", json!({ "items": any("Number"), "about": any("Object") }), &cart));
+        assert!(!pass("toContain", json!({ "about": any("Number") }), &cart));
     }
 }

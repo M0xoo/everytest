@@ -19,7 +19,7 @@ use everytest_plugin_sdk::{
     Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json,
     phases, serve, settings, to_json,
 };
-use everytest_service_sdk::is_same;
+use everytest_service_sdk::{fits, is_same};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::time::Instant;
@@ -149,6 +149,7 @@ impl Plugin for Databases {
 
     async fn call(&self, session: &Session, action: &str, params: Option<&serde_json::value::RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         if action == VIEW {
             let lines = match &session.database {
                 Store::Sqlite { database, .. } => database.lock().unwrap().summary()?,
@@ -335,6 +336,9 @@ fn only_value(rows: Vec<Row>) -> std::result::Result<Value, String> {
 }
 
 fn is_like(wanted: &Value, row: &Row) -> bool {
+    if let Some(fits) = fits(wanted, &Value::Object(row.clone()), is_same) {
+        return fits;
+    }
     let columns = wanted.as_object();
     columns.is_some_and(|columns| columns.iter().all(|(name, wanted)| row.get(name).is_some_and(|value| is_same(wanted, value))))
 }

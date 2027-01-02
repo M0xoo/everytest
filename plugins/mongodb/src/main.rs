@@ -8,7 +8,7 @@ use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve, settings,
     to_json,
 };
-use everytest_service_sdk::is_same;
+use everytest_service_sdk::{fits, is_same};
 use mongodb::bson::{Bson, Document, doc};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -99,6 +99,7 @@ impl Plugin for Mongodb {
 
     async fn call(&self, space: &Space, action: &str, params: Option<&RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         let limit = Duration::from_millis(usage.timeout);
         match action {
             "insert" => {
@@ -238,6 +239,9 @@ fn check(matcher: &str, wanted: Option<&Value>, documents: &[Value]) -> Result<(
 }
 
 fn is_like(wanted: &Value, document: &Value) -> bool {
+    if let Some(fits) = fits(wanted, document, has) {
+        return fits;
+    }
     let fields = wanted.as_object();
     fields.is_some_and(|fields| fields.iter().all(|(name, wanted)| document.get(name).is_some_and(|value| has(wanted, value))))
 }
@@ -245,6 +249,7 @@ fn is_like(wanted: &Value, document: &Value) -> bool {
 /// Whether this is what a test wants. The text of an id or a date is enough.
 fn has(wanted: &Value, value: &Value) -> bool {
     match (wanted, value) {
+        _ if let Some(fits) = fits(wanted, value, has) => fits,
         (Value::Array(wanted), Value::Array(items)) => {
             wanted.len() == items.len() && wanted.iter().zip(items).all(|(wanted, item)| has(wanted, item))
         }

@@ -153,5 +153,7 @@ test('fails what is not so', async ({ project }) => {
     "expect(kafka.topic('jobs')).toContainMessage('pai', SOON)",
     "expect(kafka.topic('jobs')).toContainMessage(/^aid/, SOON)",
     "expect(kafka.topic('jobs')).not.toContainMessage({ n: 1 }, SOON)",
+    "expect(kafka.topic('jobs')).toContainMessage({ to: undefined }, SOON)",
+    "expect(kafka.topic('jobs', undefined)).toHaveCount(2, SOON)",
   ]);
 });

@@ -115,6 +115,7 @@ impl Plugin for S3 {
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         let Space { client, bucket, address, .. } = &session.space;
         match action {
             "put" | "putFile" => {

@@ -211,5 +211,7 @@ test('fails what is not so', async ({ project }) => {
     "expect(mongodb.find('things')).toContainDocument({ name: 'one', n: 2 }, SOON)",
     "expect(mongodb.find('things')).toContainDocument({ name: 'one', colour: 'red' }, SOON)",
     "expect(mongodb.find('things')).not.toContainDocument({ n: 1 }, SOON)",
+    "expect(mongodb.find('things')).toContainDocument({ name: undefined }, SOON)",
+    "expect(mongodb.find('things', { name: undefined })).toHaveCount(2, SOON)",
   ]);
 });

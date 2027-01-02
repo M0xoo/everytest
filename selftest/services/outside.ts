@@ -90,6 +90,8 @@ export const WRONG_ROWS = [
   "expect(database.table('things')).toContainRow({ name: 'third' }, SOON)",
   "expect(database.table('things')).toContainRow({ name: 'first', colour: 'red' }, SOON)",
   "expect(database.table('things')).not.toContainRow({ name: 'second' }, SOON)",
+  "expect(database.table('things')).toContainRow({ name: undefined }, SOON)",
+  "expect(database.table('things', { name: undefined })).toHaveCount(2, SOON)",
   "expect(database.query('SELECT count(*) FROM things')).toHaveValue(1, SOON)",
   "expect(database.query('SELECT count(*) FROM things')).not.toHaveValue(2, SOON)",
   "expect(database.query('SELECT max(name) FROM things')).toHaveValue(/^first/, SOON)",

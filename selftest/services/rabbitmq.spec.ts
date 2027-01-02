@@ -235,5 +235,7 @@ test('fails what is not so', async ({ project }) => {
     "expect(rabbitmq.published('jobs')).toContainMessage('pai', SOON)",
     "expect(rabbitmq.published('jobs')).toContainMessage(/^aid/, SOON)",
     "expect(rabbitmq.published('jobs')).not.toContainMessage({ n: 1 }, SOON)",
+    "expect(rabbitmq.published('jobs')).toContainMessage({ to: undefined }, SOON)",
+    "expect(rabbitmq.published('jobs')).toHaveMessages([{ to: undefined }, 'paid'], SOON)",
   ]);
 });

@@ -352,10 +352,12 @@ impl Page {
 
     async fn fill_in(&self, target: &RawValue, text: &str, deadline: Instant, known: &OnceLock<bool>) -> Result<Typed> {
         // Between selecting and typing, the page could set a value that the text then follows. What the test saw appear
-        // elsewhere does not matter to a field that was there before. An empty text is a key, which waits for that too.
+        // elsewhere does not matter to a field that was there before, nor to the keys that follow there. An empty text
+        // is a key itself, which waits for that too.
         if text.is_empty() || self.held().is_ahead {
             self.catch_up().await;
         }
+        self.held().is_fresh = false;
         if trace::is_on() {
             self.put_focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;

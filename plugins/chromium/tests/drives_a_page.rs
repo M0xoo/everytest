@@ -1129,19 +1129,27 @@ fn the_network_is_quiet_once_that_of_every_frame_is() {
 fn fills_a_field_without_waiting_for_what_changed_elsewhere_to_be_drawn() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
-    let html = "<input id=target><p id=said></p><script>seen = ''; target.oninput = () => { seen += 'f'; \
-                said.textContent = target.value; requestAnimationFrame(() => (seen += 'd')) }</script>";
-    plugin.call(session, "goto", page(html)).unwrap();
-    for round in 0..20 {
-        let text = format!("text {round}");
-        plugin.call(session, "fill", json!({ "target": [{ "kind": "css", "value": "#target" }], "text": text })).unwrap();
-        let said =
-            json!({ "target": [{ "kind": "css", "value": "#said" }], "matcher": "toHaveText", "expected": text, "not": false });
-        plugin.call(session, "expect", said).unwrap();
+    let target = json!([{ "kind": "css", "value": "#target" }]);
+    for event in ["input", "keydown"] {
+        let html = format!(
+            "<input id=target><p id=said></p><script>seen = ''; target.addEventListener('{event}', () => {{ seen += 'a'; \
+             said.textContent = target.value; requestAnimationFrame(() => (seen += 'd')) }})</script>"
+        );
+        plugin.call(session, "goto", page(&html)).unwrap();
+        for round in 0..20 {
+            let text = format!("text {round}");
+            plugin.call(session, "fill", json!({ "target": target, "text": text })).unwrap();
+            if event == "keydown" {
+                plugin.call(session, "press", json!({ "target": target, "key": "Enter" })).unwrap();
+            }
+            let said = json!([{ "kind": "css", "value": "#said" }]);
+            let has_text = json!({ "target": said, "matcher": "toHaveText", "expected": text, "not": false });
+            plugin.call(session, "expect", has_text).unwrap();
+        }
+        // A picture may come between two of them by chance, but not between all.
+        let seen = plugin.evaluate(session, "() => seen");
+        assert!(seen.as_str().unwrap().contains("aa"), "{event}: {seen}");
     }
-    // A picture may come between two of them by chance, but not between all.
-    let seen = plugin.evaluate(session, "() => seen");
-    assert!(seen.as_str().unwrap().contains("ff"), "{seen}");
 }
 
 #[test]

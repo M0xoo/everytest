@@ -277,6 +277,39 @@ test('holds', () => {});
   for (const outcome of ['1 failed', '1 passed at a later try', '1 skipped', '1 failed as expected', '1 passed']) expect(page).toContain(outcome);
 });
 
+test('a sandbox of macOS keeps its setup, and lets no test look outside', async ({ shop }) => {
+  test.skip(process.platform !== 'darwin', 'sandbox-exec is a program of macOS');
+  shop.take('seatbelt.py');
+  // Not in the project, whose files are copied into each machine.
+  const machines = `${shop.directory}-machines`;
+  shop.write({
+    'everytest.yml': `sandbox:
+  machine: { plugin: ./tools/seatbelt.py, folder: ${machines} }
+  setup:
+    run: echo done >> "$HOME/setups"
+    when: [everytest.yml]
+`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('inside', async ({ terminal }) => {
+  await terminal.run('wc -l < "$HOME/setups"');
+  await expect(terminal.getByText('1')).toBeVisible();
+});
+test('outside', async ({ terminal }) => {
+  await terminal.run('cat ${shop.at('everytest.lock')}');
+  await expect(terminal).toHaveExitCode(0, { timeout: 300 });
+});
+`,
+  });
+  for (const setups of [1, 0]) {
+    const { said, exitCode } = await shop.tests();
+    expect(said.match(/Set up in /g) ?? []).toHaveLength(setups);
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toContain('everytest.lock: Operation not permitted');
+    expect(exitCode).toBe(1);
+  }
+  rmSync(machines, { recursive: true });
+});
+
 test('another browser takes the place of chromium', async ({ shop }) => {
   rmSync(shop.at('bin/everytest-chromium'));
   cpSync(join(__dirname, 'programs/browser'), shop.at('tools/browser'), { recursive: true });

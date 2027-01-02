@@ -279,3 +279,52 @@ base('a server calls nobody in its own network if nothing else is said', async (
     listener.close();
   }
 });
+
+base.describe('a channel of a chat', () => {
+  const chatting = test.extend({
+    server: [
+      async ({ shape }, use) => {
+        const server = await serve(shape, 'private-webhooks: true\nchats: { slack: { plugin: slack } }\n');
+        await use(server);
+        await server.end();
+      },
+      { scope: 'worker' },
+    ],
+  });
+
+  chatting('hears only that main fails, and that it passes again', async ({ server, person, request, listener }) => {
+    const its = await shop(server, person, request, 'rosa-chats');
+    const made = await its.owner.ask('POST', its.path, { url: listener.address, chat: 'slack' });
+    expect(made.body).toMatchObject({ chat: 'slack', branch: 'main', events: ['run.failed', 'run.recovered'] });
+    await its.run('other', RED, 'cart');
+    await its.run('green', GREEN);
+    const red = await its.run('red', lines(first, found, began(), ended('<!channel> see <https://evil.example|here>\n*no button*'), finished(false)));
+    await expect.poll(() => listener.heard.length).toBe(1);
+    await its.run('still red', RED);
+    const again = await its.run('again', GREEN);
+    await its.run('still green', GREEN);
+    await expect.poll(() => listener.heard.length).toBe(2);
+    const [failed, passed] = listener.heard.map(({ body }) => JSON.parse(body));
+    const foot = (run: string) => ({ type: 'context', elements: [{ type: 'mrkdwn', text: `<${server.address}/runs/${run}|See the run>` }] });
+    const head = (text: string) => ({ type: 'section', text: { type: 'plain_text', text, emoji: false } });
+    expect(failed).toEqual({
+      text: 'rosa-chats/shop on main failed: 1 of 1 test',
+      blocks: [
+        head('rosa-chats/shop on main failed: 1 of 1 test'),
+        {
+          type: 'rich_text',
+          elements: [
+            { type: 'rich_text_section', elements: [{ type: 'text', text: 'shop › pays (a.spec.ts:3)', style: { bold: true } }] },
+            { type: 'rich_text_preformatted', elements: [{ type: 'text', text: '<!channel> see <https://evil.example|here>\n*no button*' }] },
+          ],
+        },
+        foot(red),
+      ],
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    expect(passed.blocks).toEqual([head('rosa-chats/shop on main passes again: 1 test'), foot(again)]);
+    const unknown = await its.owner.ask('POST', its.path, { url: listener.address, chat: 'pigeon' });
+    expect([unknown.status, unknown.body.error]).toEqual([400, expect.stringContaining('knows no chat "pigeon"')]);
+  });
+});

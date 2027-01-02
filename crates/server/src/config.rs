@@ -34,6 +34,8 @@ struct File {
     ci: BTreeMap<String, Chosen>,
     #[serde(default)]
     connections: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    chats: BTreeMap<String, Chosen>,
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
@@ -88,6 +90,8 @@ pub struct Config {
     pub ci: BTreeMap<String, Chosen>,
     /// What tells pull requests of their runs, each with the name in `ci` that it is for.
     pub connections: BTreeMap<String, (String, Chosen)>,
+    /// What writes to channels of chats.
+    pub chats: BTreeMap<String, Chosen>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
     /// Whether webhooks may lead into the network that this server is in.
@@ -131,6 +135,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         sign_in,
         ci,
         connections,
+        chats,
         machines,
         limits,
         private_webhooks,
@@ -140,6 +145,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         .keys()
         .chain(ci.keys())
         .chain(connections.keys())
+        .chain(chats.keys())
         .find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
     {
         return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
@@ -189,6 +195,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         sign_in,
         ci,
         connections: told,
+        chats,
         machines,
         limits,
         private_webhooks,

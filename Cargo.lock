@@ -1442,6 +1442,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-slack"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-ssh"
 version = "0.0.1"
 dependencies = [

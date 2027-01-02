@@ -9,7 +9,7 @@ mod translate;
 pub use for_node::WrittenOut;
 pub use plain::function_for_page;
 
-use std::{collections::HashSet, path::Path};
+use std::{cell::Cell, collections::HashSet, path::Path};
 
 use everytest_language::{Module, Name, Position};
 use oxc_allocator::Allocator;
@@ -61,8 +61,19 @@ pub fn translate_from(source: &str, origins: &[Position]) -> Result<Translation,
 }
 
 fn translate_as(source: &str, kind: SourceType, origins: &[Position]) -> Result<Translation, SyntaxError> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, kind).parse();
+    thread_local! {
+        /// Threads that read files at the same time wait for each other when each asks the system for new memory.
+        static MEMORY: Cell<Allocator> = Cell::default();
+    }
+    let mut allocator = MEMORY.take();
+    let translation = translate_in(&allocator, source, kind, origins);
+    allocator.reset();
+    MEMORY.set(allocator);
+    translation
+}
+
+fn translate_in(allocator: &Allocator, source: &str, kind: SourceType, origins: &[Position]) -> Result<Translation, SyntaxError> {
+    let parsed = Parser::new(allocator, source, kind).parse();
     let lines = translate::Lines::new(source, origins);
     if let Some(problem) = parsed.diagnostics.iter().next() {
         let offset = problem.labels.first().map_or(0, |label| label.offset() as usize);

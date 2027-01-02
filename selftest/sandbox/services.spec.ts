@@ -17,7 +17,7 @@ const store = createServer(({ url, headers }, response) => {
 let options;
 const methods = {
   hello: () => ({ name: 'store', version: '1.0.0', protocol: 1, kinds: [], options: [{ name: 'seen', description: 'A file' }, { name: 'broken', description: 'Whether it fails' }],
-    actions: [{ name: 'address', description: 'Where it is', kind: 'read' }] }),
+    actions: [['address', 'read'], ['office', 'read'], ['burn', 'act']].map(([name, kind]) => ({ name, description: name, kind })) }),
   open: async ({ params }) => {
     options = params.options;
     if (options.broken) throw new Error('the store has no shelves');
@@ -25,7 +25,7 @@ const methods = {
     appendFileSync(options.seen, 'open ' + process.pid + '\\n');
     return 1;
   },
-  call: () => 'store://keeper:marked-word-0815@127.0.0.1:' + store.address().port + '/words',
+  call: ({ action }) => (action === 'office' ? 'http://chief:marked-office-0816@' : 'store://keeper:marked-word-0815@') + '127.0.0.1:' + store.address().port + '/words',
 };
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
@@ -86,6 +86,24 @@ test('is there before the setup, new in every run, and ends with it', async ({ s
     expect(asked()).toHaveLength(2 * run);
     expect(asked().at(-1)).toBe('closed');
   }
+});
+
+test('says more than its address, and hides that password too', async ({ shop, project, asked }) => {
+  agree(project);
+  shop.edit('everytest.yml', 'env: {', 'env: { OFFICE: "{store.office}",');
+  shop.edit('a.spec.ts', "  console.log('the word is', STORE_WORD);", "  expect(process.env.OFFICE).toBe(STORE_URL!.replace('store://keeper:marked-word-0815', 'http://chief:marked-office-' + '0816'));\n  console.log('the office is', process.env.OFFICE);");
+  const { said } = await shop.check();
+  expect(said).toContain('1 passed');
+  expect(said).toContain('the office is http://chief:•••@127.0.0.1:');
+  expect(said).not.toContain('marked-office-0816');
+  // One that does not exist, and one that would do something.
+  for (const name of ['offise', 'burn']) {
+    shop.edit('everytest.yml', /\{store\.(office|offise)\}/.exec(project.read('shop/everytest.yml'))![0], `{store.${name}}`);
+    const wrong = await shop.check();
+    expect(wrong.said).toContain(`there is no \`{store.${name}}\`, as the plugin ./store.mjs has no action \`${name}\` that reads something`);
+    expect(wrong.exitCode).toBe(1);
+  }
+  expect(asked()).toHaveLength(2);
 });
 
 test('ends when the test fails, and when it is not ready the reason is said', async ({ shop, project, asked }) => {

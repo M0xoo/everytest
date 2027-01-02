@@ -91,6 +91,17 @@ The answer has what the code printed, what went wrong, and the page as text. The
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.
 - Variables do not last from one call to the next.
 
+## A step that seems stuck
+
+A step that looks for a button with a new name waits its whole time, often 30 seconds. `run_tests` tells your agent of it after about 6. The answer has the step, the closest matches or what lies over the element, and the page as text.
+
+It is a hint, not a verdict. The run goes on, and the step may pass. Your agent can:
+
+- wait for the end, with `{ "go_on": true }`
+- mend the test or the app, and run it again. That stops the run, and so do `try_steps`, `failure` and `prove`
+
+There is no hint while the page changes, while a request is open, or while another test in the run gets on. Tests that run in Node have none, and neither do steps in a terminal or an app. Reports never mention it.
+
 ## Plugins that others wrote
 
 A program called `everytest-notes` on your `PATH` is there for the agent like the plugins that come with EveryTest: `list_plugins`

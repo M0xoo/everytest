@@ -72,6 +72,8 @@ EveryTest starts them with Docker or Podman before `setup`, and ends them after 
 
 `{db.url}` is the whole address, with the password. Its parts are `{db.host}`, `{db.port}`, `{db.user}`, `{db.password}` and `{db.name}`, the name of the database or bucket. EveryTest hides the password in what it prints. The address begins as that kind of server has it, such as `amqp://` for `rabbitmq`.
 
+Some have more to tell: `{queue.management}` is where the management plugin of a `rabbitmq` called `queue` is. Any action of the plugin works like that if it reads something, needs nothing and answers with a text.
+
 They are new and empty in every run, and all tests of a run share them. So a command under `setup` that fills them needs `when: always`. If each test needs a clean database, use the fixture of [Postgres](/docs/postgres/) or another service instead.
 
 A service with `run` and `ready` is a program of the project. It starts after `setup`, together with the app.

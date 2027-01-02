@@ -18,13 +18,13 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p out && cp -r trial out/ && mkdir -p out/compat/real && cp -r compat/real/projects out/compat/real/ && cp -r compat/time out/compat/ && mkdir out/bench && cp -r bench/todomvc out/bench/
-          for one in main:72b9eae47bf9968782fa1db7eac2858bb1232b65 still:f95d8596cdc3dd142c3786fff93c706c6d289f9a; do
+          for one in main:72b9eae47bf9968782fa1db7eac2858bb1232b65 still:27b31536ba2a70a38210452f18c3fc596f26c163; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked -p everytest -p everytest-chromium
             mkdir "out/${one%%:*}"
             find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "out/${one%%:*}/" \;
           done
-          rm -rf out/suites && mkdir -p out/suites && cp -r bench/suites/web out/suites/
+          mkdir -p out/bench/suites && cp -r bench/suites/web out/bench/suites/
           for one in main; do if cmp "out/still/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
           tar -C out -cf built.tar .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -43,7 +43,6 @@ jobs:
       matrix:
         include:
           - { name: epic-stack, node: 22, run: "epic-stack 12 playwright,light_main,light_still,light_main_shared,light_still_shared" }
-          - { name: quill, node: 22, mark: test/e2e, run: "quill 12 playwright,light_main,light_still,light_main_shared,light_still_shared" }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -82,10 +81,14 @@ jobs:
           name: built
       - run: |
           set -euo pipefail
-          tar -xf built.tar; cp -r suites/web/playwright long
+          tar -xf built.tar; cp -r bench/suites/web/playwright long
           for file in long/tests/*.spec.ts; do for i in $(seq 2 17); do cp "$file" "${file%.spec.ts}-$i.spec.ts"; done; done
           (cd long && npm install --no-audit --no-fund --no-save @playwright/test@1.66.1 && npx playwright install --with-deps --only-shell chromium)
           shell=$(find ~/.cache/ms-playwright/chromium_headless_shell-* -name chrome-headless-shell -type f); lscpu | grep 'Model name'
-          mkdir fx; EFFECTS=$PWD/fx node suites/web/server.mjs & sleep 2
+          mkdir fx; EFFECTS=$PWD/fx node bench/suites/web/server.mjs & sleep 2; curl -sf -o /dev/null http://127.0.0.1:4199/
           unset CI GITHUB_ACTIONS
+          node trial/long.mjs 10 "$PWD" "$shell" | tee -a "$GITHUB_STEP_SUMMARY"
+          kill %1; rm -rf long; cp -r trial/day long; mv long/long.config.ts long/all.ts; mv long/playwright.config.ts long/base.ts
+          sed 's/playwright.config/base/' long/all.ts > long/playwright.config.ts; rm long/all.ts
+          (cd long && npm init -y > /dev/null && npm install --no-audit --no-fund --no-save @playwright/test@1.66.1)
           node trial/long.mjs 10 "$PWD" "$shell" | tee -a "$GITHUB_STEP_SUMMARY"

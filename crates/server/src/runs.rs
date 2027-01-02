@@ -63,7 +63,7 @@ const DAY: u64 = 24 * 60 * 60;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Kept {
     pub id: String,
-    number: u64,
+    pub number: u64,
     pub project: String,
     pub branch: Option<String>,
     commit: Option<String>,
@@ -71,7 +71,10 @@ pub struct Kept {
     message: Option<String>,
     /// The address of the pull request that it tests.
     #[serde(default)]
-    pull: Option<String>,
+    pub pull: Option<String>,
+    /// The job that it came with, which proved its repository.
+    #[serde(default)]
+    pub job: Option<Running>,
     pub by: By,
     /// The id of the key that it came with.
     pub key: Option<String>,
@@ -420,6 +423,7 @@ impl Accounts {
                 commit: commit.clone(),
                 message: message.clone(),
                 pull: None,
+                job: key.job.clone(),
                 by: by.clone(),
                 key: key.id.clone(),
                 started,
@@ -547,11 +551,19 @@ impl Accounts {
                 }
             }
             if is_first {
-                changes.extend(self.news(&account, &run, &[Happened::Started], &Details::default()).await?);
+                changes.extend(
+                    self.news(
+                        &account,
+                        &run,
+                        &[Happened::Started],
+                        &Details { is_over: has_ended.is_some(), ..Details::default() },
+                    )
+                    .await?,
+                );
             }
             if let Some((story, previous)) = has_ended {
                 let is_red = previous.as_ref().is_some_and(|previous| previous.state == State::Failed);
-                let details = Details { previous, failures: story.failures(), flaky: story.flaky() };
+                let details = Details { previous, failures: story.failures(), flaky: story.flaky(), is_over: true };
                 let happened = [
                     (Happened::Passed, run.state == State::Passed),
                     (Happened::Failed, run.state == State::Failed),

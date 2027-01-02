@@ -66,6 +66,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.
+- A plugin can tell a pull request how its runs go, once its CI job has proved its repository. A plugin for GitHub comes later.
 - `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
 - `everytest cloud again` runs the tests of such a run again in your project, all or with `--failed` those that failed.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or

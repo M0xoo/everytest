@@ -19,6 +19,7 @@ mod owner;
 mod pace;
 mod projects;
 mod public;
+mod pulls;
 mod runs;
 mod secret;
 mod send;

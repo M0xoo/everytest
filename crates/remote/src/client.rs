@@ -1100,13 +1100,17 @@ impl<'s> Run<'s> {
         let ports: Vec<u16> = places.keys().copied().collect();
         let near = if is_apart { link.ends.reach(&ports).await } else { HashMap::new() };
         link.send(&Order::Open { ports, sign, near }, &[]).await?;
+        let (sender, pieces) = mpsc::channel(16);
+        let tunnel = Tunnel::new(places, sender);
         let unsure = loop {
-            if let (Answer::Open(unsure), _) = link.next().await? {
-                break unsure;
+            match link.next().await? {
+                (Answer::Open(unsure), _) => break unsure,
+                // Who waited for the port may be through it before the answer is.
+                (Answer::App(piece), bytes) => tunnel.take(piece, bytes),
+                _ => {}
             }
         };
-        let (sender, pieces) = mpsc::channel(16);
-        link.app = Some(Tunnel::new(places, sender));
+        link.app = Some(tunnel);
         self.pieces = Some(pieces);
         for port in unsure {
             tell(

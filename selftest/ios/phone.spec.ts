@@ -39,11 +39,18 @@ test('the tests for a simulator run unchanged, and leave nothing behind', async 
   const before = apps();
   const same = await phone.run(['cat', join(example, 'shopping.spec.ts')]);
   phone.write({ 'shopping.spec.ts': same.stdout.replaceAll("app: 'app/build/Shopping.app',", "app: 'app/build/Shopping.app', udid: 'CORE-DEVICE-ID',"), 'everytest.config.ts': config({}) });
-  const { exitCode, said } = await phone.check('--grep-invert', 'turns and gets dark');
+  const { exitCode, said } = await phone.check('--grep-invert', 'turns and gets dark|loses its permissions unused');
   expect(said).toMatch(/^ {2}\d+ passed/m);
   expect(exitCode).toBe(0);
   expect(phone.read('asked')).toContain('device install app');
   expect(apps()).toBe(before);
+});
+
+test('says what only works in a simulator', async ({ phone }) => {
+  const body = `await expect(ios.allow('${APP}', { camera: 'deny' })).rejects.toThrow('only works in a simulator');
+    await expect(ios.addMedia(['a.png'])).rejects.toThrow('only works in a simulator');`;
+  phone.write({ 'a.spec.ts': spec(body), 'everytest.config.ts': config({}) });
+  expect((await phone.check()).said).toContain('1 passed');
 });
 
 test('dark mode and a turn are undone', async ({ phone }) => {

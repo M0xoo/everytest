@@ -1,16 +1,23 @@
 //! The scripts of a folder, without those that its `.gitignore` files leave out, by the rules of Playwright.
 
-use std::{ffi::OsStr, fs, path::Path, path::PathBuf};
+use std::{cmp::Ordering, ffi::OsStr, fs, path::Path, path::PathBuf};
 
-use super::value::Regex;
+use super::{builtins::by_name, value::Regex};
 use crate::formats;
 
-/// Every script below a directory, in the order of their paths.
+/// Every script below a directory, in the order they run.
 pub fn scripts(directory: &Path, leaves_out_ignored: bool) -> Vec<PathBuf> {
     let mut search = Search { leaves_out_ignored, rules: Vec::new(), found: Vec::new() };
     search.visit(directory, Status::Taken);
-    search.found.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    search.found.sort_by(|a, b| in_turn(a, b));
     search.found
+}
+
+/// Which test file runs first: Playwright goes folder by folder, by their names.
+pub fn in_turn(a: &Path, b: &Path) -> Ordering {
+    let mut names = a.iter().zip(b.iter()).map(|(a, b)| by_name(&a.to_string_lossy(), &b.to_string_lossy()));
+    let first = names.find(|ordering| ordering.is_ne());
+    first.unwrap_or_else(|| a.iter().count().cmp(&b.iter().count()))
 }
 
 /// Whether `scripts` would answer this path if there was a file.

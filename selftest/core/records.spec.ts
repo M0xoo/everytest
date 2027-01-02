@@ -45,7 +45,6 @@ test('a run that is killed can be read up to there, and does not disturb the nex
   const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
   const run = spawn(everytest, ['check'], { cwd: project.directory, env, stdio: 'ignore' });
   const ended = once(run, 'exit');
-  // Nobody can read a record on Windows before its run is over.
   await expect.poll(() => existsSync(project.at('waits')) && project.read('waits'), { timeout: 30_000 }).toContain('\n');
   const program = Number(project.read('waits'));
   run.kill('SIGKILL');

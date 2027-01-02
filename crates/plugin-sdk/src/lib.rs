@@ -5,6 +5,7 @@
 
 mod pattern;
 pub mod phases;
+pub mod program;
 
 use std::{
     collections::HashMap,

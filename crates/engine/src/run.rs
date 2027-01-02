@@ -97,6 +97,9 @@ pub struct Options {
     pub projects: Vec<String>,
     /// Whether projects run without those they depend on.
     pub no_deps: bool,
+    /// Only these tests, each with the id that it has in the events of a run.
+    #[serde(default)]
+    pub only: Option<HashSet<String>>,
     /// Only what failed last time.
     pub last_failed: bool,
     /// Where the last failures are, as Playwright writes them, instead of in our own file.
@@ -147,6 +150,9 @@ pub struct Options {
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
+    /// Whether to tell everything that happens without the pictures, and of steps that seem stuck.
+    #[serde(default)]
+    pub hints: bool,
     /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
     #[serde(default)]
     pub record: bool,
@@ -184,6 +190,7 @@ impl Options {
             grep_invert: None,
             only_listed: None,
             not_listed: Vec::new(),
+            only: None,
             last_failed: false,
             only_changed: None,
             shuffle: None,
@@ -922,6 +929,18 @@ impl Finder<'_> {
                 None => {
                     console.error_line(format_args!("  ! There is no last run in {}, so nothing is left out", file.display()))
                 }
+            }
+        }
+        if let Some(only) = &options.only {
+            keep_failed(&mut tests, only, projects, &config.root);
+            let here: HashSet<_> = tests.iter().map(|test| test.id.as_str()).collect();
+            match only.len() - here.len() {
+                0 => {}
+                _ if here.is_empty() => {
+                    return Err(Error::Setup("none of the tests of that run are in this project as it is now".into()));
+                }
+                gone => console
+                    .error_line(format_args!("  ! {gone} of {} tests of that run are not in this project any more", only.len())),
             }
         }
         divide(&mut tests, workers);

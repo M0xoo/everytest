@@ -353,8 +353,8 @@ impl Host for TestFunction {
                         suite_being_declared(&world, "test.setTimeout()")?.timeout.set(Some(time));
                     }
                 }
-                "info" => match world.test() {
-                    Some(test) => return Ok(test.info.clone()),
+                "info" => match world.test().or_else(|| world.hook.borrow().clone()) {
+                    Some(running) => return Ok(running.info.clone()),
                     None => return Err(Stop::error("test.info() can only be called while a test is running")),
                 },
                 path => match path.strip_prefix("describe") {

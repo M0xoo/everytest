@@ -43,11 +43,11 @@ Every test gets a new database in which these files ran, and which is deleted af
 
 | `server` | What happens |
 |---|---|
-| `'mysql:9'`, `'mariadb:12'` or another image of them | Starts it in a container, with Docker or Podman |
+| `'mysql:9'`, `'mariadb:12'`, `'percona/percona-server:8.4'` or another image of them | Starts it in a container, with Docker or Podman |
 | `'mysql'` or `'mariadb'` | Starts the one that is installed on this computer |
 | `'mysql://user:password@host/'` | Uses a server that runs already. The user has to be allowed to create databases |
 
-A server that EveryTest started is kept for the next run. It ends with `everytest stop`, or with the run if that has `--no-session`. On a server that ran already, EveryTest deletes only the databases it made. Images of Percona do not start yet.
+A server that EveryTest started is kept for the next run. It ends with `everytest stop`, or with the run if that has `--no-session`. On a server that ran already, EveryTest deletes only the databases it made.
 
 `await database.address()` is the address of the test's database, for your app. The password in it shows as `***` in steps, errors and traces. If your app always uses the same database, name that with `url` in place of `server`, as in the guide for [Postgres](/docs/postgres/).
 

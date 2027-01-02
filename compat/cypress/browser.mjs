@@ -152,7 +152,12 @@ export class Tab {
   send(method, params = {}) {
     return this.#call('cdp_send', { session: this.#cdp, method, params });
   }
+  /** What the page reports with `sendBeacon` and has not arrived yet. */
+  #reports = new Set();
+  #reported = () => {};
   async close() {
+    // A page that is closed takes along what it has just sent, as when the component of the last test goes.
+    if (this.#reports.size) await Promise.race([new Promise((resolve) => (this.#reported = resolve)), new Promise((done) => setTimeout(done, 500))]);
     this.#connection.unlisten(PLUGIN, this.#session);
     await this.#connection.request(PLUGIN, 'close', { session: this.#session });
   }
@@ -207,7 +212,11 @@ export class Tab {
     else if (method === 'Inspector.targetCrashed') this.lost?.('it has crashed');
     if (this.#logs) this.#logged(method, params);
     if (method === 'Network.requestWillBeSent' && ['XHR', 'Fetch'].includes(params.type)) this.#kind(params.requestId).resolve(params.type.toLowerCase());
-    else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') this.#kinds.delete(params.requestId);
+    else if (method === 'Network.requestWillBeSent' && params.type === 'Ping') this.#reports.add(params.requestId);
+    else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      this.#kinds.delete(params.requestId);
+      if (this.#reports.delete(params.requestId) && !this.#reports.size) this.#reported();
+    }
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
     else if (method === 'Network.loadingFailed' && params.canceled && this.#heardOf.has(params.requestId)) this.tell({ news: { kind: 'left', id: this.#heardOf.get(params.requestId), isUnderWay: true } });
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {

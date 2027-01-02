@@ -1,0 +1,711 @@
+//! The program that has the pages: WebKitGTK in a loop of its own, which does what it is asked to, one line of JSON each,
+//! and tells what happens. What the inspector of WebKit can do is not done here.
+
+mod events;
+mod library;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::{CStr, CString, c_char, c_int, c_void},
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    ptr::{null, null_mut},
+    thread,
+    time::Instant,
+};
+
+use serde::{Deserialize, Serialize};
+
+use self::library::{Callback, Library, Object, Text};
+use crate::WORLD;
+
+pub type Number = u64;
+
+/// How the plugin asks.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum Ask {
+    /// A context that keeps nothing. The one before is over.
+    Begin {
+        languages: Vec<String>,
+        accepts_insecure: bool,
+        downloads: Option<PathBuf>,
+    },
+    /// A page that no other opened.
+    Open,
+    Load {
+        page: Number,
+        url: String,
+    },
+    Close {
+        page: Number,
+    },
+    Resize {
+        page: Number,
+        width: i32,
+        height: i32,
+    },
+    Focus {
+        page: Number,
+        is_in: bool,
+    },
+    Pointer {
+        page: Number,
+        does: Pointer,
+        x: f64,
+        y: f64,
+        button: u32,
+        state: u32,
+    },
+    Wheel {
+        page: Number,
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        state: u32,
+    },
+    Key {
+        page: Number,
+        is_down: bool,
+        value: KeyValue,
+        code: u16,
+        state: u32,
+    },
+    /// Text that no key has.
+    Type {
+        page: Number,
+        text: String,
+    },
+    AnswerDialog {
+        page: Number,
+        accept: bool,
+        text: Option<String>,
+    },
+    ChooseFiles {
+        page: Number,
+        files: Option<Vec<String>>,
+    },
+    CancelDownload {
+        download: Number,
+    },
+    SetOffline {
+        is_offline: bool,
+    },
+    SignIn {
+        username: String,
+        password: String,
+    },
+    Grant {
+        permissions: Vec<String>,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pointer {
+    Move,
+    Press,
+    Release,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyValue {
+    Character(char),
+    /// As GDK calls it, such as `Return`.
+    Named(String),
+}
+
+/// What the host says.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "say", rename_all = "snake_case")]
+pub enum Say {
+    Ready,
+    /// It did what it was asked to. Answers come in the order of the questions.
+    Done {
+        page: Option<Number>,
+    },
+    Failed {
+        why: String,
+    },
+    Opened {
+        page: Number,
+        opener: Number,
+    },
+    Closed {
+        page: Number,
+    },
+    Crashed {
+        page: Number,
+    },
+    Dialog {
+        page: Number,
+        kind: DialogKind,
+        message: String,
+        text: String,
+    },
+    WantsFiles {
+        page: Number,
+        takes_many: bool,
+    },
+    Called {
+        message: String,
+    },
+    Download {
+        download: Number,
+        page: Option<Number>,
+        url: String,
+        name: String,
+    },
+    DownloadOver {
+        download: Number,
+        is_whole: bool,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+    BeforeUnload,
+}
+
+struct Page {
+    view: Object,
+    dialog: Object,
+    chooser: Object,
+}
+
+struct Host {
+    library: Library,
+    began: Instant,
+    next: Cell<Number>,
+    context: Cell<Object>,
+    downloads_to: RefCell<Option<PathBuf>>,
+    credentials: RefCell<Option<(CString, CString)>>,
+    granted: RefCell<Vec<String>>,
+    pages: RefCell<HashMap<Number, Page>>,
+    downloads: RefCell<HashMap<Number, Object>>,
+}
+
+/// A line that waits for the loop, which is the only one that may touch what GTK has.
+struct Asked {
+    host: *const Host,
+    line: String,
+}
+
+// SAFETY: the host lives as long as the process, and only the loop looks at it.
+unsafe impl Send for Asked {}
+
+fn say(what: &Say) {
+    let mut out = io::stdout().lock();
+    // When nobody listens the plugin is gone, and the end of its questions ends the host.
+    let _ = serde_json::to_writer(&mut out, what)
+        .map_err(io::Error::from)
+        .and_then(|()| out.write_all(b"\n"))
+        .and_then(|()| out.flush());
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text.replace('\0', "")).unwrap_or_default()
+}
+
+/// # Safety
+/// `text` is null or a string with a null at its end.
+unsafe fn read(text: Text) -> String {
+    // SAFETY: as the caller says.
+    if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
+}
+
+/// A list of strings as C wants it. It lives as long as what it is made of.
+fn listed(all: &[CString]) -> Vec<Text> {
+    all.iter().map(|one| one.as_ptr()).chain([null()]).collect()
+}
+
+/// Shows pages until nobody asks any more.
+pub fn run(early: &str) -> Result<(), String> {
+    let library = Library::load()?;
+    // SAFETY: nothing of GTK was used before, and it takes no arguments.
+    if unsafe { (library.gtk_init_check)(null_mut(), null_mut()) } == 0 {
+        return Err("there is no display for WebKitGTK".into());
+    }
+    let host: &'static Host = Box::leak(Box::new(Host {
+        library,
+        began: Instant::now(),
+        next: Cell::new(1),
+        context: Cell::new(null_mut()),
+        downloads_to: RefCell::default(),
+        credentials: RefCell::default(),
+        granted: RefCell::default(),
+        pages: RefCell::default(),
+        downloads: RefCell::default(),
+    }));
+    EARLY.with(|known| known.replace(c(early)));
+    let (add, asks) = (host.library.g_idle_add, Asked { host, line: String::new() });
+    thread::spawn(move || {
+        let asks = asks;
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let asked = Box::into_raw(Box::new(Asked { host: asks.host, line }));
+            // SAFETY: `asked` is taken back once, by the function that gets it. This one may be called from any thread.
+            unsafe { add(answer as Callback, asked.cast()) };
+        }
+        std::process::exit(0);
+    });
+    say(&Say::Ready);
+    // SAFETY: GTK is ready, and this is the thread that made it so.
+    unsafe { (host.library.gtk_main)() };
+    Ok(())
+}
+
+thread_local! {
+    /// What runs in our world before the scripts of a page do.
+    static EARLY: RefCell<CString> = RefCell::default();
+}
+
+unsafe extern "C" fn answer(asked: Object) -> c_int {
+    // SAFETY: made by `run` for this one call, and the host is never freed.
+    let (host, line) = unsafe {
+        let Asked { host, line } = *Box::from_raw(asked.cast::<Asked>());
+        (&*host, line)
+    };
+    let answer = serde_json::from_str(&line).map_err(|error| error.to_string()).and_then(|ask| host.act(ask));
+    say(&answer.map_or_else(|why| Say::Failed { why }, |page| Say::Done { page }));
+    0
+}
+
+impl Host {
+    fn number(&self) -> Number {
+        self.next.replace(self.next.get() + 1)
+    }
+
+    fn view(&self, page: Number) -> Result<Object, String> {
+        self.pages.borrow().get(&page).map(|page| page.view).ok_or_else(|| "the page is closed".into())
+    }
+
+    fn page_of(&self, view: Object) -> Option<Number> {
+        self.pages.borrow().iter().find(|(_, page)| page.view == view).map(|(number, _)| *number)
+    }
+
+    fn act(&self, ask: Ask) -> Result<Option<Number>, String> {
+        let library = &self.library;
+        // SAFETY: this is the thread of GTK. Views are in `pages` until they are destroyed, and what was made here is given up once.
+        unsafe {
+            match ask {
+                Ask::Begin { languages, accepts_insecure, downloads } => {
+                    let known: Vec<_> = self.pages.borrow().keys().copied().collect();
+                    known.into_iter().for_each(|page| self.close(page));
+                    let before = self.context.replace((library.webkit_web_context_new_ephemeral)());
+                    if !before.is_null() {
+                        (library.g_object_unref)(before);
+                    }
+                    let context = self.context.get();
+                    let languages: Vec<_> = languages.iter().map(|language| c(language)).collect();
+                    (library.webkit_web_context_set_preferred_languages)(context, listed(&languages).as_ptr());
+                    let data = (library.webkit_web_context_get_website_data_manager)(context);
+                    (library.webkit_website_data_manager_set_tls_errors_policy)(data, c_int::from(!accepts_insecure));
+                    self.connect(context, c"download-started", download_started as Callback, 0);
+                    self.downloads_to.replace(downloads);
+                    self.credentials.take();
+                    self.granted.take();
+                }
+                Ask::Open => return Ok(Some(self.open(null_mut()))),
+                Ask::Load { page, url } => (library.webkit_web_view_load_uri)(self.view(page)?, c(&url).as_ptr()),
+                Ask::Close { page } => self.close(page),
+                Ask::Resize { page, width, height } => {
+                    let window = (library.gtk_widget_get_toplevel)(self.view(page)?);
+                    (library.gtk_window_resize)(window, width, height);
+                }
+                Ask::Focus { page, is_in } => {
+                    let view = self.view(page)?;
+                    (library.gtk_widget_grab_focus)(view);
+                    let event = (library.gdk_event_new)(events::FOCUS);
+                    let focus = event.cast::<events::Focus>();
+                    (*focus).window = (library.g_object_ref)((library.gtk_widget_get_window)(view));
+                    (*focus).is_in = is_in.into();
+                    (library.gtk_widget_send_focus_change)(view, event);
+                    (library.gdk_event_free)(event);
+                }
+                Ask::Pointer { page, does, x, y, button, state } => {
+                    let view = self.view(page)?;
+                    let kind = match does {
+                        Pointer::Move => events::MOVE,
+                        Pointer::Press => events::PRESS,
+                        Pointer::Release => events::RELEASE,
+                    };
+                    self.send(view, kind, |event| {
+                        if kind == events::MOVE {
+                            let event = &mut *event.cast::<events::Motion>();
+                            (event.x, event.y, event.x_root, event.y_root, event.state) = (x, y, x, y, state);
+                        } else {
+                            let event = &mut *event.cast::<events::Button>();
+                            (event.x, event.y, event.x_root, event.y_root, event.state) = (x, y, x, y, state);
+                            event.button = button;
+                        }
+                    });
+                }
+                Ask::Wheel { page, x, y, delta_x, delta_y, state } => self.send(self.view(page)?, events::WHEEL, |event| {
+                    let event = &mut *event.cast::<events::Wheel>();
+                    (event.x, event.y, event.x_root, event.y_root, event.state) = (x, y, x, y, state);
+                    (event.direction, event.delta_x, event.delta_y) = (events::SMOOTH, delta_x, delta_y);
+                }),
+                Ask::Key { page, is_down, value, code, state } => {
+                    let value = match value {
+                        KeyValue::Character(character) => (library.gdk_unicode_to_keyval)(character.into()),
+                        KeyValue::Named(name) => (library.gdk_keyval_from_name)(c(&name).as_ptr()),
+                    };
+                    self.send(self.view(page)?, if is_down { events::KEY_DOWN } else { events::KEY_UP }, |event| {
+                        let event = &mut *event.cast::<events::Key>();
+                        (event.value, event.code, event.state) = (value, code, state);
+                    });
+                }
+                Ask::Type { page, text } => {
+                    let input = (library.webkit_web_view_get_input_method_context)(self.view(page)?);
+                    (library.g_signal_emit_by_name)(input, c"committed".as_ptr(), c(&text).as_ptr());
+                }
+                Ask::AnswerDialog { page, accept, text } => {
+                    let dialog = self
+                        .pages
+                        .borrow_mut()
+                        .get_mut(&page)
+                        .map_or(null_mut(), |page| std::mem::replace(&mut page.dialog, null_mut()));
+                    if dialog.is_null() {
+                        return Err("there is no dialog".into());
+                    }
+                    self.end_dialog(dialog, accept, text.as_deref());
+                }
+                Ask::ChooseFiles { page, files } => {
+                    let chooser = self
+                        .pages
+                        .borrow_mut()
+                        .get_mut(&page)
+                        .map_or(null_mut(), |page| std::mem::replace(&mut page.chooser, null_mut()));
+                    if chooser.is_null() {
+                        return Err("no page asks for files".into());
+                    }
+                    if let Some(files) = files {
+                        let files: Vec<_> = files.iter().map(|file| c(file)).collect();
+                        (library.webkit_file_chooser_request_select_files)(chooser, listed(&files).as_ptr());
+                    } else {
+                        (library.webkit_file_chooser_request_cancel)(chooser);
+                    }
+                    (library.g_object_unref)(chooser);
+                }
+                Ask::CancelDownload { download } => {
+                    let found = self.downloads.borrow().get(&download).copied();
+                    if let Some(download) = found {
+                        (library.webkit_download_cancel)(download);
+                    }
+                }
+                Ask::SetOffline { is_offline } => {
+                    let data = (library.webkit_web_context_get_website_data_manager)(self.context.get());
+                    if is_offline {
+                        // Nobody listens at the port for discarding.
+                        let nowhere = (library.webkit_network_proxy_settings_new)(c"http://127.0.0.1:9".as_ptr(), null());
+                        (library.webkit_website_data_manager_set_network_proxy_settings)(data, 2, nowhere);
+                        (library.webkit_network_proxy_settings_free)(nowhere);
+                    } else {
+                        (library.webkit_website_data_manager_set_network_proxy_settings)(data, 0, null_mut());
+                    }
+                }
+                Ask::SignIn { username, password } => {
+                    self.credentials.replace((!username.is_empty()).then_some((c(&username), c(&password))));
+                }
+                Ask::Grant { permissions } => {
+                    self.granted.replace(permissions);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// # Safety
+    /// On the thread of GTK, with an object that has this signal and a function of its type.
+    unsafe fn connect(&self, object: Object, signal: &CStr, does: Callback, flags: u32) {
+        let host = std::ptr::from_ref(self).cast_mut().cast();
+        // SAFETY: as the caller says, and the host is never freed.
+        unsafe { (self.library.g_signal_connect_data)(object, signal.as_ptr(), does, host, null(), flags) };
+    }
+
+    /// # Safety
+    /// On the thread of GTK, with a view that is shown.
+    unsafe fn send(&self, view: Object, kind: c_int, fill: impl FnOnce(Object)) {
+        let library = &self.library;
+        // SAFETY: events are made as large as the largest of them, and all but that of the focus begin with `Any`.
+        unsafe {
+            let event = (library.gdk_event_new)(kind);
+            let seat = (library.gdk_display_get_default_seat)((library.gdk_display_get_default)());
+            let is_key = kind == events::KEY_DOWN || kind == events::KEY_UP;
+            (library.gdk_event_set_device)(
+                event,
+                if is_key { (library.gdk_seat_get_keyboard)(seat) } else { (library.gdk_seat_get_pointer)(seat) },
+            );
+            let any = event.cast::<events::Any>();
+            (*any).window = (library.g_object_ref)((library.gtk_widget_get_window)(view));
+            (*any).time = u32::try_from(self.began.elapsed().as_millis()).unwrap_or(u32::MAX);
+            fill(event);
+            (library.gtk_widget_event)(view, event);
+            (library.gdk_event_free)(event);
+        }
+    }
+
+    /// # Safety
+    /// On the thread of GTK, with null or the view of the page that opens this one.
+    unsafe fn open(&self, opener: Object) -> Number {
+        let library = &self.library;
+        // SAFETY: the types of the properties are those of the values, and a null ends them.
+        unsafe {
+            let scripts = (library.webkit_user_content_manager_new)();
+            let world = c(WORLD);
+            self.connect(scripts, c"script-message-received::everytest", called as Callback, 0);
+            (library.webkit_user_content_manager_register_script_message_handler_in_world)(
+                scripts,
+                c"everytest".as_ptr(),
+                world.as_ptr(),
+            );
+            let early = EARLY.with(|early| {
+                (library.webkit_user_script_new_for_world)(early.borrow().as_ptr(), 0, 0, world.as_ptr(), null(), null())
+            });
+            (library.webkit_user_content_manager_add_script)(scripts, early);
+            (library.webkit_user_script_unref)(early);
+            let kind = (library.webkit_web_view_get_type)();
+            let (from, source) = if opener.is_null() { (c"web-context", self.context.get()) } else { (c"related-view", opener) };
+            let view =
+                (library.g_object_new)(kind, c"user-content-manager".as_ptr(), scripts, from.as_ptr(), source, null::<c_char>());
+            (library.g_object_unref)(scripts);
+            (library.webkit_settings_set_enable_developer_extras)((library.webkit_web_view_get_settings)(view), 1);
+            for (signal, does) in [
+                (c"create", create as Callback),
+                (c"close", closed as Callback),
+                (c"script-dialog", dialog as Callback),
+                (c"run-file-chooser", wants_files as Callback),
+                (c"permission-request", wants_permission as Callback),
+                (c"authenticate", wants_password as Callback),
+                (c"web-process-terminated", crashed as Callback),
+            ] {
+                self.connect(view, signal, does, 0);
+            }
+            let window = (library.gtk_offscreen_window_new)();
+            (library.gtk_window_set_default_size)(window, 1280, 720);
+            (library.gtk_container_add)(window, view);
+            (library.gtk_widget_show_all)(window);
+            let number = self.number();
+            self.pages.borrow_mut().insert(number, Page { view, dialog: null_mut(), chooser: null_mut() });
+            number
+        }
+    }
+
+    fn close(&self, page: Number) {
+        let Some(Page { view, dialog, chooser }) = self.pages.borrow_mut().remove(&page) else { return };
+        // SAFETY: the view was in `pages`, so it is not destroyed yet.
+        unsafe {
+            if !dialog.is_null() {
+                self.end_dialog(dialog, false, None);
+            }
+            if !chooser.is_null() {
+                (self.library.g_object_unref)(chooser);
+            }
+            (self.library.gtk_widget_destroy)((self.library.gtk_widget_get_toplevel)(view));
+        }
+    }
+
+    /// # Safety
+    /// On the thread of GTK, with a dialog that is ours and that nobody uses afterwards.
+    unsafe fn end_dialog(&self, dialog: Object, accept: bool, text: Option<&str>) {
+        let library = &self.library;
+        // SAFETY: as the caller says; each kind is answered by the function for it.
+        unsafe {
+            match (library.webkit_script_dialog_get_dialog_type)(dialog) {
+                1 | 3 => (library.webkit_script_dialog_confirm_set_confirmed)(dialog, accept.into()),
+                2 if accept => (library.webkit_script_dialog_prompt_set_text)(dialog, c(text.unwrap_or_default()).as_ptr()),
+                _ => {}
+            }
+            (library.webkit_script_dialog_close)(dialog);
+            (library.webkit_script_dialog_unref)(dialog);
+        }
+    }
+}
+
+/// # Safety
+/// `host` is what [`Host::connect`] gave.
+unsafe fn known(host: Object) -> &'static Host {
+    // SAFETY: as the caller says, and the host is never freed.
+    unsafe { &*host.cast::<Host>() }
+}
+
+// What WebKit calls. SAFETY of all: the arguments are those of the signal, and `host` is ours.
+
+unsafe extern "C" fn called(_: Object, result: Object, host: Object) {
+    // SAFETY: see above; the string is ours to free.
+    unsafe {
+        let library = &known(host).library;
+        let text = (library.jsc_value_to_string)((library.webkit_javascript_result_get_js_value)(result));
+        say(&Say::Called { message: read(text) });
+        (library.g_free)(text.cast());
+    }
+}
+
+unsafe extern "C" fn create(opener: Object, _: Object, host: Object) -> Object {
+    // SAFETY: see above.
+    unsafe {
+        let host = known(host);
+        let Some(number) = host.page_of(opener) else { return null_mut() };
+        let page = host.open(opener);
+        say(&Say::Opened { page, opener: number });
+        host.view(page).unwrap_or(null_mut())
+    }
+}
+
+unsafe extern "C" fn closed(view: Object, host: Object) {
+    // SAFETY: see above.
+    let host = unsafe { known(host) };
+    if let Some(page) = host.page_of(view) {
+        host.close(page);
+        say(&Say::Closed { page });
+    }
+}
+
+unsafe extern "C" fn crashed(view: Object, _: c_int, host: Object) {
+    // SAFETY: see above.
+    if let Some(page) = unsafe { known(host) }.page_of(view) {
+        say(&Say::Crashed { page });
+    }
+}
+
+unsafe extern "C" fn dialog(view: Object, dialog: Object, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe {
+        let host = known(host);
+        let library = &host.library;
+        let Some(page) = host.page_of(view) else { return 0 };
+        let kind = match (library.webkit_script_dialog_get_dialog_type)(dialog) {
+            0 => DialogKind::Alert,
+            1 => DialogKind::Confirm,
+            2 => DialogKind::Prompt,
+            _ => DialogKind::BeforeUnload,
+        };
+        let text = match kind {
+            DialogKind::Prompt => read((library.webkit_script_dialog_prompt_get_default_text)(dialog)),
+            _ => String::new(),
+        };
+        let message = read((library.webkit_script_dialog_get_message)(dialog));
+        if let Some(page) = host.pages.borrow_mut().get_mut(&page) {
+            page.dialog = (library.webkit_script_dialog_ref)(dialog);
+        }
+        say(&Say::Dialog { page, kind, message, text });
+        1
+    }
+}
+
+unsafe extern "C" fn wants_files(view: Object, request: Object, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe {
+        let host = known(host);
+        let Some(page) = host.page_of(view) else { return 0 };
+        if let Some(page) = host.pages.borrow_mut().get_mut(&page) {
+            let before = std::mem::replace(&mut page.chooser, (host.library.g_object_ref)(request));
+            if !before.is_null() {
+                (host.library.g_object_unref)(before);
+            }
+        }
+        say(&Say::WantsFiles { page, takes_many: (host.library.webkit_file_chooser_request_get_select_multiple)(request) != 0 });
+        1
+    }
+}
+
+unsafe extern "C" fn wants_permission(_: Object, request: Object, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe {
+        let host = known(host);
+        let kind = read((host.library.g_type_name_from_instance)(request));
+        let name = match &*kind {
+            "WebKitGeolocationPermissionRequest" => "geolocation",
+            "WebKitNotificationPermissionRequest" => "notifications",
+            "WebKitClipboardPermissionRequest" => "clipboard-read",
+            _ => "",
+        };
+        if host.granted.borrow().iter().any(|granted| granted == name) {
+            (host.library.webkit_permission_request_allow)(request);
+        } else {
+            (host.library.webkit_permission_request_deny)(request);
+        }
+        1
+    }
+}
+
+unsafe extern "C" fn wants_password(_: Object, request: Object, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe {
+        let host = known(host);
+        let library = &host.library;
+        let is_wrong = (library.webkit_authentication_request_is_retry)(request) != 0;
+        let credentials = host.credentials.borrow();
+        let Some((username, password)) = credentials.as_ref().filter(|_| !is_wrong) else {
+            // Without any, the page gets the answer that asked for them.
+            (library.webkit_authentication_request_authenticate)(request, null_mut());
+            return 1;
+        };
+        let credential = (library.webkit_credential_new)(username.as_ptr(), password.as_ptr(), 0);
+        (library.webkit_authentication_request_authenticate)(request, credential);
+        (library.webkit_credential_free)(credential);
+        1
+    }
+}
+
+unsafe extern "C" fn download_started(_: Object, download: Object, host: Object) {
+    // SAFETY: see above; the download is ours until it is over.
+    unsafe {
+        let host = known(host);
+        host.downloads.borrow_mut().insert(host.number(), (host.library.g_object_ref)(download));
+        host.connect(download, c"decide-destination", named as Callback, 0);
+        host.connect(download, c"failed", failed as Callback, 0);
+        host.connect(download, c"finished", finished as Callback, 0);
+    }
+}
+
+impl Host {
+    fn number_of(&self, download: Object) -> Option<Number> {
+        self.downloads.borrow().iter().find(|(_, known)| **known == download).map(|(number, _)| *number)
+    }
+
+    fn end_download(&self, download: Object, is_whole: bool) {
+        let Some(number) = self.number_of(download) else { return };
+        self.downloads.borrow_mut().remove(&number);
+        say(&Say::DownloadOver { download: number, is_whole });
+        // SAFETY: `download_started` took hold of it, and it is in no list any more.
+        unsafe { (self.library.g_object_unref)(download) };
+    }
+}
+
+unsafe extern "C" fn named(download: Object, name: Text, host: Object) -> c_int {
+    // SAFETY: see above.
+    unsafe {
+        let host = known(host);
+        let library = &host.library;
+        let Some(number) = host.number_of(download) else { return 0 };
+        let page = host.page_of((library.webkit_download_get_web_view)(download));
+        let url = read((library.webkit_uri_request_get_uri)((library.webkit_download_get_request)(download)));
+        say(&Say::Download { download: number, page, url, name: read(name) });
+        match &*host.downloads_to.borrow() {
+            Some(directory) => {
+                let to = format!("file://{}", directory.join(number.to_string()).display());
+                (library.webkit_download_set_destination)(download, c(&to).as_ptr());
+            }
+            None => (library.webkit_download_cancel)(download),
+        }
+        1
+    }
+}
+
+unsafe extern "C" fn failed(download: Object, _: *const c_void, host: Object) {
+    // SAFETY: see above.
+    unsafe { known(host) }.end_download(download, false);
+}
+
+unsafe extern "C" fn finished(download: Object, host: Object) {
+    // SAFETY: see above.
+    unsafe { known(host) }.end_download(download, true);
+}

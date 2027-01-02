@@ -58,16 +58,26 @@ impl Bucket {
         Ok(expires.is_none_or(|expires| expires > now()).then_some(answer.body))
     }
 
-    pub async fn drop(&self, prefix: &str) -> Result<()> {
-        let query = format!("encoding-type=url&list-type=2&prefix={}", utf8_percent_encode(&key(prefix), IN_QUERY));
+    /// A bucket that keeps old versions still has them afterwards, unless it is `for_good`.
+    pub async fn drop(&self, prefix: &str, for_good: bool) -> Result<()> {
+        let prefix = key(prefix);
+        let prefix = utf8_percent_encode(&prefix, IN_QUERY);
+        let query = if for_good {
+            format!("encoding-type=url&prefix={prefix}&versions=")
+        } else {
+            format!("encoding-type=url&list-type=2&prefix={prefix}")
+        };
         loop {
             // What was listed is gone after each round, so the next one begins at the front again.
             let answer = good(self.send(Method::GET, "", query.clone(), Vec::new(), Vec::new()).await?)?;
-            let names: Vec<_> = named(&text(&answer)).collect();
-            if names.is_empty() {
+            let objects = if for_good {
+                versions(&text(&answer))
+            } else {
+                named(&text(&answer)).map(|name| object(&name)).collect::<String>()
+            };
+            if objects.is_empty() {
                 return Ok(());
             }
-            let objects: String = names.iter().map(|name| format!("<Object><Key>{}</Key></Object>", escaped(name))).collect();
             let body = format!("<Delete><Quiet>true</Quiet>{objects}</Delete>").into_bytes();
             let sum = BASE64_STANDARD.encode(digest(&SHA256, &body));
             let headers = vec![("content-type", "application/xml".into()), ("x-amz-checksum-sha256", sum)];
@@ -107,6 +117,20 @@ fn between<'a>(text: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
 /// The names in a list, which has them encoded as in an address.
 fn named(list: &str) -> impl Iterator<Item = String> {
     between(list, "Key").map(|name| percent_decode_str(&name.replace('+', " ")).decode_utf8_lossy().into_owned())
+}
+
+fn object(name: &str) -> String {
+    format!("<Object><Key>{}</Key></Object>", escaped(name))
+}
+
+/// Every version in a list, and every mark that something was deleted.
+fn versions(list: &str) -> String {
+    let all = between(list, "Version").chain(between(list, "DeleteMarker"));
+    all.filter_map(|one| {
+        let (name, id) = (named(one).next()?, between(one, "VersionId").next()?);
+        Some(format!("<Object><Key>{}</Key><VersionId>{id}</VersionId></Object>", escaped(&name)))
+    })
+    .collect()
 }
 
 fn escaped(name: &str) -> String {

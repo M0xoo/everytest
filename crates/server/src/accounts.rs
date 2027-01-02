@@ -51,6 +51,8 @@ pub struct Accounts {
     pub ways: BTreeMap<String, (Way, Opened)>,
     /// The services that prove which repository a job belongs to.
     pub ci: BTreeMap<String, Opened>,
+    /// What tells pull requests of their runs, each with the one of `ci` whose jobs it is for.
+    pub connections: BTreeMap<String, (String, Opened)>,
     /// How others reach this server.
     pub address: Url,
     /// What `--on` calls it.

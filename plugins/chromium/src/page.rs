@@ -15,7 +15,10 @@ use everytest_web::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
@@ -46,6 +49,8 @@ pub struct Page {
     is_opened: AtomicBool,
     /// The test ran a script of its own, which may have begun something.
     pub has_run_script: AtomicBool,
+    /// When the last input began, and what tells that it is over.
+    pub last_input: Mutex<Option<(Instant, watch::Receiver<()>)>>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +119,7 @@ impl Page {
             has_binding: AtomicBool::default(),
             is_opened: AtomicBool::default(),
             has_run_script: AtomicBool::default(),
+            last_input: Mutex::default(),
         }
     }
 

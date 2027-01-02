@@ -55,6 +55,25 @@ EveryTest never picks a real phone by itself. Name it by its serial number from 
 use: { androidOptions: { app: 'build/app-debug.apk', serial: 'R5CT1234ABC' } }
 ```
 
+Over Wi-Fi, name it by its address, as wireless debugging shows it. EveryTest connects to it:
+
+```ts
+use: { androidOptions: { app: 'build/app-debug.apk', serial: '192.168.1.20:5555' } }
+```
+
+On Android 11 and newer, pair it once with `adb pair` first.
+
+On the command line, `everytest check --device R5CT1234ABC` does the same for one run. Name several to run tests side by side: `serial: ['R5CT1234ABC', '192.168.1.20:5555']`, or `--device` with commas between them.
+
+EveryTest leaves the phone as it was, also when a run is killed: the app and the helper are removed, and its settings are put back. A minute after the last test is early enough for that, so that the next run can start fast.
+
+- An app that was there before is not replaced, emptied or given permissions. To test that one, use `package` with `keepData: true`.
+- Its screen stays on while tests run. A phone with a PIN has to be unlocked before.
+- `logs()` has only what your app logged.
+- `setOffline()` needs a cable: over Wi-Fi it would cut off the test itself.
+
+> **Not tried on a real phone yet.** All of this is tested on an emulator that EveryTest reaches over the network and treats as a real phone. What phones of single makers do differently, a cable that is pulled out in the middle of a run, and wireless debugging of a real phone are not tested yet.
+
 ## Use another tool beside it
 
 Android lets one tool at a time read the screen and touch it. A session lets go of the emulator or phone two seconds after its last test, so that another tool or `everytest check --no-session` can use it. `everytest check --no-session` waits for that, but a tool that starts sooner and does not wait itself fails. If a test still has it, the error names the folder of that run. `everytest stop` in that folder ends its session.

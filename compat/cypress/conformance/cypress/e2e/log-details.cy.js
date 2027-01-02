@@ -107,6 +107,14 @@ describe('the details of the log', () => {
   asks('a fetch', (win) => win.fetch('/api/users').then(() => null));
   asks('an XHR', (win) => sent(win, 'POST', '/api/echo', '{"a":1}'));
   asks('requests that go wrong', (win) => win.fetch('/api/status/404').then(() => sent(win, 'GET', '/api/status/500')).then(() => win.fetch('/nowhere-at-all')).then(() => null));
+  it('hears of every answer', () => {
+    show(PAGE);
+    cy.then(() => {
+      const heard = listen();
+      cy.window({ log: false }).then({ log: false, timeout: 10_000 }, async (win) => { for (let count = 0; count < 100; count++) await sent(win, 'GET', '/api/status/500'); });
+      cy.wait(150, { log: false }).then(() => note('answers', heard().map(({ ended }) => ended?.state)));
+    });
+  });
   asks('a request that is led on', (win) => win.fetch('/redirect?to=/api/users').then(() => null));
   asks('a request that is given up', (win) => {
     const control = new win.AbortController();

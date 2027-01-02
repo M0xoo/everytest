@@ -119,7 +119,7 @@ test('asks for a name', async ({ terminal }) => {
 - A test can give one step its own time: `click({ timeout: 2000 })`.
 - Files are named `*.spec.ts` or `*.test.ts`.
 - In a project that has `@playwright/test`, web tests keep importing from it. Import from `everytest` for `terminal`, `android`, `ios` and plugins.
-- `everytest` has no type declarations, so `tsc` cannot resolve it. If the project type-checks its tests, leave these files out of that.
+- The npm package has types for `everytest`. Without it, as with a preview, `tsc` cannot resolve the import: leave these files out of the type check.
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
@@ -158,7 +158,7 @@ All of them have `first`, `last`, `nth` and `count`, and the opposite of a check
 - Phone apps are named in the options: `androidOptions: { app: 'build/app-debug.apk' }`, `iosOptions: { app: 'build/Shop.app' }`.
 - `await android.outline()` and `await ios.outline()` tell what is on the screen.
 - `androidOptions: { ports: [3000] }` makes a server on this computer `localhost` for the app.
-- A real phone is only used when `serial` names it. Ask the user before you do that.
+- A real phone is only used when `serial` names it, or `udid` for an iPhone. Ask the user before you do that.
 
 Working examples are in `examples/` of the EveryTest repository.
 

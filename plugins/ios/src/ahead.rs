@@ -6,6 +6,7 @@
 
 use std::{pin::pin, time::Duration};
 
+use everytest_plugin_sdk::program::output;
 use tokio::{process::Command, time::timeout};
 
 /// Which priority an app gets from macOS depends on its role. The headers of the system leave the name of this out.
@@ -34,8 +35,9 @@ pub async fn make_way<T>(udid: &str, start: impl Future<Output = T>) -> (T, Vec<
             break done;
         }
         pause = LOOKS_EVERY;
-        let processes = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).kill_on_drop(true).output();
-        let Ok(Ok(processes)) = timeout(LOOKS_WITHIN, processes).await else { continue };
+        let mut ps = Command::new("ps");
+        ps.args(["-axo", "pid=,ppid=,command="]).kill_on_drop(true);
+        let Ok(Ok(processes)) = timeout(LOOKS_WITHIN, output(&mut ps)).await else { continue };
         // Again for one that still waits: iOS may have given it its old role back.
         for (pid, name) in not_begun(&String::from_utf8_lossy(&processes.stdout), udid) {
             let role = role(pid);

@@ -11,7 +11,7 @@ use std::{
 
 use everytest_engine::{Error, Result, VERSION, cache};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -73,7 +73,7 @@ async fn shell() -> std::result::Result<PathBuf, String> {
 /// Windows has no shell for the installer, but Git brings one along, with all that the installer calls.
 #[cfg(windows)]
 async fn shell() -> std::result::Result<PathBuf, String> {
-    let git = Command::new("git").arg("--exec-path").stdin(Stdio::null()).output().await;
+    let git = everytest_protocol::program::output(Command::new("git").arg("--exec-path")).await;
     let git = git.map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())).unwrap_or_default();
     let shell = git.ancestors().map(|folder| folder.join(r"bin\sh.exe")).find(|shell| shell.is_file());
     shell.ok_or_else(|| "downloading needs the shell that comes with Git for Windows, which is not here".to_owned())
@@ -99,13 +99,19 @@ async fn install(
     say: &(dyn Fn(String) + Sync),
 ) -> std::result::Result<(), String> {
     let mut installer = Command::new(shell().await?);
-    // Git may have given it the line ends of Windows, which the shell does not take.
-    installer.args(["-c", &INSTALLER.replace('\r', "")]).env("EVERYTEST_SYSTEM", system).env("EVERYTEST_VERSION", VERSION);
     installer
+        .env("EVERYTEST_SYSTEM", system)
+        .env("EVERYTEST_VERSION", VERSION)
         .env("EVERYTEST_INSTALL", as_shell_says(draft))
         .envs(downloads.map(|from| (DOWNLOADS, as_shell_says(from.as_ref()))));
-    installer.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    installer.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut process = installer.kill_on_drop(true).spawn().map_err(|error| format!("cannot run `sh`: {error}"))?;
+    if let Some(mut input) = process.stdin.take() {
+        // Not as an argument: the shell of Git cuts one of this length off. Git may also have given the script the line ends of
+        // Windows, which the shell does not take.
+        let script = INSTALLER.replace('\r', "");
+        input.write_all(script.as_bytes()).await.map_err(|error| format!("cannot run `sh`: {error}"))?;
+    }
     if let Some(output) = process.stdout.take() {
         let mut lines = BufReader::new(output).lines();
         while let Ok(Some(line)) = lines.next_line().await {

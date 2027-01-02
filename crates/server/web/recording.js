@@ -34,7 +34,7 @@ export class Recording {
     if (event.event === 'request') now.requests.push(event);
     if (event.event === 'seen') now.seen = event.view;
     if (event.event === 'ended') {
-      Object.assign(now, { duration: event.duration, errors: event.errors, pageErrors: event.page_errors });
+      Object.assign(now, { duration: event.duration, errors: event.errors, pageErrors: event.page_errors, unseen: event.annotations?.find(note => note.type === 'no picture')?.description });
       test.status = event.status;
       test.held = event.kept;
     }

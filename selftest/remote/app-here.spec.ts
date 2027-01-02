@@ -1,4 +1,5 @@
 // The app stays on this computer and the tests run on another one.
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { test, expect, type Office } from './office';
 
@@ -84,7 +85,8 @@ test('gets all of a large answer', async ({ request }) => {
   }
 });
 
-test('the app is there again after a lost connection', async ({ office }) => {
+/** Asks the app 40 times, while the connection is cut once. */
+async function cutWhileAsking(office: Office, more: Record<string, string> = {}) {
   const { heard } = await shop(
     office,
     `import { test, expect } from 'everytest';
@@ -96,13 +98,36 @@ test('asks again and again', async ({ request }) => {
 });
 `,
   );
-  const running = office.run([...HERE, '--timeout', '60000']);
+  const running = office.run([...HERE, '--timeout', '60000'], more);
   await expect.poll(() => heard().length, { timeout: 60_000 }).toBeGreaterThan(10);
   await office.cut();
   const { stdout, stderr, exitCode } = await running;
   expect(exitCode, stdout + stderr).toBe(0);
   expect(stderr).toContain('Connected again');
   expect(new Set(heard().slice(1))).toEqual(new Set(Array.from({ length: 40 }, (_, index) => `GET /${index + 1} 0`)));
+}
+
+test('the app is there again after a lost connection', async ({ office }) => {
+  await cutWhileAsking(office);
+});
+
+test('who waits for the port gets an answer, even one that comes before the word that it is open', async ({ office, host }) => {
+  const way = `${office.project}/tools/way`;
+  office.write({
+    'tools/way': `#!/bin/sh\nssh -T -o BatchMode=yes ${host} "$1" | node "${office.project}/tools/late.mjs"\n`,
+    // Holds that word back, as a busy machine may.
+    'tools/late.mjs': `process.stdin.on('data', bytes => {
+  const text = bytes.toString('latin1');
+  const open = /^{"open":.*\\n/m.exec(text)?.[0] ?? '';
+  if (open) setTimeout(() => process.stdout.write(open), 500);
+  process.stdout.write(text.replace(open, ''), 'latin1');
+});
+`,
+    'machines.yml': `office:\n  connection: { command: "${way}" }\n`,
+    'everytest.lock': JSON.stringify({ programs: { [way]: { sha256: createHash('sha256').update(way).digest('hex') } } }),
+  });
+  await office.here('chmod +x tools/way');
+  await cutWhileAsking(office, { CI: '1' });
 });
 
 test('a port that is in use there is not taken for the app', async ({ office }) => {

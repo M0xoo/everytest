@@ -26,8 +26,11 @@ use tokio::{
 
 use crate::{
     adb::{self, Adb, Said},
-    keys, quoted,
-    settings::Hold,
+    keys,
+    ports::Ports,
+    quoted,
+    refusals::explained,
+    settings::{self, FOLDER, Hold},
 };
 
 /// Built from `device/` by `device/build.sh`.
@@ -44,6 +47,8 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
     /// What keeps it set up for tests.
     hold: Mutex<Option<Hold>>,
+    /// Only for a real device.
+    ports: Mutex<Option<Ports>>,
     /// What films the screen right now, and since when.
     film: Mutex<Option<(Instant, JoinHandle<Result<adb::Output>>)>>,
     /// When something was last done to it.
@@ -53,7 +58,7 @@ pub struct Device {
 }
 
 /// Where a video is on the device until it is over.
-const FILM: &str = "/data/local/tmp/everytest-film.mp4";
+const FILM: &str = "/data/local/tmp/everytest-settings/film.mp4";
 /// The longest side of a video, unless someone asks for another. Emulators encode it on the processor.
 const FILM_SIDE: f64 = 1280.0;
 const FILM_ENDS_WITHIN: Duration = Duration::from_secs(20);
@@ -94,9 +99,9 @@ fn hash(content: &[u8]) -> String {
 
 impl Helper {
     async fn start(adb: &Adb) -> Result<Self> {
-        let path = format!("/data/local/tmp/everytest-{}.dex", &hash(HELPER)[..12]);
-        adb.push(HELPER, &path).await?;
         let name = format!("everytest-{}", std::process::id());
+        let path = format!("{FOLDER}/{name}.dex");
+        adb.push(HELPER, &path).await?;
         // The folder is there for others to read.
         let folder = std::env::current_dir().unwrap_or_default();
         let folder = quoted(&folder.display().to_string());
@@ -150,6 +155,7 @@ impl Device {
             is_held: AtomicBool::default(),
             installed: Mutex::default(),
             hold: Mutex::default(),
+            ports: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
             emulator,
@@ -168,7 +174,7 @@ impl Device {
         let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper on the device is gone: {error}")))?;
         *helper = Some(running);
         match answer["error"].as_str() {
-            Some(error) => Err(PluginError::internal(error)),
+            Some(error) => Err(PluginError::internal(explained(error).unwrap_or(error.to_owned()))),
             None => Ok(answer["ok"].take()),
         }
     }
@@ -214,10 +220,15 @@ impl Device {
         *self.uses.lock().await += 1;
     }
 
+    /// How often a test took it so far.
+    pub async fn uses(&self) -> u64 {
+        *self.uses.lock().await
+    }
+
     /// Stops the helper unless another test takes the device soon.
     pub async fn let_go(self: &Arc<Self>) {
         let device = Arc::clone(self);
-        let before = *device.uses.lock().await;
+        let before = device.uses().await;
         tokio::spawn(async move {
             sleep(LETS_GO_AFTER).await;
             let uses = device.uses.lock().await;
@@ -232,6 +243,9 @@ impl Device {
         let mut hold = self.hold.lock().await;
         if hold.as_ref().is_none_or(Hold::is_gone) {
             *hold = Some(Hold::take(&self.adb).await?);
+        }
+        if self.is_real() {
+            settings::wake(&self.adb).await?;
         }
         Ok(())
     }
@@ -281,7 +295,66 @@ impl Device {
         }
     }
 
+    /// Whether it is somebody's phone, and not a virtual device.
+    pub fn is_real(&self) -> bool {
+        !self.adb.serial.starts_with("emulator-")
+    }
+
+    /// Fails for an app that was on a real device before the tests.
+    pub async fn is_for_tests(&self, package: &str, what: &str) -> Result<()> {
+        if !self.is_real() || self.installed.lock().await.values().any(|(known, _)| known == package) {
+            return Ok(());
+        }
+        let serial = &self.adb.serial;
+        Err(PluginError::invalid(format!("{package} was on {serial} before the tests, which may not {what} it")))
+    }
+
+    /// Notes that the app is there for the tests, and goes with them, unless it was there before.
+    async fn claim(&self, package: &str) -> Result<()> {
+        let notes = format!(
+            "grep -q '# app {package}$' before || {{ pm path {package} > /dev/null && echo theirs; }} || \
+             remember 'app {package}' 'pm uninstall {package} || ! pm path {package}'"
+        );
+        if !settings::change(&self.adb, &notes, "true").await?.contains("theirs") {
+            return Ok(());
+        }
+        Err(PluginError::invalid(format!(
+            "{package} is on {} already, and installing it for a test would empty it. Uninstall it there, or test the one that is \
+             there: androidOptions: {{ package: '{package}', keepData: true }}",
+            self.adb.serial
+        )))
+    }
+
+    /// Lets `localhost:port` on the device lead to this computer. Whoever had it before keeps it on a real device.
+    pub async fn reverse(&self, port: u16) -> Result<()> {
+        if self.is_real() {
+            let mut ports = self.ports.lock().await;
+            match self.adb.reversed(port).await? {
+                Some(to) if to == format!("tcp:{port}") => return Ok(()),
+                Some(to) => {
+                    let why = format!("port {port} of {} leads to {to} already; see `adb reverse --list`", self.adb.serial);
+                    return Err(PluginError::invalid(why));
+                }
+                None => {}
+            }
+            if ports.is_none() {
+                *ports = Some(Ports::of(&self.adb)?);
+            }
+            if let Some(ports) = ports.as_mut() {
+                ports.take(port).await?;
+            }
+        }
+        self.adb.reverse(port).await
+    }
+
     pub async fn restore(&self) {
+        if self.is_real() {
+            if let Some(ports) = self.ports.lock().await.take() {
+                ports.end().await;
+            }
+            self.helper.lock().await.take();
+            self.installed.lock().await.clear();
+        }
         if let Some(hold) = self.hold.lock().await.take() {
             hold.end().await;
         }
@@ -307,7 +380,7 @@ impl Device {
         if let Some((package, _)) = installed.get(file).filter(|(_, known)| *known == digest) {
             return Ok(package.clone());
         }
-        let (kept, mark) = ("/data/local/tmp/everytest.apk", "/data/local/tmp/everytest-installed");
+        let (kept, mark) = (&format!("{FOLDER}/{digest}.apk"), "/data/local/tmp/everytest-installed");
         let known = self.adb.run(&format!("cat {mark}/{digest}")).await?;
         let package = known.stdout.trim().to_owned();
         let is_there = known.code == 0 && self.adb.run(&format!("pm path {package}")).await?.code == 0;
@@ -317,9 +390,18 @@ impl Device {
             self.adb.push(&content, kept).await?;
             let about = self.ask(json!({ "do": "about", "path": kept })).await?;
             let package = about.as_str().unwrap_or_default().to_owned();
-            self.adb.shell(&format!("pm install -r -t -d {kept}")).await?;
+            if self.is_real() {
+                self.claim(&package).await?;
+            }
+            let said = self.adb.run(&format!("pm install -r -t -d {kept}")).await?;
+            if said.code != 0 {
+                let why = (said.stdout + &said.stderr).trim().to_owned();
+                let why = explained(&why).unwrap_or(why);
+                return Err(PluginError::invalid(format!("cannot install {}: {why}", file.display())));
+            }
             // Whatever was there of this package is not any more.
             let forget = format!("mkdir -p {mark}; grep -lx {package} {mark}/* | xargs rm -f; echo {package} > {mark}/{digest}");
+            let forget = if self.is_real() { "true" } else { &forget };
             self.adb.shell(&format!("{forget}; rm -f {kept}")).await?;
             package
         };
@@ -532,8 +614,9 @@ impl Driver for Device {
 
     async fn film(&self, shot: Shot) -> Result<()> {
         self.end_film(None).await?;
-        // One whose test was killed may still be there.
-        self.adb.run(&format!("rm -f {FILM} {FILM}.pid")).await?;
+        // One whose test was killed may still be there, or have gone with its connection.
+        let notes = format!("remember film '[ ! -e {FILM}.pid ] || kill -INT $(cat {FILM}.pid) || ! kill -0 $(cat {FILM}.pid)'");
+        settings::change(&self.adb, &notes, &format!("rm -f {FILM} {FILM}.pid")).await?;
         let size = self.adb.shell("wm size").await?;
         let (width, height) = film_size(&size, shot).ok_or_else(|| PluginError::internal(format!("no size in {size:?}")))?;
         // Older ones stop after three minutes, whatever they are told.

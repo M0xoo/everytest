@@ -70,14 +70,19 @@ export async function webhooks(server, me, account, projects) {
     const list = h('ol', { class: 'messages' });
     const none = h('p', { class: 'none' }, 'Nothing was sent yet. The next run is the first that it hears of.');
     let next;
-    let isSending = false;
+    /** The last tries of the messages that somebody sent again here. */
+    const again = new Map();
+    let isSoon = false;
     let later;
 
+    /** The server says when it tries the next time already while it sends, so `next` does not tell. */
+    const isSending = ({ id, state, tries }) => state === 'waiting' && (!tries.length || again.get(id) === tries.at(-1).at);
     const at = time => `${day(time)}, ${SECOND.format(time)}`;
-    function became({ state, next, tries }) {
+    function became(message) {
+      const { state, next, tries } = message;
       if (state === 'sent') return 'arrived';
       if (state === 'failed') return `did not arrive, tried ${count(tries.length, 'time')}`;
-      return tries.length && next > Date.now() ? `tried ${count(tries.length, 'time')}, again ${day(next) === 'today' ? 'at' : 'tomorrow at'} ${hour(next)}` : 'is being sent';
+      return !isSending(message) && next > Date.now() ? `tried ${count(tries.length, 'time')}, again ${day(next) === 'today' ? 'at' : 'tomorrow at'} ${hour(next)}` : 'is being sent';
     }
     const LOOK = { sent: ['tick', 'Arrived'], waiting: ['clock', 'Waiting'], failed: ['cross', 'Did not arrive'] };
 
@@ -90,9 +95,10 @@ export async function webhooks(server, me, account, projects) {
           h('span', { class: 'of' }, body && `Run ${body.run.number}, ${body.run.branch}`), h('span', { class: 'became' }, became(message)), h('time', { title: `${date(happened)}, ${hour(happened)}` }, when(happened))),
         h('div', { class: 'sent' },
           h('dl', { class: 'facts' }, tries.map(({ at: time, status, error }) => [h('dt', {}, at(time)), h('dd', {}, status === undefined ? error : `answered ${status}`)]),
-            next > Date.now() && [h('dt', {}, at(next)), h('dd', { class: 'soft' }, 'the next try')]),
+            !isSending(message) && next > Date.now() && [h('dt', {}, at(next)), h('dd', { class: 'soft' }, 'the next try')]),
           h('div', { class: 'row' }, h('button', { class: 'button', disabled: !body, onclick: doing(async () => {
             await ask(`${path}/${encodeURIComponent(id)}/deliveries/${encodeURIComponent(delivery)}/again`, { method: 'POST' });
+            again.set(delivery, tries.at(-1)?.at);
             await look();
             wait();
             say('It is sent again');
@@ -132,7 +138,7 @@ export async function webhooks(server, me, account, projects) {
       }
       if (!known.size) ({ next } = page);
       add(page.deliveries, true);
-      isSending = page.deliveries.some(({ state, next }) => state === 'waiting' && !(next > Date.now()));
+      isSoon = page.deliveries.some(isSending);
     }
 
     /** Looks again and again, sooner while a message is on its way. */
@@ -141,7 +147,7 @@ export async function webhooks(server, me, account, projects) {
       later = setTimeout(async () => {
         if (!document.hidden) await look().catch(() => {});
         wait();
-      }, isSending ? SOON : LOOKS);
+      }, isSoon ? SOON : LOOKS);
     }
 
     await look();

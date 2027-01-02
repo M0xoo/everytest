@@ -46,9 +46,10 @@ export async function keys(server, me, account, places) {
 
   const newProject = form(async given => {
     const { id } = await ask(`${path}/projects`, { method: 'POST', body: { id: given.get('id') } });
+    // Before the list, as somebody may type the next one by then.
+    $('input[name=id]').value = '';
     await redraw();
     choice.value = id;
-    $('input[name=id]').value = '';
     say(`${id} is made`);
   }, h('label', {}, 'New project', h('input', { name: 'id', size: 20, ...NAME })),
   h('button', { class: 'button' }, 'Make the project'));

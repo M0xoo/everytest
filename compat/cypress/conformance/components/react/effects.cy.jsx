@@ -29,6 +29,7 @@ describe('mount', () => {
     cy.wait(100);
   });
   it('last', () => {
+    cy.mount(<p>first</p>);
     cy.mount(<Leaving />);
   });
 });

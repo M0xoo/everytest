@@ -23,6 +23,7 @@ mod frames;
 mod glance;
 mod handles;
 mod har;
+mod hint;
 mod history;
 mod images;
 mod interpret;

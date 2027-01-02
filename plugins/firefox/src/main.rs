@@ -15,6 +15,7 @@ mod tab;
 
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -154,6 +155,8 @@ struct Session {
     browser: Arc<Browser>,
     user: String,
     accepts_insecure: bool,
+    /// Its own, as Firefox numbers the names of files that are there already.
+    downloads: Option<PathBuf>,
     events: Events,
     pages: Arc<Pages>,
 }
@@ -395,13 +398,14 @@ impl Plugin for Firefox {
             None => prepare(&browser, accepts_insecure).await?,
         };
         let Prepared { user, page, .. } = prepared;
+        let downloads = downloads.map(|directory| directory.join(&user));
         keep_downloads(bidi, &user, downloads.as_deref()).await?;
         page.apply(&settings, Some(&user)).await?;
         bidi.focus(&page.tab.root).await?;
         let pages = Arc::<Pages>::default();
         pages.add(page, &events);
         tokio::spawn(Arc::clone(&pages).follow(bidi.watch(&user), events.clone(), holds_windows));
-        Ok(Session { launch, browser, user, accepts_insecure, events, pages })
+        Ok(Session { launch, browser, user, accepts_insecure, downloads, events, pages })
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -410,12 +414,15 @@ impl Plugin for Firefox {
 
     async fn close(&self, session: &Session) -> Result<()> {
         let (browser, user, accepts_insecure) = (Arc::clone(&session.browser), session.user.clone(), session.accepts_insecure);
+        let downloads = session.downloads.clone();
         let next = tokio::spawn(async move {
             let bidi = &browser.bidi;
             bidi.ignore(&user);
             if !bidi.is_closed() {
                 bidi.send("browser.removeUserContext", json!({ "userContext": user })).await?;
             }
+            // There is none when nothing was downloaded.
+            let _ = downloads.map(fs::remove_dir_all);
             let prepared = prepare(&browser, accepts_insecure).await.ok();
             Ok(Idle { browser, prepared })
         });

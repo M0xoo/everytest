@@ -45,7 +45,9 @@ const COME_FROM: &str = "(page, [frame, referrer]) => {
 const CANCEL: &str = "async (page, name) => {
   const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs');
   const all = await (await Downloads.getList(Downloads.ALL)).getAll();
-  await all.find(({ stopped, target }) => !stopped && PathUtils.filename(target.path) === name)?.finalize(true);
+  const download = all.find(({ stopped, target }) => !stopped && PathUtils.filename(target.path) === name);
+  await download?.finalize(true);
+  if (download) await IOUtils.remove(download.target.path, { ignoreAbsent: true });
 }";
 
 pub struct Page {

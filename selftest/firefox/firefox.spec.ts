@@ -7,7 +7,7 @@ const test = base.extend<{ place: { url: string; asked: string[] } }>({
     const asked: string[] = [];
     const server = createServer((request, response) => {
       asked.push(request.url!);
-      if (request.url === '/endless') {
+      if (request.url!.startsWith('/endless')) {
         response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="endless.bin"' });
         return void response.write('the beginning');
       }
@@ -126,6 +126,10 @@ test('download', async ({ page }) => {
   expect(await download.failure()).toBe('canceled');
   await expect(download.path()).rejects.toThrow('canceled');
   await expect(page.getByText('here')).toBeVisible();
+  for (const round of [1, 2]) {
+    const [other] = await Promise.all([page.waitForEvent('download'), page.evaluate((round) => { location.href = '/endless?' + round; }, round)]);
+    expect(other.suggestedFilename()).toBe('endless.bin');
+  }
 });`,
   });
   const { said, exitCode } = await project.check();

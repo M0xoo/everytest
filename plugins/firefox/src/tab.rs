@@ -303,19 +303,21 @@ impl Tab {
                 frame.navigating.take_if(|navigation| *navigation == params["navigation"])?;
             }
             "browsingContext.downloadWillBegin" => {
-                let (id, name) = (text("download"), text("suggestedFilename"));
+                let (id, file) = (text("download"), text("suggestedFilename"));
+                let name = without_number(&file, |name| state.downloads.values().any(|other| other == name));
                 news.push(("download", json!({ "data": { "id": id, "url": params["url"], "name": name } })));
-                state.downloads.insert(id, name);
+                state.downloads.insert(id, file);
                 frame.navigating.take_if(|navigation| *navigation == params["navigation"])?;
             }
             "browsingContext.downloadEnd" => {
                 let id = text("download");
                 state.downloads.remove(&id);
-                // The engine looks for it under its id.
+                // The engine looks for it under its id, beside the folder of the context.
                 let kept = params["filepath"]
                     .as_str()
                     .map(Path::new)
-                    .is_some_and(|file| fs::rename(file, file.with_file_name(&id)).is_ok());
+                    .and_then(|file| fs::rename(file, file.parent()?.with_file_name(&id)).ok())
+                    .is_some();
                 news.push(("download_over", json!({ "id": id, "completed": kept })));
                 return None;
             }
@@ -414,5 +416,28 @@ impl Tab {
             }
         }
         headers
+    }
+}
+
+/// The name that a file has without the number that Firefox adds while another one `is_taken`.
+fn without_number(file: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    let plain = file.rsplit_once('(').and_then(|(start, rest)| {
+        let (number, end) = rest.split_once(')')?;
+        number.parse::<u32>().ok().map(|_| format!("{start}{end}"))
+    });
+    plain.filter(|plain| is_taken(plain)).unwrap_or_else(|| file.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_numbers_from_names() {
+        let name = |file| without_number(file, |name| ["a.txt", "b (1).tar.gz"].contains(&name));
+        assert_eq!(name("a(1).txt"), "a.txt");
+        assert_eq!(name("b (1)(12).tar.gz"), "b (1).tar.gz");
+        assert_eq!(name("c(1).txt"), "c(1).txt");
+        assert_eq!(name("a(b).txt"), "a(b).txt");
     }
 }

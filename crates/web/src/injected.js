@@ -1829,7 +1829,7 @@
         const aimed = aimAt(wanted, isFirstLook);
         if (typeof aimed === 'string') return aimed;
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
-        return { value: aimed.point };
+        return { value: { ...aimed.point, on_canvas: hitTest(aimed.point) instanceof HTMLCanvasElement } };
       };
       const found = await until(attempt, timeout);
       if (!('ok' in found)) return found;

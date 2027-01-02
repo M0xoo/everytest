@@ -12,7 +12,7 @@ use everytest_web::{
     keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::{
     sync::watch,
@@ -25,6 +25,14 @@ use crate::{
     page::Page,
     trace,
 };
+
+/// Where an element can be pointed at, and whether a canvas is there.
+#[derive(Deserialize)]
+struct Spot {
+    #[serde(flatten)]
+    point: Point,
+    on_canvas: bool,
+}
 
 /// What is pressed right now, and where the pointer is.
 #[derive(Default)]
@@ -77,13 +85,13 @@ impl Page {
         let press = !aim.force && !aim.trial;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press, after_script: false };
         loop {
-            let (point, frame) = self.aim(&aimed, deadline).await?;
+            let (Spot { point, on_canvas }, frame) = self.aim(&aimed, deadline).await?;
             if aim.trial {
                 return self.move_with(point, modifiers, deadline).await;
             }
             self.before_input(Some(point), Some(target)).await;
             let has_landed = async {
-                self.click_at(point, options, modifiers).await?;
+                self.click_at(point, options, modifiers, on_canvas.then_some((&*frame, deadline))).await?;
                 let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
                 // When the document is gone, the click landed and navigated.
                 let has_landed = !press || self.inject_in(&frame, "landed", &asked, deadline).await?.unwrap_or(true);
@@ -107,23 +115,35 @@ impl Page {
     }
 
     /// Waits until an element can be pointed at. Answers where it is in the window, and its frame.
-    async fn aim(&self, aimed: &Aimed<'_>, deadline: Instant) -> Result<(Point, String)> {
+    async fn aim(&self, aimed: &Aimed<'_>, deadline: Instant) -> Result<(Spot, String)> {
         let aimed = &Aimed { after_script: self.has_run_script.swap(false, Ordering::Relaxed), ..*aimed };
         loop {
             let argument = |target: &RawValue| to_json(&Aimed { target, ..*aimed }).unwrap_or_else(|_| RawValue::NULL.to_owned());
-            let (point, frame) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
-            match self.outwards(&frame, point, aimed.force).await? {
-                Ok(point) => return Ok((point, frame)),
+            let (spot, frame): (Spot, _) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
+            match self.outwards(&frame, spot.point, aimed.force).await? {
+                Ok(point) => return Ok((Spot { point, ..spot }, frame)),
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
                 Err(_) => phases::spend(phases::COVERED, sleep(PAUSE)).await,
             }
         }
     }
 
-    async fn click_at(&self, point: Point, options: &ClickOptions, modifiers: Option<u8>) -> Result<()> {
+    /// A canvas that is `drawn_in` a frame is drawn once more between the move and the press: what it shows, and where,
+    /// is only known to the page, which goes by its last picture.
+    async fn click_at(
+        &self,
+        point: Point,
+        options: &ClickOptions,
+        modifiers: Option<u8>,
+        drawn_in: Option<(&str, Instant)>,
+    ) -> Result<()> {
         self.held().pointer = point;
         let (before, mut sent) = self.hold_modifiers(modifiers)?;
         sent.push(self.mouse("mouseMoved", None, 0));
+        if let Some((frame, deadline)) = drawn_in {
+            reacted(sent.drain(..)).await?;
+            self.inject_in::<()>(frame, "drawn", RawValue::NULL, deadline).await?;
+        }
         for count in 1..=options.click_count {
             sent.push(self.mouse("mousePressed", Some(options.button), count));
             if options.delay > 0 {
@@ -138,7 +158,7 @@ impl Page {
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
         let modifiers = wanted_modifiers(modifiers)?;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false, after_script: false };
-        let (point, _) = self.aim(&aimed, deadline).await?;
+        let (Spot { point, .. }, _) = self.aim(&aimed, deadline).await?;
         self.before_input(Some(point), Some(target)).await;
         self.move_with(point, modifiers, deadline).await
     }
@@ -213,7 +233,7 @@ impl Page {
 
     pub async fn tap(&self, target: &RawValue, aim: &Aim, deadline: Instant) -> Result<()> {
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false, after_script: false };
-        let (point, _) = self.aim(&aimed, deadline).await?;
+        let (Spot { point, .. }, _) = self.aim(&aimed, deadline).await?;
         self.before_input(Some(point), Some(target)).await;
         if aim.trial { Ok(()) } else { self.tap_at(point, deadline).await }
     }
@@ -243,7 +263,7 @@ impl Page {
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
         let aimed =
             |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false, after_script: false };
-        let (start, _) = self.aim(&aimed(drag.target, drag.from_position), deadline).await?;
+        let (Spot { point: start, .. }, _) = self.aim(&aimed(drag.target, drag.from_position), deadline).await?;
         self.before_input(Some(start), Some(drag.target)).await;
         if !drag.trial {
             self.move_once(start, deadline).await?;
@@ -254,7 +274,7 @@ impl Page {
             return end.map(drop);
         }
         let moved = match end {
-            Ok((end, _)) => self.move_to(end, drag.steps, deadline).await,
+            Ok((Spot { point: end, .. }, _)) => self.move_to(end, drag.steps, deadline).await,
             Err(error) => Err(error),
         };
         let released = self.mouse_up(Button::Left, 1, deadline).await;

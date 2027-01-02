@@ -409,6 +409,22 @@ fn acts_on_what_a_page_that_starts_up_has_built_last() {
     }
 }
 
+#[test]
+fn presses_on_a_canvas_once_it_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<canvas id=c width=200 height=100></canvas><p id=o>-</p><script>let isDrawn = true; \
+                c.onmousemove = () => { isDrawn = false; requestAnimationFrame(() => isDrawn = true) }; \
+                c.onmousedown = () => o.textContent += isDrawn ? 'hit ' : 'missed '</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let canvas = json!([{ "kind": "css", "value": "canvas" }]);
+    for x in [20, 60, 100] {
+        let aim = json!({ "target": canvas, "position": { "x": x, "y": 50 }, "force": x == 60 });
+        plugin.call(session, "click", aim).unwrap();
+    }
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "-hit hit hit ");
+}
+
 /// Clicks a button in a menu that `begin` moves, right after the click that begins it.
 fn click_after(begin: &str) {
     let mut plugin = Plugin::start();

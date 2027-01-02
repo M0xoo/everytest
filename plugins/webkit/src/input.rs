@@ -239,7 +239,6 @@ impl Page {
             self.ask(Ask::Touch { page: self.number, x: point.x, y: point.y }).await?;
             self.catch_up_with_page().await?;
             let is_handled = self.start(World::Injected, frame, HANDLED, Vec::new(), false, deadline).await?;
-            // GTK makes a click only of what comes from a real screen.
             if is_handled.is_some_and(|answer| answer["value"] == false) {
                 self.click_at(point, &ClickOptions::default(), None).await?;
             }

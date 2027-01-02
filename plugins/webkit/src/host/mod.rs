@@ -689,6 +689,11 @@ impl Host {
             let view =
                 (library.g_object_new)(kind, c"user-content-manager".as_ptr(), scripts, from.as_ptr(), source, null::<c_char>());
             (library.g_object_unref)(scripts);
+            // It clicks for every touch before the page can say that it handled it.
+            let taps = (library.g_object_get_data)(view, c"wk-view-multi-press-gesture".as_ptr());
+            if !taps.is_null() {
+                (library.gtk_event_controller_set_propagation_phase)(taps, 0);
+            }
             let settings = (library.webkit_web_view_get_settings)(view);
             (library.webkit_settings_set_enable_developer_extras)(settings, 1);
             // The inspector does not tell when a document comes back from there.

@@ -86,9 +86,9 @@ struct Idlers {
 }
 
 impl Idlers {
-    /// Whether a browser runs that nobody was told of, or as many were as there can be sessions.
+    /// Whether a browser of the usual kind runs that nobody was told of, or as many were as there can be sessions.
     fn promise(&mut self) -> bool {
-        let running: usize = self.by.values().map(Spares::running).sum();
+        let running = self.by.get(&self.usual).map_or(0, Spares::running);
         let is_free = running > self.promised || self.promised >= self.at_once.max(1);
         self.promised = (self.promised + 1).min(self.at_once.max(1));
         is_free

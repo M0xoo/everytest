@@ -56,6 +56,8 @@ library! {
     fn g_idle_add(Callback, Object) -> c_uint;
     fn g_free(Object);
     fn g_object_ref(Object) -> Object;
+    fn g_object_get_data(Object, Text) -> Object;
+    fn gtk_event_controller_set_propagation_phase(Object, c_int);
     fn g_object_unref(Object);
     fn g_type_class_ref(c_ulong) -> Object;
     fn g_signal_lookup(Text, c_ulong) -> c_uint;

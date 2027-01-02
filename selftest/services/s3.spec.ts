@@ -1,6 +1,6 @@
 // Object storage: a server that runs, and one in a container.
 import { expect, test } from '../project';
-import { checkWithout } from './outside';
+import { checkWithout, provesMatchers } from './outside';
 import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_S3;
@@ -195,4 +195,19 @@ test('cannot start', async ({ s3, terminal }) => {
     expect(refused.said).toContain('1 failed');
     expect(refused.said).not.toContain('wrong-word');
   });
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-s3', 's3', "await s3.put('a/n', { n: 1, to: 'ada' }); await s3.put('a/page', 'paid');", [
+    "expect(s3.object('none')).toExist(SOON)",
+    "expect(s3.object('a/n')).not.toExist(SOON)",
+    "expect(s3.object('a/n')).toHaveValue({ n: 1 }, SOON)",
+    "expect(s3.object('a/page')).toHaveValue(/^aid/, SOON)",
+    "expect(s3.object('a/page')).not.toHaveValue('paid', SOON)",
+    "expect(s3.objects()).toHaveCount(1, SOON)",
+    "expect(s3.objects('b/')).toHaveCount(2, SOON)",
+    "expect(s3.objects('a/')).not.toHaveCount(2, SOON)",
+  ]);
 });

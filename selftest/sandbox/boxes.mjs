@@ -24,6 +24,14 @@ function free(folder, fault) {
   }
 }
 
+/** What `reach` answers: the right way, one to nothing, one for a port that nobody asked for, and none. */
+const places = {
+  near: port => ({ [port]: `127.0.0.1:${port}` }),
+  astray: port => ({ [port]: '127.0.0.1:1' }),
+  unasked: () => ({ 1: '127.0.0.1:1' }),
+  far: () => ({}),
+};
+
 const methods = {
   hello: () => ({
     name: 'boxes',
@@ -57,6 +65,7 @@ const methods = {
       empty(box);
       return cpSync(box.home, join(box.folder, `kept-${params.name}`), { recursive: true });
     }
+    if (action === 'reach' && places[box.fault]) return { places: places[box.fault](params.ports[0]) };
     throw failure('unsupported', `unsupported action ${action}`);
   },
 

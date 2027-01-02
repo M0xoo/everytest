@@ -59,9 +59,20 @@ test('one of somebody else can pass, too, with or without `keep`', async ({ shop
   expect(said).toContain('✓ goes on from what it kept, and changes do not come back\n');
   expect(said).not.toContain('✗');
   expect(exitCode).toBe(0);
+  expect(said).toContain('✓ leads to services with `reach` (it has no `reach`, ');
   const keepless = await examine(shop, 'keepless');
   expect(keepless.said).toContain('it has no `keep`, so every run does the setup');
   expect(keepless.exitCode).toBe(0);
+});
+
+test('tries the places that `reach` answers with', async ({ shop }) => {
+  test.setTimeout(240_000);
+  const near = await examine(shop, 'near');
+  expect(near.said).toContain('✓ leads to services with `reach`\n');
+  expect(near.exitCode).toBe(0);
+  const far = await examine(shop, 'far');
+  expect(far.said).toContain('✓ leads to services with `reach` (it knows no way to the port of this check, ');
+  expect(far.exitCode).toBe(0);
 });
 
 for (const [fault, says] of Object.entries({
@@ -72,6 +83,8 @@ for (const [fault, says] of Object.entries({
   linked: '✗ goes on from what it kept, and changes do not come back: one had what another one changed after `keep`',
   forgets: '✗ goes on from what it kept, and changes do not come back: with `from`, a file from before `keep` was not there',
   moves: 'so the setup runs again each time',
+  astray: 'it gave the place 127.0.0.1:1, and in the machine that does not lead to what listens there',
+  unasked: ' and answered for 1\n',
   orphans: '✗ leaves nothing running after `close`: still running 20 s later: ',
   detached: '✗ leaves nothing running when it is killed: still running 20 s later: ',
 })) {

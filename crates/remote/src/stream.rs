@@ -34,7 +34,7 @@ const KEEP: &str = "keep";
 /// Says whether there can be a sandbox at all.
 const CHECK: &str = "check";
 /// How long a sandbox may take to end.
-const LAST_WORDS: Duration = Duration::from_secs(5);
+pub const LAST_WORDS: Duration = Duration::from_secs(5);
 /// How much is on its way inside of this process.
 const ROOM: usize = 64 * 1024;
 /// How much of what a connection says is worth keeping.

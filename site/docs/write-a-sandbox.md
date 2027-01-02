@@ -123,6 +123,7 @@ The run then ends without a result, and no test counts as failed for it. A machi
 - begins as new each time, or, with `stays`, has the same files the next time
 - refuses to begin as one that it never kept
 - goes on from what it kept, with the same home, and without what was changed after that
+- leads to a port of this computer with the places that `reach` answers with, if it knows one for that port
 - leaves nothing running after `close`, and when it is killed
 
 It kills the plugin with a signal that no program can catch. So have another process that ends the machine when the plugin is gone. A program of a test can leave its process group, so look for all that runs in the machine.

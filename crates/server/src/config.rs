@@ -32,6 +32,8 @@ struct File {
     sign_in: BTreeMap<String, Chosen>,
     #[serde(default)]
     ci: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    connections: BTreeMap<String, Chosen>,
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
@@ -84,6 +86,8 @@ pub struct Config {
     pub files: Option<Chosen>,
     pub sign_in: BTreeMap<String, Chosen>,
     pub ci: BTreeMap<String, Chosen>,
+    /// What tells pull requests of their runs, each with the name in `ci` that it is for.
+    pub connections: BTreeMap<String, (String, Chosen)>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
     /// Whether webhooks may lead into the network that this server is in.
@@ -117,14 +121,42 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, private_webhooks, clock } =
-        serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
+    let File {
+        listen,
+        address,
+        on,
+        keep_runs,
+        storage,
+        files,
+        sign_in,
+        ci,
+        connections,
+        machines,
+        limits,
+        private_webhooks,
+        clock,
+    } = serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if let Some(odd) = sign_in
         .keys()
         .chain(ci.keys())
+        .chain(connections.keys())
         .find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
     {
         return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
+    }
+    let mut told = BTreeMap::new();
+    for (name, mut chosen) in connections {
+        let of = match chosen.options.remove("ci") {
+            Some(Value::String(of)) => of,
+            Some(_) => return Err(format!(": `ci` of the connection {name} has to be a name below `ci`")),
+            None => name.clone(),
+        };
+        if !ci.contains_key(&of) {
+            return Err(format!(
+                ": the connection {name} needs {of} below `ci`, as only its jobs prove which repository they are of"
+            ));
+        }
+        told.insert(name, (of, chosen));
     }
     let wrong = || ": `address` has to begin with https://, as people send their tokens there".to_owned();
     let address = match address {
@@ -156,6 +188,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         files,
         sign_in,
         ci,
+        connections: told,
         machines,
         limits,
         private_webhooks,
@@ -212,5 +245,6 @@ sign-in:
         assert!(problem(format!("{TEXT}keep-runs: 0")).contains("keep-runs"));
         assert!(problem(format!("{TEXT}limits: {{ tell: \"http://acme.com/\" }}")).contains("tell"));
         assert!(problem(TEXT.replace("  github", "  Git/Hub")).contains("Git/Hub"));
+        assert!(problem(format!("{TEXT}connections: {{ github: {{ plugin: github }} }}")).contains("needs github below `ci`"));
     }
 }

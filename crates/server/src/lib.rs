@@ -22,6 +22,7 @@ mod pace;
 mod pack;
 mod projects;
 mod public;
+mod pulls;
 mod runs;
 mod secret;
 mod send;

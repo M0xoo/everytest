@@ -456,6 +456,17 @@ Any job of that repository gets in, on every branch. GitHub gives pull requests 
 
 For a GitLab of your own, add its address as `issuer` to `service: gitlab`. For another service that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
 
+### Tell the pull request
+
+A plugin can tell a pull request how its runs go. Name it under `connections`, with the same name as the service under `ci`, or with that one as `ci`:
+
+```yaml
+connections:
+  github: { plugin: ./tell-github.mjs }
+```
+
+Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. EveryTest brings no such plugin yet. Yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
+
 ### Limits
 
 A run can take up to 256 MB. Deleting a project or a team removes its runs, with their events and pictures, from the server for good. [Backups](#backups) still have them.

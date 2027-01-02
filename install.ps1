@@ -132,7 +132,7 @@ function Install-EveryTest {
   Write-Host "Installed $version in $bin, with the plugins $($plugins -join ', ')"
   $about | ForEach-Object { Write-Host $_ }
   if ($studio) {
-    $entry = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'EveryTest Studio.lnk'))
+    $entry = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs', 'Create')) 'EveryTest Studio.lnk'))
     $entry.TargetPath = Join-Path $bin 'everytest-studio.exe'
     $entry.Save()
     Write-Host 'Installed EveryTest Studio, which is in the Start menu. In a project, everytest check --ui opens it.'

@@ -1,7 +1,7 @@
 // `everytest check --on everytest`: the tests of a project run on a machine that the server gives, and what comes of it is here and there.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ask as s3, dynamo } from './aws';
 import { type Server, type Somebody, ended, enter, expect, lambda, serve, started, test as base } from './team';
@@ -324,6 +324,19 @@ test('a run waits for its machine for as long as that takes', async ({ shape, cl
   const { exitCode, stdout, stderr } = await checked;
   expect(exitCode, stdout + stderr).toBe(0);
   expect(stderr).toContain(`Waiting for its machine: ${shape === 'aws' ? 'it is not on yet' : 'other runs have them'}`);
+});
+
+test('a machine that is on a moment later is used at once', async ({ shape, cloud, shop, person, request }) => {
+  test.skip(shape === 'aws', 'the stand-in of AWS has no clock');
+  const rosa = await enter(cloud, person, request, 'rosa');
+  shop.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
+  writeFileSync(join(cloud.folder, 'starts-slowly'), '');
+  const { exitCode, stdout, stderr } = await shop.check(await keyFor(rosa, 'shop'));
+  expect(exitCode, stdout + stderr).toBe(0);
+  const [, name] = log(cloud)[0].split(' ');
+  // Its home is made when something first runs on it, 0.2 s after its start at the soonest.
+  const since = (await theRun(rosa)).started;
+  expect(statSync(join(cloud.folder, `${name}.home`)).mtimeMs - since).toBeLessThan(1000);
 });
 
 test('a group of machines.yml with that name comes first', async ({ cloud, shop, person, request }) => {

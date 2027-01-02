@@ -1,7 +1,7 @@
 // Pretends to have machines. It writes down in `machines.log` what it was told, and has a file in `on/<owner>` for each that is on.
 // Each is a folder of this computer, which is the home of what runs on it.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -76,6 +76,7 @@ const actions = {
       appendFileSync(file('machines.log'), `start ${name} ${seconds / 60}\n`);
       if (options.slow) return { is_on: false };
     }
+    if (existsSync(file('starts-slowly')) && Date.now() - statSync(file('on', owner, name)).mtimeMs < 200) return { is_on: false };
     return { is_on: true };
   },
   stop({ owner, name }) {

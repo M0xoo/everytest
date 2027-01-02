@@ -6,14 +6,14 @@ permissions:
   contents: read
   actions: read
 env:
-  RUN: 53219646212
-  TRIED: 12dab421
+  RUN: 53249576663
+  TRIED: e59685da
 jobs:
   user:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        runner: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:

@@ -1,0 +1,50 @@
+name: The browser of the app before
+on: { push: { branches: [webview-busy-trial] } }
+permissions: { contents: read }
+concurrency: { group: webview-busy-trial, cancel-in-progress: true }
+env: { CARGO_INCREMENTAL: 0 }
+jobs:
+  builds:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { save-if: false }
+      - run: |
+          cargo build --release --locked -p everytest -p everytest-desktop
+          mkdir bin && cp target/release/everytest.exe target/release/everytest-desktop.exe bin
+      - working-directory: examples/desktop/linux/board
+        run: |
+          sed -i 's/ scroll-behavior: smooth;//' ui/index.html
+          cargo build --release --locked && cp target/release/board.exe ../../../../bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: builds, path: bin }
+  by-turns:
+    needs: builds
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { round: [1, 2, 3, 4, 5, 6] } }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: builds, path: bin }
+      - working-directory: examples/desktop/linux/board
+        run: |
+          set +e +o pipefail
+          mkdir -p target/release && cp ../../../../bin/board.exe target/release
+          for n in 1 2 3 4; do (while :; do :; done) & done
+          for turn in 1 2 3; do for build in main wait; do
+            rm -f "$TEMP/trial.txt" "$TEMP/trial-wait"; if [ $build = wait ]; then touch "$TEMP/trial-wait"; fi
+            ../../../../bin/everytest.exe check --no-session --retries=0 --workers=2 --reporter=list count.spec.ts > said.txt 2>&1
+            grep -qE '[0-9]+ (passed|failed)' said.txt || { tail -40 said.txt; exit 1; }
+            echo "$turn $build: $(tail -1 said.txt), busy $(grep -c 0x800700AA said.txt), starts $(grep -c ' start,' "$TEMP/trial.txt"), starts with the folder held $(grep -c 'start, folder held true' "$TEMP/trial.txt"), stops with some left $(grep -cE 'left [1-9]' "$TEMP/trial.txt")" | tee -a told.txt
+            grep -E 'left [1-9]|held true|gone after the kill [0-9]{2,}' "$TEMP/trial.txt" | head -60
+            if grep -q 0x800700AA said.txt; then echo '-- all of it'; cat "$TEMP/trial.txt"; grep -A12 '^ *What happened' said.txt | head -60; fi
+          done; done
+          kill $(jobs -p)
+          echo "== all"; cat told.txt

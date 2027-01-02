@@ -96,6 +96,7 @@ impl App {
                  over SSH",
             ));
         }
+        trial(&format!("start, folder held {}", held()));
         let app = Self {
             process: Arc::new(Process::start(&start)?),
             log: start.log.to_owned(),
@@ -120,6 +121,7 @@ impl App {
 
     /// Asks it to close as a user would. One that asks back has nobody to answer.
     pub async fn stop(&self) {
+        let began = Instant::now();
         let windows = windows_of(&self.process);
         if windows.iter().all(|window| window.is_enabled()) {
             windows.iter().filter(|window| window.can_be_used()).for_each(|window| window.close());
@@ -130,7 +132,21 @@ impl App {
             };
             let _ = timeout(ENDS_WITHIN, gone).await;
         }
+        let left = self.process.ids().len();
+        let asked = began.elapsed().as_millis();
         self.process.kill();
+        let killed = Instant::now();
+        let process = Arc::clone(&self.process);
+        let gone = std::thread::spawn(move || {
+            while process.ended().is_none() && killed.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            trial(&format!("gone after the kill {} ms, folder held {}", killed.elapsed().as_millis(), held()));
+        });
+        trial(&format!("stop asked {asked} ms, left {left}, folder held {}", held()));
+        if std::env::temp_dir().join("trial-wait").exists() {
+            let _ = spawn_blocking(move || gone.join()).await;
+        }
     }
 
     /// Why the app is not there any more, if it is not.
@@ -820,5 +836,19 @@ impl Driver for App {
     async fn picture(&self) -> Result<Vec<u8>> {
         let process = Arc::clone(&self.process);
         blocking(move || picture::encode(picture::take(front_of(&process)?)?)).await?
+    }
+}
+
+fn held() -> bool {
+    hidden::folder().is_ok_and(|folder| folder.join("EBWebView").join("lockfile").exists())
+}
+
+fn trial(line: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let folder = hidden::folder().unwrap_or_default();
+    let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(std::env::temp_dir().join("trial.txt")) {
+        let _ = file.write_all(format!("{now} {name} {line}\n").as_bytes());
     }
 }

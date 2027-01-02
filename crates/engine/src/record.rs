@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    ffi::OsString,
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Component, Path, PathBuf},
@@ -137,8 +138,8 @@ struct Writer {
     is_locked: bool,
     /// Whether nothing ran, and nothing went wrong.
     is_empty: bool,
-    /// The files that are kept as they are now.
-    sources: HashSet<PathBuf>,
+    /// The files that were seen. Those of the project are kept as they are now.
+    sources: HashSet<OsString>,
     /// The pictures of each test, and their size.
     pictures: HashMap<String, (Vec<PathBuf>, u64)>,
     /// How many pictures there were so far.
@@ -225,7 +226,7 @@ impl Writer {
                 self.is_empty = false;
                 if *carries_on {
                     for file in std::mem::take(&mut self.sources) {
-                        self.keep_source(&file);
+                        self.keep_source(Path::new(&file));
                     }
                 }
             }
@@ -256,8 +257,12 @@ impl Writer {
 
     /// Copies a file of the project as it is now. One that cannot be read is missing, and nothing else.
     fn keep_source(&mut self, file: &Path) {
-        let is_ours = file.components().all(|part| matches!(part, Component::Normal(name) if name != "node_modules"));
-        if !is_ours || !self.sources.insert(file.to_owned()) {
+        // Each step names its file, so this has to be quick.
+        if self.sources.contains(file.as_os_str()) {
+            return;
+        }
+        self.sources.insert(file.into());
+        if !file.components().all(|part| matches!(part, Component::Normal(name) if name != "node_modules")) {
             return;
         }
         let mut copy = self.folder.join(SOURCES).join(file).into_os_string();

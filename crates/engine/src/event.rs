@@ -276,6 +276,9 @@ pub fn clean(event: &mut Event, mask: &Mask) {
 
 fn local(file: &Path, root: &Path) -> PathBuf {
     let Ok(inside) = file.strip_prefix(root) else { return file.to_owned() };
+    if cfg!(unix) {
+        return inside.to_owned();
+    }
     let parts = inside.components().map(Component::as_os_str).map(|part| part.to_string_lossy());
     parts.collect::<Vec<_>>().join("/").into()
 }

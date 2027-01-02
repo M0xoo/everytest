@@ -593,6 +593,8 @@ struct Run<'s> {
     is_lost: bool,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
+    /// The path and hash of a result of which only a part came, as the connection broke.
+    arriving: Option<(String, String, Draft)>,
     show: &'s Show<'s>,
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
@@ -640,6 +642,7 @@ impl<'s> Run<'s> {
             is_lost: false,
             finished: None,
             heard: String::new(),
+            arriving: None,
             show,
             breaks: &[],
         })
@@ -1235,7 +1238,7 @@ impl<'s> Run<'s> {
                 _ => {}
             }
             if self.is_free(&result.path, left) {
-                wanted.insert(result.path.clone(), left);
+                wanted.insert(result.path.clone(), (left, result.hash.clone()));
             }
         }
         if !twice.is_empty() {
@@ -1246,9 +1249,15 @@ impl<'s> Run<'s> {
             );
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
-        let mut kept = if wanted.values().any(|left| *left == Left::Record) { self.expect_record().await } else { None };
-        self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
-        let mut arriving: Option<(String, Draft)> = None;
+        let mut kept = if wanted.values().any(|(left, _)| *left == Left::Record) { self.expect_record().await } else { None };
+        // What had come of a record went with its arrival.
+        let goes_on = |path: &str, hash: &str| wanted.get(path).is_some_and(|(left, now)| now == hash && *left != Left::Record);
+        self.arriving.take_if(|(path, hash, _)| !goes_on(path, hash));
+        let begun = self.arriving.as_ref().map(|(path, _, draft)| (path.clone(), draft.size()));
+        let (first, from) = begun.unzip();
+        let others = wanted.keys().filter(|path| Some(*path) != first.as_ref()).cloned();
+        let paths = first.iter().cloned().chain(others).collect();
+        self.link()?.send(&Order::Fetch { paths, from: from.unwrap_or_default() }, &[]).await?;
         let (mut came, mut size) = (Instant::now(), 0);
         while !wanted.is_empty() {
             let answer = timeout_at(came + ARRIVING, self.link()?.next()).await;
@@ -1261,12 +1270,12 @@ impl<'s> Run<'s> {
                 .into());
             };
             let (Answer::Content { path, bytes: length, is_more }, bytes) = answer? else { continue };
-            let Some(left) = wanted.get(&path).copied() else { continue };
+            let Some((left, hash)) = wanted.get(&path).cloned() else { continue };
             came = Instant::now();
             if !is_more || length == 0 {
                 wanted.remove(&path);
             }
-            let begun = arriving.take().filter(|(of, _)| *of == path).map(|(_, draft)| draft);
+            let begun = self.arriving.take().filter(|(of, ..)| *of == path).map(|(.., draft)| draft);
             if length == 0 {
                 continue;
             }
@@ -1300,7 +1309,7 @@ impl<'s> Run<'s> {
                 );
             }
             if is_more {
-                arriving = Some((path, draft));
+                self.arriving = Some((path, hash, draft));
                 continue;
             }
             let folders = &self.link()?.folders;

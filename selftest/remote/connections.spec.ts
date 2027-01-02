@@ -1,5 +1,7 @@
 // What happens to a run when the connection does not last, or is not made at all.
 import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { counted, counting, expect, pairs, test, upTo } from './office';
 
 const AFAR = ['check', '--on', 'office'];
@@ -50,6 +52,36 @@ test('notices a connection that says nothing any more', async ({ terminal, offic
   await expect(terminal.getByText('nothing came for 15 s')).toBeVisible();
   await expect(terminal).toHaveExitCode(0);
   expect(counted((await terminal.output()).replaceAll('\r', ''))).toEqual(upTo(LINES));
+});
+
+test('goes on with a large result where the connection broke', async ({ office }) => {
+  office.write({
+    'tests/sums.spec.ts': `import { test } from 'everytest';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+test('records', ({}, testInfo) => {
+  for (let piece = 0; piece < 200; piece++) appendFileSync(testInfo.outputPath('large.bin'), randomBytes(1 << 20));
+});
+`,
+  });
+  const results = join(office.project, 'test-results');
+  let begun = { size: 0, ino: 0 };
+  const arrived = () => {
+    const names = existsSync(results) ? readdirSync(results, { recursive: true }).map(String) : [];
+    const name = names.find(name => /large\.bin\..*everytest-draft$/.test(name));
+    begun = (name && statSync(join(results, name), { throwIfNoEntry: false })) || begun;
+    return begun.size;
+  };
+  const run = office.run(AFAR);
+  await expect.poll(arrived, { intervals: [5], timeout: 60_000 }).toBeGreaterThan(8 << 20);
+  await office.cut();
+  const { stdout, stderr, exitCode } = await run;
+  expect(exitCode, stdout + stderr).toBe(0);
+  expect(stdout + stderr).toContain('The run should go on there');
+  const large = 'find test-results -name "large.bin*" -exec cksum {} +';
+  expect(await office.here(large)).toBe(await office.there(large));
+  // The file that had begun to arrive is the one that is here now.
+  expect(await office.here('ls -i $(find test-results -name large.bin)')).toContain(`${begun.ino} `);
 });
 
 test('is picked up after the terminal was closed', async ({ terminal, office }) => {

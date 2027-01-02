@@ -32,6 +32,30 @@ function Check([string] $name, [string] $on) {
 
 Check 'a new machine' office
 1..5 | ForEach-Object { Check "again, $_" office }
+
+# The connection ends twice while a test prints, and the output has every line once all the same.
+"import { test } from 'everytest';`ntest('counts', async () => { for (let line = 1; line <= 100; line++) { console.log('line ' + line); await new Promise(resolve => setTimeout(resolve, 100)); } });" |
+  Out-File -Encoding ascii "$project\tests\a.spec.ts"
+$said = "$env:RUNNER_TEMP\said.txt"; $told = "$env:RUNNER_TEMP\told.txt"
+$check = Start-Process "$programs\everytest.exe" 'check --on office' -WorkingDirectory $project -NoNewWindow -PassThru -RedirectStandardOutput $said -RedirectStandardError $told
+$null = $check.Handle # without it there is no exit code later
+foreach ($line in 10, 40) {
+  $end = (Get-Date).AddSeconds(60)
+  while (-not (Select-String -Quiet "^\s*line $line\s*$" $said)) {
+    if ((Get-Date) -gt $end) { Get-Content $said, $told; throw "line $line never came" }
+    Start-Sleep -Milliseconds 100
+  }
+  Stop-Process -Name ssh -Force
+}
+$isOver = $check.WaitForExit(90000)
+'=== a lost connection'; Get-Content $said, $told
+if (-not $isOver) { $check.Kill(); throw 'a lost connection: the command does not come back' }
+$lines = @(Select-String '^\s*line (\d+)\s*$' $said | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join ' '
+if ($check.ExitCode -or $lines -ne ((1..100) -join ' ')) { throw "a lost connection: it has the lines $lines" }
+$lost = @(Select-String 'The run should go on there' $said, $told).Count
+if ($lost -ne 2) { throw "the connection was lost $lost times and not twice" }
+"import { test, expect } from 'everytest';`ntest('adds', () => { expect(1 + 1).toBe(2); });" | Out-File -Encoding ascii "$project\tests\a.spec.ts"
+
 # The session over there still runs from the folder that has to go.
 Stop-Process -Name everytest -Force; Start-Sleep 1
 Remove-Item -Recurse -Force "$HOME\.cache\everytest\builds"

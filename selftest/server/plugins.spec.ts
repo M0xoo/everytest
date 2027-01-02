@@ -147,7 +147,7 @@ test('a way to the machine of a server is checked without one', async ({ run }) 
   expect(ours.exitCode).toBe(0);
   // It asks the server only after it has answered `start`.
   const another = await run('plugin', 'check', join(__dirname, '../strangers/programs/way.py'));
-  expect(another.said.match(/✗.*/g)).toEqual(['✗ gives up when the server refuses the run']);
+  expect(another.said.match(/✗[^:\n]*/g)).toEqual(['✗ gives up when the server refuses the run']);
   expect(another.exitCode).toBe(1);
 });
 

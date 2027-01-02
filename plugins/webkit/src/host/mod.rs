@@ -62,6 +62,11 @@ pub enum Ask {
     ForgetHistory {
         page: Number,
     },
+    /// Shows nothing behind the page, or white again.
+    Background {
+        page: Number,
+        is_clear: bool,
+    },
     /// Puts a finger on the page and takes it off again.
     Touch {
         page: Number,
@@ -398,6 +403,8 @@ impl Host {
                         (library.g_object_unref)(before);
                     }
                     let context = self.context.get();
+                    // Anything else keeps the processes of pages that are closed for minutes.
+                    (library.webkit_web_context_set_cache_model)(context, 0);
                     let languages: Vec<_> = languages.iter().map(|language| c(language)).collect();
                     (library.webkit_web_context_set_preferred_languages)(context, listed(&languages).as_ptr());
                     let data = (library.webkit_web_context_get_website_data_manager)(context);
@@ -549,6 +556,10 @@ impl Host {
                             event.finger = std::ptr::without_provenance_mut(1);
                         });
                     }
+                }
+                Ask::Background { page, is_clear } => {
+                    let shade = if is_clear { 0.0 } else { 1.0 };
+                    (library.webkit_web_view_set_background_color)(self.view(page)?, [shade; 4].as_ptr());
                 }
                 Ask::Wheel { page, x, y, delta_x, delta_y, state } => {
                     let view = self.view(page)?;

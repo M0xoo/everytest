@@ -10,6 +10,7 @@ use serde_json::{json, value::RawValue};
 use tokio::time::Instant;
 
 use crate::{
+    host::Ask,
     page::Page,
     tab::{ROOT, World},
 };
@@ -86,13 +87,18 @@ impl Page {
             };
             self.inject_at::<(), _>(target, "mask", argument, deadline).await?;
         }
-        if picture.omit_background && picture.r#type != Format::Jpeg {
-            return Err(PluginError::unsupported("omitBackground"));
+        let is_clear = picture.omit_background && picture.r#type != Format::Jpeg;
+        if is_clear {
+            self.ask(Ask::Background { page: self.number, is_clear }).await?;
         }
         let asked = json!({
             "x": area.from.x, "y": area.from.y, "width": area.width, "height": area.height, "coordinateSystem": origin,
         });
-        let Taken { data_url } = self.tab.inspector()?.request("Page.snapshotRect", asked).await?;
+        let taken = self.tab.inspector()?.request("Page.snapshotRect", asked).await;
+        if is_clear {
+            self.ask(Ask::Background { page: self.number, is_clear: false }).await?;
+        }
+        let Taken { data_url } = taken?;
         let data = data_url.split_once(',').unwrap_or_default().1;
         let scale = if picture.css_scale { self.dots } else { 1 };
         let (kind, quality) = match picture.r#type {

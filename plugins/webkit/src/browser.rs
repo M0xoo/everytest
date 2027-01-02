@@ -42,28 +42,33 @@ type Waiting = Option<VecDeque<oneshot::Sender<Result<Option<Number>>>>>;
 pub const TELL: &str = "globalThis.__everytest_call = (text) => {
     document.dispatchEvent(new CustomEvent('__everytest_call', { detail: String(text) }));
 };";
+/// `document.open()` takes all listeners away, and every new root of a document may come of it.
+const HEAR: &str = "const heard = [];
+const hear = (on, ...how) => {
+    heard.push([on, how]);
+    on.addEventListener(...how);
+};
+new MutationObserver(() => heard.forEach(([on, how]) => on.addEventListener(...how))).observe(document, { childList: true });";
 /// What our own scripts tell of a document: where it goes without a new one, and what the page's own scripts say to the test.
-const LISTEN: &str = "{
-    const early = [];
-    const tell = (what) => {
-        if (!globalThis.__everytest_frame) return void early.push(what);
-        webkit.messageHandlers.everytest.postMessage(JSON.stringify({ frame: globalThis.__everytest_frame, ...what }));
-    };
-    globalThis.__everytest_met = () => early.splice(0).forEach(tell);
-    addEventListener('click', (event) => {
-        const [pressed] = event.composedPath();
-        if (pressed instanceof HTMLInputElement && pressed.type === 'file') globalThis.__everytest_asks = pressed;
-    }, true);
-    // A page that handles a touch itself gets no click.
-    for (const kind of ['touchstart', 'touchend']) addEventListener(kind, (event) => {
-        globalThis.__everytest_handled = event.defaultPrevented || kind === 'touchend' && globalThis.__everytest_handled;
-    });
-    document.addEventListener('__everytest_call', ({ detail }) => tell({ call: detail }));
-    const moved = () => tell({ url: location.href });
-    for (const event of ['popstate', 'hashchange']) addEventListener(event, moved);
-    // Comes before the address changes.
-    navigation.addEventListener('navigate', ({ destination }) => destination.sameDocument && queueMicrotask(moved));
-}";
+const LISTEN: &str = "const early = [];
+const tell = (what) => {
+    if (!globalThis.__everytest_frame) return void early.push(what);
+    webkit.messageHandlers.everytest.postMessage(JSON.stringify({ frame: globalThis.__everytest_frame, ...what }));
+};
+globalThis.__everytest_met = () => early.splice(0).forEach(tell);
+hear(window, 'click', (event) => {
+    const [pressed] = event.composedPath();
+    if (pressed instanceof HTMLInputElement && pressed.type === 'file') globalThis.__everytest_asks = pressed;
+}, true);
+// A page that handles a touch itself gets no click.
+for (const kind of ['touchstart', 'touchend']) hear(window, kind, (event) => {
+    globalThis.__everytest_handled = event.defaultPrevented || kind === 'touchend' && globalThis.__everytest_handled;
+});
+hear(document, '__everytest_call', ({ detail }) => tell({ call: detail }));
+const moved = () => tell({ url: location.href });
+for (const event of ['popstate', 'hashchange']) hear(window, event, moved);
+// Comes before the address changes.
+navigation.addEventListener('navigate', ({ destination }) => destination.sameDocument && queueMicrotask(moved));";
 
 /// WebKit has no word for having nothing to do.
 const IDLE: &str = "globalThis.requestIdleCallback ??= (ring) => requestAnimationFrame(() => setTimeout(ring));";
@@ -90,6 +95,8 @@ const DRAG: &str = "{
         carried.isWanted = tell(over, 'dragover', event);
     };
     const end = (event) => {
+        // The one move there was may have begun it.
+        if (!carried.over) move(event);
         if (carried.over) tell(carried.over, carried.isWanted ? 'drop' : 'dragleave', event);
         tell(carried.source, 'dragend', event);
         carried = null;
@@ -100,13 +107,13 @@ const DRAG: &str = "{
     const does = { mousemove: move, mouseup: end };
     for (const kind of ['mousemove', 'mouseup', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointermove', 'pointerup',
         'pointerover', 'pointerout', 'pointerenter', 'pointerleave']) {
-        addEventListener(kind, (event) => {
+        hear(window, kind, (event) => {
             if (!carried || !event.isTrusted) return;
             event.stopImmediatePropagation();
             does[kind]?.(event);
         }, true);
     }
-    addEventListener('dragstart', (event) => {
+    hear(window, 'dragstart', (event) => {
         if (!event.isTrusted) return;
         const start = (event) => {
             if (event.defaultPrevented) return;
@@ -122,7 +129,7 @@ const DRAG: &str = "{
 
 /// What every document runs in our world before its own scripts.
 pub fn early() -> String {
-    format!("{IDLE}\n{INJECTED}\n{LISTEN}\n{DRAG}")
+    format!("{IDLE}\n{INJECTED}\n{{\n{HEAR}\n{LISTEN}\n{DRAG}\n}}")
 }
 
 /// Who hears of what.
@@ -288,6 +295,13 @@ impl Browser {
 
     pub fn is_gone(&self) -> bool {
         self.waiting.lock().unwrap().is_none()
+    }
+
+    /// Leaves out all pages that there are, as their session is over.
+    pub async fn forget_paths(&self) -> Result<()> {
+        let mut joined = self.joined.lock().await;
+        joined.extend(paths(&self.place).await?.into_iter().map(|(number, _)| number));
+        Ok(())
     }
 
     /// The path of the page that the inspector has longest of those nobody joined. Pages are to be joined in the order they came.

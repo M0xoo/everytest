@@ -88,6 +88,7 @@ library! {
     fn gdk_keyval_from_name(Text) -> c_uint;
 
     fn webkit_web_context_new_ephemeral() -> Object;
+    fn webkit_web_context_set_cache_model(Object, c_int);
     fn webkit_web_context_set_preferred_languages(Object, *const Text);
     fn webkit_web_context_get_website_data_manager(Object) -> Object;
     fn webkit_website_data_manager_set_tls_errors_policy(Object, c_int);
@@ -105,6 +106,7 @@ library! {
 
     fn webkit_web_view_get_type() -> c_ulong;
     fn webkit_web_view_get_settings(Object) -> Object;
+    fn webkit_web_view_set_background_color(Object, *const c_double);
     fn webkit_settings_set_enable_developer_extras(Object, c_int);
     fn webkit_settings_set_enable_page_cache(Object, c_int);
     fn gtk_widget_get_allocated_width(Object) -> c_int;

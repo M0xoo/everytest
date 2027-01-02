@@ -21,7 +21,7 @@ use std::{
     process::ExitCode,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -67,6 +67,7 @@ struct Terms {
 async fn begin(browser: Arc<Browser>, around: &Surroundings, terms: Terms) -> Result<Idle> {
     let Terms { accepts_insecure, downloads } = terms.clone();
     browser.ask(&Ask::Begin { languages: around.language.iter().cloned().collect(), accepts_insecure, downloads }).await?;
+    browser.forget_paths().await?;
     let page = Page::open(&browser).await?;
     Ok(Idle { browser, page, terms })
 }
@@ -114,6 +115,8 @@ struct WebKit {
     screen: Arc<OnceCell<Screen>>,
     /// All that were started, to be stopped in the end.
     browsers: Arc<Mutex<Vec<Arc<Browser>>>>,
+    /// How many sessions there are at the same time.
+    at_once: AtomicUsize,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +161,7 @@ struct Session {
     accepts_insecure: bool,
     events: Events,
     pages: Arc<Pages>,
+    following: JoinHandle<()>,
 }
 
 #[derive(Default)]
@@ -216,11 +220,31 @@ impl WebKit {
         })
     }
 
+    /// Ends a program that shows pages in another way, once there are two for each session.
+    fn make_room(&self, around: &Surroundings) {
+        if self.browsers.lock().unwrap().len() < 2 * self.at_once.load(Ordering::Relaxed).max(1) {
+            return;
+        }
+        let mut idle = self.idle.lock().unwrap();
+        let mut others = idle.iter_mut().filter(|(other, spares)| *other != around && spares.running.len() > spares.promised);
+        let Some(spare) = others.find_map(|(_, spares)| spares.running.pop_front()) else { return };
+        let browsers = Arc::clone(&self.browsers);
+        tokio::spawn(async move {
+            if let Ok(Ok(Idle { browser, .. })) = spare.await {
+                browser.stop().await;
+                browsers.lock().unwrap().retain(|known| !Arc::ptr_eq(known, &browser));
+            }
+        });
+    }
+
     /// A program for a new session, one that is ready if there is any.
     async fn idle(&self, around: &Surroundings, take: fn(&mut Spares) -> Option<Coming>) -> Result<Idle> {
         loop {
             let ready = self.idle.lock().unwrap().get_mut(around).and_then(take);
             let is_new = ready.is_none();
+            if is_new {
+                self.make_room(around);
+            }
             let idle = ready.unwrap_or_else(|| self.start(around.clone())).await.map_err(PluginError::internal)?;
             match idle {
                 Ok(idle) if !idle.browser.is_gone() => return Ok(idle),
@@ -396,6 +420,7 @@ impl Plugin for WebKit {
             spares.promised += 1;
             return Ok(());
         }
+        self.at_once.store(forecast.at_once, Ordering::Relaxed);
         let mut idle = self.idle.lock().unwrap();
         let spares = idle.entry(around.clone()).or_default();
         while spares.running.len() + spares.starting.len() < forecast.sessions.min(forecast.at_once) {
@@ -426,8 +451,9 @@ impl Plugin for WebKit {
         page.ask(Ask::Focus { page: page.number, is_in: true }).await?;
         let pages = Arc::<Pages>::default();
         pages.add(page, &events);
-        tokio::spawn(Arc::clone(&pages).follow(Arc::clone(&browser), browser.watch(), events.clone(), holds_windows));
-        Ok(Session { around, browser, accepts_insecure, events, pages })
+        let following =
+            tokio::spawn(Arc::clone(&pages).follow(Arc::clone(&browser), browser.watch(), events.clone(), holds_windows));
+        Ok(Session { around, browser, accepts_insecure, events, pages, following })
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -442,6 +468,7 @@ impl Plugin for WebKit {
     async fn close(&self, session: &Session) -> Result<()> {
         let (browser, around) = (Arc::clone(&session.browser), session.around.clone());
         let terms = Terms { accepts_insecure: session.accepts_insecure, downloads: None };
+        session.following.abort();
         session.pages.open.lock().unwrap().clear();
         let next = tokio::spawn(async move { begin(browser, &around, terms).await });
         self.idle.lock().unwrap().entry(session.around.clone()).or_default().running.push_back(next);

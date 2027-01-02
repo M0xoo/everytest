@@ -137,6 +137,9 @@ pub struct Options {
     /// Whether the servers of the config run on the computer that asked, and are reached here as if they were here.
     #[serde(default)]
     pub has_servers_afar: bool,
+    /// Whether the computer is there for this run alone, so that tests get all of its processors.
+    #[serde(default)]
+    pub is_alone: bool,
     /// Whether the steps of `ground` are all there is to do.
     #[serde(default)]
     pub only_set_up: bool,
@@ -745,6 +748,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
     let Read { mut config, mut idle, first } = read_config(crew, options).await?;
+    if options.is_alone {
+        config.workers.get_or_insert_with(|| "100%".into());
+    }
     let is_cypress = || runtime::runs_cypress(&directory, options.config.as_deref(), &options.overrides);
     if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) && !is_cypress() {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));

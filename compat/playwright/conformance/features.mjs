@@ -1,5 +1,5 @@
 // Runs one spec per feature with Playwright and with the Rust engine, and prints every test that ends differently
-// or leaves other files behind.
+// or leaves other files or answers behind.
 // usage: node features.mjs <everytest binary>   (with @playwright/test installed here)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -25,13 +25,14 @@ async function outcomes(folder, [command, ...given], runtime = 'native') {
     for (const inner of suite.suites ?? []) visit(inner, [...titles, inner.title]);
     for (const spec of suite.specs ?? []) {
       for (const { projectName, results } of spec.tests) {
-        for (const { retry, status, attachments, errors } of results) {
+        for (const { retry, status, attachments, annotations = [], errors } of results) {
           const files = attachments.filter(({ name }) => name !== 'error-context');
           const left = files.map(
             ({ name, contentType, path }) => `${name} ${contentType} ${path ? basename(path) : ''}`,
           );
+          const answers = annotations.filter(({ type }) => type.startsWith('answers ')).map(({ type, description }) => `${type}: ${description}`);
           const name = [projectName, ...titles, spec.title, `run ${retry + 1}`].filter(Boolean).join(' › ');
-          found.set(name, { ending: [status, ...left.sort()].join(', '), error: errors[0]?.message ?? '' });
+          found.set(name, { ending: [status, ...left.sort(), ...answers].join(', '), error: errors[0]?.message ?? '' });
         }
       }
     }

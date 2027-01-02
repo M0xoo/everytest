@@ -364,7 +364,9 @@ fn is_as_asked(thrown: &Value, asked: &Value) -> Flow<bool> {
             };
             is_kind && own.as_ref() == Some(&asked.message)
         }
-        Value::Object(_) => matches!(asked.field("message"), Value::Text(asked) if own.as_deref() == Some(&*asked)),
+        Value::Object(_) | Value::List(_) => {
+            matches!(asked.field("message"), Value::Text(asked) if own.as_deref() == Some(&*asked))
+        }
         Value::Text(_) | Value::Regex(_) => matches(asked, &message),
         asked if asked.type_name() == "function" => is_made_by(thrown, asked)?,
         asked if let Some(fits) = asked.as_host::<Fits>() => fits.accepts(thrown),

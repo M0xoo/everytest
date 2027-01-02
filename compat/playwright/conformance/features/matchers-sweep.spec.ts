@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
-// What each matcher says of values that are easily taken for one another. The names of the files say it, which are compared
-// with those that Playwright leaves: a letter for each pair, `y` where the check passes.
+// What each matcher says of values that are easily taken for one another. `features.mjs` compares the answers with
+// those of Playwright: a letter for each pair, `y` where the check passes.
 const VALUES: unknown[] = [undefined, null, NaN, false, 0, -0, '', 'x', 1, {}, [], { k: undefined }];
 const PLACES: [string, (value: unknown) => unknown, () => unknown][] = [
   ['field', value => ({ k: value }), () => ({})],
@@ -102,24 +102,26 @@ const letter = (ask: () => void) => {
   }
 };
 const letters = (values: unknown[], ask: Ask) => values.map(a => values.map(b => letter(() => ask(a, b))).join('')).join(' ');
-const say = (place: string, answers: string) => test.info().attach(`${place}: ${answers}`, { body: '', contentType: 'text/plain' });
+const say = (place: string, answers: string) => test.info().annotations.push({ type: `answers ${place}`, description: answers });
 
 test.describe.configure({ mode: 'parallel' });
 
 for (const [name, ask] of [...ANYWHERE, ...NOT_IN_SETS]) {
-  test(`${name} of values in each place`, async () => {
-    await say('itself', letters(VALUES, ask));
+  test(`${name} of values in each place`, () => {
+    say('itself', letters(VALUES, ask));
     for (const [place, put, missing] of PLACES) {
       if (/set|map/.test(place) && NOT_IN_SETS.some(([other]) => other === name)) continue;
-      await say(place, letters([...VALUES.map(put), missing()], ask));
+      say(place, letters([...VALUES.map(put), missing()], ask));
     }
   });
 }
 
 for (const [name, ask] of PAIRS) {
-  test(`${name} of two values`, () => say('pairs', letters(MORE, ask)));
+  test(`${name} of two values`, () => {
+    say('pairs', letters(MORE, ask));
+  });
 }
 
-test('each value alone', async () => {
-  for (const [name, ask] of ALONE) await say(name, MORE.map(value => letter(() => ask(value))).join(''));
+test('each value alone', () => {
+  for (const [name, ask] of ALONE) say(name, MORE.map(value => letter(() => ask(value))).join(''));
 });

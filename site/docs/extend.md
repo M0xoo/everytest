@@ -23,6 +23,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | Which CI jobs a server knows without a key | `ci: { acme: { plugin: ./tools/our-ci.mjs } }` in `server.yml` | [Write a way in for CI](/docs/write-a-ci/) |
 | A page in Studio, or lines to a failure | `studio: [{ plugin: './tools/tickets.mjs' }]` | [Write a page for Studio](/docs/write-a-studio-page/) |
 | An agent that repairs tests | `everytest fix --agent ./tools/our-agent.mjs` | [Write an agent](/docs/write-an-agent/) |
+| Where people see a repair | `everytest fix … --propose ./tools/our-publisher.mjs` | [Write a publisher](/docs/write-a-publisher/) |
 | Machines a server starts for runs | `machines: { plugin: ./tools/our-machines.mjs }` in `server.yml` | [Write a plugin for machines](/docs/write-a-machines-plugin/) |
 
 Each one has an example to start from, and checks that tell you what is missing:
@@ -63,7 +64,7 @@ The browser behind `page` is a plugin too, called `chromium`. It has more action
 
 Only EveryTest decides which test runs when, and whether it passed. A report cannot change a result, and a plugin that a test uses cannot turn a failed test into a passed one: no message has a field for that.
 
-Some plugins are your witness, though. A [format that runs its own tests](/docs/write-a-format/) is the only one who saw them. If something to test answers that a row is there when it is not, a check that asks for the row passes. A connection to another machine carries all that comes back from there, the result as well. Use those you trust.
+Some plugins are your witness, though. A [format that runs its own tests](/docs/write-a-format/) is the only one who saw them. If something to test answers that a row is there when it is not, a check that asks for the row passes. An agent that looks at the screen for a [flow of Maestro](/docs/maestro/#let-your-agent-look-at-the-screen) is believed, too. A connection to another machine carries all that comes back from there, the result as well. Use those you trust.
 
 ## What is still built in
 

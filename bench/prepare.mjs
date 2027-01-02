@@ -1,7 +1,7 @@
 // Gets a suite ready for some tools, and runs it with one of them.
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -90,8 +90,12 @@ export async function prepare(called, choose) {
     for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop', '--all'], { env: { ...environment, XDG_CACHE_HOME: cache } });
   };
 
+  /** Keeps a process, with all that it starts from now on, to some processors. */
+  const keepTo = (processors, { pid }) => execFileSync('taskset', ['-acp', processors.join(','), String(pid)], { stdio: ['ignore', 'ignore', 'inherit'] });
+
   let number = 0;
   let holder;
+  let undo;
   const bench = {
     suite,
     copies,
@@ -129,6 +133,21 @@ export async function prepare(called, choose) {
       closeSync(written);
       return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, browsers: browsersOf() };
     },
+    /**
+     * Gives the app's server a core of its own and the tools the others. Where Linux puts the two else decides more about
+     * one test at a time than a tool does: the same build twice was up to 29 % apart, and 4 % like this.
+     */
+    standApart() {
+      if (process.platform !== 'linux' || !suite.isServerBusy) return;
+      const all = cpus().map((_, processor) => processor);
+      const core = readFileSync('/sys/devices/system/cpu/cpu0/topology/thread_siblings_list', 'utf8').trim().split(',')
+        .flatMap((part) => { const [from, to = from] = part.split('-').map(Number); return all.slice(from, to + 1); });
+      const others = all.filter((processor) => !core.includes(processor));
+      if (!others.length) return;
+      for (const server of servers) keepTo(core, server);
+      keepTo(others, process);
+      undo = () => keepTo(all, process);
+    },
     /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {
       const file = join(tool.at, tool.edit.file);
@@ -141,6 +160,7 @@ export async function prepare(called, choose) {
       return { repair: () => writeFileSync(file, marked), restore: () => writeFileSync(file, right) };
     },
     end() {
+      undo?.();
       stopSessions();
       for (const server of servers) server.kill();
       suite.end?.();

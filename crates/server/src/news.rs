@@ -14,7 +14,12 @@ use std::{
 };
 
 use everytest_engine::{Error, Result as Opening};
-use everytest_protocol::{PluginError, is_here, storage::Change};
+use everytest_protocol::{
+    PluginError,
+    chat::{WRITE, Write, Written},
+    is_here,
+    storage::Change,
+};
 use futures_util::future::{join, join_all};
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -213,10 +218,14 @@ impl Accounts {
         let page = format!("{}/runs/{}", self.address.as_str().trim_end_matches('/'), run.id);
         let mut changes = Vec::new();
         for happened in happened.iter().copied() {
-            let its: Vec<_> = hooks.iter().filter(|(_, hook)| hook.value.events.contains(&happened)).collect();
+            let before = details.previous.as_ref().map(|previous| previous.state);
+            let its: Vec<_> =
+                hooks.iter().filter(|(_, hook)| hook.value.wants(happened, run.branch.as_deref(), before)).collect();
             let is_told =
                 is_told(happened) && !(happened == Happened::Started && details.is_over) && self.connection(run).is_some();
-            if its.is_empty() && !is_told {
+            let is_result = matches!(happened, Happened::Passed | Happened::Failed);
+            let alerts = if is_result { self.alerts_for(account, run) } else { Vec::new() };
+            if its.is_empty() && !is_told && alerts.is_empty() {
                 continue;
             }
             let event = format!("e_{}", &random().map_err(PluginError::internal)?[..22]);
@@ -235,6 +244,9 @@ impl Accounts {
             changes.push(new(body_key(&run.id, &event), &body, Some(expires)));
             if is_told {
                 changes.extend(self.tell_pull(run, &event).await?);
+            }
+            for alert in alerts {
+                changes.extend(self.tell_alert(alert, account, run, &event, happened == Happened::Failed).await?);
             }
             // The newest come first when they are sorted.
             let delivery = format!("{:015}-{event}", 999_999_999_999_999_u64.saturating_sub(at));
@@ -357,6 +369,14 @@ impl Accounts {
         Ok(())
     }
 
+    /// A message as its address takes it.
+    async fn worded(&self, hook: &Hook, message: Box<RawValue>) -> Result<String, PluginError> {
+        let Some(chat) = &hook.chat else { return Ok(message.get().to_owned()) };
+        let plugin =
+            self.chats.get(chat).ok_or_else(|| PluginError::invalid(format!("server.yml has no chat {chat} any more")))?;
+        Ok(plugin.ask::<Written>(WRITE, &Write { message }).await?.body.to_string())
+    }
+
     /// Sends one message, unless somebody else does.
     async fn deliver(&self, name: String, found: Found<Due>) -> Result<(), PluginError> {
         let Due { account, project, hook: id, delivery } = found.value;
@@ -381,7 +401,10 @@ impl Accounts {
         if !self.store.write(vec![was_due, due(until, [&account, &project, &id], &delivery), change]).await? {
             return Ok(());
         }
-        let tried = self.news.call(&hook, &sent.event, body.get()).await;
+        let tried = match self.worded(&hook, body).await {
+            Ok(body) => self.news.call(&hook, &sent.event, &body).await,
+            Err(error) => Try { at: clock(), status: None, error: Some(error.to_string()) },
+        };
         while let Some(Found { value: mut sent, version }) = self.store.read::<Sent>(key.clone()).await? {
             let mut changes = Vec::new();
             if sent.due == Some(until) {

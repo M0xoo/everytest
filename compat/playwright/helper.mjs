@@ -1,5 +1,6 @@
 // Runs the parts of a project that EveryTest cannot translate, for tests that run outside of Node.
-// Data travels as a copy; everything else stays here, and the test holds a reference to it.
+// Both sides have the lists and objects that go from one to the other, and tell each other what they change in them.
+// Everything else stays here, and the test holds a reference to it.
 import { createConnection } from 'node:net';
 import { openSync, readSync, writeSync } from 'node:fs';
 import { createRequire, isBuiltin, registerHooks } from 'node:module';
@@ -7,9 +8,34 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
-import { runInThisContext } from 'node:vm';
+import { getHeapStatistics, setFlagsFromString } from 'node:v8';
+import { runInNewContext, runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
+
+// With its fixed limit of 64 MB outside the heap, V8 goes through all of a large heap again for every two pictures. A
+// Node before 24 does not know the setting and prints an error.
+const collect = Number(process.versions.node.split('.')[0]) >= 24 ? collector() : null;
+const MOST_OUTSIDE = 512 << 20;
+let leastOutside = 0;
+
+function collector() {
+  setFlagsFromString('--external-memory-accounted-in-global-limit');
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc');
+  setFlagsFromString('--no-expose-gc');
+  return collect;
+}
+
+/** The setting alone lets gigabytes of pictures pile up. */
+function collectPictures() {
+  if (!collect) return;
+  const outside = getHeapStatistics().external_memory;
+  leastOutside = Math.min(leastOutside, outside);
+  if (outside - leastOutside < MOST_OUTSIDE) return;
+  collect();
+  leastOutside = getHeapStatistics().external_memory;
+}
 
 const FROM = 'everytest-from:';
 
@@ -70,10 +96,11 @@ const buffers = new Map();
 function letGo([id, times]) {
   const left = told.get(id) - times;
   told.set(id, left);
-  if (left > 0 || shared.has(id)) return;
+  if (left > 0) return;
   things.delete(id);
   told.delete(id);
   buffers.delete(id);
+  shared.delete(id);
 }
 
 const reference = (thing) => ({
@@ -122,35 +149,59 @@ function hidesState(value) {
   return names.some((name) => Object.getOwnPropertyDescriptor(value, name).get);
 }
 
-/** `isExported` is for what a module exports: compiled ones have getters for everything. */
-function pack(value, isExported = false) {
-  const seen = new Map();
-  const visit = (item) => {
-    if (item === undefined || typeof item === 'symbol') return { $: 'undefined' };
-    if (typeof item === 'bigint') return { $: 'bigint', value: String(item) };
-    if (typeof item === 'number' && (!Number.isFinite(item) || Object.is(item, -0))) return { $: 'number', value: Object.is(item, -0) ? '-0' : String(item) };
-    if (typeof item === 'function') return reference(item);
-    if (typeof item !== 'object' || item === null) return item;
-    if (seen.has(item)) return { $: 'seen', id: seen.get(item) };
-    if (item instanceof Date) return { $: 'date', value: item.getTime() };
-    if (item instanceof RegExp) return { $: 'regexp', source: item.source, flags: item.flags };
-    if (Buffer.isBuffer(item)) {
-      const id = tell(item);
-      if (item.length > LARGE) return { $: 'bytes', id, length: item.length };
-      buffers.set(id, Buffer.from(item));
-      return { $: 'bytes', id, value: item.toString('base64') };
-    }
-    if (item instanceof URL) return { $: 'url', value: item.href };
-    const isList = Array.isArray(item);
-    if (!isList && isElement(item)) return visit(withoutMaker(item));
-    if (isThenable(item) || !(isList || isPlain(item)) || isMadeUp(item)) return reference(item);
-    if (!isExported && !isList && hidesState(item)) return reference(item);
-    const id = seen.size;
-    seen.set(item, id);
-    if (isList) return { $: 'array', id, items: item.map(visit) };
-    return { $: 'object', id, entries: Object.keys(item).map((name) => [name, visit(item[name])]) };
-  };
-  return visit(value);
+/** Whether a list or an object says by what it holds all that there is to know of it. */
+const isData = (item, origin) =>
+  !isThenable(item) && (Array.isArray(item) || (isPlain(item) && !isMadeUp(item) && (origin !== 'answer' || !hidesState(item))));
+
+/**
+ * `origin` is `answer`, or `module` and `library` for what those export: compiled ones have getters for everything.
+ * With `seen`, lists and objects are copied instead of shared.
+ */
+function pack(item, origin = 'answer', seen = null) {
+  if (item === undefined || typeof item === 'symbol') return { $: 'undefined' };
+  if (typeof item === 'bigint') return { $: 'bigint', value: String(item) };
+  if (typeof item === 'number' && (!Number.isFinite(item) || Object.is(item, -0))) return { $: 'number', value: Object.is(item, -0) ? '-0' : String(item) };
+  if (typeof item === 'function') return ofTheTest.has(item) ? { $: 'callback', id: ofTheTest.get(item) } : reference(item);
+  if (typeof item !== 'object' || item === null) return item;
+  if (!seen && shared.has(names.get(item))) return { $: 'shared', id: tell(item) };
+  if (item instanceof RegExp) return { $: 'regexp', source: item.source, flags: item.flags };
+  if (Buffer.isBuffer(item)) {
+    const id = tell(item);
+    if (item.length > LARGE) return { $: 'bytes', id, length: item.length };
+    buffers.set(id, Buffer.from(item));
+    return { $: 'bytes', id, value: item.toString('base64') };
+  }
+  if (item instanceof Date) return seen ? { $: 'date', value: item.getTime() } : share(item, 'date', origin);
+  if (item instanceof URL) return seen ? { $: 'url', value: item.href } : share(item, 'url', origin);
+  if (seen?.has(item)) return { $: 'seen', id: seen.get(item) };
+  const isList = Array.isArray(item);
+  // An element is made anew on the other side, and never changes.
+  if (!isList && isElement(item)) return copy(withoutMaker(item), seen ?? new Map());
+  if (!isData(item, origin)) return reference(item);
+  return seen ? copy(item, seen) : share(item, isList ? 'array' : 'object', origin);
+}
+
+function copy(item, seen = new Map()) {
+  const id = seen.size;
+  seen.set(item, id);
+  if (Array.isArray(item)) return { $: 'array', id, items: item.map((one) => pack(one, 'answer', seen)) };
+  return { $: 'object', id, entries: Object.keys(item).map((name) => [name, pack(item[name], 'answer', seen)]) };
+}
+
+/** A list that was only made to answer with. */
+const listOf = (items) => ({ $: 'array', items: items.map((item) => pack(item)) });
+
+/** The functions of the test, by their number there, and their numbers. */
+const functions = new Map();
+const ofTheTest = new WeakMap();
+
+function functionOf(packed) {
+  if (!functions.has(packed.id)) {
+    const { call } = { call(...given) { return callBack(packed, this, given); } };
+    functions.set(packed.id, call);
+    ofTheTest.set(call, packed.id);
+  }
+  return functions.get(packed.id);
 }
 
 function unpack(packed) {
@@ -165,7 +216,7 @@ function unpack(packed) {
       case 'error': return Object.assign(new Error(item.message), { name: item.name });
       case 'ref': return things.get(item.id);
       case 'shared': return shared.get(item.id).value;
-      case 'callback': return { call(...given) { return callBack(item, this, given); } }.call;
+      case 'callback': return functionOf(item);
       case 'bytes': {
         const buffer = Buffer.from(item.value, 'base64');
         names.set(buffer, item.id);
@@ -195,85 +246,170 @@ function unpack(packed) {
   return visit(packed);
 }
 
-/** Lists and objects that modules export: either side may change them, and the other has to notice. */
+/** Lists, objects and the like that both sides have, with what the other side knows of them. */
 const shared = new Map();
 
-function share(value) {
-  if (typeof value !== 'object' || value === null || isThenable(value)) return pack(value, true);
-  const packed = pack(value, true);
-  if (packed.$ !== 'array' && packed.$ !== 'object') return packed;
-  // What holds itself is a library rather than data, such as `posix` of node:path.
-  if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
-  const id = keep(value);
-  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed), parts: partsOf(value) });
-  return { $: 'shared', id, value: packed };
+/** Those of them that the other side has yet to hear of. */
+let fresh = [];
+
+function share(value, kind, origin) {
+  const id = tell(value);
+  const entry = { id, value, kind, origin, parts: null, fleeting: '' };
+  shared.set(id, entry);
+  fresh.push(entry);
+  return { $: 'shared', id };
 }
 
-/** Goes through a list or an object and all in it while `isFine`. Whether it came to the end, and nothing was there that can change by itself. */
-function everyPart(value, isFine, depth = 0) {
-  if (typeof value !== 'object' || value === null) return isFine(value);
-  if (depth > 100 || types.isProxy(value)) return false;
-  if (Array.isArray(value)) {
-    if (!isFine(value) || !isFine(value.length)) return false;
-    for (let at = 0; at < value.length; at++) if (!everyPart(value[at], isFine, depth + 1)) return false;
+/** What a module exports. What holds something twice is a library rather than data, such as `posix` of node:path. */
+function exported(value, origin) {
+  const seen = new Set();
+  const holdsTwice = (item) => {
+    if (typeof item !== 'object' || item === null || Buffer.isBuffer(item)) return false;
+    if (!Array.isArray(item) && (isElement(item) || !isData(item, origin))) return false;
+    if (seen.has(item)) return true;
+    seen.add(item);
+    return Object.keys(item).some((name) => holdsTwice(item[name]));
+  };
+  return holdsTwice(value) ? reference(value) : pack(value, origin);
+}
+
+/** All that it consists of: items, or each name and what it has by it. */
+function partsOf({ value, kind }) {
+  switch (kind) {
+    case 'array': return Array.from(value);
+    case 'set': return [...value];
+    case 'map': return [...value].flat();
+    case 'date': return [value.getTime()];
+    case 'url': return [value.href];
+    default: return Object.keys(value).flatMap((name) => [name, value[name]]);
+  }
+}
+
+/** Whether it still consists of the same. This runs for each of them with every message. */
+function isAsKnown(entry) {
+  const { value, kind, parts } = entry;
+  if (kind === 'array') {
+    if (value.length !== parts.length) return false;
+    for (let at = 0; at < parts.length; at++) if (!Object.is(value[at], parts[at])) return false;
     return true;
   }
-  if (value instanceof Date || value instanceof RegExp || value instanceof URL || ArrayBuffer.isView(value)) return false;
-  if (!isPlain(value)) return isFine(value) && isFine(isThenable(value)) && isFine(describe(value));
-  if (isElement(value) || isThenable(value)) return false;
-  const names = Object.keys(value);
-  return isFine(value) && isFine(names.length) && names.every((name) => isFine(name) && everyPart(value[name], isFine, depth + 1));
-}
-
-/** All that a list or an object consists of, if that says everything about it. */
-function partsOf(value) {
-  const parts = [];
-  return everyPart(value, (part) => parts.push(part) < 100_000) ? parts : null;
-}
-
-/** Whether it still consists of the same. To pack it takes many times as long. */
-function isAsKnown({ value, parts }) {
-  let at = 0;
-  return parts !== null && everyPart(value, (part) => at < parts.length && Object.is(parts[at++], part)) && at === parts.length;
-}
-
-function changes() {
-  const changed = [];
-  for (const [id, entry] of shared) {
-    if (isAsKnown(entry)) continue;
-    entry.parts = partsOf(entry.value);
-    const packed = pack(entry.value, true);
-    const now = JSON.stringify(packed);
-    if (now === entry.last) continue;
-    entry.last = now;
-    changed.push([id, packed]);
+  if (kind === 'object') {
+    const names = Object.keys(value);
+    if (names.length * 2 !== parts.length) return false;
+    for (let at = 0; at < names.length; at++) {
+      if (names[at] !== parts[at * 2] || !Object.is(value[names[at]], parts[at * 2 + 1])) return false;
+    }
+    return true;
   }
+  const now = partsOf(entry);
+  return now.length === parts.length && now.every((part, at) => Object.is(part, parts[at]));
+}
+
+/** What the other side has to know of it now, or nothing if that is what it knows. */
+function contentOf(entry) {
+  const { value, kind, origin, parts: before } = entry;
+  const parts = partsOf(entry);
+  entry.parts = parts;
+  if (kind === 'date' || kind === 'url') return { $: kind, value: pack(parts[0]) };
+  if (kind === 'map' || kind === 'set') return { $: kind, items: parts.map((part) => pack(part)) };
+  const names = kind === 'array' ? [...parts.keys()] : Object.keys(value);
+  const now = kind === 'array' ? parts : names.map((_, at) => parts[at * 2 + 1]);
+  // A getter may make a new object whenever it is asked, which is no change as long as it holds the same.
+  const fleeting = new Map();
+  now.forEach((part, at) => {
+    if (typeof part === 'object' && part !== null && !Object.is(value[names[at]], part)) fleeting.set(at, pack(part, origin, new Map()));
+  });
+  const text = fleeting.size ? JSON.stringify([...fleeting]) : '';
+  const isSame = text === entry.fleeting;
+  entry.fleeting = text;
+  const packed = (part, at) => fleeting.get(at) ?? pack(part, origin);
+  if (kind === 'array') {
+    const isKnown = before?.length === parts.length && now.every((part, at) => Object.is(part, before[at]) || (isSame && fleeting.has(at)));
+    return isKnown ? null : { $: kind, items: now.map(packed) };
+  }
+  if (!before) return { $: kind, entries: names.map((name, at) => [name, packed(now[at], at)]) };
+  const known = new Map();
+  for (let at = 0; at < before.length; at += 2) known.set(before[at], before[at + 1]);
+  const entries = [];
+  names.forEach((name, at) => {
+    const isKnown = known.has(name) && (Object.is(known.get(name), now[at]) || (isSame && fleeting.has(at)));
+    if (!isKnown) entries.push([name, packed(now[at], at)]);
+  });
+  const isInOrder = names.length === known.size && names.every((name, at) => name === before[at * 2]);
+  return entries.length === 0 && isInOrder ? null : { $: kind, names, entries };
+}
+
+/** What the other side does not know yet of all that both have. */
+function news() {
+  const contents = [];
+  for (const entry of shared.values()) {
+    if (!entry.parts || isAsKnown(entry)) continue;
+    const content = contentOf(entry);
+    if (content) contents.push([entry.id, content]);
+  }
+  for (const entry of fresh) contents.push([entry.id, contentOf(entry), entry.origin === 'library']); // may find more of them
+  fresh = [];
+  const written = [];
   for (const [id, last] of buffers) {
     const buffer = things.get(id);
     if (buffer.equals(last)) continue;
     if (buffer.length > LARGE) {
       buffers.delete(id);
-      changed.push([id, null]);
+      written.push([id, null]);
       continue;
     }
     buffer.copy(last);
-    changed.push([id, buffer.toString('base64')]);
+    written.push([id, buffer.toString('base64')]);
   }
-  return changed;
+  return { shared: contents.length ? contents : undefined, buffers: written.length ? written : undefined, env: environmentChanges() };
 }
 
-function applyChanges(changed) {
-  for (const [id, packed] of changed) {
-    const entry = shared.get(id);
-    const fresh = unpack(packed);
-    if (Array.isArray(entry.value)) entry.value.splice(0, entry.value.length, ...fresh);
-    else {
-      for (const name of Object.keys(entry.value)) if (!(name in fresh)) delete entry.value[name];
-      Object.assign(entry.value, fresh);
-    }
-    entry.last = JSON.stringify(pack(entry.value, true));
-    entry.parts = partsOf(entry.value);
+const EMPTY = { array: () => [], object: () => ({}), map: () => new Map(), set: () => new Set(), date: () => new Date(0), url: () => new URL('http://localhost') };
+
+/** Takes over what the other side says of what both have. */
+function learn(contents) {
+  // They may hold each other.
+  for (const [id, { $: kind }] of contents) {
+    if (shared.has(id)) continue;
+    const value = EMPTY[kind]();
+    names.set(value, id);
+    things.set(id, value);
+    told.set(id, 0);
+    shared.set(id, { id, value, kind, origin: 'answer', parts: null, fleeting: '' });
   }
+  for (const [id, content] of contents) {
+    const entry = shared.get(id);
+    write(entry.value, content);
+    entry.parts = partsOf(entry);
+  }
+}
+
+function write(value, { $: kind, value: whole, items, names: wanted, entries }) {
+  if (kind === 'date') return value.setTime(unpack(whole));
+  if (kind === 'url') return (value.href = whole);
+  if (kind === 'object') {
+    if (wanted) {
+      const kept = new Set(wanted);
+      for (const name of Object.keys(value)) if (!kept.has(name)) delete value[name];
+    }
+    for (const [name, one] of entries) value[name] = unpack(one);
+    if (!wanted || Object.keys(value).every((name, at) => name === wanted[at])) return;
+    for (const name of wanted) {
+      const property = Object.getOwnPropertyDescriptor(value, name);
+      delete value[name];
+      Object.defineProperty(value, name, property);
+    }
+    return;
+  }
+  const fresh = items.map(unpack);
+  if (kind === 'array') {
+    value.length = 0;
+    for (const item of fresh) value.push(item);
+    return;
+  }
+  value.clear();
+  if (kind === 'set') for (const item of fresh) value.add(item);
+  else for (let at = 0; at < fresh.length; at += 2) value.set(fresh[at], fresh[at + 1]);
 }
 
 let environment = { ...process.env };
@@ -304,13 +440,14 @@ async function load({ from, specifier, names: wanted }) {
   // What a module that is no ES module exports is all in its default export, too.
   const isWanted = (name) => !wanted || wanted.includes(name);
   const names = Object.keys(module).filter((name) => name !== 'module.exports' && isWanted(name));
-  const entries = names.map((name) => [name, share(module[name])]);
+  const origin = isBuiltin(specifier) ? 'library' : 'module';
+  const entries = names.map((name) => [name, exported(module[name], origin)]);
   // and `require` answers just that
   const isCommon = 'module.exports' in module || isBuiltin(specifier);
   const whole = Object(module['module.exports'] ?? module.default);
   // Node cannot see every name before the module runs.
-  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, share(whole[name])]);
-  if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
+  if (isCommon) for (const name of wanted ?? []) if (!(name in module) && name in whole) entries.push([name, exported(whole[name], origin)]);
+  if (isCommon && isWanted('module.exports')) entries.push(['module.exports', exported(module['module.exports'] ?? module.default, origin)]);
   return { ok: { $: 'object', id: 0, entries } };
 }
 
@@ -319,6 +456,8 @@ let making;
 
 const operations = {
   load,
+  // All that changed here comes with the answer.
+  sync: () => ({ ok: null }),
   global: ({ name }) => ({ ok: reference(globalThis[name]) }),
   get: ({ id, name }) => ({ ok: pack(things.get(id)[name]) }),
   content({ id }) {
@@ -330,14 +469,14 @@ const operations = {
     const thing = things.get(id);
     const items = thing.subarray(from, from + count);
     const isOfBytes = items instanceof Uint8Array || items instanceof Uint8ClampedArray;
-    return { ok: pack([thing.length, ...(isOfBytes ? [Buffer.from(items.buffer, items.byteOffset, items.length).toString('base64')] : items)]) };
+    return { ok: listOf([thing.length, ...(isOfBytes ? [Buffer.from(items.buffer, items.byteOffset, items.length).toString('base64')] : items)]) };
   },
   // A function that only looks at what it is given. Where it fails, the other side finds out by itself.
   count({ code, args }) {
     try {
       if (!counting.has(code)) counting.set(code, runInThisContext(`'use strict'; (${code}\n)`));
       const result = counting.get(code)(...args.map(unpack));
-      return { ok: Object(result) === result ? null : pack([result]) };
+      return { ok: Object(result) === result ? null : listOf([result]) };
     } catch {
       return { ok: null };
     }
@@ -350,7 +489,7 @@ const operations = {
   list({ id }) {
     const thing = things.get(id);
     const steps = thing[Symbol.asyncIterator]?.();
-    return { ok: steps ? reference(steps) : pack([...thing]) };
+    return { ok: steps ? reference(steps) : listOf([...thing]) };
   },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
@@ -361,10 +500,10 @@ const operations = {
     if (!(form instanceof FormData)) return { refused: 'sending of something that lives in Node' };
     if (name === 'form') {
       const fields = new URLSearchParams([...form].map(([key, value]) => [key, String(value)]));
-      return { ok: pack({ type: 'application/x-www-form-urlencoded', body: Buffer.from(String(fields)) }) };
+      return { ok: copy({ type: 'application/x-www-form-urlencoded', body: Buffer.from(String(fields)) }) };
     }
     const encoded = new Response(form);
-    return { ok: pack({ type: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()) }) };
+    return { ok: copy({ type: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()) }) };
   },
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   // A class of the test that extends one from here. Its constructor is there, so only the test makes objects of it.
@@ -416,12 +555,6 @@ const operations = {
   },
 };
 
-/** What a function of the test is called on, unless the other side would get a copy, where changes are lost. */
-function packThis(self) {
-  const packed = pack(self);
-  return packed.$ === 'array' || packed.$ === 'object' ? undefined : packed;
-}
-
 const pendingCallbacks = new Map();
 let nextCallback = 1;
 /** How many functions of the test are being waited for right here. */
@@ -436,7 +569,7 @@ function callBack({ id, is_async, has_this }, self, given) {
   const pending = {};
   const answer = new Promise((resolve, reject) => Object.assign(pending, { resolve, reject }));
   pendingCallbacks.set(call, pending);
-  send({ callback: { call, id, this: has_this ? packThis(self) : undefined, args: given.map((item) => pack(item)) }, shared: changes(), env: environmentChanges() });
+  send({ callback: { call, id, is_async, this: has_this ? pack(self) : undefined, args: given.map((item) => pack(item)) }, ...news() });
   if (is_async) return answer;
   awaited += 1;
   waitHereFor(pending);
@@ -527,8 +660,13 @@ function answered({ call, ok, error, is_later }) {
 }
 
 function receive(message) {
-  applyChanges(message.shared ?? []);
+  try {
+    learn(message.shared ?? []);
+  } catch (error) {
+    send({ fault: failure(error) }); // such as one that is frozen here
+  }
   applyEnvironment(message.env ?? []);
+  message.dropped?.forEach(letGo);
   if (message.drop) return message.drop.forEach(letGo);
   if (message.answer) return answered(message.answer);
   if (message.go_on) {
@@ -536,8 +674,9 @@ function receive(message) {
     return;
   }
   const reply = (outcome) => {
-    send({ reply: message.call, stands_still: awaited === 0, ...outcome, shared: changes(), env: environmentChanges() });
+    send({ reply: message.call, stands_still: awaited === 0, ...outcome, ...news() });
     standStill();
+    collectPictures();
   };
   const fail = (error) => reply({ error: failure(error) });
   try {

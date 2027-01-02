@@ -26,6 +26,31 @@ curl https://tests.acme.com/v1/accounts/acme/projects/shop/webhooks \
 | `run.recovered` | It passed, and the run before it on the same branch failed. Comes besides `run.passed` |
 | `test.flaky` | Tests failed and passed when they were tried again. `flaky` names the first 20 |
 
+## Tell a channel
+
+Make an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) in Slack. It can write to one channel and read nothing. Whoever runs the server adds this to `server.yml`:
+
+```yaml
+chats:
+  slack: { plugin: slack }
+```
+
+Then make a webhook with the address that Slack gave you:
+
+```sh
+curl https://tests.acme.com/v1/accounts/acme/projects/shop/webhooks \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{ "url": "https://hooks.slack.com/services/…", "chat": "slack" }'
+```
+
+The channel hears when `main` fails and when it passes again, and nothing in between. Name another branch as `branch`, or other `events`. Every webhook can have a `branch`.
+
+Channels of Microsoft Teams and Discord work the same way, with the plugins `teams` and `discord`. In Teams, make the address with the workflow that posts to a channel when a webhook request is received. In Discord it is an [incoming webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) of the channel.
+
+> Made after the documentation of Slack, Microsoft and Discord, and tested with stand-ins only. Nobody has tried yet whether a real channel takes these messages, and how it shows them.
+
+For another chat, write a plugin with `chat` among its `kinds`. It gets the action `write` with the `message` below, and answers as `body` what the address of the channel takes.
+
 ## What arrives
 
 A `POST` with JSON:

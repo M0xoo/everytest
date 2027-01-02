@@ -1,9 +1,12 @@
 import { test, expect } from 'everytest';
 
+// On a Mac, what opens is a menu.
+const choice = process.platform === 'darwin' ? 'menuitem' : 'option';
+
 test('fills a page in a web view', async ({ desktop }) => {
   await desktop.getByRole('textbox', { name: 'Name' }).fill('Ada');
   await desktop.getByRole('combobox', { name: 'Team' }).click();
-  await desktop.getByRole('option', { name: 'Research' }).click();
+  await desktop.getByRole(choice, { name: 'Research' }).click();
   await desktop.getByRole('slider', { name: 'Size' }).fill('7');
   await desktop.getByRole('checkbox', { name: 'News' }).click();
   await expect(desktop.getByRole('checkbox', { name: 'News' })).toBeChecked();
@@ -14,6 +17,7 @@ test('fills a page in a web view', async ({ desktop }) => {
 test('scrolls a list of the page', async ({ desktop }) => {
   await desktop.getByText('Topic 30', { exact: true }).click();
   await expect(desktop.getByText('Reading topic 30')).toBeVisible();
+  await expect(desktop.getByRole('list', { name: 'Topics' }).getByRole('listitem').filter({ hasText: 'Topic 30' })).toBeVisible();
 });
 
 test('clicks a field that does something then', async ({ desktop }) => {

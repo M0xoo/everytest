@@ -7,6 +7,7 @@ mod door;
 mod fixture;
 mod format;
 mod machines;
+mod publisher;
 mod report;
 mod sandbox;
 mod secrets;
@@ -54,7 +55,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 15] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -66,6 +67,7 @@ const KINDS: [&str; 14] = [
     ci::KIND,
     studio::KIND,
     agent::KIND,
+    publisher::KIND,
     MACHINES,
     SANDBOX,
     browser::KIND,
@@ -85,6 +87,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         ci::KIND => include_str!("ci.mjs"),
         studio::KIND => include_str!("studio.mjs"),
         agent::KIND => include_str!("agent.mjs"),
+        publisher::KIND => include_str!("publisher.mjs"),
         MACHINES => include_str!("machines.mjs"),
         SANDBOX => include_str!("sandbox.mjs"),
         browser::KIND => include_str!("browser.mjs"),
@@ -176,6 +179,14 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         println!("    studio: [{{ plugin: '{shown}', file: 'tickets.json' }}],");
         return Ok(());
     }
+    if kind == publisher::KIND {
+        println!(
+            "  {shown} shows people a repair: it writes each to a file in a folder. Change `propose` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} to=repairs\n\n  Then have it propose one:\n");
+        println!("    everytest fix --agent command --option run='your-agent' --propose {shown} --propose-option to=repairs");
+        return Ok(());
+    }
     if kind == agent::KIND {
         println!(
             "  {shown} is an agent: a command that reads its task from stdin. Change `work` in it, and see whether it still works:\n"
@@ -228,7 +239,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
 }
 
 /// The kinds that have checks, in their order, each with the first action of those a server asks for.
-const CHECKED: [(&str, &str); 12] = [
+const CHECKED: [(&str, &str); 13] = [
     (report::KIND, ""),
     (format::KIND, ""),
     (secrets::KIND, ""),
@@ -238,6 +249,7 @@ const CHECKED: [(&str, &str); 12] = [
     (ci::KIND, ""),
     (studio::KIND, ""),
     (agent::KIND, ""),
+    (publisher::KIND, publisher::PROPOSE),
     (MACHINES, OFFER),
     (browser::KIND, ""),
     (KIND, ""),
@@ -378,6 +390,7 @@ async fn examine_as(kind: &str, program: &Path, name: &str, target: &Target, fil
         ci::KIND => ci::examine(program, name, target).await,
         studio::KIND => studio::examine(program, name, target, files).await,
         agent::KIND => agent::examine(program, name, target).await,
+        publisher::KIND => publisher::examine(program, name, target).await,
         MACHINES => machines::examine(program, name, target).await,
         browser::KIND => browser::examine(program, name, &target.options).await,
         _ => {

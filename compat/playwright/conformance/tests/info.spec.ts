@@ -21,6 +21,7 @@ test('has an id', ({}, info) => {
 test('knows its place', ({}, info) => {
   expect(path.basename(info.config.rootDir)).toBe('tests');
   expect(info.config.projects.map((project) => project.name)).toContain(info.project.name);
+  expect(info.config.projects.includes(info.project)).toBe(true);
   expect(path.basename(info.project.testDir)).toBe('tests');
   expect(info.outputDir.startsWith(info.project.outputDir)).toBe(true);
   expect(path.basename(info.project.snapshotDir)).toBe('tests');

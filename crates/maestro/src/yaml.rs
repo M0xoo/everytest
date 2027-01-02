@@ -87,7 +87,7 @@ pub fn read(source: &str) -> Result<Vec<Node>, SyntaxError> {
     let mut anchors = HashMap::new();
     let mut documents = Vec::new();
     while let Some(event) = events.next() {
-        if let Event::DocumentStart(..) = event.map_err(|error| broken(&error))?.0 {
+        if let Event::DocumentStart { .. } = event.map_err(|error| broken(&error))?.0 {
             documents.push(node(&mut events, &mut anchors)?);
         }
     }
@@ -100,7 +100,7 @@ fn next<'i, T: BorrowedInput<'i>>(events: &mut Events<'i, T>) -> Result<(Event<'
     loop {
         let event = events.next().transpose().map_err(|error| broken(&error))?;
         match event {
-            Some((Event::Comment(..), _)) => {}
+            Some((Event::Comment { .. }, _)) => {}
             Some(event) => return Ok(event),
             None => {
                 return Err(SyntaxError { at: Position { line: 1, column: 1 }, message: "the file ends too early".to_owned() });
@@ -121,22 +121,24 @@ fn begun<'i, T: BorrowedInput<'i>>(
 ) -> Result<Node, SyntaxError> {
     let at = position(&span.start);
     let (kind, anchor) = match event {
-        Event::Scalar(text, style, anchor, _) => (Kind::Scalar(text.into_owned(), style == ScalarStyle::Plain), anchor),
-        Event::SequenceStart(_, anchor, _) => {
+        Event::Scalar { value, style, anchor_id, .. } => {
+            (Kind::Scalar(value.into_owned(), matches!(style, ScalarStyle::Plain { .. })), anchor_id)
+        }
+        Event::SequenceStart { anchor_id, .. } => {
             let mut items = Vec::new();
             loop {
                 match next(events)? {
-                    (Event::SequenceEnd, _) => break,
+                    (Event::SequenceEnd { .. }, _) => break,
                     event => items.push(begun(event, events, anchors)?),
                 }
             }
-            (Kind::List(items), anchor)
+            (Kind::List(items), anchor_id)
         }
-        Event::MappingStart(_, anchor, _) => {
+        Event::MappingStart { anchor_id, .. } => {
             let mut entries: Vec<(Node, Node)> = Vec::new();
             loop {
                 let key = match next(events)? {
-                    (Event::MappingEnd, _) => break,
+                    (Event::MappingEnd { .. }, _) => break,
                     event => begun(event, events, anchors)?,
                 };
                 let value = node(events, anchors)?;
@@ -146,9 +148,9 @@ fn begun<'i, T: BorrowedInput<'i>>(
                     entries.push((key, value));
                 }
             }
-            (Kind::Map(entries), anchor)
+            (Kind::Map(entries), anchor_id)
         }
-        Event::Alias(anchor) => match anchors.get(&anchor) {
+        Event::Alias { anchor_id, .. } => match anchors.get(&anchor_id) {
             Some(known) => return Ok(Node { at, kind: known.kind.clone() }),
             None => return Err(SyntaxError { at, message: "this refers to nothing".to_owned() }),
         },

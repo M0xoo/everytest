@@ -40,7 +40,6 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_BoundingRectanglePropertyId,
     UIA_ClassNamePropertyId,
     UIA_ControlTypePropertyId,
-    UIA_HasKeyboardFocusPropertyId,
     UIA_HelpTextPropertyId,
     UIA_IsEnabledPropertyId,
     UIA_IsOffscreenPropertyId,
@@ -55,11 +54,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ScrollHorizontallyScrollablePropertyId,
     UIA_ScrollVerticallyScrollablePropertyId,
     UIA_WindowIsModalPropertyId,
-    UIA_IsRangeValuePatternAvailablePropertyId,
-    UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsTextPatternAvailablePropertyId,
-    UIA_IsTogglePatternAvailablePropertyId,
-    UIA_IsValuePatternAvailablePropertyId,
 ];
 
 /// An element as it was when its window was looked at.
@@ -75,6 +70,8 @@ struct Automation {
     client: IUIAutomation,
     /// Asks for all there is to know of a window at once.
     everything: IUIAutomationCacheRequest,
+    /// The same without what has the focus.
+    all_but_focus: IUIAutomationCacheRequest,
 }
 
 // SAFETY: as above.
@@ -88,13 +85,15 @@ static AUTOMATION: LazyLock<windows::core::Result<Automation>> = LazyLock::new(|
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         // Whatever an element does would bring its window to the front first.
         client.cast::<IUIAutomation2>()?.SetAutoSetFocus(false)?;
-        let everything = client.CreateCacheRequest()?;
-        everything.SetTreeScope(TreeScope_Subtree)?;
-        everything.SetTreeFilter(&client.ControlViewCondition()?)?;
+        let all_but_focus = client.CreateCacheRequest()?;
+        all_but_focus.SetTreeScope(TreeScope_Subtree)?;
+        all_but_focus.SetTreeFilter(&client.ControlViewCondition()?)?;
         for property in PROPERTIES {
-            everything.AddProperty(*property)?;
+            all_but_focus.AddProperty(*property)?;
         }
-        Ok(Automation { client, everything })
+        let everything = all_but_focus.Clone()?;
+        everything.AddProperty(UIA_HasKeyboardFocusPropertyId)?;
+        Ok(Automation { client, everything, all_but_focus })
     }
 });
 
@@ -182,12 +181,13 @@ impl Drop for Turn {
 
 impl Node {
     /// A window with all that is in it.
-    pub fn of(window: Window) -> Result<Option<Self>> {
-        let Automation { client, everything } = automation()?;
+    pub fn of(window: Window, with_focus: bool) -> Result<Option<Self>> {
+        let Automation { client, everything, all_but_focus } = automation()?;
+        let asked = if with_focus { everything } else { all_but_focus };
         // A busy app would keep the others waiting.
         let _turn = window.answers().then(Turn::wait).flatten();
         // A window can go away at any time.
-        Ok(element!(client.ElementFromHandleBuildCache(window.handle(), everything)).ok().map(Self))
+        Ok(element!(client.ElementFromHandleBuildCache(window.handle(), asked)).ok().map(Self))
     }
 
     pub fn is(&self, other: &Self) -> bool {
@@ -213,38 +213,42 @@ impl Node {
         T::try_from(&element!(self.0.GetCachedPropertyValue(property)).ok()?).ok()
     }
 
+    /// What one of its patterns says, if it has that.
+    fn of_pattern<T>(&self, property: UIA_PROPERTY_ID) -> Option<T>
+    where
+        T: for<'a> TryFrom<&'a VARIANT>,
+    {
+        T::try_from(&element!(self.0.GetCachedPropertyValueEx(property, true)).ok()?).ok()
+    }
+
     pub fn know(&self) -> Known {
         let is = |property| self.property::<bool>(property).unwrap_or_default();
-        let text = |property| self.property::<BSTR>(property).map(|text| text.to_string()).unwrap_or_default();
-        let has_value = is(UIA_IsValuePatternAvailablePropertyId);
-        let is_ranged = is(UIA_IsRangeValuePatternAvailablePropertyId);
-        let is_toggled = is(UIA_IsTogglePatternAvailablePropertyId);
+        let text = |property| self.property::<BSTR>(property).map(|text| text.display().to_string()).unwrap_or_default();
+        let is_read_only = self.of_pattern::<bool>(UIA_ValueIsReadOnlyPropertyId);
+        let is_selected = self.of_pattern::<bool>(UIA_SelectionItemIsSelectedPropertyId);
         Known {
             kind: self.property::<i32>(UIA_ControlTypePropertyId).unwrap_or_default(),
             name: text(UIA_NamePropertyId),
-            value: if has_value { text(UIA_ValueValuePropertyId) } else { String::new() },
+            value: if is_read_only.is_some() { text(UIA_ValueValuePropertyId) } else { String::new() },
             id: text(UIA_AutomationIdPropertyId),
             class: text(UIA_ClassNamePropertyId),
             aria: text(UIA_AriaRolePropertyId),
             hint: text(UIA_HelpTextPropertyId),
             area: element!(self.0.CachedBoundingRectangle()).map(|area| area_of(&area)).unwrap_or_default(),
             window: element!(self.0.CachedNativeWindowHandle()).map(Window::from).unwrap_or_default(),
-            number: is_ranged.then(|| self.property(UIA_RangeValueValuePropertyId)).flatten(),
-            is_on: is_toggled
-                .then(|| self.property::<i32>(UIA_ToggleToggleStatePropertyId))
-                .flatten()
-                .map(|state| state == ToggleState_On.0),
+            number: self.of_pattern(UIA_RangeValueValuePropertyId),
+            is_on: self.of_pattern::<i32>(UIA_ToggleToggleStatePropertyId).map(|state| state == ToggleState_On.0),
             is_enabled: is(UIA_IsEnabledPropertyId),
             is_offscreen: is(UIA_IsOffscreenPropertyId),
             is_focused: is(UIA_HasKeyboardFocusPropertyId),
             is_modal: is(UIA_WindowIsModalPropertyId),
             is_password: is(UIA_IsPasswordPropertyId),
-            is_read_only: has_value && is(UIA_ValueIsReadOnlyPropertyId),
+            is_read_only: is_read_only.unwrap_or_default(),
             is_scrollable: is(UIA_ScrollHorizontallyScrollablePropertyId) || is(UIA_ScrollVerticallyScrollablePropertyId),
-            is_selectable: is(UIA_IsSelectionItemPatternAvailablePropertyId),
-            is_selected: is(UIA_SelectionItemIsSelectedPropertyId),
+            is_selectable: is_selected.is_some(),
+            is_selected: is_selected.unwrap_or_default(),
             has_text: is(UIA_IsTextPatternAvailablePropertyId),
-            has_value,
+            has_value: is_read_only.is_some(),
         }
     }
 
@@ -328,7 +332,7 @@ impl Node {
     /// Its value by now.
     pub fn current_value(&self) -> Option<String> {
         let this: IUIAutomationValuePattern = self.pattern(UIA_ValuePatternId)?;
-        element!(this.CurrentValue()).ok().map(|value| value.to_string())
+        element!(this.CurrentValue()).ok().map(|value| value.display().to_string())
     }
 
     pub fn set_number(&self, number: f64) -> bool {
@@ -407,7 +411,7 @@ impl Node {
 
     /// All that is written in it.
     pub fn text(&self) -> Option<String> {
-        element!(self.whole_text()?.GetText(LONGEST_TEXT)).ok().map(|text| text.to_string())
+        element!(self.whole_text()?.GetText(LONGEST_TEXT)).ok().map(|text| text.display().to_string())
     }
 
     pub fn select_all(&self) -> bool {
@@ -420,7 +424,7 @@ impl Node {
         let count = element!(ranges.Length()).ok()?;
         let texts =
             (0..count).filter_map(|at| element!(ranges.GetElement(at).and_then(|range| range.GetText(LONGEST_TEXT))).ok());
-        Some(texts.map(|text| text.to_string()).collect())
+        Some(texts.map(|text| text.display().to_string()).collect())
     }
 }
 

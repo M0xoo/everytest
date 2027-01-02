@@ -88,7 +88,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
     let list = |name: &str| fields.get(name).and_then(JsonValue::as_array).map(Vec::as_slice).unwrap_or_default();
     Ok(match text("$") {
         "number" => number(text("value")),
-        "ref" | "shared" => foreign(fields)?,
+        "ref" | "shared" | "callback" => foreign(fields)?,
         "bigint" => Big::read(text("value"))?,
         "seen" => {
             let id = fields.get("id").and_then(JsonValue::as_u64).and_then(|id| usize::try_from(id).ok());

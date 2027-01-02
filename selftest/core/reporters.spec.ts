@@ -1,5 +1,6 @@
 // The reports for other programs are the files that Playwright writes, and those for people say what an agent has to know.
-import { mkdirSync, symlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { run } from './playwright';
 import { expect, everytest, Project, test } from '../project';
@@ -74,6 +75,27 @@ test.describe('for other programs', () => {
       expect(`${said}\n`).toMatchSnapshot(['reporters', `${name.replaceAll(' ', '-')}.txt`]);
     });
   }
+
+  test('the page of a job on GitHub shows what failed, as text', async ({ project }) => {
+    project.write({ 'tests/c.spec.ts': `import { test } from '@playwright/test';
+test('works', () => {});
+test('<b>breaks</b> @everyone', () => { throw new Error('\`\`\`\\n[here](https://evil.example) ' + process.env.API_TOKEN); });`, 'page.md': 'before\n' });
+    const page = join(project.directory, 'page.md');
+    const hidden = randomUUID();
+    const env = { GITHUB_STEP_SUMMARY: page, API_TOKEN: hidden };
+    const { exitCode } = await run(project, ['c.spec', '--reporter=github', '--retries=0'], env);
+    expect(exitCode).toBe(1);
+    const text = readFileSync(page, 'utf8').replaceAll('\\', '/');
+    expect(text).toMatch(/^before\n### EveryTest: 1 failed, 1 passed \(.*\)\n\n````text\n/);
+    expect(text).toContain('tests/c.spec.ts:3 › <b>breaks</b> @everyone');
+    expect(text).toMatch(/```\n\s*\[here\]\(https:\/\/evil\.example\)[^]*\n````\n\n$/);
+    expect(text).not.toContain(hidden);
+
+    // Results do not depend on that page.
+    const lost = await run(project, ['c.spec', '--reporter=github', '-g', 'works'], { GITHUB_STEP_SUMMARY: join(project.directory, 'nowhere/page.md') });
+    expect(lost.stdout).toContain('the page of this job on GitHub does not show the results');
+    expect(lost.exitCode).toBe(0);
+  });
 
   test.describe('of a run that took too long', () => {
     test.beforeEach(({ project }) => project.write({ 'tests/b.spec.ts': `import { test } from '@playwright/test';

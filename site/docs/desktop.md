@@ -23,7 +23,7 @@ EveryTest starts your app hidden, and uses it through what it tells assistive te
 
 On a Mac and on Windows, several apps can be tested at once while you keep working: the mouse, the keyboard and the window in front stay yours.
 
-> On a Mac, this does not hold for every app yet. One that puts itself in front as it starts does so here too, for some seconds, and then gets what you type. The windows of an app made with Tauri can be on the screen for a second or two, behind yours.
+On a Mac, it is tested on macOS 15 with SwiftUI, AppKit and Tauri. In a web page on a Mac, what a `<select>` opens is a menu: its choices have the role `menuitem`, not `option`.
 
 ## Menus and shortcuts
 
@@ -34,6 +34,14 @@ await desktop.press('Meta+a');
 
 `menu` names the way through the menu bar.
 
+## Web pages in an app
+
+macOS only draws a web page in an app while some of its window can be seen. Otherwise animations stand still, smooth scrolling does not move, and timers come once a second.
+
+- An app that comes to the front by itself and has a page, such as one made with Tauri, stays on the screen behind yours instead of being hidden again.
+- An app that stays hidden needs `shown: true` if its page animates something that the test waits for.
+- In both cases, leave a part of its window uncovered by yours.
+
 ## Double clicks and drag and drop
 
 macOS keeps double clicks, dragging, context menus and file panels from apps that are hidden. For those, show the windows:
@@ -42,8 +50,11 @@ macOS keeps double clicks, dragging, context menus and file panels from apps tha
 test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
 
-The app you work in stays in front and keeps the keyboard and the mouse, unless the tested app puts itself in front as it starts. Apps made with Tauri can do that too. For double clicks, EveryTest uses a function of macOS
-that Apple does not document. If a later macOS lacks it, the double click fails and says so.
+The app you work in keeps the keyboard and the mouse, in both modes. macOS lets an app come to the front as it starts, and many do:
+EveryTest then puts yours back in front and hides the other one again, unless it is `shown` or has a web page. Until then its window may flash up, mostly for less than a quarter of a second.
+You can bring an app that is `shown` to the front yourself two seconds after it started.
+
+For double clicks, EveryTest uses a function of macOS that Apple does not document. If a later macOS lacks it, the double click fails and says so.
 
 When an app that you test crashes, EveryTest tells the signal and where in the app it was. macOS does not hear of that crash, so it shows no dialog and writes no report. Apps that you start yourself crash as always.
 

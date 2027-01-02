@@ -5,6 +5,7 @@ pub mod case;
 pub mod compare;
 mod copy;
 pub mod fix;
+pub mod propose;
 pub mod prove;
 
 #[cfg(test)]

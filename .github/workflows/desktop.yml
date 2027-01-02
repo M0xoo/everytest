@@ -25,6 +25,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            examples/desktop/linux/board
       - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
       - run: cargo test --locked -p everytest-desktop -p everytest-app-sdk
       - run: cargo build --release --locked
@@ -35,6 +38,12 @@ jobs:
       - run: NOTES_AWAY=1 ../../target/release/everytest plugin check desktop app=app/build/Notes.app
         if: ${{ !cancelled() }}
         working-directory: examples/desktop
+      - run: cargo build --release --locked && ./bundle.sh
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop/linux/board
+      - run: ../../../../target/release/everytest check --repeat-each=3
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop/linux/board
       # main judges this build, which cannot judge itself
       - name: Build main
         if: ${{ !cancelled() }}

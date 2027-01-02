@@ -42,6 +42,8 @@ pub struct Asked {
     /// Only compares the code, and runs nothing.
     pub only_code: bool,
     pub wait: Wait,
+    /// Variables of the environment that the tests do not get.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -165,7 +167,7 @@ pub fn prove(asked: &Asked) -> Result<Proof> {
         git_names(&top, &["diff", "--name-only", "--no-renames", "-z", &since, "--"])?.into_iter().collect();
     names.extend(git_names(&top, &["ls-files", "-z", "--others", "--exclude-standard"])?);
 
-    let runner = Runner::new(asked.config.clone())?;
+    let runner = Runner { hidden: asked.hidden.clone(), ..Runner::new(asked.config.clone())? };
     // EveryTest names files from where the config is.
     let config = asked.config.as_ref().and_then(|config| Some(directory.join(config).parent()?.to_owned()));
     let root = config.map_or_else(|| Ok(directory.clone()), |root| root.canonicalize());
@@ -266,12 +268,13 @@ pub struct Place {
 pub struct Runner {
     program: PathBuf,
     config: Option<PathBuf>,
+    hidden: Vec<String>,
 }
 
 impl Runner {
     pub fn new(config: Option<PathBuf>) -> Result<Self> {
         let program = env::current_exe().map_err(|source| Error::Io { context: "cannot find everytest".into(), source })?;
-        Ok(Self { program, config })
+        Ok(Self { program, config, hidden: Vec::new() })
     }
 
     fn command(&self, directory: &Path) -> Command {
@@ -282,6 +285,9 @@ impl Runner {
         }
         // With `CI`, configs do not take a server that somebody has running: it serves other files.
         command.env("CI", "1").env("NO_COLOR", "1").env_remove("EVERYTEST_KEY").env_remove("EVERYTEST_PROJECT");
+        for name in &self.hidden {
+            command.env_remove(name);
+        }
         command
     }
 

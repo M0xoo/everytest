@@ -197,8 +197,8 @@ Maestro's own flows with both, in turns on one machine: the median of ten rounds
 
 Not every flow is faster: on the iPhone, two of our own, `apps` and `device`, take as long as with Maestro.
 
-Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
-error. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
+The commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) ask your own agent
+instead, if you name one with `--agent`. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
 and `doubleTapOn` clicks twice, which is no double click for the page, as with Maestro.
 
 ## Documentation

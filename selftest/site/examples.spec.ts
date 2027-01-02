@@ -140,7 +140,7 @@ for (const file of FILES) {
       shop.write('it.spec.ts', "import { test } from 'everytest'; test('it', () => {});");
       const known = (await shop.run(['everytest', '--help'])).said;
       for (const command of commands) {
-        const given = command.match(/everytest ((?:check|stop|mcp|test|profile|appium)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
+        const given = command.match(/everytest ((?:check|stop|mcp|test|profile|appium)\b.*)$/)![1].match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)!.map((word) => word.replace(/"([^"]*)"|'([^']*)'/g, '$1$2'));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
         if (given[0] === 'profile') {

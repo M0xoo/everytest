@@ -952,6 +952,15 @@ fn whole(action: &str) -> &'static str {
     }
 }
 
+/// Whether an action needs a page that has come to life. The others go on beside that.
+fn needs_life(action: &str) -> bool {
+    match action {
+        "goto" | "reload" | "traverse" | "wait_for" | "expect" | "read" | "look" | "title" | "content" | "types_secret"
+        | "screenshot" | "pdf" | "frame_element" | "node_element" | "content_frame" => true,
+        _ => matches!(whole(action), phases::INPUT | phases::HANDLE | phases::CONDITION),
+    }
+}
+
 async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Instant) -> Result<Json> {
     #[derive(Deserialize)]
     struct Target<'a> {
@@ -966,6 +975,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
     let target = || from_borrowed::<Target>(params).map(|t| t.target);
     // The frame an action on a whole document is about.
     let within = || from_borrowed::<Within>(params).map(|w| w.within);
+    let deadline = if needs_life(action) { deadline + page.start_up().await } else { deadline };
 
     match action {
         "goto" => {

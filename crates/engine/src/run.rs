@@ -977,7 +977,7 @@ impl Finder<'_> {
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
-            tests.sort_by(|a, b| (a.project, a.file.as_os_str()).cmp(&(b.project, b.file.as_os_str())));
+            tests.sort_by(|a, b| a.project.cmp(&b.project).then_with(|| native::in_turn(&a.file, &b.file)));
         }
         tests.retain(is_wanted);
         let is_fine = options.pass_with_no_tests
@@ -988,6 +988,8 @@ impl Finder<'_> {
         if tests.is_empty() && !is_fine {
             return Err(Error::Setup(self.nothing_found(wanted, config).await?));
         }
+        let named = tests.iter().flat_map(|test| test.titles.iter().map(|title| (title.as_str(), test.file.as_path())));
+        console.mask().read_names(named);
         Ok(tests)
     }
 

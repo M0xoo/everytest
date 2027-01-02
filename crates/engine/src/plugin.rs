@@ -79,7 +79,7 @@ pub async fn farewell() {
 /// What keeps a plugin going.
 pub enum Held {
     /// What it started ends with it, such as the `ssh` to a jump host.
-    Process(Child, Tied),
+    Process(Box<Child>, Tied),
     /// Whoever is at its other end sees to the plugin there.
     Connection(Box<dyn Send>),
 }
@@ -196,8 +196,16 @@ pub fn is_ours(program: &Path) -> bool {
 
 impl Plugin {
     pub async fn start(program: &Path, name: &str) -> Result<Self> {
+        Self::start_without(program, name, &[]).await
+    }
+
+    /// Starts it without these variables of the environment, which are for another plugin.
+    pub async fn start_without(program: &Path, name: &str, kept: &[String]) -> Result<Self> {
         let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
         let mut command = command(program);
+        for name in kept {
+            command.env_remove(name);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         apart(&mut command);
         let mut process = starting::start(&mut command).map_err(|error| failed(format!("does not start: {error}")))?;
@@ -205,7 +213,7 @@ impl Plugin {
             return Err(failed("has no stdin or stdout".into()));
         };
         let tied = Tied::to(&process).map_err(|error| failed(format!("does not start: {error}")))?;
-        Self::over(output, input, Held::Process(process, tied), name).await
+        Self::over(output, input, Held::Process(Box::new(process), tied), name).await
     }
 
     /// The plugin at the other end of `output` and `input`, which last as long as `held`.
@@ -263,6 +271,7 @@ impl Plugin {
                 protocol: PROTOCOL_VERSION,
                 kinds: Vec::new(),
                 about: String::new(),
+                keeps: Vec::new(),
                 options: None,
                 actions: Vec::new(),
             },

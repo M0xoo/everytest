@@ -1,7 +1,7 @@
 // MySQL and MariaDB, wherever they come from. `SELFTEST_MYSQL` is the address of a server that runs already, as root.
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
-import { ONCE, STEPS, TWICE, checkWithout, provesSteps } from './outside';
+import { ONCE, STEPS, TWICE, WRONG_ROWS, checkWithout, provesMatchers, provesSteps } from './outside';
 import { ALONE, HOLDS, config, containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MYSQL;
@@ -250,4 +250,10 @@ test('is held up', async ({ database, terminal }) => {
     expect(said).toContain('The database gave no answer. Another connection may hold a lock.');
     await expect.poll(() => made(project), { timeout: 10_000 }).toBe('0');
   });
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'schema.sql': SCHEMA, 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-database', 'database', "await database.insert('things', { name: 'second' });", WRONG_ROWS);
 });

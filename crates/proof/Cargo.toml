@@ -7,11 +7,13 @@ repository.workspace = true
 description = "Says whether a repaired test still proves what it did before"
 
 [dependencies]
+base64.workspace = true
 everytest-engine.workspace = true
 everytest-playwright.workspace = true
 everytest-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 
 [lints]

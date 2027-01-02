@@ -3,7 +3,7 @@ title: Write an agent
 description: A plugin that has an agent work for everytest fix, in any language, with JSON over stdin and stdout.
 ---
 
-`everytest fix` has an agent [repair a failed test](/docs/fix/). The plugin `command` runs any command that reads its task from stdin. Write one of your own for an agent that is reached in another way, or to say what it used.
+`everytest fix` has an agent [repair a failed test](/docs/fix/). The plugin `command` runs any command that reads its task from stdin, and `acp` talks with [agents that speak the Agent Client Protocol](/docs/fix/#agents-that-speak-the-agent-client-protocol). Write one of your own for an agent that is reached in another way, or to say what it used.
 
 ```sh
 everytest plugin new agent tools/our-agent.mjs
@@ -55,6 +55,6 @@ Your program gets the environment that EveryTest was started in, so read a key f
 
 `close` can come while the agent works, as its time is over. End it with all that it started. `work` needs no answer then. Do the same when your stdin ends. EveryTest waits a moment, and then ends your program and what it started.
 
-The answer of an agent changes no result. Whether a repair is right, EveryTest finds out by itself.
+The answer of an agent changes no result of `everytest fix`. Whether a repair is right, EveryTest finds out by itself. A [flow of Maestro](/docs/maestro/#let-your-agent-look-at-the-screen) that asks what a picture shows has only the word of the agent.
 
 Use `unsupported` for an action you do not know, `invalid` for a wrong option, and `internal` for the rest. Answer a method you do not know with `null`, as a later EveryTest may have more. All of that is in the [plugin protocol](/docs/protocol/).

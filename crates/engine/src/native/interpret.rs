@@ -107,6 +107,7 @@ fn begin(
 
 /// Calls a function and waits for all of it.
 pub async fn call_and_wait(world: &Rc<World>, callee: &Value, arguments: Vec<Value>) -> Flow<Value> {
+    bridge::sync(world).await?;
     call_on_and_wait(world, callee, None, arguments).await
 }
 
@@ -131,6 +132,13 @@ pub async fn finish(world: &Rc<World>, value: Value) -> Flow<Value> {
         value = arrived(world, promises::adopt(world, value, &then).await?).await?;
     }
     Ok(value)
+}
+
+/// Waits for a value as the test does, which then sees what happened in Node meanwhile.
+async fn awaited(world: &Rc<World>, value: Value) -> Flow<Value> {
+    let outcome = finish(world, value).await;
+    bridge::sync(world).await?;
+    outcome
 }
 
 /// Waits for a promise, here or in Node.
@@ -1422,9 +1430,9 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Wait(value) => match &value.kind {
             ExprKind::Call { callee, arguments, optional } => {
                 let called = evaluate_call(world, callee, arguments, *optional, true, scope).await;
-                finish(world, called.map_err(|stop| stop.at(|| scope.place(value.at)))?).await?
+                awaited(world, called.map_err(|stop| stop.at(|| scope.place(value.at)))?).await?
             }
-            _ => finish(world, evaluate(world, value, scope).await?).await?,
+            _ => awaited(world, evaluate(world, value, scope).await?).await?,
         },
         ExprKind::Together(list) => {
             let parts = list.iter().map(|item| -> Running<Vec<Value>> {
@@ -1451,7 +1459,9 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                     }
                 })
             });
-            Value::list(together(parts.collect()).await?.into_iter().flatten())
+            let values = together(parts.collect()).await?;
+            bridge::sync(world).await?;
+            Value::list(values.into_iter().flatten())
         }
     })
 }

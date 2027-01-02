@@ -16,7 +16,7 @@ use everytest_web::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::{
-    sync::Mutex as AsyncMutex,
+    sync::{Mutex as AsyncMutex, watch},
     time::{Instant, sleep, timeout_at},
 };
 
@@ -51,6 +51,8 @@ pub struct Page {
     pub has_run_script: AtomicBool,
     /// The frame that was loaded and when, until something looks at the page.
     loaded: AsyncMutex<Option<(String, Instant)>>,
+    /// When the last input began, and what tells that it is over.
+    pub last_input: Mutex<Option<(Instant, watch::Receiver<()>)>>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +122,7 @@ impl Page {
             is_opened: AtomicBool::default(),
             has_run_script: AtomicBool::default(),
             loaded: AsyncMutex::default(),
+            last_input: Mutex::default(),
         }
     }
 

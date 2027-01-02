@@ -345,7 +345,7 @@ impl Collected {
         self.tests.extend(other.tests);
         self.has_only |= other.has_only;
         self.errors.extend(other.errors);
-        self.tests.sort_by(|a, b| (a.project, a.file.as_os_str()).cmp(&(b.project, b.file.as_os_str())));
+        self.tests.sort_by(|a, b| a.project.cmp(&b.project).then_with(|| native::in_turn(&a.file, &b.file)));
     }
 }
 

@@ -616,16 +616,25 @@ fn split_by(text: &str, regex: &Regex) -> Flow<Vec<Value>> {
 
 /// Which text comes first where people read English, for what every keyboard has.
 fn in_order(a: &str, b: &str) -> Option<Ordering> {
+    a.chars().chain(b.chars()).all(|character| rank(character).is_some()).then(|| by_name(a, b))
+}
+
+/// The same for any text. What not every keyboard has comes last.
+pub fn by_name(a: &str, b: &str) -> Ordering {
+    let ranks =
+        |text: &str| text.chars().map(|character| rank(character).unwrap_or(1000 + u32::from(character))).collect::<Vec<_>>();
+    // Small letters come first.
+    let case = |text: &str| text.chars().map(|character| character.is_ascii_uppercase()).collect::<Vec<_>>();
+    ranks(a).cmp(&ranks(b)).then_with(|| case(a).cmp(&case(b)))
+}
+
+fn rank(character: char) -> Option<u32> {
     const SIGNS: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789";
-    let rank = |character: char| match character {
+    match character {
         ' ' => Some(0),
         'a'..='z' | 'A'..='Z' => Some(100 + u32::from(character.to_ascii_lowercase())),
         _ => SIGNS.find(character).and_then(|at| u32::try_from(at + 1).ok()),
-    };
-    let ranks = |text: &str| text.chars().map(rank).collect::<Option<Vec<_>>>();
-    // Small letters come first.
-    let case = |text: &str| text.chars().map(|character| character.is_ascii_uppercase()).collect::<Vec<_>>();
-    Some(ranks(a)?.cmp(&ranks(b)?).then_with(|| case(a).cmp(&case(b))))
+    }
 }
 
 /// A number with commas, as English writes it.

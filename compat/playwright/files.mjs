@@ -5,10 +5,10 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 /** Why a test file that was not sent makes the run fail. */
 export const KEPT_BACK = 'Git ignores this file, so it stayed on your computer and its tests cannot run here.\nSend it with `git add -f`, or copy it to the machine once';
 
-/** Every file below a directory. Rules come from the folders above it; `status` is 'taken', or 'searched' if only a rule with ! can take what is below. */
+/** Every file below a directory, in the order Playwright runs them. Rules come from the folders above it; `status` is 'taken', or 'searched' if only a rule with ! can take what is below. */
 export function* walk(directory, leavesOutIgnored, rules = [], status = 'taken') {
   if (leavesOutIgnored) rules = [...rules, ...rulesIn(directory)];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+  for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.name === 'node_modules' || entry.name === '.everytest' || entry.name.startsWith('.git')) continue;
     const path = join(directory, entry.name);
     const its = rules.reduce((before, rule) => apply(rule, before, path, entry.isDirectory()), status);

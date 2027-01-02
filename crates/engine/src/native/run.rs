@@ -8,6 +8,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf, is_separator},
     rc::Rc,
+    thread::LocalKey,
     time::Duration,
 };
 
@@ -49,6 +50,26 @@ use crate::{
 };
 
 type Send = dyn Fn(FromWorker);
+
+thread_local! {
+    /// `test.info()` in a hook that belongs to no test, with its names and with the functions that are always the same.
+    static HOOK_INFO: Fields = ["project", "config", "workerIndex", "parallelIndex", "annotations", "attachments", "errors"]
+        .map(|name| (Name::from(name), Value::Undefined))
+        .into_iter()
+        .chain(info_members())
+        .collect();
+    /// The same for a test.
+    static TEST_INFO: Fields = {
+        let own = [
+            "title", "testId", "tags", "annotations", "repeatEachIndex", "snapshotDir", "snapshotSuffix", "status",
+            "duration", "titlePath", "file", "line", "column", "retry", "timeout", "outputDir", "outputPath",
+            "expectedStatus",
+        ];
+        let mut fields = HOOK_INFO.with(Fields::clone);
+        fields.extend(own.map(|name| (Name::from(name), Value::Undefined)));
+        fields
+    };
+}
 
 /// What follows a test has no limit where only we are at work.
 const EVIDENCE: &str = "Saving what a test left to see";
@@ -602,7 +623,7 @@ impl Worker {
     async fn run_hook(&self, hook: &Hook, title: &str, project: &Project, suites: &[Rc<Suite>]) -> Flow<()> {
         let table = self.table(&hook.layers, suites, project)?;
         let own = self.world.test().map(|test| test.info.clone()).or_else(|| self.world.last_info.borrow().clone());
-        let info = own.unwrap_or_else(|| Value::object(self.common_info(project)));
+        let info = own.unwrap_or_else(|| Value::object(self.common_info(project, &HOOK_INFO)));
         let pool = Pool::new(Life::Hook, Some(Rc::clone(&self.pool)));
         let before = self.world.table.replace(Some(Rc::clone(&table)));
         let work = spend(&self.world, phase::CODE, Some(title), pool.call(&self.world, &hook.body, &table, &info));
@@ -635,17 +656,18 @@ impl Worker {
         errors.into_iter().next().map_or(Ok(()), Err)
     }
 
-    fn common_info(&self, project: &Project) -> Fields {
-        let mut fields = Fields::from_iter([
-            (Name::from("project"), config::describe(project)),
-            ("config".into(), self.config().describe()),
-            ("workerIndex".into(), self.place.0.into()),
-            ("parallelIndex".into(), self.place.1.into()),
-            ("annotations".into(), Value::list([])),
-            ("attachments".into(), Value::list([])),
-            ("errors".into(), Value::list([])),
-        ]);
-        fields.extend(info_members());
+    fn common_info(&self, project: &Project, blank: &'static LocalKey<Fields>) -> Fields {
+        let mut fields = blank.with(Fields::clone);
+        let common: [(&str, Value); 7] = [
+            ("project", project.describe()),
+            ("config", self.config().describe()),
+            ("workerIndex", self.place.0.into()),
+            ("parallelIndex", self.place.1.into()),
+            ("annotations", Value::list([])),
+            ("attachments", Value::list([])),
+            ("errors", Value::list([])),
+        ];
+        common.into_iter().for_each(|(name, value)| fields[name] = value);
         fields
     }
 
@@ -680,27 +702,28 @@ impl Worker {
                 .map_err(|error| Stop::error(format!("testInfo.outputPath(): {error}")))?;
             Ok(path.display().to_string().into())
         });
-        let mut fields = self.common_info(project);
-        fields.extend([
-            (Name::from("title"), test.title.as_str().into()),
-            ("testId".into(), test_id(test, project, round).into()),
-            ("tags".into(), Value::list(test.tags().into_iter().map(Value::from))),
-            ("annotations".into(), Value::list(annotations(test))),
-            ("repeatEachIndex".into(), (round as f64).into()),
-            ("snapshotDir".into(), snapshots.display().to_string().into()),
-            ("snapshotSuffix".into(), super::process::platform().into()),
-            ("status".into(), "passed".into()),
-            ("duration".into(), 0.0.into()),
-            ("titlePath".into(), Value::list([file].into_iter().chain(titles).map(Value::from))),
-            ("file".into(), test.place.file.display().to_string().into()),
-            ("line".into(), f64::from(test.place.position.line).into()),
-            ("column".into(), f64::from(test.place.position.column).into()),
-            ("retry".into(), f64::from(attempt).into()),
-            ("timeout".into(), (limit.as_secs_f64() * 1000.0).into()),
-            ("outputDir".into(), output.display().to_string().into()),
-            ("outputPath".into(), output_path),
-            ("expectedStatus".into(), "passed".into()),
-        ]);
+        let mut fields = self.common_info(project, &TEST_INFO);
+        let own: [(&str, Value); 18] = [
+            ("title", test.title.as_str().into()),
+            ("testId", test_id(test, project, round).into()),
+            ("tags", Value::list(test.tags().into_iter().map(Value::from))),
+            ("annotations", Value::list(annotations(test))),
+            ("repeatEachIndex", (round as f64).into()),
+            ("snapshotDir", snapshots.display().to_string().into()),
+            ("snapshotSuffix", super::process::platform().into()),
+            ("status", "passed".into()),
+            ("duration", 0.0.into()),
+            ("titlePath", Value::list([file].into_iter().chain(titles).map(Value::from))),
+            ("file", test.place.file.display().to_string().into()),
+            ("line", f64::from(test.place.position.line).into()),
+            ("column", f64::from(test.place.position.column).into()),
+            ("retry", f64::from(attempt).into()),
+            ("timeout", (limit.as_secs_f64() * 1000.0).into()),
+            ("outputDir", output.display().to_string().into()),
+            ("outputPath", output_path),
+            ("expectedStatus", "passed".into()),
+        ];
+        own.into_iter().for_each(|(name, value)| fields[name] = value);
         Value::object(fields)
     }
 

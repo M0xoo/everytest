@@ -325,7 +325,7 @@ jobs:
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success success success success success"
+          test "$RESULTS" = "success success success success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:

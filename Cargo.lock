@@ -1224,6 +1224,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-jira"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-kafka"
 version = "0.0.1"
 dependencies = [
@@ -1239,6 +1251,18 @@ dependencies = [
 [[package]]
 name = "everytest-language"
 version = "0.0.1"
+
+[[package]]
+name = "everytest-linear"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
 
 [[package]]
 name = "everytest-maestro"

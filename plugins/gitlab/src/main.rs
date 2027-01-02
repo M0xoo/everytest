@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
-    chat::{Message, short},
+    chat::{Message, code, short, without_ticks},
     connection::Target,
     from_json, is_here,
     news::{KIND, TELL, Tell, Told},
@@ -191,16 +191,6 @@ fn written(message: &Message) -> String {
     let more = if more > 0 { format!(" · {more} more reasons") } else { String::new() };
     let commit = message.commit().map(|commit| format!(" · {}", code(commit))).unwrap_or_default();
     text + &format!("[See the run]({}){commit}{more}\n", message.page)
-}
-
-/// As code in a line: no links, no HTML, and nobody is called.
-fn code(text: &str) -> String {
-    format!("`{}`", without_ticks(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
-}
-
-/// Text that cannot end the code it is in: with a letter that looks like a `.
-fn without_ticks(text: &str) -> String {
-    text.replace('`', "ˋ").replace('\r', " ")
 }
 
 #[tokio::main(flavor = "current_thread")]

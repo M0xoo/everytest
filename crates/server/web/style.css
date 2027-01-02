@@ -314,7 +314,10 @@ details .facts { margin-top: 8px; }
 .address { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .body .address { text-decoration: none; }
 .body .address:hover { text-decoration: underline; }
-@media (min-width: 701px) { .tools:not(:has(.find)) select { max-width: min(24em, 30vw); } }
+@media (min-width: 701px) {
+  .tools:not(:has(.find)) select { max-width: min(24em, 30vw); }
+  .tools:not(:has(.find)):has(select + select) select { max-width: min(18em, 20vw); }
+}
 .fill .events { display: flex; flex-wrap: wrap; gap: 4px 16px; width: 100%; min-width: 0; border: 0; }
 .events legend { margin-bottom: 3px; font-size: 12px; color: var(--soft); }
 .fill .events label { display: flex; gap: 6px; align-items: center; width: auto; font-size: 13px; color: var(--ink); }
@@ -330,6 +333,21 @@ details .facts { margin-top: 8px; }
 .sent .facts { margin: 0; grid-template-columns: 14em minmax(0, 1fr); }
 .sent .row { justify-self: start; }
 .sent pre { max-height: 320px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--stage); }
+
+/* how each test went */
+.body.wide > * { max-width: 78em; }
+.went li { border-top: 1px solid var(--line); }
+.went a { display: grid; grid-template-columns: minmax(0, 1fr) 13em 249px; gap: 2px 14px; align-items: center; min-height: 36px; padding: 6px 0; }
+.went a:hover b { text-decoration: underline; text-underline-offset: .2em; }
+.reason { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.took { text-align: right; font-variant-numeric: tabular-nums; }
+.went + .button { margin-top: 12px; }
+.marks { display: flex; gap: 1px; align-items: end; justify-content: end; height: 16px; }
+.marks i { flex: 0 1 auto; width: 4px; height: 5px; border-radius: 1px; background: var(--bar); }
+.marks :is(.skipped, .not-run) { height: 1px; }
+.marks .flaky { height: 10px; background: var(--yellow); }
+.marks .failed { height: 16px; background: var(--red); }
+.marks .aside { height: 16px; }
 
 /* In em, so that it also holds when the text is large. */
 @container (max-width: 58em) and (min-width: 50.01em) {
@@ -350,6 +368,11 @@ details .facts { margin-top: 8px; }
   .run .length { grid-column: 3; grid-row: 2; }
   .run .branch { grid-column: 2; grid-row: 3; }
   .run .by { grid-column: 3; grid-row: 3; max-width: 40vw; text-align: right; }
+  .went a { grid-template-columns: minmax(12em, 1fr) minmax(0, auto); }
+  .went .test:not(:has(~ .took)) { grid-column: 1 / -1; }
+  .went a:has(.took) { grid-template-columns: minmax(0, 1fr) auto; }
+  .went .took { grid-column: 2; grid-row: 1; }
+  .went span:empty { display: none; }
   .messages summary { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 10px; }
   .messages time { grid-column: 3; grid-row: 1; }
   .messages :is(.of, .became) { grid-column: 2 / -1; }

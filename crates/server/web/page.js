@@ -197,7 +197,7 @@ export function side(me, account, projects, here, project) {
       h('b', {}, name),
       h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${number(used)} of ${number(of)} minutes`].filter(Boolean).join(', ')), id === account.id && icon('tick'));
   const menu = h('details', { class: 'switch' },
-    h('summary', { title: [account.name, project].filter(Boolean).join(' / '), 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', webhooks: 'Webhooks', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
+    h('summary', { title: [account.name, project].filter(Boolean).join(' / '), 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', tests: 'Tests', keys: 'Projects and keys', webhooks: 'Webhooks', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
     h('div', {}, me.accounts.map(other),
       me.canMakeTeam && h('a', { href: '/new-team' }, 'Make a team'),
       h('button', { onclick: doing(async () => { await ask('/tokens', { method: 'DELETE' }); location.href = '/sign-in'; }) }, 'Sign out')));
@@ -207,9 +207,9 @@ export function side(me, account, projects, here, project) {
     menu.open = false;
     $('summary', menu).focus();
   });
-  const part = (id, name) => h('a', { href: `/${account.id}/${id}`, 'aria-current': id === here && 'page' }, name);
+  const part = (id, name, of = '') => h('a', { href: `/${account.id}/${id}${of}`, 'aria-current': id === here && 'page' }, name);
   return h('header', { class: 'side' }, h('div', { class: 'brand' }, logo('/'), menu), projectLinks(account, projects, project),
-    h('nav', { class: 'rest', 'aria-label': 'Main' }, part('keys', 'Projects and keys'), account.role === 'owner' && part('webhooks', 'Webhooks'), part('machines', 'Machines'), !account.own && part('people', 'Team')));
+    h('nav', { class: 'rest', 'aria-label': 'Main' }, part('tests', 'Tests', project && `?${new URLSearchParams({ project })}`), part('keys', 'Projects and keys'), account.role === 'owner' && part('webhooks', 'Webhooks'), part('machines', 'Machines'), !account.own && part('people', 'Team')));
 }
 
 /** The right of it: a line on top, and what the page is about. */

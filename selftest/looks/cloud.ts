@@ -98,6 +98,18 @@ const projects = (count: number) => Array.from({ length: count }, (_, at) => ({ 
 const EVENTS = ['run.started', 'run.passed', 'run.failed', 'run.stopped', 'run.recovered', 'test.flaky'];
 const BECAME = ['sent', 'waiting', 'failed'];
 
+/** Fifty runs, and what each of so many tests did in them. */
+const overTime = (count: number) => ({
+  runs: Array.from({ length: 50 }, (_, at) => run(at ? `r${at}` : 'failed', { started: now - at * 400 * MINUTE })),
+  tests: Array.from({ length: count }, (_, at) => ({
+    test: `t${at}`, project: at % 2 ? 'Mobile Safari' : '', file: `${WORDS.word}.spec.ts`, line: 1234, titles: ['shop', texts[at] ?? `adds mug ${at}`],
+    runs: Array.from({ length: 50 }, (_, of) => {
+      const verdict = ['failed', 'flaky', 'aside', 'passed', 'skipped', 'not-run'][of < 20 && at % 6 < 3 ? at % 6 : (at * of) % 7 === 5 ? 1 : 3];
+      return at === 1 && of < 9 ? null : { verdict, duration: of < 10 ? 5_025_000 : 1000, ...(!['passed', 'skipped'].includes(verdict) && { error: `Error: ${texts[at % texts.length]}` }) };
+    }),
+  })),
+});
+
 /** What the server says, at its worst. A state changes some of it. */
 export const ANSWERS: Record<string, unknown> = {
   '/v1': { version: '0.0.0', signIn: [{ id: 'github', name: 'GitHub' }, { id: 'own', name: WORDS.word }, { id: 'google', name: WORDS.long }], minutes: { proven: 200, start: 50 } },
@@ -115,6 +127,7 @@ export const ANSWERS: Record<string, unknown> = {
   keys: keys(6),
   usage: { used: 1_234_567, of: 200, renews: now, stored: 1.2e15, limits: { minutes: 60, processors: 4, memory: 16, runs: 1000, days: 90 }, by: texts.map(name => ({ name, projects: { 'averyveryveryveryverylongprojectname-1': 1_234_567, 'tinmug-cli': 1 } })) },
   members: { members: members(6), invitations: texts.map((who, at) => ({ id: `i${at}`, who: who.slice(0, 200), how: at % 2 ? 'mail' : 'own', role: 'member', ends: now + MINUTE })) },
+  tests: overTime(12),
   webhooks: texts.map((name, at) => ({ id: `w${at}`, url: `https://hooks.tinmug.example/${at ? encodeURIComponent(name) : WORDS.word}`, events: at % 2 ? ['run.failed'] : EVENTS, by: name, made: now, ...(at && { last: BECAME[at % 3] }) })),
   deliveries: { next: 'more', deliveries: texts.flatMap((branch, at) => BECAME.map((state, of) => ({
     id: `d${at}-${of}`, event: `e${at}`, type: EVENTS[(at + of) % EVENTS.length], run: 'failed', at: now - at * 400 * MINUTE, state, ...(state === 'waiting' && { next: now + 9 * MINUTE }),
@@ -122,8 +135,8 @@ export const ANSWERS: Record<string, unknown> = {
   }))) },
   invitation: { name: 'averyveryveryveryverylongnameofateam-3', by: WORDS.word, who: WORDS.word, how: 'own', role: 'member' },
 };
-const NOTHING = { fixes: { tests: 0, failing: 0, fixes: [], projects: [] }, runs: { runs: [], more: false }, projects: [], keys: [], webhooks: [], deliveries: { deliveries: [] }, members: { members: members(1), invitations: [] } };
-const THOUSAND = { fixes: { tests: 1000, failing: 1000, fixes: Array.from({ length: 1000 }, (_, at) => fix(`adds mug ${at}`, 'lost')), projects: projects(1000) }, runs: { runs: Array.from({ length: 1000 }, (_, at) => run(`r${at}`, { started: now - at * 40 * MINUTE })), more: true }, projects: projects(1000), keys: keys(1000), members: { members: members(1000), invitations: [] } };
+const NOTHING = { fixes: { tests: 0, failing: 0, fixes: [], projects: [] }, runs: { runs: [], more: false }, projects: [], keys: [], tests: { runs: [], tests: [] }, webhooks: [], deliveries: { deliveries: [] }, members: { members: members(1), invitations: [] } };
+const THOUSAND = { fixes: { tests: 1000, failing: 1000, fixes: Array.from({ length: 1000 }, (_, at) => fix(`adds mug ${at}`, 'lost')), projects: projects(1000) }, runs: { runs: Array.from({ length: 1000 }, (_, at) => run(`r${at}`, { started: now - at * 40 * MINUTE })), more: true }, projects: projects(1000), keys: keys(1000), tests: overTime(1000), members: { members: members(1000), invitations: [] } };
 
 const press = (name: string | RegExp) => (page: Page) => page.getByRole('button', { name }).first().click();
 
@@ -153,6 +166,12 @@ const PAGES: Record<string, { path: string; says?: Record<string, unknown>; does
   'keys, as a viewer': { path: '/look/keys' },
   'keys, the question before one ends': { path: '/acme/keys', does: press(/^Withdraw/) },
   'keys, one just made': { path: '/acme/keys', does: async page => { await page.getByLabel('New key').fill('CI'); await made(page, 'Make the key'); } },
+  'tests': { path: '/acme/tests' },
+  'tests, none fails': { path: '/acme/tests', says: { tests: { ...overTime(0), tests: overTime(12).tests.filter((_, at) => at === 7) } } },
+  'tests, no run is over': { path: '/acme/tests', says: { tests: NOTHING.tests } },
+  'tests, no runs': { path: '/acme/tests', says: { ...NOTHING, projects: projects(1) } },
+  'tests, no project': { path: '/acme/tests', says: NOTHING },
+  'tests, 1000': { path: '/acme/tests', says: THOUSAND, does: press(/^Show all/) },
   'webhooks': { path: '/acme/webhooks' },
   'webhooks, none': { path: '/acme/webhooks', says: { webhooks: [] } },
   'webhooks, no project': { path: '/acme/webhooks', says: NOTHING },

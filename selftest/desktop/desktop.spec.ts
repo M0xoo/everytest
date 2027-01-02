@@ -221,13 +221,3 @@ test('types into the field of a web page also when the app is in front', async (
   expect(said).toContain('1 passed');
   expect(exitCode).toBe(0);
 });
-
-test('the page of an app that stays hidden is drawn and scrolls', async ({ check, terminal }) => {
-  const seen = await watch(terminal);
-  const { exitCode, said } = await check(SUITES, 'hidden-page.spec.ts', '--workers=1', '-g', 'hidden');
-  expect(said).toContain('1 passed');
-  expect(exitCode).toBe(0);
-  const all = await seen();
-  expect(all.flatMap(({ shown }) => shown.filter(({ owner }) => owner === 'Workbench'))).toEqual([]);
-  staysAsItWas(all);
-});

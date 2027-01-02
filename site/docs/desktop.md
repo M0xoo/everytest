@@ -36,7 +36,11 @@ await desktop.press('Meta+a');
 
 ## Web pages in an app
 
-An app that comes to the front by itself and has a web page, such as one made with Tauri, stays on the screen behind yours instead of being hidden again. Once its window has been on the screen, macOS only draws the page while some of it can be seen: otherwise animations stand still, smooth scrolling does not move, and timers come once a second. So leave a part of that window uncovered.
+macOS only draws a web page in an app while some of its window can be seen. Otherwise animations stand still, smooth scrolling does not move, and timers come once a second.
+
+- An app that comes to the front by itself and has a page, such as one made with Tauri, stays on the screen behind yours instead of being hidden again.
+- An app that stays hidden needs `shown: true` if its page animates something that the test waits for.
+- In both cases, leave a part of its window uncovered by yours.
 
 ## Double clicks and drag and drop
 
@@ -47,7 +51,7 @@ test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
 
 The app you work in keeps the keyboard and the mouse, in both modes. macOS lets an app come to the front as it starts, and many do:
-EveryTest then puts yours back in front and hides the other one again, unless it is `shown`. Until then its window may flash up, mostly for less than a quarter of a second.
+EveryTest then puts yours back in front and hides the other one again, unless it is `shown` or has a web page. Until then its window may flash up, mostly for less than a quarter of a second.
 You can bring an app that is `shown` to the front yourself two seconds after it started.
 
 For double clicks, EveryTest uses a function of macOS that Apple does not document. If a later macOS lacks it, the double click fails and says so.

@@ -8,9 +8,34 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
-import { runInThisContext } from 'node:vm';
+import { getHeapStatistics, setFlagsFromString } from 'node:v8';
+import { runInNewContext, runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
+
+// With its fixed limit of 64 MB outside the heap, V8 goes through all of a large heap again for every two pictures. A
+// Node before 24 does not know the setting and prints an error.
+const collect = Number(process.versions.node.split('.')[0]) >= 24 ? collector() : null;
+const MOST_OUTSIDE = 512 << 20;
+let leastOutside = 0;
+
+function collector() {
+  setFlagsFromString('--external-memory-accounted-in-global-limit');
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc');
+  setFlagsFromString('--no-expose-gc');
+  return collect;
+}
+
+/** The setting alone lets gigabytes of pictures pile up. */
+function collectPictures() {
+  if (!collect) return;
+  const outside = getHeapStatistics().external_memory;
+  leastOutside = Math.min(leastOutside, outside);
+  if (outside - leastOutside < MOST_OUTSIDE) return;
+  collect();
+  leastOutside = getHeapStatistics().external_memory;
+}
 
 const FROM = 'everytest-from:';
 
@@ -651,6 +676,7 @@ function receive(message) {
   const reply = (outcome) => {
     send({ reply: message.call, stands_still: awaited === 0, ...outcome, ...news() });
     standStill();
+    collectPictures();
   };
   const fail = (error) => reply({ error: failure(error) });
   try {

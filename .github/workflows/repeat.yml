@@ -11,8 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: five, commit: 1bc8763a5dece1cc47557f86aa7e0c8e55b7c81a }
-          - { name: main, commit: 5b9bd529cbab445c843a033073846072db738aa1 }
+          - { name: joined, commit: 2f4513f3e924d2dddfaa0ecaaf8bed57877fe609 }
+          - { name: alone, commit: 1ee8de1cedf094fdab45a04b78533e98ac68be4f }
+          - { name: main, commit: 3f3f633c7fc85a9ce646929a0490b4e6c6c06e72 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +49,8 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { project: documenso-ui, node: 24, rounds: 1, ours: five, before: main, only: 'zz-probe -g from.document.row --repeat-each 10' }
+          - { project: documenso-ui, node: 24, rounds: 3, ours: joined, before: alone, only: 'envelope-save-as-template -g from.document.row --repeat-each 25' }
+          - { project: documenso-ui, node: 24, rounds: 2, ours: joined, before: main, shard: '1/6' }
     name: ${{ matrix.ours }} and ${{ matrix.before }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +71,4 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}
-          PROBE: e2e/envelope-editor-v2/envelope-save-as-template.spec.ts e2e/envelope-editor-v2/zz-probe.spec.ts 'save as template from document row dropdown'
           COLD: ${{ matrix.rounds == 1 && '1' || '' }}
-      - if: always()
-        run: for tool in playwright before everytest; do echo "PROBED $tool"; cat /tmp/probe-$tool.txt; done

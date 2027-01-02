@@ -1,10 +1,12 @@
 """Every command that changes something, twice, with its effect read from outside of the server that did it."""
 
+import time
+
 import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.remote.command import Command
 
-from conftest import SHOP, doing, simctl
+from conftest import SHOP, UNPREPARED, Outside, doing, simctl
 
 
 def named(driver, name):
@@ -47,7 +49,14 @@ def started(driver):
 
 
 def elsewhere(driver):
+    went = lambda: Outside().events().count("behind")
+    before = went()
     simctl("launch", "com.apple.Preferences")
+    for _ in range(60):
+        if went() > before:
+            return
+        time.sleep(0.5)
+    pytest.fail(f"{UNPREPARED}: the app does not go behind another")
 
 
 # What comes before the command, each time, and the command.

@@ -170,10 +170,7 @@ fn add(told: &Value, place: (Option<usize>, usize), path: &str, clip: Area, node
     let named = TRAITS.iter().filter(|(bit, _)| traits & bit != 0).map(|(_, name)| *name);
     attributes.extend([
         ("enabled", truth(traits & DISABLED == 0)),
-        ("visible", truth(told["visible"].as_bool().unwrap_or(!shown.is_empty()))),
-    ]);
-    attributes.extend(told["accessible"].as_bool().map(|is| ("accessible", truth(is))));
-    attributes.extend([
+        ("visible", truth(!shown.is_empty())),
         ("x", (area.left.floor() as i64).to_string()),
         ("y", (area.top.floor() as i64).to_string()),
         ("width", whole(area.left, area.right)),
@@ -248,11 +245,10 @@ fn within(node: &Node, from: usize) -> Node {
 /// The elements that a locator leads to.
 pub fn find(seen: &Seen, using: &str, value: &str, around: Option<usize>) -> Result<Vec<usize>> {
     let nodes = &seen.whole.nodes;
-    let range = || around.map_or(0..nodes.len(), |outer| outer + 1..nodes[outer].end);
-    // By its name or a predicate, an element is also found in itself.
-    let with_itself = || around.map_or(0..nodes.len(), |outer| outer..nodes[outer].end);
+    // By its name, its class or a predicate, an element is also found in itself.
+    let range = || around.map_or(0..nodes.len(), |outer| outer..nodes[outer].end);
     Ok(match using {
-        "id" | "name" | "accessibility id" => with_itself().filter(|node| nodes[*node].get("name") == Some(value)).collect(),
+        "id" | "name" | "accessibility id" => range().filter(|node| nodes[*node].get("name") == Some(value)).collect(),
         "class name" => range().filter(|node| nodes[*node].name == value).collect(),
         "xpath" => {
             // For a path, an element is a document of its own.
@@ -262,11 +258,18 @@ pub fn find(seen: &Seen, using: &str, value: &str, around: Option<usize>) -> Res
         }
         "-ios predicate string" => {
             let predicate = predicate::read(value, known)?;
-            with_itself().filter(|node| predicate.fits(&nodes[*node])).collect()
+            range().filter(|node| predicate.fits(&nodes[*node])).collect()
         }
         "-ios class chain" => predicate::follow(&seen.whole, value, around.unwrap_or(0), known)?,
         other => return Err(Failure::selector(format!("the locator strategy `{other}` is not supported for iOS"))),
     })
+}
+
+/// Whether a locator looks at what only the system itself knows.
+pub fn asks_about(using: &str, value: &str) -> bool {
+    let value = value.to_lowercase();
+    !["id", "name", "accessibility id", "class name"].contains(&using)
+        && (value.contains("visible") || value.contains("accessible"))
 }
 
 /// What the source calls an attribute that also has other names.
@@ -317,9 +320,26 @@ pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
     })
 }
 
-/// How many milliseconds a finger has to stay on an element, as a switch may not feel a quick one.
-pub fn held(node: &Node) -> f64 {
-    if matches!(kind(node), "Switch" | "Toggle") { 150.0 } else { 0.0 }
+/// Where to tap an element of which `area` can be seen, and for how many milliseconds.
+pub fn tap(seen: &Seen, node: usize, area: Area) -> ((f64, f64), f64) {
+    /// The widest that iOS draws a switch.
+    const SWITCH: f64 = 64.0;
+    let nodes = &seen.whole.nodes;
+    let is_switch = |node: &Node| matches!(kind(node), "Switch" | "Toggle");
+    if !is_switch(&nodes[node]) {
+        return (area.middle(), 0.0);
+    }
+    // One that is given more room stays at the beginning of it, and feels nothing beside itself.
+    let is_alone = !nodes[node + 1..nodes[node].end].iter().any(is_switch);
+    let right = if is_alone { area.right.min(area.left + SWITCH) } else { area.right };
+    // And a quick finger may not turn it.
+    (Area { right, ..area }.middle(), 300.0)
+}
+
+/// The place and the size of an element in whole points, as its attributes have them.
+pub fn rect(node: &Node, sides: &[&str]) -> Value {
+    let side = |name: &str| node.get(name).and_then(|side| side.parse::<i64>().ok()).unwrap_or_default();
+    sides.iter().map(|name| ((*name).to_owned(), side(name).into())).collect::<Map<_, _>>().into()
 }
 
 /// What an element says: its value, or else its label.
@@ -450,7 +470,6 @@ impl Session {
         if wanted.get("noReset") == Some(&Value::Bool(true)) {
             self.act("letStay", Value::Null).await?;
         }
-        self.ask(json!({ "do": "tellMore" })).await?;
         let about = self.act("about", Value::Null).await?;
         self.package = about["bundle"].as_str().map(ToOwned::to_owned);
         self.start_what_is_there(wanted).await?;
@@ -475,6 +494,36 @@ impl Session {
         told.extend(more.as_object().cloned().unwrap_or_default());
         self.capabilities = told.into();
         Ok(())
+    }
+
+    /// Asks the system itself what it calls visible and accessible. A row out of sight, for one, is said to be at the top
+    /// of its table.
+    pub async fn ask_about(&mut self, seen: &mut Seen, nodes: &[usize]) -> Result<()> {
+        // A key begins with the number of the process, and the way from the app to the element.
+        let way = |key: &str| {
+            let way = key.split(' ').next().unwrap_or_default().split('/').skip(2);
+            way.filter_map(|position| position.parse::<usize>().ok()).collect::<Vec<_>>()
+        };
+        let ways: Vec<_> = nodes.iter().map(|node| way(&seen.whole.nodes[*node].key)).collect();
+        let told = self.ask(json!({ "do": "tell", "of": ways })).await?;
+        for (node, said) in nodes.iter().zip(told.as_array().into_iter().flatten()) {
+            let attributes = &mut seen.whole.nodes[*node].attributes;
+            let Some(place) = attributes.iter().position(|(name, _)| *name == "visible") else { continue };
+            if let Some(is) = said["visible"].as_bool() {
+                attributes[place].1 = is.to_string();
+            }
+            if let Some(is) = said["accessible"].as_bool() {
+                attributes.insert(place + 1, ("accessible", is.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn source_of_iphone(&mut self) -> Result<String> {
+        let mut seen = self.settled().await?;
+        let all: Vec<_> = (0..seen.whole.nodes.len()).collect();
+        self.ask_about(&mut seen, &all).await?;
+        Ok(source(&seen, self.package.as_deref()))
     }
 
     /// What is there once the app has come to rest.
@@ -667,6 +716,7 @@ mod tests {
         assert_eq!(find(&shop, "class name", "XCUIElementTypeButton", Some(5)).unwrap(), [8, 9, 10]);
         assert_eq!(find(&shop, "xpath", "//XCUIElementTypeButton", Some(5)).unwrap(), [8, 9, 10]);
         assert_eq!(find(&shop, "accessibility id", "add", Some(4)).unwrap(), [4]);
+        assert_eq!(find(&shop, "class name", "XCUIElementTypeButton", Some(4)).unwrap(), [4]);
         assert!(find(&shop, "-android uiautomator", "new UiSelector()", None).is_err());
     }
 
@@ -684,6 +734,20 @@ mod tests {
         assert!(super::attribute(&shop, 4, "accessible").is_err());
         assert_eq!(attribute(0, "index"), "false");
         assert_eq!(attribute(4, "traits"), "Button, NotEnabled");
+    }
+
+    #[test]
+    fn taps_a_wide_switch_where_it_is_drawn() {
+        let shop = shop();
+        assert_eq!(tap(&shop, 3, visible(&shop, 3)), ((42.0, 130.0), 300.0));
+        assert_eq!(tap(&shop, 4, visible(&shop, 4)), ((60.0, 180.0), 0.0));
+    }
+
+    #[test]
+    fn tells_places_in_whole_points() {
+        let seen = seen(&json!({ "pid": 7, "root": { "type": 2, "box": [16, 213.33, 386, 243.33] } }));
+        let whole = rect(&seen.whole.nodes[0], &["x", "y", "width", "height"]);
+        assert_eq!(whole, json!({ "x": 16, "y": 213, "width": 370, "height": 31 }));
     }
 
     #[test]

@@ -160,6 +160,13 @@ def run(name, options, folder, tests, swallows=False):
     return found
 
 
+def run_all(name, options, folder, tests, swallows=False):
+    """One after the other, so that no part takes its time from another."""
+    alone = [file for file in tests if file == "test_web.py"]
+    groups = [[file for file in tests if file not in alone], alone]
+    return {test: found for group in groups if group for test, found in run(name, options, folder, group, swallows).items()}
+
+
 def parts(key, appium, everytest):
     """Where two answers part, as the beginning of a page source says nothing."""
     told = [json.dumps(answer, ensure_ascii=False) for answer in (appium, everytest)]
@@ -336,8 +343,8 @@ def main():
             if first["ends"] != "passes":
                 raise SystemExit(f"{name} cannot install and start the app, so nothing is compared: {first['why']}")
         orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
-        rounds = [{name: run(name, options, folder, options.tests) for name in order} for order in orders]
-        swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests not in WITHOUT_EFFECTS], swallows=True)
+        rounds = [{name: run_all(name, options, folder, options.tests) for name in order} for order in orders]
+        swallowed = run_all("EveryTest", options, folder, [tests for tests in options.tests if tests not in WITHOUT_EFFECTS], swallows=True)
         # Whether that is Appium's own doing only shows when it does the same thing more often.
         passed = [test for test in rounds[0]["Appium"] if test.startswith(PROVEN_BY_EFFECT) and all(tests[name].get(test, {}).get("ends") == "passes" for tests in rounds for name in names)]
         differing, _, own = judge(passed, rounds, swallowed)

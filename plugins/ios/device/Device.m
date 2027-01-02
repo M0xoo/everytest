@@ -1,5 +1,6 @@
 // Runs in the simulator and tells what is on its screen. It talks to the system's own automation service through Apple's
-// XCUIAutomation, which comes with Xcode and is loaded from there; no test bundle and no xcodebuild are needed.
+// XCUIAutomation, which comes with Xcode and is loaded from there; no test bundle and no xcodebuild are needed. For a real
+// iPhone, Runner.m makes them.
 //
 // Reads requests from stdin and writes answers to stdout, one JSON object per line.
 
@@ -41,7 +42,7 @@
 + (id)sharedDevice;
 - (id<Accessibility>)accessibilityInterface;
 - (id<Snapshot>)rootElementSnapshot;
-- (NSDictionary *)additionalAttributes;
+- (id)accessibilityElement;
 - (int)processIdentifier;
 + (NSSet *)axAttributesForElementSnapshotKeyPaths:(NSArray *)paths isMacOS:(BOOL)isMacOS;
 - (id)initForTouchAtPoint:(CGPoint)point offset:(double)offset;
@@ -70,8 +71,8 @@ static const NSTimeInterval QUICKEST_TAP = 0.06;
     NSInteger _changes;
     /// Whether what was seen last was not asked for yet.
     BOOL _isFresh;
-    /// What the system calls `visible` and `accessible`, once someone wants to know: it takes longer.
-    NSDictionary<NSString *, id> *_more;
+    /// The app of the last look, if the system told all of it at once.
+    id<Snapshot> _whole;
 }
 
 static void ignore(id self, SEL name, id notification, id element, id payload) {
@@ -102,7 +103,7 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     if ([what isEqual:@"type"]) return [self type:asked[@"text"]];
     if ([what isEqual:@"key"]) return [self key:asked[@"key"] modifiers:[asked[@"modifiers"] unsignedIntegerValue]];
     if ([what isEqual:@"prefer"]) return [self prefer:asked[@"settings"]];
-    if ([what isEqual:@"tellMore"]) return [self tellMore];
+    if ([what isEqual:@"tell"]) return [self tell:asked[@"of"]];
     if ([what isEqual:@"turn"]) return [self turn:[asked[@"orientation"] integerValue]];
     [NSException raise:@"Unknown" format:@"unknown request %@", what];
     return nil;
@@ -125,7 +126,10 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 - (NSDictionary *)describeAll:(id)element {
     BOOL isRefused = NO;
     id<Snapshot> whole = [self ask:element depth:INT_MAX isRefused:&isRefused];
-    if (whole) return [self describe:whole];
+    if (whole) {
+        _whole = whole;
+        return [self describe:whole];
+    }
     // One part whose process has ended is enough for that. The home screen has one after a long press on the status bar.
     id<Snapshot> top = isRefused ? [self ask:element depth:1 isRefused:&isRefused] : nil;
     if (!top) return nil;
@@ -136,6 +140,7 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
         if (part) [children addObject:part];
     }
     told[@"children"] = children;
+    _whole = nil;
     return told;
 }
 
@@ -144,18 +149,33 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     return [_accessibility attributesForElement:element attributes:@[ children ] error:nil][children];
 }
 
-- (id)tellMore {
-    if (!_more) {
-        NSMutableDictionary *more = [NSMutableDictionary new];
-        void *visible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsVisible");
-        void *accessible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsElement");
-        if (visible) more[@"visible"] = *(__unsafe_unretained id *)visible;
-        if (accessible) more[@"accessible"] = *(__unsafe_unretained id *)accessible;
-        _more = more;
-        _attributes = [_attributes arrayByAddingObjectsFromArray:more.allValues];
-        _isFresh = NO;
+/// What the system itself calls visible and accessible, for elements of the last look: each a list of positions, from the
+/// app inwards. It is asked one by one, as a look with all of it takes seconds. Nothing where the system does not say, or
+/// where the time was over.
+- (id)tell:(NSArray<NSArray *> *)paths {
+    void *visible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsVisible");
+    void *accessible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsElement");
+    NSMutableDictionary<NSString *, id> *names = [NSMutableDictionary new];
+    if (visible) names[@"visible"] = *(__unsafe_unretained id *)visible;
+    if (accessible) names[@"accessible"] = *(__unsafe_unretained id *)accessible;
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    NSMutableArray *told = [NSMutableArray new];
+    for (NSArray *path in paths) {
+        id element = _whole;
+        for (NSNumber *position in path) {
+            NSArray *children = [element children];
+            element = position.unsignedIntegerValue < children.count ? children[position.unsignedIntegerValue] : nil;
+        }
+        NSMutableDictionary *about = [NSMutableDictionary new];
+        if (names.count && end.timeIntervalSinceNow > 0 && [element respondsToSelector:@selector(accessibilityElement)]) {
+            NSDictionary *said = [_accessibility attributesForElement:[element accessibilityElement] attributes:names.allValues error:nil];
+            [names enumerateKeysAndObjectsUsingBlock:^(NSString *name, id key, BOOL *stop) {
+              if (said[key]) about[name] = @([said[key] boolValue]);
+            }];
+        }
+        [told addObject:about];
     }
-    return _more.allKeys;
+    return told;
 }
 
 /// An app that is just starting or busy does not answer; the next look may.
@@ -179,6 +199,7 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 }
 
 - (void)update {
+    _whole = nil;
     NSDictionary *seen = [self see];
     if (!_seen || ![seen isEqual:_seen]) _changes++;
     _seen = seen;
@@ -216,12 +237,6 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     if (element.placeholderValue.length) told[@"hint"] = element.placeholderValue;
     if (element.value) told[@"value"] = [element.value description];
     if (element.hasKeyboardFocus) told[@"focus"] = @YES;
-    if (_more && [(id)element respondsToSelector:@selector(additionalAttributes)]) {
-        NSDictionary *said = [(id)element additionalAttributes];
-        [_more enumerateKeysAndObjectsUsingBlock:^(NSString *name, id key, BOOL *stop) {
-          if (said[key]) told[name] = @([said[key] boolValue]);
-        }];
-    }
     NSMutableArray *children = [NSMutableArray new];
     for (id<Snapshot> child in element.children) [children addObject:[self describe:child]];
     if (children.count) told[@"children"] = children;
@@ -296,6 +311,25 @@ static void say(FILE *out, NSDictionary *answer) {
     fflush(out);
 }
 
+/// Answers one request a line until there are no more.
+static void serve(Device *device, FILE *in, FILE *out) {
+    say(out, @{ @"ok" : @"ready" });
+    char *line = NULL;
+    size_t size = 0;
+    for (ssize_t length; (length = getline(&line, &size, in)) > 0;) {
+        @autoreleasepool {
+            NSData *data = [NSData dataWithBytes:line length:length];
+            @try {
+                say(out, @{ @"ok" : [device answer:[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]] });
+            } @catch (NSException *exception) {
+                say(out, @{ @"error" : exception.reason ?: exception.name });
+            }
+        }
+    }
+    free(line);
+}
+
+#ifndef RUNNER
 int main(int count, char **arguments) {
     @autoreleasepool {
         // Whatever else is printed in here is not an answer.
@@ -309,19 +343,8 @@ int main(int count, char **arguments) {
             say(out, @{ @"error" : exception.reason });
             return 1;
         }
-        say(out, @{ @"ok" : @"ready" });
-        char *line = NULL;
-        size_t size = 0;
-        for (ssize_t length; (length = getline(&line, &size, stdin)) > 0;) {
-            @autoreleasepool {
-                NSData *data = [NSData dataWithBytes:line length:length];
-                @try {
-                    say(out, @{ @"ok" : [device answer:[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]] });
-                } @catch (NSException *exception) {
-                    say(out, @{ @"error" : exception.reason ?: exception.name });
-                }
-            }
-        }
+        serve(device, stdin, out);
     }
     return 0;
 }
+#endif

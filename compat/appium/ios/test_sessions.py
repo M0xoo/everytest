@@ -12,7 +12,7 @@ SESSIONS = {
     "bundleId without a start": {"appium:bundleId": SHOP, "appium:autoLaunch": False},
 }
 # What these leave as it is. Before the last one ends, its app has been stopped already.
-STAYS = {"begin": ["bundleId that keeps its data"], "end": ["app that keeps its data", "bundleId that keeps its data", "bundleId without a start"]}
+STAYS = {"begin": ["app that keeps its data", "bundleId that keeps its data"], "end": ["app that keeps its data", "bundleId that keeps its data", "bundleId without a start"]}
 
 
 def sessions(moment, without=()):

@@ -273,6 +273,11 @@ impl Session {
                 Some(parent) => self.resolve(parent, seen).map(|(seen, node)| (seen, Some(node)))?,
                 None => (seen, None),
             };
+            let mut seen = seen;
+            if self.platform == Platform::Ios && ios::asks_about(&how.using, &how.value) {
+                let all: Vec<_> = (0..seen.whole.nodes.len()).collect();
+                self.ask_about(&mut seen, &all).await?;
+            }
             let found = self.found(&seen, &how.using, &how.value, around)?;
             if !found.is_empty() {
                 let nodes: Vec<_> = found.iter().map(|node| seen.whole.nodes[*node].clone()).collect();
@@ -382,8 +387,8 @@ impl Session {
     pub async fn tap(&mut self, id: &str) -> Result<()> {
         for is_last in LAST {
             let (seen, node) = self.reach(id).await?;
-            let at = self.visible(&seen, node).middle();
-            let held = if self.platform == Platform::Ios { ios::held(&seen.whole.nodes[node]) } else { 0.0 };
+            let area = self.visible(&seen, node);
+            let (at, held) = if self.platform == Platform::Ios { ios::tap(&seen, node, area) } else { (area.middle(), 0.0) };
             if self.play(&Gesture::tap(at, 1, held), (!is_last).then_some(&seen.whole.nodes[node])).await? {
                 break;
             }
@@ -475,7 +480,8 @@ impl Session {
                     return Ok(ios::words(&seen.whole.nodes[node]).into());
                 }
                 ("GET", ["element", id, "displayed"]) => {
-                    let (seen, node) = self.element(id).await?;
+                    let (mut seen, node) = self.element(id).await?;
+                    self.ask_about(&mut seen, &[node]).await?;
                     return Ok(seen.whole.nodes[node].is("visible").into());
                 }
                 ("GET", ["element", id, "name"]) => {
@@ -483,10 +489,22 @@ impl Session {
                     return Ok(seen.whole.nodes[node].name.clone().into());
                 }
                 ("GET", ["element", id, "attribute" | "property", name]) => {
-                    let (seen, node) = self.element(id).await?;
+                    let (mut seen, node) = self.element(id).await?;
+                    if matches!(ios::known(name), Some("visible" | "accessible")) {
+                        self.ask_about(&mut seen, &[node]).await?;
+                    }
                     return ios::attribute(&seen, node, name);
                 }
-                ("GET", ["source"]) => return Ok(ios::source(&self.settled().await?, self.package.as_deref()).into()),
+                ("GET", ["element", id, what @ ("rect" | "location" | "size")]) => {
+                    let (seen, node) = self.element(id).await?;
+                    let sides: &[&str] = match *what {
+                        "location" => &["x", "y"],
+                        "size" => &["width", "height"],
+                        _ => &["x", "y", "width", "height"],
+                    };
+                    return Ok(ios::rect(&seen.whole.nodes[node], sides));
+                }
+                ("GET", ["source"]) => return self.source_of_iphone().await.map(Value::from),
                 ("GET", ["screenshot"]) => return self.act("screenshot", json!({})).await,
                 ("GET", ["context"]) => return Ok(NATIVE.into()),
                 ("GET", ["element", _, "screenshot"]) | (_, ["contexts" | "context"] | ["appium", "element", ..]) => {
@@ -531,7 +549,7 @@ impl Session {
                 ["element", id, what @ ("text" | "enabled" | "displayed" | "selected" | "name" | "rect" | "location" | "size")],
             ) => {
                 let (seen, node) = self.element(id).await?;
-                let area = if self.platform == Platform::Ios { seen.whole.nodes[node].area } else { seen.visible(node) };
+                let area = seen.visible(node);
                 let node = &seen.whole.nodes[node];
                 return Ok(match *what {
                     "text" => node.get("text").unwrap_or_default().into(),

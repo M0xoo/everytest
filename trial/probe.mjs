@@ -48,6 +48,6 @@ const lines = `
     const file = \`/tmp/probe-\${process.env.PROBE_TOOL}.txt\`;
     fs.appendFileSync(file, '--- another\\n');
     page.on('console', (message) => { if (message.text().startsWith('PROBE ')) fs.appendFileSync(file, message.text() + '\\n'); });
-    await page.addInitScript(${watch});
+    await page.addInitScript({ content: ${JSON.stringify(`(${watch})()`)} });
 `;
 writeFileSync(to, text.replace(begin, begin + lines));

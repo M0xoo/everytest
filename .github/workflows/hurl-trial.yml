@@ -1,9 +1,10 @@
-name: 40 rounds against Hurl on main
+name: The gate against Hurl
 on:
   push:
     branches: [all-trial]
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -12,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 72b9eae47bf9968782fa1db7eac2858bb1232b65
+          ref: 639bbbcde9f3700aaf34e6af3146cc34c470f418
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -22,10 +23,10 @@ jobs:
           tool: cargo-zigbuild@0.24.1
       - run: rustup target add x86_64-unknown-linux-musl
       # as scripts/release/build.sh does
-      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl $(printf -- '--bin %s ' $(node scripts/release/workspace.mjs programs linux))
+      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p everytest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: main
+          name: old
           path: target/x86_64-unknown-linux-musl/release/everytest
           if-no-files-found: error
           retention-days: 14
@@ -34,35 +35,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        machine: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: gate-hurl
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: main
-          path: built
-      - run: |
-          file built/everytest; mkdir -p builds/main; strip -o builds/main/everytest built/everytest; chmod +x builds/main/everytest
-          lscpu | grep 'Model name' | tee -a "$GITHUB_STEP_SUMMARY"
-          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
-          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
-          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
-          mkdir hurl-8 && tar -xzf hurl.tar.gz -C hurl-8 --strip-components=1
-          node bench/trial/split.mjs builds hurl-8/bin/hurl | tee -a "$GITHUB_STEP_SUMMARY"
-          node bench/trial/place.mjs builds hurl-8/bin/hurl | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+          path: built/main
+          run-id: 53284168106
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rounds-${{ matrix.machine }}
-          path: |
-            free.json
-            apart.json
-          retention-days: 30
+          name: old
+          path: built/old
+      - run: |
+          lscpu | grep 'Model name'
+          for name in main old; do mkdir -p "builds/$name"; strip -o "builds/$name/everytest" "built/$name/everytest"; chmod +x "builds/$name/everytest"; done
+          cp -r builds/main builds/again
+          for after in again old again; do
+            code=0; node bench/gate.mjs builds/main/everytest "builds/$after/everytest" --suites api-long > said || code=$?
+            echo "== $after ends with $code"; grep -v '^$' said
+          done
+        shell: bash

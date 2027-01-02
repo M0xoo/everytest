@@ -19,6 +19,7 @@ use tokio::{
 
 use crate::{
     ax::{self, Known, Mouse, Node},
+    behind::{Before, Keeper},
     crash,
     film::Camera,
     keys::Key,
@@ -46,6 +47,7 @@ pub struct App {
     root: Node,
     log: PathBuf,
     process: Process,
+    keeper: Keeper,
     is_shown: bool,
     /// What was copied. That of the computer belongs to whoever sits there.
     pub clipboard: Mutex<String>,
@@ -77,14 +79,18 @@ fn name_of(signal: i32) -> &'static str {
 
 impl App {
     pub async fn start(start: Start<'_>) -> Result<Self> {
+        let is_shown = start.shown || !start.app.is_dir();
+        let before = Before::now();
         let process = Process::start(&start).await?;
         let pid = process.pid;
+        let keeper = before.stays_in_front_of(pid, !is_shown);
         let app = Self {
             pid,
             root: Node::app(pid),
             log: start.log.to_owned(),
             process,
-            is_shown: start.shown || !start.app.is_dir(),
+            is_shown,
+            keeper,
             clipboard: Mutex::default(),
             seen: Mutex::default(),
             used: Mutex::default(),
@@ -93,10 +99,7 @@ impl App {
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
         }
-        // Many apps come to the front as they start, which a hidden one cannot.
-        if start.shown {
-            app.root.unhide();
-        }
+        app.keeper.has_a_window();
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");
         Ok(app)

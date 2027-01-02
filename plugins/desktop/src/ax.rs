@@ -422,11 +422,6 @@ impl Node {
         unsafe { AXUIElementSetAttributeValue(self.0.as_CFTypeRef(), name.as_concrete_TypeRef(), value.as_CFTypeRef()) == 0 }
     }
 
-    /// Shows the windows of a hidden app, behind those of the app in front.
-    pub fn unhide(&self) -> bool {
-        self.set("AXHidden", &CFBoolean::false_value().as_CFType())
-    }
-
     pub fn turn_on(&self, name: &'static str) -> bool {
         self.set(name, &CFBoolean::true_value().as_CFType())
     }
@@ -700,6 +695,10 @@ pub fn front(pid: i32, patience: Duration) -> Option<Front> {
 /// The same if the app does not answer, as well as the system knows it.
 pub fn some_front(pid: i32) -> Option<Front> {
     Some(Front { window: windows_of(pid, 0).first()?.0, sheet: Vec::new() })
+}
+
+pub fn is_on_screen(pid: i32) -> bool {
+    windows_of(pid, 0).first().is_some_and(|(.., is_shown)| *is_shown)
 }
 
 /// All windows of an app in one layer, and whether they are on the screen, the frontmost of those first.

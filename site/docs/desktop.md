@@ -42,7 +42,11 @@ macOS keeps double clicks, dragging, context menus and file panels from apps tha
 test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
 
-The app you work in stays in front and keeps the keyboard and the mouse. For double clicks, EveryTest uses a function of macOS
+The app you work in keeps the keyboard and the mouse, in both modes. macOS lets an app come to the front as it starts, and many do:
+EveryTest then puts yours back in front at once, and hides the other one again unless it is `shown`. Until then, which usually takes less than a tenth of a second,
+its window may flash up. You can bring an app that is `shown` to the front yourself two seconds after it started.
+
+For double clicks, EveryTest uses a function of macOS
 that Apple does not document. If a later macOS lacks it, the double click fails and says so.
 
 When an app that you test crashes, EveryTest tells the signal and where in the app it was. macOS does not hear of that crash, so it shows no dialog and writes no report. Apps that you start yourself crash as always.

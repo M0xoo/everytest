@@ -28,6 +28,8 @@ const ABOUT: &str = "about.json";
 const CONFIG: &str = "server.yml";
 /// The copy that an update makes. There is one, that of the last update.
 const BEFORE_UPDATE: &str = "before-update";
+const NO_UPDATE: &str =
+    "an update first copies what the server has. That failed, so nothing was changed and the version from before still works";
 
 #[derive(Serialize, Deserialize)]
 struct Written {
@@ -70,7 +72,7 @@ pub async fn ready(store: &Store, directory: &Path, config: &Path) -> Result<()>
                         fs::remove_dir_all(&to)
                             .map_err(|source| Error::Io { context: format!("cannot remove {}", to.display()), source })?;
                     }
-                    copy(store, config, &to, &found.value).await?;
+                    copy(store, config, &to, &found.value, NO_UPDATE).await?;
                     println!("  updated from {} to {}. What was there before is in {}", found.value.by, here.by, to.display());
                 }
             }
@@ -102,13 +104,13 @@ pub async fn backup(config: &Path, to: Option<PathBuf>) -> Result<()> {
     }
     let unread = |error| Error::Setup(format!("the storage cannot be read: {error}"));
     let written = store.read::<Written>(KEY.into()).await.map_err(unread)?;
-    copy(&store, config, &to, &written.map_or_else(Written::here, |written| written.value)).await?;
+    copy(&store, config, &to, &written.map_or_else(Written::here, |written| written.value), "the backup failed").await?;
     println!("  wrote {}. Keep it on another computer, and the secrets that {CONFIG} names in a safe place", to.display());
     Ok(())
 }
 
-/// `written` is what wrote the entries, which has to be able to open the copy.
-async fn copy(store: &Store, config: &Path, to: &Path, written: &Written) -> Result<()> {
+/// `written` is what wrote the entries, which has to be able to open the copy. `failure` begins what is said when it fails.
+async fn copy(store: &Store, config: &Path, to: &Path, written: &Written, failure: &str) -> Result<()> {
     let failed = |source| Error::Io { context: format!("cannot write {}", to.display()), source };
     let mut folder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -117,7 +119,7 @@ async fn copy(store: &Store, config: &Path, to: &Path, written: &Written) -> Res
     let copied = async {
         // Plugins work in another folder.
         let folder = to.canonicalize().map_err(failed)?;
-        store.copy(&folder).await.map_err(|error| Error::Setup(format!("the backup failed: {error}")))?;
+        store.copy(&folder).await.map_err(|error| Error::Setup(format!("{failure}: {error}")))?;
         fs::copy(config, to.join(CONFIG)).map_err(failed)?;
         let about = serde_json::to_vec_pretty(written).map_err(|error| Error::Setup(error.to_string()))?;
         fs::write(to.join(ABOUT), about).map_err(failed)

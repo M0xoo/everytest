@@ -34,14 +34,6 @@ const GETS_FOCUS_WITHIN: Duration = Duration::from_millis(200);
 /// A look that waits longer for its turn goes beside the others.
 const TURN_WITHIN_MS: u32 = 2_000;
 
-/// All calls of this only read what came with the look, or ask one element to do something.
-macro_rules! element {
-    ($call:expr) => {
-        // SAFETY: calls an object that lives as long as `self`, with values that it copies.
-        unsafe { $call }
-    };
-}
-
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_AriaRolePropertyId,
     UIA_AutomationIdPropertyId,
@@ -63,43 +55,6 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ScrollVerticallyScrollablePropertyId,
     UIA_WindowIsModalPropertyId,
     UIA_IsTextPatternAvailablePropertyId,
-];
-
-static BEFORE: LazyLock<Before> = LazyLock::new(|| {
-    let all = automation().unwrap();
-    let request = element!(all.all_but_focus.Clone()).unwrap();
-    for property in PROPERTIES_BEFORE { element!(request.AddProperty(*property)).unwrap() }
-    Before(request)
-});
-struct Before(IUIAutomationCacheRequest);
-unsafe impl Send for Before {}
-unsafe impl Sync for Before {}
-const PROPERTIES_BEFORE: &[UIA_PROPERTY_ID] = &[
-    UIA_AriaRolePropertyId,
-    UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId,
-    UIA_ClassNamePropertyId,
-    UIA_ControlTypePropertyId,
-    UIA_HasKeyboardFocusPropertyId,
-    UIA_HelpTextPropertyId,
-    UIA_IsEnabledPropertyId,
-    UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId,
-    UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId,
-    UIA_ValueValuePropertyId,
-    UIA_ValueIsReadOnlyPropertyId,
-    UIA_RangeValueValuePropertyId,
-    UIA_ToggleToggleStatePropertyId,
-    UIA_SelectionItemIsSelectedPropertyId,
-    UIA_ScrollHorizontallyScrollablePropertyId,
-    UIA_ScrollVerticallyScrollablePropertyId,
-    UIA_WindowIsModalPropertyId,
-    UIA_IsRangeValuePatternAvailablePropertyId,
-    UIA_IsSelectionItemPatternAvailablePropertyId,
-    UIA_IsTextPatternAvailablePropertyId,
-    UIA_IsTogglePatternAvailablePropertyId,
-    UIA_IsValuePatternAvailablePropertyId,
 ];
 
 /// An element as it was when its window was looked at.
@@ -175,6 +130,14 @@ pub struct Known {
     pub has_value: bool,
 }
 
+/// All calls of this only read what came with the look, or ask one element to do something.
+macro_rules! element {
+    ($call:expr) => {
+        // SAFETY: calls an object that lives as long as `self`, with values that it copies.
+        unsafe { $call }
+    };
+}
+
 /// Tells when an app begins with what a click does.
 #[implement(IUIAutomationEventHandler)]
 struct Begins(Sender<()>);
@@ -225,46 +188,6 @@ impl Node {
         let _turn = window.answers().then(Turn::wait).flatten();
         // A window can go away at any time.
         Ok(element!(client.ElementFromHandleBuildCache(window.handle(), asked)).ok().map(Self))
-    }
-
-    pub fn of_before(window: Window) -> Result<Option<Self>> {
-        let _turn = window.answers().then(Turn::wait).flatten();
-        Ok(element!(automation()?.client.ElementFromHandleBuildCache(window.handle(), &BEFORE.0)).ok().map(Self))
-    }
-
-    pub fn know_before(&self) -> Known {
-        let is = |property| self.property::<bool>(property).unwrap_or_default();
-        let text = |property| self.property::<BSTR>(property).map(|text| text.to_string()).unwrap_or_default();
-        let has_value = is(UIA_IsValuePatternAvailablePropertyId);
-        let is_ranged = is(UIA_IsRangeValuePatternAvailablePropertyId);
-        let is_toggled = is(UIA_IsTogglePatternAvailablePropertyId);
-        Known {
-            kind: self.property::<i32>(UIA_ControlTypePropertyId).unwrap_or_default(),
-            name: text(UIA_NamePropertyId),
-            value: if has_value { text(UIA_ValueValuePropertyId) } else { String::new() },
-            id: text(UIA_AutomationIdPropertyId),
-            class: text(UIA_ClassNamePropertyId),
-            aria: text(UIA_AriaRolePropertyId),
-            hint: text(UIA_HelpTextPropertyId),
-            area: element!(self.0.CachedBoundingRectangle()).map(|area| area_of(&area)).unwrap_or_default(),
-            window: element!(self.0.CachedNativeWindowHandle()).map(Window::from).unwrap_or_default(),
-            number: is_ranged.then(|| self.property(UIA_RangeValueValuePropertyId)).flatten(),
-            is_on: is_toggled
-                .then(|| self.property::<i32>(UIA_ToggleToggleStatePropertyId))
-                .flatten()
-                .map(|state| state == ToggleState_On.0),
-            is_enabled: is(UIA_IsEnabledPropertyId),
-            is_offscreen: is(UIA_IsOffscreenPropertyId),
-            is_focused: is(UIA_HasKeyboardFocusPropertyId),
-            is_modal: is(UIA_WindowIsModalPropertyId),
-            is_password: is(UIA_IsPasswordPropertyId),
-            is_read_only: has_value && is(UIA_ValueIsReadOnlyPropertyId),
-            is_scrollable: is(UIA_ScrollHorizontallyScrollablePropertyId) || is(UIA_ScrollVerticallyScrollablePropertyId),
-            is_selectable: is(UIA_IsSelectionItemPatternAvailablePropertyId),
-            is_selected: is(UIA_SelectionItemIsSelectedPropertyId),
-            has_text: is(UIA_IsTextPatternAvailablePropertyId),
-            has_value,
-        }
     }
 
     pub fn is(&self, other: &Self) -> bool {

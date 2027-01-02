@@ -425,8 +425,6 @@ const CALLED_BY_CONTENT: &[&str] =
 
 #[derive(Default)]
 struct Look {
-    before: bool,
-    asked: std::cell::Cell<u32>,
     screen: Screen,
     seen: Vec<Node>,
     used: Option<Node>,
@@ -441,7 +439,7 @@ struct Look {
 impl Look {
     /// `clip` is what can be seen of whatever is around it.
     fn take_in(&mut self, node: Node, parent: Option<usize>, clip: Option<Area>, depth: usize) {
-        let known = if self.before { node.know_before() } else { node.know() };
+        let known = node.know();
         let is_window = known.window.exists() && self.windows.contains(&known.window);
         if UIA_CONTROLTYPE_ID(known.kind) == UIA_ScrollBarControlTypeId || (depth > 0 && is_window) {
             return;
@@ -555,7 +553,7 @@ impl Look {
         let says_so = |element: &usize| self.about[*element].1;
         let is_in = |element: &usize| holder.is_none_or(|holder| self.screen.around(*element).any(|outer| outer == holder));
         let inner = (0..self.about.len()).filter(says_so).rfind(is_in);
-        let asked = || if !self.before && self.lacks_focus && focus.is_some() { self.ask_for_focus(holder) } else { None };
+        let asked = || if self.lacks_focus && focus.is_some() { self.ask_for_focus(holder) } else { None };
         if let Some(focused) = inner.or_else(asked).or(holder) {
             self.screen.elements[focused].is_focused = true;
         }
@@ -563,23 +561,21 @@ impl Look {
 
     /// Asks for what has the focus in the window that holds it. Windows inside that one do not have it.
     fn ask_for_focus(&self, holder: Option<usize>) -> Option<usize> {
-        self.asked.set(1);
         let elements = &self.screen.elements;
         let has_focus = |element: &usize| self.seen[*element].has_focus();
         let Some(holder) = holder else { return (0..elements.len()).rfind(has_focus) };
-        let is_within =
-            |element: usize, outer: usize| element == outer || self.screen.around(element).any(|around| around == outer);
-        let mut rows = (holder..elements.len())
-            .filter(|row| elements[*row].parent == Some(holder) && matches!(&*elements[*row].role, "row" | "option"));
-        if let Some(row) = self.about[holder].0.focused_row() {
+        let is_row = |row: &usize| elements[*row].parent == Some(holder) && matches!(&*elements[*row].role, "row" | "option");
+        let outer = match self.about[holder].0.focused_row() {
             // Without such a row it is the list itself.
-            let row = rows.nth(row)?;
-            return (row..elements.len()).filter(|element| is_within(*element, row)).rfind(has_focus);
-        }
-        let window_of = |element: usize| {
-            std::iter::once(element).chain(self.screen.around(element)).find(|around| self.about[*around].0.exists())
+            Some(row) => (holder..elements.len()).filter(is_row).nth(row)?,
+            None => holder,
         };
-        (holder + 1..elements.len()).filter(|element| window_of(*element) == Some(holder)).rfind(has_focus)
+        let and_around = |element: usize| std::iter::once(element).chain(self.screen.around(element));
+        let is_own = |element: &usize| {
+            let window = and_around(*element).find(|around| self.about[*around].0.exists());
+            *element != holder && window == Some(holder) && and_around(*element).any(|around| around == outer)
+        };
+        (outer..elements.len()).filter(is_own).rfind(has_focus)
     }
 }
 
@@ -667,12 +663,12 @@ impl Driver for App {
 
     async fn look(&self) -> Result<Screen> {
         let used = self.used.lock().unwrap().clone();
-        let once = |windows: Vec<Window>, used: Option<Node>, before: bool| -> Result<Option<Look>> {
-            let mut look = Look { used, windows, before, ..Look::default() };
+        let look = |windows: Vec<Window>, used: Option<Node>| {
+            let mut look = Look { used, windows, ..Look::default() };
             for window in look.windows.clone() {
                 let has_list = window.has_list();
                 look.lacks_focus |= has_list;
-                match if before { Node::of_before(window)? } else { Node::of(window, !has_list)? } {
+                match Node::of(window, !has_list)? {
                     Some(node) => look.take_in(node, None, None, 0),
                     None => return Ok(None),
                 }
@@ -686,31 +682,6 @@ impl Driver for App {
             let front = look.windows.iter().find(|window| window.is_enabled());
             look.find_focus(front.and_then(|front| front.focus()));
             Ok(Some(look))
-        };
-        static ROUND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let look = move |windows: Vec<Window>, used: Option<Node>| -> Result<Option<Look>> {
-            use std::io::Write;
-            let round = ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let timed = |before: bool| -> Result<Option<(Look, f64)>> {
-                let began = Instant::now();
-                Ok(once(windows.clone(), used.clone(), before)?.map(|look| (look, began.elapsed().as_secs_f64() * 1e3)))
-            };
-            // Before and after in turns; the third tells whether the app itself changed meanwhile.
-            let first = round % 2 == 0;
-            let (Some(a), Some(b), Some(c)) = (timed(first)?, timed(!first)?, timed(first)?) else { return Ok(None) };
-            let told = |look: &Look| format!("{:?} {:?}", look.screen.elements, look.screen.windows);
-            let verdict = match (told(&a.0) == told(&c.0), told(&a.0) == told(&b.0)) { (_, true) => "same", (true, false) => "DIFFERENT", _ => "moving" };
-            let (before, after) = if first { (&a, &b) } else { (&b, &a) };
-            let focus = |look: &Look| look.screen.elements.iter().position(|element| element.is_focused);
-            let role = focus(&after.0).map(|at| after.0.screen.elements[at].role.to_string()).unwrap_or_default();
-            let class = after.0.windows[0].class();
-            let mut line = format!("LOOK {} nodes={} before={:.1} after={:.1} asked={} focus={role}({:?}/{:?}) {verdict}", &class[..class.len().min(14)], after.0.seen.len(), before.1, after.1, after.0.asked.get(), focus(&before.0), focus(&after.0));
-            if verdict == "DIFFERENT" {
-                for (x, y) in before.0.screen.elements.iter().zip(&after.0.screen.elements).filter(|(x, y)| x != y).take(3) { line += &format!("\n  BEFORE {x:?}\n  AFTER  {y:?}") }
-            }
-            let file = std::fs::File::options().create(true).append(true).open(std::env::temp_dir().join("looks.txt"));
-            let _ = writeln!(file.unwrap(), "{line}");
-            Ok(Some(if first { b.0 } else { a.0 }))
         };
         let Look { mut screen, seen, .. } = loop {
             let (windows, used) = (self.windows().await?, used.clone());

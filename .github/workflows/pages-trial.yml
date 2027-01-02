@@ -12,9 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        specs: ['order:3 notes:2', 'workbench:6 electron:3']
+        specs: [order, notes, workbench]
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -28,18 +28,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: cargo build --release --locked -p everytest -p everytest-desktop --bins
+      - run: |
+          keep() { mkdir -p "$1"; cp target/release/everytest*.exe "$1"; }
+          cargo build --release --locked -p everytest -p everytest-desktop --bins && keep after
+          cp -r .github/before/. plugins/desktop/src/windows/ && touch plugins/desktop/src/windows/*.rs
+          cargo build --release --locked -p everytest -p everytest-desktop --bins && keep before
+          ls -l before after
       - run: ./build.ps1
         shell: pwsh
         working-directory: examples/desktop/windows
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
-        working-directory: compat/playwright/electron
-      - timeout-minutes: 15
+      - timeout-minutes: 18
         working-directory: examples/desktop/windows
         run: |
-          for of in ${{ matrix.specs }}; do
-            spec=${of%:*}
-            rm -f "$TEMP/looks.txt"
-            ../../../target/release/everytest check --no-session --workers 1 --repeat-each ${of#*:} $spec.spec.ts || true
-            echo "== looks of $spec"; cat "$TEMP/looks.txt"
+          for round in $(seq 0 10); do
+            sides="before after"; [ $((round % 2)) = 0 ] || sides="after before"
+            for side in $sides; do
+              echo "== $round $side ${{ matrix.specs }}"
+              ../../../$side/everytest.exe check --no-session --workers 1 ${{ matrix.specs }}.spec.ts
+            done
           done

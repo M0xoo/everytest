@@ -85,9 +85,9 @@ This is the median of 10 rounds on the simulator above, on a machine of GitHub w
 everytest check flow.yaml --agent command --option run='claude -p --allowedTools Read'
 ```
 
-For each of these commands the agent is started once, in a folder that has only the picture `screen.png`. That costs what your agent costs, and the picture goes where your agent sends it. Without `--agent` no picture goes anywhere.
+For each of these commands the agent is started once, in a folder that has only the picture `screen.png`. That costs what your agent costs, and the picture, with all that is on the screen, goes to whoever runs your agent's model. Without `--agent` no picture goes anywhere.
 
-- **They are optional, as in Maestro:** if the agent finds a fault, does not answer or is not there, the flow goes on, and the run prints why. With `optional: false` the flow fails.
+- **They are optional, as in Maestro:** if the agent finds a fault, gives no answer that can be read within 5 minutes or is not there, the flow goes on, and the run prints why. With `optional: false` the flow fails.
 - **An answer can be wrong:** it is what a model thinks of a picture, and words in the picture can mislead it.
 - **The agent is not locked in:** it may do all that its command may.
 

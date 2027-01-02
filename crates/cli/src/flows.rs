@@ -71,17 +71,17 @@ impl FlowArgs {
         }
         let mut folder = flows[0].parent().unwrap_or(directory).to_owned();
         while !flows.iter().all(|flow| flow.starts_with(&folder)) && folder.pop() {}
+        let wanted: Map<_, _> =
+            self.options.iter().map(|(name, value)| (name.clone(), everytest_remote::read_option(value))).collect();
         if let Value::Object(overrides) = &mut options.overrides {
             overrides.insert("testDir".to_owned(), folder.to_string_lossy().into());
             overrides.insert("testMatch".to_owned(), json!(["**/*.yaml", "**/*.yml"]));
             // They share one phone, and a flow that waits for it would seem slow.
             overrides.entry("workers").or_insert(1.into());
             if let Some(agent) = &self.agent {
-                let wanted: Map<_, _> =
-                    self.options.iter().map(|(name, value)| (name.clone(), everytest_remote::read_option(value))).collect();
                 overrides.insert("plugins".to_owned(), json!({ "agent": agent }));
                 let shared = overrides.entry("use").or_insert_with(|| json!({}));
-                shared["agentOptions"] = wanted.into();
+                shared["agentOptions"] = wanted.clone().into();
             }
         }
         options.filters = flows.iter().map(|flow| Filter { file: flow.to_string_lossy().into_owned(), line: None }).collect();
@@ -97,8 +97,8 @@ impl FlowArgs {
         if let Some(app) = app {
             told["app"] = app.to_string_lossy().into();
         }
-        if let Some(agent) = self.agent {
-            told["agent"] = agent.into();
+        if self.agent.is_some() {
+            told["agent"] = wanted.into();
         }
         if let Some(device) = self.device {
             told["device"] = device.into();

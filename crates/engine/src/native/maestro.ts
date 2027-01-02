@@ -10,7 +10,7 @@ const told = { env: {}, ...JSON.parse(process.env.EVERYTEST_MAESTRO || "{}") };
 /** What a flow runs on: what the command line says, or else what the flow is for. */
 export const platformFor = (isWeb) => told.platform || (isWeb ? "web" : told.phone || "android");
 
-/** Whether an agent can look at the screen. */
+/** Whether an agent can look at the screen: what it needs is there then. */
 export const hasAgent = told.agent !== undefined;
 
 export function options(platform) {
@@ -721,14 +721,16 @@ class Flow {
     await this.app.screenshot({ path });
     await test.info().attach(name, { path, contentType: "image/png" });
     const late = pause(LOOKS_WITHIN).then(() => Promise.reject(new Error(`the agent did not answer within ${LOOKS_WITHIN / 1000} s`)));
-    const { said } = await Promise.race([agent.work({ folder, task: `${LOOK}\n\n${question}` }), late]);
-    for (const line of said.split("\n").reverse()) {
-      if (!line.trim().startsWith("{")) continue;
+    // A second task in a session means that what came of the first was refused.
+    const fresh = this.maestro.asked === 1 ? agent : await agent.newSession(told.agent);
+    const { said } = await Promise.race([fresh.work({ folder, task: `${LOOK}\n\n${question}` }), late]);
+    const end = said.lastIndexOf("}") + 1;
+    for (let start = said.lastIndexOf("{", end); start >= 0; start = start > 0 ? said.lastIndexOf("{", start - 1) : -1) {
       try {
-        const answer = JSON.parse(line);
+        const answer = JSON.parse(said.slice(start, end));
         if (isAnswer(answer)) return answer;
       } catch {
-        // The next one may be it.
+        // It may begin further up.
       }
     }
     throw new Error(`the agent gave no answer that can be read: ${said.slice(-300)}`);
